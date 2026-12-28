@@ -771,6 +771,38 @@ describe('createActionExecutor (review.start)', () => {
     expect(captures, JSON.stringify(result)).toEqual([expected.cwd]);
     if (!cwd) expect(places).toEqual([expect.objectContaining({ machineId: expected.machineId, directory: expected.cwd })]);
   });
+  it('refuses a change Review in a Session folder that SCM identifies as a non-repository', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const created = vi.spyOn(records, 'start');
+    const started = vi.fn(async () => ({ runId: 'unexpected-run' }));
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: started,
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: '/home/reviewer', machineId: 'machine-2' } }),
+      scmActionExecute: async ({ actionId, input }) => {
+        expect(actionId).toBe('scm.status.snapshot');
+        expect(input).toMatchObject({ sessionId: 's1', detail: 'facts' });
+        return { success: true, snapshot: {
+          projectKey: 'machine-2:/home/reviewer', fetchedAt: 1, detail: 'facts',
+          repo: { isRepo: false, rootPath: null, backendId: null, mode: null }, capabilities: createScmCapabilities(),
+          branch: { head: null, upstream: null, ahead: 0, behind: 0, detached: false }, hasConflicts: false, entries: [],
+          totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0,
+            pendingAdded: 0, pendingRemoved: 0 },
+        } };
+      },
+    } as ActionExecutorDeps);
+
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+    }, { surface: 'ui' });
+    expect(result).toMatchObject({ ok: false, errorCode: SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY });
+    expect(created).not.toHaveBeenCalled();
+    expect(started).not.toHaveBeenCalled();
+  });
+
   it.each(['steps', 'one reviewer'])('starts no reviewer and keeps no Review when nothing changed (%s)', async shape => {
     const source = { kind: 'workingTree', area: 'both' } as const;
     const records = createInMemoryReviewRecordPortV1();

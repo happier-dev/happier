@@ -16460,6 +16460,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         newCommitsNone: ({ from }) => `${from} 之後沒有新提交`,
         newCommitsNoScopedChanges: '新提交未變更本次審查範圍內的任何檔案。',
         noChangesToReview: '沒有可審查的變更。',
+        chooseRepositoryFolder: '請選擇一個程式碼存放庫資料夾，然後再試一次。',
         newCommitsBaselineUnavailable: '審查的提交未知，只能進行完整審查',
         newCommitsRewritten: ({ from }) => `${from} 之後分支已被改寫，只能進行完整審查`,
         runningSince: ({ time }) => `自 ${time} 起執行中`,

@@ -16583,6 +16583,7 @@ const fr: ReviewWalkthroughTranslations = {
         newCommitsNone: ({ from }) => `Aucun nouveau commit depuis ${from}`,
         newCommitsNoScopedChanges: 'Les nouveaux commits ne modifient aucun fichier dans le périmètre de cette revue.',
         noChangesToReview: 'Il n’y a aucune modification à relire.',
+        chooseRepositoryFolder: 'Choisissez un dossier qui contient un dépôt, puis réessayez.',
         newCommitsBaselineUnavailable: 'Le commit relu est inconnu, seule une revue complète est possible',
         newCommitsRewritten: ({ from }) => `La branche a été réécrite depuis ${from}, seule une revue complète est possible`,
         runningSince: ({ time }) => `En cours depuis ${time}`,

@@ -16500,6 +16500,7 @@ const ja: ReviewWalkthroughTranslations = {
         newCommitsNone: ({ from }) => `${from} 以降の新しいコミットはありません`,
         newCommitsNoScopedChanges: '新しいコミットには、このレビューの対象範囲内のファイルへの変更がありません。',
         noChangesToReview: 'レビューする変更がありません。',
+        chooseRepositoryFolder: 'リポジトリのフォルダーを選択して、もう一度お試しください。',
         newCommitsBaselineUnavailable: 'レビューしたコミットが不明なため、全体のレビューのみ実行できます',
         newCommitsRewritten: ({ from }) => `${from} 以降にブランチが書き換えられたため、全体のレビューのみ実行できます`,
         runningSince: ({ time }) => `${time} から実行中`,

@@ -36,7 +36,7 @@ import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '..
 import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
-import { ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
+import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { isEmptyReviewComparisonV1, prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
@@ -472,7 +472,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             comparisonCwd = path;
           }
         }
-        const readComparisonSnapshot = async () => {
+        const readComparisonSnapshot = async (requireRepository = true) => {
           const response = await executeHostChild('scm.status.snapshot', { ...(placeSessionId ? { sessionId: placeSessionId } : {}),
             ...(comparisonCwd ? { cwd: comparisonCwd } : {}), detail: 'facts' }, ctx);
           if (!response.ok) throw createActionExecuteFailureError(response);
@@ -480,6 +480,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           if (!status.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
           if (!status.data.success) throw createActionExecuteFailureError({ ok: false,
             errorCode: status.data.errorCode ?? 'workspace_unavailable', error: status.data.error ?? 'workspace_unavailable' });
+          if (requireRepository && status.data.snapshot?.repo.isRepo === false) {
+            const errorCode = SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY;
+            throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+          }
           comparisonCwd ??= status.data.snapshot?.repo.rootPath ?? undefined;
           return status.data.snapshot;
         };
@@ -492,7 +496,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const comparisonTarget = needsComparison || needsWorkflowProject
           ? await resolveReviewComparisonTargetV1(deps, ctx, placeSessionId, actionId, executeHostChild,
             placeSessionId === sourceSessionId ? sourceSessionStatus : undefined) : undefined;
-        if ((needsComparison || needsWorkflowProject) && !comparisonCwd) await readComparisonSnapshot();
+        if ((needsComparison || needsWorkflowProject) && !comparisonCwd) await readComparisonSnapshot(needsComparison);
         if (needsComparison && (!comparisonCwd || !comparisonTarget)) {
           return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
         }

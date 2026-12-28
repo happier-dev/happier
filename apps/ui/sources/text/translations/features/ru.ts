@@ -16590,6 +16590,7 @@ const ru: ReviewWalkthroughTranslations = {
         newCommitsNone: ({ from }) => `Нет новых коммитов после ${from}`,
         newCommitsNoScopedChanges: 'Новые коммиты не меняют ни одного файла в области этой проверки.',
         noChangesToReview: 'Нет изменений для проверки.',
+        chooseRepositoryFolder: 'Выберите папку репозитория и попробуйте ещё раз.',
         newCommitsBaselineUnavailable: 'Проверенный коммит неизвестен, поэтому возможно только полное ревью',
         newCommitsRewritten: ({ from }) => `Ветка была переписана после ${from}, поэтому возможно только полное ревью`,
         runningSince: ({ time }) => `Выполняется с ${time}`,

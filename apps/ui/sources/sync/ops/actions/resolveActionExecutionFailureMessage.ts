@@ -1,3 +1,4 @@
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -556,6 +557,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     if (code === 'reviewed_form_changed') return t('errors.reviewedFormChanged');
     if (code === 'field_value_rejected') return t('errors.browserFieldValueRejected');
+    if (code === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) {
+        return [t('files.sourceControlOperations.preflightReasons.notRepository'), t('reviewWalkthrough.detail.chooseRepositoryFolder')].join(' ');
+    }
     if (code === 'no_changes_in_scope') return t('reviewWalkthrough.detail.noChangesToReview');
     if (code === 'human_interrupted') return t('errors.personHadControl');
     if (code === 'stale_navigation') return t('errors.agentMustLookAgain');
@@ -678,8 +682,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (availabilityCopy) return availabilityCopy;
     const teardownPreviewCopy = resolveTeardownPreviewUnavailableMessage(code, record.error, cause);
     if (teardownPreviewCopy) return teardownPreviewCopy;
-    // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
-    if (targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
+    if (code === 'workspace_unavailable' || targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
     if (code === 'target_unavailable') return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
     // The chosen window closed before the choice was saved: the picker's own sentence asks for another one.
     if (code === 'computer_target_not_available') return t('computerUse.picker.closed');

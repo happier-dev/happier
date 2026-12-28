@@ -16440,6 +16440,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         newCommitsNone: ({ from }) => `${from} 之后没有新提交`,
         newCommitsNoScopedChanges: '新提交未更改本次评审范围内的任何文件。',
         noChangesToReview: '没有可评审的更改。',
+        chooseRepositoryFolder: '请选择一个代码仓库文件夹，然后重试。',
         newCommitsBaselineUnavailable: '审查的提交未知，只能进行完整审查',
         newCommitsRewritten: ({ from }) => `${from} 之后分支已被改写，只能进行完整审查`,
         runningSince: ({ time }) => `自 ${time} 起运行中`,
