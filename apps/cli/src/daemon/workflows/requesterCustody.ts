@@ -30,7 +30,7 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import { replacePrivateBearerFile } from '../privateBearerFile';
 import { logger } from '@/utils/logger';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
-import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
+import { encodeRequesterCustodyForDisk, readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
 import { attachOwnMachineAccountKeys } from '../sessionEncryption/ownMachineAccountKeys';
 import { createRequesterSessionCredentialCustody, lendRequesterSessionBootstrap, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentialContext, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
@@ -261,7 +261,7 @@ async function markWorkflowRequesterCredentialsForRetirement(record: NonNullable
   const active = activeScopes.get(record.path) ?? { count: 0, retire: true };
   active.retire = true;
   activeScopes.set(record.path, active);
-  await replacePrivateBearerFile({ path: record.path, contents: JSON.stringify({ ...record.stored, retireWhenIdle: true }) });
+  await replacePrivateBearerFile({ path: record.path, contents: await encodeRequesterCustodyForDisk({ ...record.stored, retireWhenIdle: true }, record.value.happyHomeDir) });
 }
 
 export async function retireWorkflowRequesterCredentials(input: ScopeBinding): Promise<void> {

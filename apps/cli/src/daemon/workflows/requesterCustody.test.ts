@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
@@ -773,9 +774,14 @@ it('keeps an encrypted guest Run key with its sign-in over a restart, unchanged,
   const publicKey = async (seed: number) => (await createXWingDraft11Recipient(new Uint8Array(32).fill(seed))).publicKey;
   const [guestKey, laterKey] = [await publicKey(1), await publicKey(2)];
   // An account the guest's device lent this Run stays with its key and goes with it.
+  const agentKey = 'fixture-guest-agent-key';
   const signIns = { defaultsByAgentTargetKey: {}, accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' },
     content: { kind: 'connectedService' as const, authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`,
-      payload: { v: 1 as const, values: { apiKey: 'fixture' } } } }] };
+      payload: { v: 1 as const, values: { apiKey: 'fixture' } } } }],
+    ownAgents: [{ definition: AcpCatalogDefinitionV1Schema.parse({ id: 'guest-agent', name: 'guest-agent', title: 'Guest Agent',
+      launch: { kind: 'command', command: '/guest/agent', args: [] },
+      capabilities: { supportsLoadSession: false }, env: {}, createdAt: 1, updatedAt: 1 }),
+      secretEnvironment: { AGENT_API_KEY: agentKey } }] };
   const birth = (fill: number) => {
     const dataKey = new Uint8Array(32).fill(fill);
     return { signIns, launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
@@ -793,9 +799,11 @@ it('keeps an encrypted guest Run key with its sign-in over a restart, unchanged,
     return acquired;
   };
   try {
-    await retain({ credentials: started(8) });
+    const { path } = await retain({ credentials: started(8) });
+    expect((await readFile(path, 'utf8')).includes(agentKey)).toBe(false);
     // The claim rewrites this record without the key; what the guest's device sealed stays.
     await retain({ fromRunClaim: true });
+    expect((await readFile(path, 'utf8')).includes(agentKey)).toBe(false);
     const kept = await read();
     expect(kept).toMatchObject({ attribution, credentials: { token: 'guest-token', encryption: null, accountXWingPublicKey: guestKey } });
     expect(kept?.credentials.heldWorkflowRun).toEqual({ runId: 'run-a', birth: birth(8) });
@@ -810,6 +818,7 @@ it('keeps an encrypted guest Run key with its sign-in over a restart, unchanged,
     }
     await expect(retain({ scopeId: 'run-b', credentials: started(8, 'run-b', { token: 'guest-token', encryption: null }) })).rejects.toThrow();
     await retireWorkflowRequesterCredentials(binding);
+    await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await read()).toBeNull();
   } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
 });

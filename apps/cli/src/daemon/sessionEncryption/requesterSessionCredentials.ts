@@ -1,4 +1,5 @@
-import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, readRequesterCredentialCustodyRecord,
+import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, encodeRequesterCustodyForDisk, readRequesterCredentialCustodyRecord,
+  type RequesterCredentialCustodyRecord,
   type RequesterSessionCredentialBinding, type RequesterCredentialCustodyBinding, type ManagedWorkspaceSyncCredentialCustodyBinding,
   requesterSessionReviewKeyDirectory,
   requesterSessionCredentialPath, requesterSessionCredentialDirectory, isPublishedRequesterSessionCredentialFileName,
@@ -1538,7 +1539,7 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
   armedWorkflow?: string;
 }>): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
   const heldRun = input.scope === 'workflow_trigger' && !input.automationId ? input.credentials.heldWorkflowRun : undefined;
-  const contents = JSON.stringify(CustodySchema.parse({ v: 1, sessionId: input.sessionId,
+  const record = CustodySchema.parse({ v: 1, sessionId: input.sessionId,
     ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.actionChoices ? { actionChoices: input.actionChoices } : {}),
@@ -1558,18 +1559,20 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
       ...(input.machineAdmission.encryptionMode ? { encryptionMode: input.machineAdmission.encryptionMode } : {}) } } : {}),
     // Token and binding only: the in-memory carrier may also hold sealed requester context.
     ...(input.sourceAdmission ? { sourceAdmission: { authorization: { v: 1, token: input.sourceAdmission.authorization.token,
-      binding: input.sourceAdmission.authorization.binding }, routing: input.sourceAdmission.routing } } : {}) }));
-  return await writeRequesterCredentialCustody(input, contents);
+      binding: input.sourceAdmission.authorization.binding }, routing: input.sourceAdmission.routing } } : {}) });
+  return await writeRequesterCredentialCustody(input, record);
 }
 
 async function writeRequesterCredentialCustody(input: RequesterCredentialCustodyBinding & Readonly<{
   homeServerIdentityId?: string;
   executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   sourceExecutionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
-}>, contents: string): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
+}>, record: RequesterCredentialCustodyRecord): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
   const path = requesterSessionCredentialPath(input);
+  const encode = (value: RequesterCredentialCustodyRecord) => value.v === 1
+    ? encodeRequesterCustodyForDisk(value, input.happyHomeDir) : JSON.stringify(value);
   let created = true;
-  try { await writePrivateOwnerFile({ path, contents }); }
+  try { await writePrivateOwnerFile({ path, contents: await encode(record) }); }
   catch (error) {
     if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST') throw error;
     // Rejoin may refresh this exact requester's sign-in; never adopt a file
@@ -1581,13 +1584,13 @@ async function writeRequesterCredentialCustody(input: RequesterCredentialCustody
     created = false;
     // A rejoin without them (recovery, adoption) keeps the Session's recorded Agent home, Action choices and the link's rows.
     // A schedule's Workflow isn't kept: only its person's save writes that record, and the save decides.
-    const merged = JSON.stringify({
+    const merged = {
       ...(existing.materializationKey ? { materializationKey: existing.materializationKey } : {}),
       ...(existing.workspaceSyncRows ? { workspaceSyncRows: existing.workspaceSyncRows } : {}),
       ...(existing.actionChoices ? { actionChoices: existing.actionChoices } : {}),
-      ...JSON.parse(contents) });
-    await replacePrivateBearerFile({ path, contents: existing.credentials.heldWorkflowRun
-      ? keepWorkflowRunBirth(existing, merged) : merged });
+      ...record };
+    await replacePrivateBearerFile({ path, contents: await encode(existing.credentials.heldWorkflowRun
+      ? keepWorkflowRunBirth(existing, merged) : merged) });
   }
   return { path, created, cleanup: async () => { if (created) await removePrivateBearerFile(path); } };
 }
@@ -1640,12 +1643,12 @@ export async function retainActionChoicesOfRequest(input: Readonly<{ happyHomeDi
 }
 
 /** The guest's device chose the Run key and named its Account's key once, in the sealed start. Neither changes later. */
-function keepWorkflowRunBirth(existing: Readonly<{ credentials: StoredCredentials }>, contents: string): string {
+function keepWorkflowRunBirth(existing: Readonly<{ credentials: StoredCredentials }>, record: RequesterCredentialCustodyRecord) {
   const birth = existing.credentials.heldWorkflowRun?.birth;
-  const next = CustodySchema.parse({ workflowRunBirth: birth, ...JSON.parse(contents) });
+  const next = CustodySchema.parse({ workflowRunBirth: birth, ...record });
   if (!isDeepStrictEqual(next.workflowRunBirth, { ...birth })
     || !isDeepStrictEqual(decodeStoredCredentials(next.credentials)?.accountXWingPublicKey, existing.credentials.accountXWingPublicKey)) throw new Error('requester_session_custody_mismatch');
-  return JSON.stringify(next);
+  return next;
 }
 
 /** The guest Session's Agent home lives exactly as long as the Session: kept at exit for resume. */
@@ -1826,14 +1829,14 @@ export async function createWorkspaceSyncManagedTargetCredentialCustody(input: W
   const binding: ManagedWorkspaceSyncCredentialCustodyBinding = { happyHomeDir: input.happyHomeDir,
     sessionId: input.relationshipId, attribution: input.attribution, workspace: input.workspace,
     scope: 'workspace_sync_relationship', endpointRole: 'managed_target' };
-  const contents = JSON.stringify(WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
+  const record = WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
     sessionId: binding.sessionId, attribution: binding.attribution, workspace: binding.workspace,
     scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCustodyCredentials(input.credentials,
       input.machineAdmission?.custodianAccountId === input.attribution.accountId),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
-    ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) }));
+    ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) });
   return await writeRequesterCredentialCustody({ ...binding,
-    homeServerIdentityId: input.homeServerIdentityId, sourceExecutionIdentity: input.sourceExecutionIdentity }, contents);
+    homeServerIdentityId: input.homeServerIdentityId, sourceExecutionIdentity: input.sourceExecutionIdentity }, record);
 }
 
 /** The relationship owner consumes current Account/Machine admission before reopening this native locator. */

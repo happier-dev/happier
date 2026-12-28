@@ -17,6 +17,7 @@ import { bindRequesterSessionCredentialScope, decodeStoredCredentials, type Stor
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
 import { readPrivateOwnerFile, removePrivateBearerFile } from '../privateBearerFile';
+import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 
 // File custody is also read by the runner's first metadata write. Keep this
 // codec and opener independent of daemon admission and provider services.
@@ -118,6 +119,23 @@ export const WorkspaceSyncManagedTargetCustodySchema = z.strictObject({
     || isDeepStrictEqual(value.sourceExecutionIdentity.requester, value.attribution)),
 );
 
+async function workflowRunBirthStorage(happyHomeDir: string) {
+  return await readOrCreateDeviceLocalSecretStorage({ path: join(happyHomeDir, 'device-local-secret-key.json') });
+}
+
+/** Only the local Run custody record gets this disk encoding. */
+export async function encodeRequesterCustodyForDisk(value: z.output<typeof CustodySchema>, happyHomeDir: string): Promise<string> {
+  if (!value.workflowRunBirth) return JSON.stringify(value);
+  const storage = await workflowRunBirthStorage(happyHomeDir);
+  return JSON.stringify({ ...value, workflowRunBirth: storage.sealJson({ purpose: 'workflow_run_birth',
+    value: { sessionId: value.sessionId, attribution: value.attribution, birth: value.workflowRunBirth } }) });
+}
+
+const SealedWorkflowRunCustodySchema = z.looseObject({ sessionId: z.string(), attribution: RequesterWorkAttributionV1Schema,
+  workflowRunBirth: z.string() });
+const OpenedWorkflowRunBirthSchema = z.strictObject({ sessionId: z.string(), attribution: RequesterWorkAttributionV1Schema,
+  birth: WorkflowRunBirthV1Schema });
+
 const RequesterCredentialCustodyStoredReadSchema = createStoredReadSchema(z.union([
   CustodySchema, WorkspaceSyncManagedTargetCustodySchema,
 ]));
@@ -196,7 +214,15 @@ export async function readRequesterCredentialCustodyRecord(path: string, happyHo
   const credentialFields = StoredCredentialRetirementFieldsSchema.safeParse(record);
   if (options?.skipRetiredRecoverySecret && typeof credentialFields.data?.credentials.secret === 'string') return null;
   const encryption = credentialFields.data?.credentials.encryption;
-  const value = RequesterCredentialCustodyStoredReadSchema.parse(record);
+  const sealed = record && typeof record === 'object' && 'workflowRunBirth' in record
+    ? SealedWorkflowRunCustodySchema.parse(record) : undefined;
+  const opened = sealed && OpenedWorkflowRunBirthSchema.safeParse((await workflowRunBirthStorage(happyHomeDir))
+    .openJson({ purpose: 'workflow_run_birth', ciphertext: sealed.workflowRunBirth })).data;
+  if (sealed && (!opened || opened.sessionId !== sealed.sessionId || !isDeepStrictEqual(opened.attribution, sealed.attribution))) {
+    throw new Error('requester_session_custody_binding_mismatch');
+  }
+  const value = RequesterCredentialCustodyStoredReadSchema.parse(opened
+    ? { ...sealed, workflowRunBirth: opened.birth } : record);
   if (encryption && typeof encryption === 'object' && 'contentRoot' in encryption) {
     if (path !== requesterSessionCredentialPath({ ...value, happyHomeDir })) {
       throw new Error('requester_session_custody_binding_mismatch');
