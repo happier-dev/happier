@@ -13,6 +13,7 @@ import { formatHappierDataValue, resolveHappierDataDomainFraction } from './data
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { ChartDatum, type HappierChartDatum } from './ChartDatum.js';
 import { HappierDataValuesToggle } from './ValuesToggle.js';
+import { HappierContentInset } from '../layout/ContentInset.js';
 import { useHappierPageSection } from '../layout/PageSection.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 
@@ -288,7 +289,8 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [valuesExpanded, setValuesExpanded] = useState(false);
   const localization = useOptionalHappierUiLocalization();
-  // Laid straight on a section's sheet (a request's waterfall), the timeline keeps the rows' insets off the sheet edge.
+  // Laid among a section's rows (a request's waterfall), the timeline stands on their text edge: off a sheet's edge, and
+  // off the margin a flat section's rows reach into.
   const pageSection = useHappierPageSection();
   const unknown = props.unknownLabel ?? 'Unknown';
   const startLabel = props.startLabel ?? 'Start';
@@ -468,8 +470,6 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
 
   const narrowRowStyle = { paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: props.theme.colors.divider };
-  const sheetInset = pageSection?.framed === true
-    ? { paddingHorizontal: pageSection.rowInsetPx, paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx } : null;
   const timeline = <View testID={props.testID} onLayout={(event: HappierLayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
     style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.basis ? <HappierText style={text.caption}>{props.basis}</HappierText> : null}
@@ -673,5 +673,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
         { label: hasIntervals ? `${startLabel} – ${endLabel}` : startLabel }, { label: '' }]}
       rows={props.intervals.map(rowValues)} />}
   </View>;
-  return sheetInset ? <View style={sheetInset}>{timeline}</View> : timeline;
+  return pageSection?.framed || pageSection?.flushRows
+    ? <HappierContentInset style={pageSection.framed ? { paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx } : undefined}>{timeline}</HappierContentInset>
+    : timeline;
 }
