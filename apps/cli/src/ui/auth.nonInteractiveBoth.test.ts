@@ -41,7 +41,7 @@ type ServerFeaturesSnapshotMock =
     }>
   | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' }>;
 const fetchServerFeaturesSnapshotMock = vi.fn<
-  (params: Readonly<{ serverUrl: string; token?: string }>) => Promise<ServerFeaturesSnapshotMock>
+  (params: Readonly<{ serverUrl: string; token?: string; signal?: AbortSignal }>) => Promise<ServerFeaturesSnapshotMock>
 >(async () => ({
   status: 'ready' as const,
   features: {
@@ -425,6 +425,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       expect(fetchServerFeaturesSnapshotMock).toHaveBeenNthCalledWith(2, {
         serverUrl: 'https://server.example.test',
         token: 'tok',
+        signal: expect.any(AbortSignal),
       });
     } finally {
       output.restore();
@@ -487,6 +488,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       expect(fetchServerFeaturesSnapshotMock).toHaveBeenLastCalledWith({
         serverUrl: 'https://server.example.test',
         token: 'tok',
+        signal: expect.any(AbortSignal),
       });
       expect((await listServerProfiles()).map((profile) => ({
         id: profile.id,
@@ -836,8 +838,11 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     }
   }, 15_000);
 
-  it('refuses legacy LAN HTTP terminal authentication before creating a request', async () => {
-    const home = await createTempDir('happier-cli-auth-noninteractive-lan-');
+  it.each([
+    { network: 'private', serverUrl: 'http://192.168.1.10:3005', admitted: true },
+    { network: 'public', serverUrl: 'http://public-home.example.test:3005', admitted: false },
+  ])('applies terminal sign-in policy to an explicitly selected $network HTTP Home', async ({ serverUrl, admitted }) => {
+    const home = await createTempDir('happier-cli-auth-noninteractive-http-');
     const envScope = createEnvKeyScope(envKeys);
     const restoreTty = setStdioTtyForTest({ stdin: false, stdout: false });
     const output = captureConsoleLogAndMuteStdout();
@@ -846,7 +851,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     try {
       envScope.patch({
         HAPPIER_HOME_DIR: home,
-        HAPPIER_SERVER_URL: 'http://192.168.1.10:3005',
+        HAPPIER_SERVER_URL: serverUrl,
         HAPPIER_WEBAPP_URL: 'https://webapp.example.test',
         HAPPIER_NO_BROWSER_OPEN: '1',
         HAPPIER_AUTH_POLL_INTERVAL_MS: '1',
@@ -854,14 +859,26 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       });
 
       vi.resetModules();
+      const { default: axios } = await import('axios');
+      const post = vi.mocked(axios.post);
+      post.mockClear();
       const { doAuth } = await import('./auth');
 
       const creds = await doAuth();
-      expect(creds).toBeNull();
-
-      const out = output.logs.join('\n').toLowerCase();
-      expect(out).toContain('invalid_target');
-      expect(displayQRCodeMock).not.toHaveBeenCalled();
+      if (admitted) {
+        expect(creds?.token).toBe('tok');
+        expect(post.mock.calls.map(([url]) => url)).toEqual([
+          `${serverUrl}/v1/auth/request`,
+          `${serverUrl}/v1/auth/request/claim`,
+        ]);
+        expect(displayQRCodeMock).toHaveBeenCalledOnce();
+      } else {
+        expect(creds).toBeNull();
+        expect(output.logs.join('\n')).toContain('invalid_target');
+        expect(fetchServerFeaturesSnapshotMock).not.toHaveBeenCalled();
+        expect(post).not.toHaveBeenCalled();
+        expect(displayQRCodeMock).not.toHaveBeenCalled();
+      }
     } finally {
       output.restore();
       restoreTty();
