@@ -218,6 +218,21 @@ describe('MarkdownView (tables)', () => {
         ]);
     });
 
+    it.each([false, true])('opens the full titled table link with Find active: %s', async (findActive) => {
+        await mockPlatform('web');
+        const url = 'https://example.com/wiki/Plant_(botany)';
+        const markdown = `| Topic |\n| --- |\n| [Plant](${url} "Background") |`;
+        const start = markdown.indexOf('Plant');
+        const onLinkPress = vi.fn(() => true);
+        const screen = await renderScreen(<MarkdownView markdown={markdown} onLinkPress={onLinkPress}
+            findActive={findActive} findSourceRanges={findActive ? [{ start, end: start + 5, current: true }] : undefined} />);
+        const link = screen.findByType('Link');
+        expect(link.props.href).toBe(url);
+        await act(async () => link.props.onPress({ preventDefault() {} }));
+        expect(onLinkPress).toHaveBeenCalledWith(url);
+        if (findActive) expect(screen.findAllHostsByTestId('find-match-current').map(node => node.children.join(''))).toEqual(['Plant']);
+    });
+
     it('keeps literal asterisks and backticks visible in finished table cells', async () => {
         await mockPlatform('web');
         const markdown = [

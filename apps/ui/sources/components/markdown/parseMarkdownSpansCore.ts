@@ -1,5 +1,7 @@
 import type { MarkdownSpan } from './markdownTypes';
 import {
+    indexClosingMarkdownDelimiters,
+    extractMarkdownLinkDestination,
     markdownLinkTrailingPunctuation,
     normalizeMarkdownLinkUrl,
     readInlineCodeMarkdownLink,
@@ -10,7 +12,7 @@ import {
 
 // Streaming repair completes partial markup before parsing. Keep literal delimiters in finished text.
 // Positional groups keep composed patterns compatible with the native regex transform.
-const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
+const linkPattern = /\[([^\]]+)\](\()?/;
 const singleBacktickCode = /`*`([^`]+)`/y;
 const codeOpener = /(`+)/;
 const emphasisTokens = [
@@ -192,10 +194,25 @@ function emitInlineSpans(
     let lastIndex = 0;
     pattern.lastIndex = 0;
     let multiBacktickClosers: Map<number, number> | undefined;
+    let linkClosers: ReadonlyMap<number, number> | undefined;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(markdown)) !== null) {
-        const [, label, destination, ticks, first, second, third] = match;
+        const [, label, opening, ticks, first, second, third] = match;
         let token = match[0];
+        let destination: string | undefined;
+        if (opening) {
+            const openingIndex = pattern.lastIndex - 1;
+            const close = (linkClosers ??= indexClosingMarkdownDelimiters(markdown)).get(openingIndex);
+            const target = close === undefined ? null
+                : extractMarkdownLinkDestination(markdown.slice(openingIndex + 1, close));
+            if (close !== undefined && target) {
+                destination = target.destination;
+                pattern.lastIndex = close + 1;
+            } else {
+                token = token.slice(0, -1);
+                pattern.lastIndex = openingIndex;
+            }
+        }
         let multiCode: string | undefined;
         let singleCode: string | undefined;
         let delimiterLength: number | undefined;

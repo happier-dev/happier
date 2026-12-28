@@ -9,6 +9,8 @@ import {
     isMarkdownAppLinkUrl as isMarkdownAppLinkUrlCore,
     normalizeMarkdownLinkUrl as normalizeMarkdownLinkUrlCore,
     markdownExternalLinkPrefix,
+    indexClosingMarkdownDelimiters,
+    extractMarkdownLinkDestination,
     readInlineCodeMarkdownLink,
     type MarkdownLinkNormalizationOptions,
     type MarkdownLinkPolicy,
@@ -45,80 +47,6 @@ export function isMarkdownAppLinkUrl(value: string): boolean {
 
 export function normalizeMarkdownLinkUrl(raw: string, options: MarkdownLinkNormalizationOptions = {}): string | null {
     return normalizeMarkdownLinkUrlCore(raw, options, markdownUiLinkPolicy);
-}
-
-function indexClosingMarkdownDelimiters(value: string): ReadonlyMap<number, number> {
-    const closingByOpening = new Map<number, number>();
-    const squareBracketStack: number[] = [];
-    const parenthesisStack: number[] = [];
-
-    for (let index = 0; index < value.length; index += 1) {
-        const char = value[index];
-        if (char === '\\') {
-            index += 1;
-            continue;
-        }
-        if (char === '[') {
-            squareBracketStack.push(index);
-            continue;
-        }
-        if (char === '(') {
-            parenthesisStack.push(index);
-            continue;
-        }
-        if (char === ']') {
-            const opening = squareBracketStack.pop();
-            if (opening != null) closingByOpening.set(opening, index);
-            continue;
-        }
-        if (char !== ')') continue;
-        const opening = parenthesisStack.pop();
-        if (opening != null) closingByOpening.set(opening, index);
-    }
-
-    return closingByOpening;
-}
-
-function extractMarkdownLinkDestination(raw: string): Readonly<{
-    destination: string;
-    suffix: string;
-}> | null {
-    const trimmed = raw.trimStart();
-    if (!trimmed) return null;
-
-    if (trimmed.startsWith('<')) {
-        const closingIndex = trimmed.indexOf('>');
-        if (closingIndex <= 1) return null;
-        return {
-            destination: trimmed.slice(1, closingIndex),
-            suffix: trimmed.slice(closingIndex + 1),
-        };
-    }
-
-    let depth = 0;
-    let index = 0;
-    for (; index < trimmed.length; index += 1) {
-        const char = trimmed[index];
-        if (char === '\\') {
-            index += 1;
-            continue;
-        }
-        if (char === '(') {
-            depth += 1;
-            continue;
-        }
-        if (char === ')') {
-            if (depth === 0) break;
-            depth -= 1;
-            continue;
-        }
-        if (/\s/.test(char) && depth === 0) break;
-    }
-
-    const destination = trimmed.slice(0, index);
-    return destination
-        ? { destination, suffix: trimmed.slice(index) }
-        : null;
 }
 
 /** `[text](scheme:target)` cited by an author, resolved by the owner of that scheme. */

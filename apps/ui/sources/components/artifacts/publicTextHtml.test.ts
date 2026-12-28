@@ -13,6 +13,16 @@ describe('renderPublicTextHtml', () => {
         expect(html).not.toMatch(/<img|href/u);
     });
 
+    it('renders titled links with balanced destinations in prose and tables', () => {
+        const link = '[Plant](https://example.com/wiki/Plant_(botany)?a=1&b=2 "Background")';
+        const expected = '<a href="https://example.com/wiki/Plant_(botany)?a=1&amp;b=2"';
+        const html = renderPublicTextHtml(`${link} [plain](http://example.com/path_(part) "Details")\n\n| Topic |\n| --- |\n| ${link} |`);
+        expect(html.split(expected)).toHaveLength(3);
+        expect(html.match(/>Plant<\/a>/g)).toHaveLength(2);
+        expect(html).toContain(' plain</p>');
+        expect(html).not.toContain('Background');
+    });
+
     it('keeps a mixed list as one list that goes on counting', () => {
         expect(renderPublicTextHtml('1. Cut\n2. Check\n   - build\n   - tests\n3. Ship\n\n- after', { title: 'Steps.md', mime: undefined })).toBe(
             '<ol><li>Cut</li><li>Check<ul><li>build</li><li>tests</li></ul></li><li>Ship</li></ol><ul><li>after</li></ul>');

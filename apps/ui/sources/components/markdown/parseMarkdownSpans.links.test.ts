@@ -11,7 +11,6 @@ describe('parseMarkdownSpans (explicit links)', () => {
     const spans = plainSpanTexts(parseMarkdownSpans('[x](javascript:alert(1))', false));
     expect(spans).toEqual([
       { text: 'x', url: null, styles: [] },
-      { text: ')', url: null, styles: [] },
     ]);
   });
 
