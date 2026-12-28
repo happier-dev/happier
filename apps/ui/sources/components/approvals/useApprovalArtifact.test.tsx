@@ -475,6 +475,42 @@ describe('useApprovalArtifact', () => {
         }
     });
 
+    it('keeps verified approval facts after a failed transport refresh and recovers on reconnect', async () => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const artifactId = await openPresentUserApproval(serverId);
+        const path = `/v1/artifacts/${artifactId}`;
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const hook = await renderReader(artifactId, serverId);
+        try {
+            await settle(hook, artifactId, state => expect(state.artifact?.id).toBe(artifactId));
+            const initialBody = hook.getCurrent().artifact?.body;
+            harness.answer(serverId, path, { dispatchThenFail: true });
+            await act(async () => { await hook.getCurrent().refresh(); });
+            expect(hook.getCurrent()).toMatchObject({
+                artifact: { id: artifactId, body: initialBody },
+                homeUnavailableReason: 'unreachable', error: false,
+            });
+
+            const reads = harness.requestsFor(path).length;
+            harness.answer(serverId, path, { select: async () => {
+                const response = await harness.artifacts(serverId).handle(path, { method: 'GET' });
+                if (!response) throw new Error('Expected the stored approval');
+                return { body: await response.json() };
+            } });
+            await act(async () => { publishHomeAccountChange(serverId, [artifactId], { source: 'connected', changesCatchUp: true }); });
+            await settle(hook, artifactId, state => expect(state).toMatchObject({
+                artifact: { id: artifactId, body: initialBody }, homeUnavailable: false, error: false,
+            }));
+            expect(harness.requestsFor(path)).toHaveLength(reads + 1);
+
+            harness.answer(serverId, path, { status: 403, body: { error: 'forbidden' } });
+            await act(async () => { await hook.getCurrent().refresh(); });
+            expect(hook.getCurrent()).toMatchObject({ artifact: null, error: true, homeUnavailable: false });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('keeps an unrelated exact Home wake from invalidating the readable approval', async () => {
         const serverId = await addHome(HOME_IDENTITY);
         const artifactId = await openPresentUserApproval(serverId);

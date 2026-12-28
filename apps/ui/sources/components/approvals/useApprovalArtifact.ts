@@ -1,3 +1,4 @@
+import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { isAccountCurrentnessEntityIdV1 } from '@happier-dev/protocol/changes';
 import * as React from 'react';
@@ -200,9 +201,10 @@ export function useApprovalArtifact(input: Readonly<{
         invalidArtifact: boolean;
     }> | null>(null);
     const [loading, setLoading] = React.useState(false);
-    const [error, setError] = React.useState(false);
-    // A Demo refusal keeps its typed code so the review presents the shared copy.
-    const [errorCode, setErrorCode] = React.useState<string | null>(null);
+    const loadKey = `${artifactId ?? ''}:${serverId ?? ''}:${resolution.kind}:${resolution.kind === 'bound' ? `${resolution.scope.serverId}:${resolution.scope.accountId}` : ''}`;
+    const [readFailure, setReadFailure] = React.useState<Readonly<{ key: string; code: string | null }> | null>(null);
+    const failure = readFailure?.key === loadKey ? readFailure : null;
+    const transportUnavailable = failure?.code === SERVER_UNREACHABLE_ERROR_CODE;
     const pending = React.useRef<AbortController | null>(null);
     const pendingPromise = React.useRef<Readonly<{
         key: string;
@@ -247,11 +249,13 @@ export function useApprovalArtifact(input: Readonly<{
         && compatibleLocal.headerVersion === compatibleFetched.headerVersion
         && compatibleLocal.bodyVersion === compatibleFetched.bodyVersion
         && compatibleLocal.updatedAt > compatibleFetched.updatedAt;
-    const artifact = !scopeMatches ? null : compatibleFetched && localMatches && compatibleLocal && (localRevisionIsNewer || localTimestampIsNewer)
+    const candidate = !scopeMatches ? null : compatibleFetched && localMatches && compatibleLocal && (localRevisionIsNewer || localTimestampIsNewer)
         ? compatibleLocal
         : compatibleFetched ?? (localMatches ? compatibleLocal : null);
-    const matched = !artifact ? null : artifact === compatibleLocal ? parsedLocal : currentLoad?.parsed;
-    const automaticConsentRequest = matched?.family === 'target_action' ? matched.request
+    const matched = !candidate ? null : candidate === compatibleLocal ? parsedLocal : currentLoad?.parsed;
+    // A failed exact read preserves facts only for a transport failure with a verified body.
+    const artifact = failure && (!transportUnavailable || !matched) ? null : candidate;
+    const automaticConsentRequest = !artifact ? null : matched?.family === 'target_action' ? matched.request
         : matched?.family === 'built_in' && matched.request.v === 2 ? matched.request : null;
     // A store row may legitimately be header-only while the encrypted body is
     // still loading. Only a completed exact-Home fetch can classify an Artifact
@@ -266,10 +270,9 @@ export function useApprovalArtifact(input: Readonly<{
     // The saved Homes are read through their generation, so adding the asking Home clears this.
     [refusedHomeIdentityId, serverProfilesGeneration]);
     const readNotCurrent = React.useRef(false);
-    readNotCurrent.current = error || artifact === null || (input.includeAccountActorRoster === true && accessGrants === null);
+    readNotCurrent.current = failure !== null || artifact === null || (input.includeAccountActorRoster === true && accessGrants === null);
     const runRefresh = React.useCallback(async (options?: Readonly<{ fresh?: true; joinInFlight?: true; reuseLoadedAccessGrants?: true }>) => {
         const fresh = options?.fresh === true;
-        const loadKey = `${artifactId ?? ''}:${serverId ?? ''}:${resolution.kind}:${resolution.kind === 'bound' ? `${resolution.scope.serverId}:${resolution.scope.accountId}` : ''}`;
         if (!fresh && options?.joinInFlight === true && pendingPromise.current?.key === loadKey) {
             return await pendingPromise.current.promise;
         }
@@ -289,8 +292,6 @@ export function useApprovalArtifact(input: Readonly<{
         if (controller) {
             pending.current = controller;
             setLoading(true);
-            setError(false);
-            setErrorCode(null);
         }
         const existingGrants = !fresh
             && options?.reuseLoadedAccessGrants === true
@@ -341,11 +342,14 @@ export function useApprovalArtifact(input: Readonly<{
                 }
                 const observed = { artifactId, artifact: compatible ? full : null, invalidArtifact: Boolean(full && !compatible) };
                 setLoaded({ ...observed, parsed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
-                setError(!full || !compatible);
+                setReadFailure(!full || !compatible ? { key: loadKey, code: null } : null);
                 if (controller && full) onArtifactRead?.(observed);
                 return observed.artifact;
             } catch (failure) {
-                if (controller && !controller.signal.aborted) { setError(true); setErrorCode(isDemoUnavailable(failure) ? DEMO_UNAVAILABLE : null); }
+                if (controller && !controller.signal.aborted) {
+                    const code = isDemoUnavailable(failure) ? DEMO_UNAVAILABLE : readServerUnreachableFetchCode(failure);
+                    setReadFailure({ key: loadKey, code });
+                }
             } finally {
                 // An aborted read can still be the last one: losing Home authority
                 // must settle it, while an older read cannot settle its replacement.
@@ -360,7 +364,7 @@ export function useApprovalArtifact(input: Readonly<{
             pendingPromise.current = { key: loadKey, promise: run };
         }
         return await run;
-    }, [artifactId, input.includeAccountActorRoster, input.scope, onArtifactRead, requestedByPortableIdentity, requestedServerIdentityId, resolution, scopeMatches, serverId, unresolvedServer]);
+    }, [artifactId, input.includeAccountActorRoster, input.scope, loadKey, onArtifactRead, requestedByPortableIdentity, requestedServerIdentityId, resolution, scopeMatches, serverId, unresolvedServer]);
     const refresh = hasApproval ? runRefresh : NOOP_APPROVAL_REFRESH;
     React.useEffect(() => {
         observedHeaderOnlyRevision.current = headerOnlyLocalRevision;
@@ -401,7 +405,7 @@ export function useApprovalArtifact(input: Readonly<{
         : unresolvedServer || askingHomeMissing ? 'unknown' as const
         : serverId && resolution.kind === 'signed_out' ? 'signed_out' as const
         : !scopeMatches || (serverId && resolution.kind === 'unknown_home') ? 'unknown' as const
-        : homeUnreachable || (serverId && resolution.kind === 'unavailable') ? 'unreachable' as const : null;
+        : transportUnavailable || homeUnreachable || (serverId && resolution.kind === 'unavailable') ? 'unreachable' as const : null;
     const homeUnavailable = homeUnavailableReason !== null;
     const automaticChecksPresentation = useApprovalAutomaticChecksPresentation(
         hasApproval
@@ -424,8 +428,9 @@ export function useApprovalArtifact(input: Readonly<{
         homeUnavailable,
         homeUnavailableReason,
         // Only an unreachable Home keeps showing what was already read; every other cause withholds the request.
-        error: Boolean(artifactId) && (error || (homeUnavailable && (homeUnavailableReason !== 'unreachable' || !artifact))),
-        errorCode,
+        error: Boolean(artifactId) && ((failure !== null && !transportUnavailable)
+            || (homeUnavailable && (homeUnavailableReason !== 'unreachable' || !artifact))),
+        errorCode: failure?.code ?? null,
         invalidArtifact,
         refresh,
     };
