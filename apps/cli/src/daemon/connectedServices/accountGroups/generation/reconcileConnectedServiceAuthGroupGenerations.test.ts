@@ -479,6 +479,36 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     expect(applyCommittedGeneration).toHaveBeenCalledOnce();
   });
 
+  it('reports the retryable failure of one pool when another pool cannot acknowledge', async () => {
+    const { consumer } = createConsumer(vi.fn(async () => ({
+      reconciliationDisposition: 'failed' as const,
+      errorCode: 'provider_temporarily_unavailable',
+    })));
+    const pool = groupTarget();
+
+    await expect(reconcileConnectedServiceAuthGroupGenerations({
+      consumer,
+      // Pools run in name order, so the one that cannot acknowledge fails first.
+      listCurrentGroups: async (serviceId) => {
+        if (serviceId === 'openai-codex') throw new Error('group truth unavailable');
+        return [{ ...group(), serviceId }];
+      },
+      resolveCredentialRevision: () => credentialRevision,
+      listRuntimeTargets: () => [{
+        ...pool,
+        activeBindings: [...pool.activeBindings, { ...pool.activeBindings[0]!, serviceId: 'anthropic' }],
+        connectedServicesBindingsRaw: {
+          v: 1,
+          bindingsByServiceId: {
+            'openai-codex': { source: 'connected', selection: 'group', groupId: 'team' },
+            anthropic: { source: 'connected', selection: 'group', groupId: 'team' },
+          },
+        },
+      }],
+      executionAuthority: 'passive_projection',
+    })).rejects.toThrow('group truth unavailable');
+  });
+
   it.each([
     ['deleted group', [], 'group_missing'],
     ['null active profile', [group({ activeProfileId: null })], 'active_profile_missing'],

@@ -491,7 +491,15 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
   return { acknowledgeable: true, reconciledGroupCount, sessionDispositionCount };
 }
 
-/** Reconciles every pool before reporting the first failure, so a stuck pool does not hold back the others. */
+/**
+ * A not-acknowledgeable outcome only waits for another domain event, so any other failure takes
+ * precedence and keeps its retry semantics.
+ */
+export function selectReportedReconciliationFailure(failures: readonly unknown[]): unknown {
+  return failures.find((error) => !isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error)) ?? failures[0];
+}
+
+/** Reconciles every pool before reporting a failure, so a stuck pool does not hold back the others. */
 async function reconcileEachConnectedServiceAuthGroup(
   params: Parameters<typeof reconcileKnownConnectedServiceAuthGroupScopes>[0],
 ): ReturnType<typeof reconcileKnownConnectedServiceAuthGroupScopes> {
@@ -513,7 +521,7 @@ async function reconcileEachConnectedServiceAuthGroup(
       failures.push(error);
     }
   }
-  if (failures.length > 0) throw failures[0];
+  if (failures.length > 0) throw selectReportedReconciliationFailure(failures);
   return { acknowledgeable: true, reconciledGroupCount, sessionDispositionCount };
 }
 
