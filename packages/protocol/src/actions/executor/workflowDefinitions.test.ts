@@ -112,17 +112,21 @@ describe('Workflow definition Save validation', () => {
     });
     expect(stored()?.revision).toEqual(revision);
 
+    const picture = { ...producer, id: 'picture' };
+    const imageInput = {
+      kind: 'result', producer: { blockId: picture.id, scope: { kind: 'current' } }, path: [], optional: true,
+    } as const;
     const validResults = [
       { block: textAgent, binding: { ...reference, optional: true } },
       { block: textAgent, binding: { ...reference, path: [] } },
       { block: { ...textAgent, decisionMode: { kind: 'yesno' } }, binding: { ...reference, path: ['value'] } },
-      { block: { ...textAgent, imageInputs: [] }, binding: { ...reference, path: ['value'] } },
+      { block: { ...textAgent, imageInputs: [imageInput] }, binding: { ...reference, path: ['value'] } },
       { block: { kind: 'code', id: agent.id, code: 'return { summary: "Ready" };', input: [] }, binding: reference },
     ];
     for (const { block, binding } of validResults) {
       expect(await execute({ actionId: 'workflow.definition.update', context, input: {
         definitionId, metadata, expectedRevision: stored()!.revision,
-        definition: { ...candidate, blocks: [block, { ...notify, input: { message: binding } }] },
+        definition: { ...candidate, blocks: [picture, block, { ...notify, input: { message: binding } }] },
       } })).toMatchObject({ definitionId });
     }
   });

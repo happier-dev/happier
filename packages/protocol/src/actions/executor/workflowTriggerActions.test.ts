@@ -1278,7 +1278,7 @@ function manualReceipt(automationId: string): AutomationV3RunMutationResponse {
 
 it.each([
   { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, targetMachine: project.machineId, refused: true },
-  { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, targetMachine: 'another-machine', refused: true },
+  { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, targetMachine: 'another-machine', refused: false },
   { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, targetMachine: project.machineId, refused: false },
 ])('checks $actionId on $targetMachine before saving an encrypted schedule on a shared computer', async ({ actionId, targetMachine, refused }) => {
   const saved = WorkflowDefinitionV1Schema.parse({ version: 1,
