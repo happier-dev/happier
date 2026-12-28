@@ -37,6 +37,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { ArtifactBinaryBody } from './ArtifactBinaryBody';
 import { ArtifactProseBody } from './ArtifactProseBody';
+import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
@@ -102,7 +103,7 @@ type HistoryState = Readonly<{
     failure: ArtifactActionFailure | null;
 }>;
 type HistorySelection = Readonly<{ client: ArtifactActionsClient; artifactId: string; bodyVersion: number }>;
-type HistoryArtifact = Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'bodyVersion' | 'body' | 'updatedAt' | 'provenance' | 'seq' | 'access'>;
+type HistoryArtifact = Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'bodyVersion' | 'body' | 'updatedAt' | 'provenance' | 'seq' | 'access' | 'header' | 'rawHeader'>;
 type CurrentDoc = Extract<Awaited<ReturnType<ArtifactActionsClient['readDoc']>>, { ok: true }>['value']['artifact'];
 type HistorySubject = Readonly<{
     artifactId: string;
@@ -371,11 +372,14 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             <Text style={styles.caption}>
                 {`${t('artifacts.browser.history.version', { n: versionNumber(chosen) })} · ${formatRelativeTimeShort(chosen.createdAt, Date.now())}`}
             </Text>
-            <ScrollView style={styles.previewScroll}>
+            <ScrollView style={styles.previewScroll} contentContainerStyle={styles.previewScrollContent}>
                 {compareFrom !== undefined && !compareUnavailableReason && typeof chosen.body === 'string' && typeof currentBody === 'string'
                     ? <ProseDiffViewer mode="text" testID="artifact-history:changes" oldText={chosen.body} newText={currentBody}
                         prose={{ oldLabel: t('artifacts.browser.history.version', { n: versionNumber(chosen) }), newLabel: t('artifacts.browser.history.now') }} />
-                    : typeof chosen.body === 'string' ? <ArtifactProseBody markdown={chosen.body} />
+                    : typeof chosen.body === 'string' ? <ArtifactReadOnlyPreview artifact={{ id: artifactId, title: artifact?.title ?? null,
+                        headerVersion: artifact?.headerVersion ?? 0, bodyVersion: chosen.bodyVersion, header: artifact?.header, rawHeader: artifact?.rawHeader, body: chosen.body }}>
+                        <ArtifactProseBody markdown={chosen.body} />
+                    </ArtifactReadOnlyPreview>
                     : chosen.body ? <ArtifactBinaryBody artifactId={props.artifactId} reference={chosen.body} name={artifact?.title || t('artifacts.untitled')} readBytes={readBinary} scope={client.scope}
                         onReadFailedForGood={() => setUnreadableBodyVersion(chosen.bodyVersion)} />
                         : <Text style={styles.caption}>{t('artifacts.noContent')}</Text>}
@@ -410,7 +414,12 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             ) : null}
             {props.memoryReceipt ? <RetainedMemoryChanges receipt={props.memoryReceipt} revisions={history.data.revisions} /> : null}
             <View style={sideBySide ? styles.columns : styles.stack}>
-                {sideBySide || chosen === null ? list : null}
+                {sideBySide || chosen === null ? (
+                    <ScrollView style={sideBySide ? styles.listPane : styles.previewScroll}
+                        contentContainerStyle={sideBySide ? styles.listPaneContent : undefined}>
+                        {list}
+                    </ScrollView>
+                ) : null}
                 {preview}
             </View>
             {chosen && ((canRestore && unreadableBodyVersion !== chosen.bodyVersion) || restoreFailure) ? (
@@ -474,7 +483,7 @@ export function showArtifactHistorySheet(params: Readonly<{
     if (!client) return;
     const doc = params.currentDoc?.artifactId === params.artifactId ? params.currentDoc : undefined;
     const currentArtifact: HistoryArtifact | undefined = doc ? {
-        id: doc.artifactId, title: typeof doc.header.title === 'string' ? doc.header.title : null,
+        id: doc.artifactId, title: typeof doc.header.title === 'string' ? doc.header.title : null, header: undefined, rawHeader: doc.header,
         headerVersion: doc.revision.headerVersion, bodyVersion: doc.revision.bodyVersion, body: doc.body,
         updatedAt: doc.updatedAt, provenance: doc.provenance, seq: doc.seq, access: doc.access,
     } : params.currentArtifact?.id === params.artifactId ? params.currentArtifact
@@ -535,6 +544,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     previewScroll: {
         flex: 1,
+    },
+    // A drawn version (a Design, a Workflow) fills the preview; longer text still scrolls.
+    previewScrollContent: {
+        flexGrow: 1,
+    },
+    // The list keeps its own width and hairline; the pane only scrolls it, at least as tall as the preview.
+    listPane: {
+        flexGrow: 0,
+        flexShrink: 0,
+    },
+    listPaneContent: {
+        flexGrow: 1,
+        flexDirection: 'row',
     },
     memoryChanges: {
         flexGrow: 0,

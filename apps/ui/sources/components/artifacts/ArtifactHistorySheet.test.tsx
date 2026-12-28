@@ -33,6 +33,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ProseDiffViewer } from '@/components/ui/code/diff/prose/ProseDiffViewer';
 import { sync } from '@/sync/sync';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
+import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 import { ArtifactEditProposal } from './ArtifactEditProposal';
 import { createArtifactActionsClient } from './artifactActionsClient';
 import { setActiveServer, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -372,6 +373,25 @@ describe('Artifact History continuity', () => {
         expect(served.requests.filter(request => request.path.endsWith('/revisions'))).toHaveLength(1);
         await screen.pressByTestIdAsync('artifact-history:version:1');
         expect(screen.getTextContent()).toContain('Notes 1');
+    });
+
+    it.each([900, 390])('scrolls the versions above the footer at %i px', async (width) => {
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json(revisions) : undefined, undefined, width);
+        let node = screen.findByType(HappierArtifactRevisionList).parent;
+        while (node && node.type !== ReactNative.ScrollView) node = node.parent;
+        expect(node).not.toBeNull();
+        expect(node!.findAllByProps({ testID: 'artifact-history:restore' })).toHaveLength(0);
+    });
+
+    it('draws an earlier Workflow instead of its stored text', async () => {
+        const stored = (label: string) => JSON.stringify({ v: 1, kind: 'workflow-definition.v1', label });
+        const { screen } = await setup(request => request.path.endsWith('/revisions')
+            ? Response.json({ ...revisions, revisions: [3, 2].map(bodyVersion => ({ ...revisions.revisions[0], bodyVersion,
+                body: encodePlainArtifactStoredContent({ body: stored(`Draft ${bodyVersion}`) }) })) }) : undefined);
+        await act(async () => getStorage().getState().updateArtifact({ ...artifact,
+            header: { title: 'Notes', kind: 'workflow-definition.v1' }, rawHeader: { title: 'Notes', kind: 'workflow-definition.v1' } }));
+        const shown = screen.findByType(ArtifactReadOnlyPreview).props.artifact;
+        expect(shown).toMatchObject({ bodyVersion: 2, body: stored('Draft 2'), rawHeader: { kind: 'workflow-definition.v1' } });
     });
 
     it('labels a version made by accepting a suggestion, from the stored disposition', async () => {
