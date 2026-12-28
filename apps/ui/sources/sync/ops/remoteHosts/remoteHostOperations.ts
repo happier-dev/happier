@@ -1,6 +1,10 @@
 import { router } from 'expo-router';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { duplicateRemoteHostForActionV1, changeRemoteHostCredentialForActionV1, ConfiguredSshHostsV1Schema, REMOTE_HOST_SSH_DISCOVER_ACTION_ID_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
+import { SSH_TRUSTED_HOST_KEY_TASK_KINDS } from '@happier-dev/protocol/remoteHosts/remoteHostActionIdsV1';
+import { REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
+import { SYSTEM_TASK_PROTOCOL_VERSION, SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
+import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { buildConfiguredSshHostsSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildConfiguredSshHostsSystemTaskSpec';
 import type { RemoteHostRecordV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
@@ -164,6 +168,18 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
             }
             if (request.actionId === 'remote_hosts.trusted_keys.list' || request.actionId === 'remote_hosts.trusted_keys.remove'
                 || request.actionId === 'remote_hosts.trusted_keys.clear') {
+                const runner = taskRunner ?? getDefaultSystemTaskRunner();
+                if (runner.mode === 'tauri') {
+                    const taskId = await runner.start({
+                        protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+                        kind: SSH_TRUSTED_HOST_KEY_TASK_KINDS[request.actionId],
+                        params: SystemTaskJsonValueSchema.parse(request.input),
+                    });
+                    const result = await waitForSystemTaskResult(runner, taskId, { signal: context.signal });
+                    assertCurrent();
+                    if (!result.ok) throw new RemoteHostOperationError(result.error.code);
+                    return { ok: true, result: REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1[request.actionId].parse(result.data) };
+                }
                 const store = getRemoteHostTrustedHostKeyStore();
                 if (request.actionId === 'remote_hosts.trusted_keys.list') return { ok: true, result: { status: 'listed',
                     keys: store.readAll().map(key => ({ host: key.hostLower, port: key.port, algorithm: key.algorithm, fingerprintSha256: key.fingerprintSha256 })) } };

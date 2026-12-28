@@ -10,7 +10,8 @@ export interface ParsedSshKnownHostLine {
 
 export function parseSshKnownHostLine(line: string): ParsedSshKnownHostLine | null {
   const normalizedLine = String(line ?? '').trim();
-  if (!normalizedLine || normalizedLine.startsWith('#')) {
+  // OpenSSH marker records carry policy, not an ordinary accepted host key.
+  if (!normalizedLine || normalizedLine.startsWith('#') || normalizedLine.startsWith('@')) {
     return null;
   }
   const [host, keyType, key] = normalizedLine.split(/\s+/u);

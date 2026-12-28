@@ -19293,6 +19293,7 @@ const settingsProfilesRemoteHostsPageTranslations = { pt: translated({
             hostNotFound: "Este host já não está guardado.",
             unavailableDescription: 'Hosts SSH salvos podem ser configurados como máquinas ou hospedar um Home.',
             trustedHostKeysDescription: 'Chaves que este dispositivo aceitou ao se conectar. Remova uma para ser perguntado de novo na próxima vez.',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `Ao remover uma chave, a conexão com esse host pelo computador deixa de funcionar. Use “${setupAction}” no host salvo para verificar a chave novamente.`,
             trustedHostKeysEmpty: 'Ainda não há chaves de host confiáveis. Elas aparecem aqui quando você aceita uma ao se conectar.',
             sshTunnelsDescription: 'Túneis abertos deste dispositivo para um host salvo.',
         },

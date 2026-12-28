@@ -19336,6 +19336,7 @@ const settingsProfilesRemoteHostsPageTranslations = { fr: translated({
             hostNotFound: "Cet hôte n'est plus enregistré.",
             unavailableDescription: 'Les hôtes SSH enregistrés peuvent être configurés comme machines ou héberger un Home.',
             trustedHostKeysDescription: "Les clés acceptées par cet appareil lors de la connexion. Supprimes-en une pour que la question soit reposée la prochaine fois.",
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `Si tu retires une clé, la connexion à cet hôte depuis l’ordinateur cesse de fonctionner. Choisis « ${setupAction} » sur l’hôte enregistré pour vérifier à nouveau sa clé.`,
             trustedHostKeysEmpty: 'Aucune clé d\'hôte approuvée pour l\'instant. Elles apparaissent ici dès que tu en acceptes une lors d\'une connexion.',
             sshTunnelsDescription: 'Tunnels ouverts depuis cet appareil vers un hôte enregistré.',
         },

@@ -134,6 +134,8 @@ export {
 export {
   extractFirstScannedSshKnownHostLine,
   parseSshKnownHostLine,
+  parseKnownHostsText,
+  splitKnownHostsHostToken,
   resolveSshKnownHostTrust,
   persistSshKnownHostTrust,
   type ParsedSshKnownHostLine,

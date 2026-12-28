@@ -19184,6 +19184,7 @@ const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hans': translated({
             hostNotFound: "此主机已不再保存。",
             unavailableDescription: '已保存的 SSH 主机可以设置为机器或用来托管 Home。',
             trustedHostKeysDescription: '此设备在连接时接受的密钥。移除某个密钥后，下次连接时会再次询问。',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `移除密钥后，桌面端将无法连接到该主机。请在已保存的主机上选择“${setupAction}”，重新验证其密钥。`,
             trustedHostKeysEmpty: '还没有受信任的主机密钥。连接时接受密钥后，它会显示在这里。',
             sshTunnelsDescription: '从此设备到已保存主机的已打开隧道。',
         },

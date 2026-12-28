@@ -19299,6 +19299,7 @@ const settingsProfilesRemoteHostsPageTranslations = { ca: translated({
             hostNotFound: "Aquest amfitrió ja no està desat.",
             unavailableDescription: 'Els amfitrions SSH desats es poden configurar com a màquines o fer servir per allotjar un Home.',
             trustedHostKeysDescription: "Claus que aquest dispositiu ha acceptat en connectar-se. Elimina'n una perquè t'ho torni a preguntar la propera vegada.",
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `Si elimines una clau, Connecta deixa de funcionar per a aquest amfitrió a l’ordinador. Tria «${setupAction}» a l’amfitrió desat per verificar-ne la clau de nou.`,
             trustedHostKeysEmpty: 'Encara no hi ha claus d\'amfitrió de confiança. Apareixen aquí quan n\'acceptes una en connectar-te.',
             sshTunnelsDescription: 'Túnels oberts des d’aquest dispositiu cap a un amfitrió desat.',
         },

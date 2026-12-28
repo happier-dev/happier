@@ -1,5 +1,6 @@
 import {
   extractFirstScannedSshKnownHostLine,
+  persistSshKnownHostTrust,
   resolveSshKnownHostTrust,
   RemoteBootstrapMachineParams,
   type RemoteSshBootstrapMachineDeps,
@@ -18,12 +19,10 @@ import {
 } from '@happier-dev/cli-common/homeTarget';
 import {
   buildSshKeyscanInvocation,
-  normalizeKnownHostsText,
   readKnownHostsText,
   runOpenSshRemoteCommand,
   safeBashSingleQuote,
   type OpenSshAuth,
-  writeKnownHostsText,
 } from '@happier-dev/cli-common/ssh';
 
 import { runLocalHappierJsonCommand } from './happierCli.js';
@@ -70,9 +69,7 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
   }
 
   if (trust.status === 'trusted') {
-    if (normalizeKnownHostsText(trust.nextKnownHostsText) !== normalizeKnownHostsText(existingText)) {
-      await writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText);
-    }
+    persistSshKnownHostTrust({ knownHostsPath, trust, trustedHostKey: params.ssh.trustedHostKey });
     return { status: 'trusted' };
   }
 
@@ -90,9 +87,7 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
         ? { existingFingerprint: trust.existingFingerprint ?? null }
         : {}),
     },
-    accept: async () => {
-      await writeKnownHostsText(knownHostsPath, trust.nextKnownHostsText);
-    },
+    accept: async () => persistSshKnownHostTrust({ knownHostsPath, trust, trustedHostKey: params.ssh.trustedHostKey }),
   };
 }
 

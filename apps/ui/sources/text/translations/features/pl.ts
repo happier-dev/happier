@@ -19336,6 +19336,7 @@ const settingsProfilesRemoteHostsPageTranslations = { pl: translated({
             hostNotFound: "Ten host nie jest już zapisany.",
             unavailableDescription: 'Zapisane hosty SSH można skonfigurować jako maszyny lub hostować na nich Home.',
             trustedHostKeysDescription: 'Klucze zaakceptowane przez to urządzenie podczas łączenia. Usuń jeden, aby następnym razem znów zostać zapytanym.',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `Po usunięciu klucza połączenie z tym hostem z aplikacji komputerowej przestanie działać. Wybierz „${setupAction}” dla zapisanego hosta, aby ponownie zweryfikować jego klucz.`,
             trustedHostKeysEmpty: 'Brak zaufanych kluczy hosta. Pojawią się tutaj, gdy zaakceptujesz klucz podczas łączenia.',
             sshTunnelsDescription: 'Tunele otwarte z tego urządzenia do zapisanego hosta.',
         },

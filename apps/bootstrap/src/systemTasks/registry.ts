@@ -19,6 +19,7 @@ import {
   createDaemonServiceStatusHandler,
   createDaemonServiceStopHandler,
 } from './kinds/daemonService.js';
+import { createSshTrustedHostKeyRegistryEntries } from './kinds/sshTrustedHostKeys.js';
 import { createDaemonSshTunnelRegistryEntries } from './kinds/daemonSshTunnel.js';
 import { createCliUpdateHandler } from './kinds/cliUpdate.js';
 import {
@@ -202,6 +203,7 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
       handler: systemTasks.createExecutionRunnerFromKind(systemTasks.createDiscoverConfiguredSshHostsSystemTaskKind()),
     },
     ...createDaemonSshTunnelRegistryEntries(),
+    ...createSshTrustedHostKeyRegistryEntries(),
     { kind: 'daemon.service.autostart.set.v1', handler: createDaemonServiceAutostartSetHandler() },
     {
       kind: 'daemon.service.status.v1',

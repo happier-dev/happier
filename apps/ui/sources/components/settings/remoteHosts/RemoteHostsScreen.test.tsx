@@ -51,6 +51,9 @@ const systemTaskState = vi.hoisted(() => ({
 }));
 const startMock = vi.hoisted(() => vi.fn(async (spec: { kind?: string }) => {
     const taskId = `task_${systemTaskState.nextTaskNumber++}`;
+    if (spec.kind === 'local.ssh.trustedHostKeys.list.v1') {
+        systemTaskState.snapshots.set(taskId, { result: { protocolVersion: 1, taskId, ok: true, data: { status: 'listed', keys: [] } } });
+    }
     if (spec.kind === 'daemon.sshTunnel.list.v1') {
         systemTaskState.snapshots.set(taskId, {
             taskId,
@@ -498,6 +501,7 @@ await import('./collection/remoteHostsCollectionController');
 
 	describe('RemoteHosts collection', () => {
     it('explains when reviewed trusted host keys changed and shows the current keys', async () => {
+        systemTaskState.mode = 'native';
         await loadRemoteHostsScreen();
         const { storage } = await import('@/sync/domains/state/storage');
         const { settingsParse } = await import('@/sync/domains/settings/settings');
@@ -511,6 +515,7 @@ await import('./collection/remoteHostsCollectionController');
         store.trust({ host: 'reviewed.example', port: 22, algorithm: 'ssh-ed25519', fingerprintSha256: 'SHA256:reviewed' });
         const screen = await renderScreen(<TrustedHostKeysSection />);
         try {
+            await vi.waitFor(() => expect(screen.findByTestId('settings.remoteHosts.trustedHostKeys.clear')).toBeTruthy());
             store.trust({ host: 'new.example', port: 22, algorithm: 'ssh-ed25519', fingerprintSha256: 'SHA256:new' });
             await screen.pressByTestIdAsync('settings.remoteHosts.trustedHostKeys.clear');
             await vi.waitFor(() => expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'approvals.conflictFailure'));

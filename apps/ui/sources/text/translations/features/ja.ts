@@ -19244,6 +19244,7 @@ const settingsProfilesRemoteHostsPageTranslations = { ja: translated({
             hostNotFound: "このホストはもう保存されていません。",
             unavailableDescription: '保存済みの SSH ホストは、マシンとして設定したり Home をホストしたりできます。',
             trustedHostKeysDescription: '接続時にこのデバイスが受け入れたキーです。削除すると次回また確認されます。',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `キーを削除すると、デスクトップからそのホストに接続できなくなります。保存済みのホストで「${setupAction}」を選び、キーをもう一度確認してください。`,
             trustedHostKeysEmpty: '信頼済みのホストキーはまだありません。接続時にキーを受け入れると、ここに表示されます。',
             sshTunnelsDescription: 'このデバイスから保存済みホストへ開いているトンネルです。',
         },

@@ -1,4 +1,10 @@
 export const REMOTE_HOST_SSH_DISCOVER_ACTION_ID_V1 = 'remote_hosts.ssh.discover';
+export const SSH_TRUSTED_HOST_KEY_TASK_KINDS = {
+  'remote_hosts.trusted_keys.list': 'local.ssh.trustedHostKeys.list.v1',
+  'remote_hosts.trusted_keys.remove': 'local.ssh.trustedHostKeys.remove.v1',
+  'remote_hosts.trusted_keys.clear': 'local.ssh.trustedHostKeys.clear.v1',
+} as const;
+
 export const REMOTE_HOST_DEVICE_LOCAL_ACTION_IDS_V1 = [
   'remote_hosts.trusted_keys.list',
   'remote_hosts.trusted_keys.remove',

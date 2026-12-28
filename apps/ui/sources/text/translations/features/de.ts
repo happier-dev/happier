@@ -19302,6 +19302,7 @@ const settingsProfilesRemoteHostsPageTranslations = { de: translated({
             hostNotFound: "Dieser Host ist nicht mehr gespeichert.",
             unavailableDescription: 'Gespeicherte SSH-Hosts lassen sich als Rechner einrichten oder können ein Home hosten.',
             trustedHostKeysDescription: 'Schlüssel, die dieses Gerät beim Verbinden akzeptiert hat. Entferne einen, um beim nächsten Mal erneut gefragt zu werden.',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `Wenn du einen Schlüssel entfernst, funktioniert „Verbinden“ für diesen Host am Desktop nicht mehr. Wähle beim gespeicherten Host „${setupAction}“, um seinen Schlüssel erneut zu prüfen.`,
             trustedHostKeysEmpty: 'Noch keine vertrauenswürdigen Host-Schlüssel. Sie erscheinen hier, sobald du beim Verbinden einen akzeptierst.',
             sshTunnelsDescription: 'Tunnel, die von diesem Gerät zu einem gespeicherten Host offen sind.',
         },

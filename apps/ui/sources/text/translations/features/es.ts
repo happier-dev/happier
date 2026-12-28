@@ -19198,6 +19198,7 @@ const settingsProfilesRemoteHostsPageTranslations = { es: translated({
             hostNotFound: "Este host ya no está guardado.",
             unavailableDescription: 'Los hosts SSH guardados pueden configurarse como máquinas o alojar un Home.',
             trustedHostKeysDescription: 'Claves que este dispositivo aceptó al conectarse. Elimina una para que se vuelva a preguntar la próxima vez.',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `Si eliminas una clave, Conectar dejará de funcionar para ese host en el escritorio. Elige «${setupAction}» en el host guardado para verificar su clave de nuevo.`,
             trustedHostKeysEmpty: 'Aún no hay claves de host de confianza. Aparecen aquí cuando aceptas una al conectarte.',
             sshTunnelsDescription: 'Túneles abiertos desde este dispositivo hacia un host guardado.',
         },

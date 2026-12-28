@@ -19204,6 +19204,7 @@ const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hant': translated({
             hostNotFound: "此主機已不再儲存。",
             unavailableDescription: '已儲存的 SSH 主機可以設定為機器或用來託管 Home。',
             trustedHostKeysDescription: '此裝置在連線時接受的金鑰。移除某個金鑰後，下次連線時會再次詢問。',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `移除金鑰後，桌面版將無法連線到該主機。請在已儲存的主機上選擇「${setupAction}」，重新驗證其金鑰。`,
             trustedHostKeysEmpty: '還沒有受信任的主機金鑰。連線時接受金鑰後，它會顯示在這裡。',
             sshTunnelsDescription: '從此裝置到已儲存主機的已開啟通道。',
         },

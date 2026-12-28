@@ -19347,6 +19347,7 @@ const settingsProfilesRemoteHostsPageTranslations = { ru: translated({
             hostNotFound: "Этот хост больше не сохранён.",
             unavailableDescription: 'Сохранённые SSH-хосты можно настроить как машины или разместить на них Home.',
             trustedHostKeysDescription: 'Ключи, которые это устройство приняло при подключении. Удалите ключ, чтобы в следующий раз снова получить запрос.',
+            trustedHostKeysDesktopDescription: ({ setupAction }) => `После удаления ключа подключение к этому хосту из настольного приложения перестанет работать. Выберите «${setupAction}» для сохранённого хоста, чтобы снова проверить его ключ.`,
             trustedHostKeysEmpty: 'Доверенных ключей хостов пока нет. Они появятся здесь, когда вы примете ключ при подключении.',
             sshTunnelsDescription: 'Туннели, открытые с этого устройства к сохранённому хосту.',
         },
