@@ -279,7 +279,7 @@ export function createExecutionRunPendingInputConsumer(
         // owns settlement, including events emitted after this promise resolves.
         if (outcome.status === 'admitted') return;
         if (outcome.status === 'rejected' || outcome.status === 'unavailable' || outcome.status === 'unsupported') {
-            await settleAcceptance(localId, {
+            await settleProviderOutcome({
                 kind: 'rejected_before_effect', localId, userMessageSeq: null,
                 reason: 'provider_rejected_before_acceptance',
                 diagnostic: outcome.diagnostic, retryable: outcome.retryable,
