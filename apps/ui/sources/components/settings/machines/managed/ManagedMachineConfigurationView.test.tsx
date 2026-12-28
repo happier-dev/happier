@@ -834,6 +834,9 @@ describe('mounted managed configurator', () => {
             .toMatchObject({ selectors: { templateId: 'private/custom-image', timeoutSeconds: seconds } }));
           await waitForHomeGovernance(() => expect(duration()?.props.value).toBe(label));
         }
+        vi.mocked(Modal.prompt).mockResolvedValueOnce('');
+        await act(async () => duration()!.props.onCustom());
+        expect(duration()?.props.selectedId).toBe('301');
         // Conversion accepts zero; the real Action schema owns its minimum and leaves the refusal visible.
         vi.mocked(Modal.prompt).mockResolvedValueOnce('0 s');
         await act(async () => duration()!.props.onCustom());
@@ -846,7 +849,9 @@ describe('mounted managed configurator', () => {
       }
     } finally { await screen.unmount(); }
   });
-  it('as the one-off flow\'s second step, keeps its shape while a typed size resolves and names a value the provider refuses once (REREVIEW-C-1207 #1, #2)', async () => {
+  it.each([{ scenario: 'keeps its shape while a typed size resolves', testDuration: false },
+    { scenario: 'clears a custom Vercel run timeout and reviews the current maximum', testDuration: true },
+  ])('as the one-off flow’s second step, $scenario', async ({ testDuration }) => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-shape.example', serverIdentityId: 'srv_one_off_shape',
@@ -862,12 +867,17 @@ describe('mounted managed configurator', () => {
     const launchSchema = defineProtocolObject({ image, region, vcpus, timeoutMs }, { policy: 'closed' }).jsonSchema;
     const optionsSchema = defineProtocolObject({ image: image.optional(), region: region.optional(), vcpus: vcpus.optional(),
       timeoutMs: timeoutMs.optional() }, { policy: 'closed' }).jsonSchema;
-    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', launchSchema } };
+    const { PLUGIN, MACHINE_PROVISIONER } = await import('../../../../../../../packages/plugins/machine-vercel/src/manifest');
+    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox',
+      launchSchema: testDuration ? MACHINE_PROVISIONER.launchSchema : launchSchema,
+      ...(testDuration ? { nativeDurationInput: MACHINE_PROVISIONER.nativeDurationInput } : {}) } };
+    const options = PluginActionContributionV2Schema.parse(PLUGIN.manifest.contributes.actions!.find(
+      item => item.id === MACHINE_PROVISIONER.actions.options));
     const providerName = resolvePluginLocalizedStringV2Text(native.descriptor.title);
     const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
       occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
       execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
-      inputHints: { fields: [
+      inputHints: testDuration ? normalizePluginActionInputHintsV2(options.inputHints) : { fields: [
         { path: 'image', title: 'Image', widget: 'text', required: true, defaultValue: 'sandbox/universal:latest' },
         { path: 'region', title: 'Region', widget: 'select', required: true, defaultValue: 'iad1', options: regions.map(value => ({ value, label: value })) },
         { path: 'vcpus', title: 'vCPUs', widget: 'integer', required: true },
@@ -879,7 +889,7 @@ describe('mounted managed configurator', () => {
       actionsById: { [buildQualifiedPluginContributionKey({ pluginId: action.pluginId, localId: action.id })]: action } } });
     nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
       request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
-        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: optionsSchema }
+        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: testDuration ? options.inputSchema : optionsSchema }
           : { ok: false, code: 'unsupported' });
     const answer = (actionId: string, result: (input: unknown) => unknown | Promise<unknown>) => answerProvisionerAction(serverId, `/v1/actions/${actionId}`, {
       select: async (value) => { const request = readProvisionerRequest(value);
@@ -888,7 +898,25 @@ describe('mounted managed configurator', () => {
     await answer('machines.provisioners.check', () => ({ available: true }));
     let hold: ReturnType<typeof createDeferred<void>> | null = null;
     const empty = { network: [], duration: [], image: [], location: [], size: [] };
+    let plan = 'hobby';
+    const vercel = testDuration ? await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: {
+      connectedAccounts: { async materialize(_purpose, request) {
+        return request.kind === 'environment'
+          ? { kind: 'environment', env: { VERCEL_TEAM_ID: 'team_duration', VERCEL_PROJECT_ID: 'prj_duration' } }
+          : { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } };
+      } },
+      http: { async request({ url }) {
+        const path = new URL(url).pathname;
+        const body = path === '/v9/projects/prj_duration' ? { id: 'prj_duration' }
+          : path === '/v2/teams/team_duration' ? { id: 'team_duration', billing: { plan } } : null;
+        if (!body) throw new Error(`Unexpected Vercel endpoint: ${path}`);
+        return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+      } },
+    } }) : null;
+    if (vercel) onTestFinished(() => vercel.dispose());
     await answer('machines.provisioners.options', async (input) => {
+      if (vercel) return await vercel.invokeAction(MACHINE_PROVISIONER.actions.options,
+        ProvisionerOptionsInputV1Schema.parse(input).selectors, { surface: 'plugin' });
       await hold?.promise;
       const selectors = (input as { selectors?: { image?: string; region?: string; vcpus?: number } }).selectors ?? {};
       // Like Vercel, a launch it can't parse (no size yet, or a size it refuses) answers with no choices at all.
@@ -902,10 +930,11 @@ describe('mounted managed configurator', () => {
     });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { HappierInputField } = await import('@happier-dev/plugin-ui/presentation');
+    const onUse = vi.fn();
     const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} initialController={defaultController}
-      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+      onUse={onUse} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
     const drawn = (path: string) => screen.tree.findAllByType(HappierInputField).filter(node => node.props.field.path === path).length;
     const typeSize = (value: unknown) => act(async () => screen.tree.findAllByType(HappierInputField)
       .find(node => node.props.field.path === 'vcpus')!.props.onChange(value));
@@ -919,6 +948,42 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(drawn('vcpus')).toBe(1));
       await typeSize(2);
       await waitForHomeGovernance(() => expect(drawn('image')).toBe(1));
+      if (testDuration) {
+        const { PolicyValueSelect } = await import('@/components/machines/policy/PolicyValueSelect');
+        const { Modal } = await import('@/modal');
+        const duration = () => screen.tree.findAllByType(PolicyValueSelect).find(node => node.props.testID === 'managed-config.flow.duration');
+        if (!duration()) await screen.pressByTestIdAsync('managed-config.flow.more');
+        await waitForHomeGovernance(() => expect(duration()?.props.disabled).toBe(false));
+        const submit = async (value: string | null) => {
+          vi.mocked(Modal.prompt).mockResolvedValueOnce(value);
+          await act(async () => duration()!.props.onCustom());
+        };
+        const latestSelectors = () => ProvisionerOptionsInputV1Schema.parse(
+          readProvisionerRequest(harness.requestsFor('/v1/actions/machines.provisioners.options').at(-1)?.input).input).selectors;
+        await submit('61001 ms');
+        await waitForHomeGovernance(() => expect(latestSelectors()).toMatchObject({ timeoutMs: 61_001 }));
+        expect(duration()?.props.selectedId).toBe('61001');
+        await submit(null);
+        expect(duration()?.props.selectedId).toBe('61001');
+        await submit('tomorrow');
+        expect(duration()?.props.selectedId).toBe('61001');
+
+        plan = 'pro';
+        await submit('');
+        await waitForHomeGovernance(() => expect(latestSelectors()).not.toHaveProperty('timeoutMs'));
+        await waitForHomeGovernance(async () => {
+          const footer = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+          try {
+            expect(footer.findByTestId('managed-config.use')?.props.disabled, footer.getTextContent()).toBe(false);
+          } finally { await footer.unmount(); }
+        });
+        const footer = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+        try { await footer.pressByTestIdAsync('managed-config.use'); } finally { await footer.unmount(); }
+        await waitForHomeGovernance(() => expect(onUse.mock.lastCall?.[0]).toMatchObject({
+          selection: { launch: { choices: { timeoutMs: 86_400_000 } } },
+        }));
+        return;
+      }
       // Settled: the size, image and region stand on the sheet; More settings is closed.
       expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
       // While the next size resolves, nothing moves and no field is called missing that the answer fills.

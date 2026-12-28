@@ -970,12 +970,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The options query accepts partial hardware; the launch declaration names what Create still needs.
     const requiredLaunchPaths = new Set(deriveActionInputHints(provisioner?.descriptor.launchSchema, undefined)?.fields
         ?.filter(field => field.required).map(field => field.path));
-    // While the provider's answer is pending, only what the person must fill can be missing: a field the launch needs
-    // but the form leaves to the provider (Vercel's run timeout, from its account limit) arrives with that answer, so
-    // calling it required in between would be false and would open More settings for nothing (REREVIEW-C-1207 #1).
-    const missingLaunchField = launchFields.find(field => (field.required
-        || requiredLaunchPaths.has(field.path) && draft?.optionStatus !== 'loading')
-        && isBlankInput(readInputPath(fieldInput, field.path)));
+    // A field the form leaves to the provider (such as Vercel's run timeout) can come from the selected launch.
+    const missingLaunchField = launchFields.find(field => isBlankInput(readInputPath(fieldInput, field.path))
+        && (field.required || (requiredLaunchPaths.has(field.path) && draft?.optionStatus !== 'loading'
+            && isBlankInput(readInputPath(draft?.selected?.launch, field.path)))));
     const missingDimension = draft ? managedConfiguratorMissingDimension(draft, projection) : undefined;
     const requiredChoice = (dimension: ManagedConfiguratorDimension) => t('session.actionsDraft.validation.requiredField', {
         field: dimension === 'duration' ? t('managedRetention.ends') : t(`managedMachines.config.${dimension}`) });
@@ -1421,6 +1419,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 onChange: id => setDraft(current => current ? chooseDimension(current, 'duration', id) : current),
                 ...(provisioner.descriptor.nativeDurationInput ? { editor: nativeDurationField ? <ManagedNativeDurationField testID={`managed-config.field:${nativeDurationField.path}`}
                     value={readInputPath(fieldInput, nativeDurationField.path)} unit={provisioner.descriptor.nativeDurationInput.unit}
+                    required={nativeDurationField.required}
                     label={localized(provisioner.contribution.pluginId, nativeDurationField.title)}
                     description={nativeDurationField.description ? localized(provisioner.contribution.pluginId, nativeDurationField.description) : undefined}
                     disabled={!catalogProvisioner || !catalogPlacementAvailable || busy || !!preset && !props.presetOnly || nativeDurationField.disabled === true}
@@ -1844,6 +1843,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ? provisioner.descriptor.nativeDurationInput : undefined;
         const cell = duration ? <ManagedNativeDurationField key={`launch:${field.path}`} testID="managed-config.flow.duration"
             value={readInputPath(fieldInput, field.path)} unit={duration.unit}
+            required={field.required}
             description={field.description ? localized(provisioner.contribution.pluginId, field.description) : undefined}
             disabled={!launchEditable || busy || field.disabled === true}
             onChange={value => patchLaunch(writeInputPath(fieldInput, field.path, value))} />
