@@ -67,7 +67,10 @@ runs:
         # Yarn compares the folders with the lockfile and stops there. It then skips the workspaces' own
         # postinstall, whose results are built from this commit and never cached. The App's only changes node_modules.
         yarn install ${{ inputs.args }} --prefer-offline --non-interactive
-        for workspace in cli server docs; do yarn --cwd "apps/$workspace" -s postinstall; done
+        # Packages first, each after the packages it uses.
+        for workspace in packages/{protocol,release-runtime,connection-supervisor,agents,transfers,cli-common} apps/{cli,server,docs}; do
+          yarn --cwd "$workspace" -s postinstall
+        done
     - name: Install dependencies with retry
       if: inputs.restore-only != 'true' && steps.installed.outputs.cache-hit != 'true'
       shell: bash

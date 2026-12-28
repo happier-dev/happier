@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -69,6 +69,14 @@ test('installed packages are reused only by jobs that opt in, for one exact inst
   } finally {
     rmSync(checkout, { recursive: true, force: true });
   }
+  // Yarn skips every workspace postinstall for reused folders, so the step runs each of them.
+  const prepare = steps.find((step) => step.name === 'Prepare the workspaces of reused packages').run;
+  const calls = execFileSync('bash', ['-c', `yarn() { [ "$1" = --cwd ] && echo "$2"; return 0; }\n${prepare.replaceAll('${{ inputs.args }}', '')}`], { encoding: 'utf8' });
+  const withPostinstall = ['apps', 'packages'].flatMap((parent) => readdirSync(join(repoRoot, parent), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory()).map((entry) => `${parent}/${entry.name}`))
+    .filter((workspace) => existsSync(join(repoRoot, workspace, 'package.json'))
+      && JSON.parse(readFileSync(join(repoRoot, workspace, 'package.json'), 'utf8')).scripts?.postinstall);
+  assert.deepEqual(calls.trim().split('\n').sort(), withPostinstall.filter((workspace) => workspace !== 'apps/ui').sort());
   const save = steps.find((step) => step.name === 'Save installed packages');
   assert.match(save.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'/);
   assert.equal(save.with.path, steps.find((step) => step.id === 'installed').with.path);
