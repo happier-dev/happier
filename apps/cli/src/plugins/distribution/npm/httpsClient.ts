@@ -1,7 +1,9 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpsRequest, type RequestOptions } from 'node:https';
 import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from 'node:http';
+import { RegistryFetchErrorV1 } from '@happier-dev/protocol/registries';
 
+import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 import { awaitPluginAcquisition, createPluginAcquisitionLifetime, pluginAcquisitionAbortError } from '../acquisitionLifetime';
 
@@ -239,22 +241,31 @@ export function createNpmRegistryHttpsClient(options: Readonly<{
     requestJsonResponse,
     async requestJson(input) { return (await requestJsonResponse(input)).body; },
     async getJson(input) {
-      const response = await open(input);
-      const contentType = response.headers['content-type'];
-      if (typeof contentType !== 'string' || !/^(application\/json|application\/vnd\.npm\.install-v1\+json)(?:\s*;|$)/i.test(contentType)) {
-        response.destroy();
-        throw new Error('Npm registry metadata response is not JSON');
-      }
       const chunks: Buffer[] = [];
       let bytes = 0;
-      for await (const value of response) {
-        const chunk = Buffer.from(value);
-        bytes += chunk.byteLength;
-        if (input.maxBytes != null && bytes > input.maxBytes) {
+      try {
+        const response = await open(input);
+        const contentType = response.headers['content-type'];
+        if (typeof contentType !== 'string' || !/^(application\/json|application\/vnd\.npm\.install-v1\+json)(?:\s*;|$)/i.test(contentType)) {
           response.destroy();
-          throw new Error(`Npm registry response exceeds the configured size limit (${input.maxBytes} bytes)`);
+          throw new Error('Npm registry metadata response is not JSON');
         }
-        chunks.push(chunk);
+        for await (const value of response) {
+          const chunk = Buffer.from(value);
+          bytes += chunk.byteLength;
+          if (input.maxBytes != null && bytes > input.maxBytes) {
+            response.destroy();
+            throw new Error(`Npm registry response exceeds the configured size limit (${input.maxBytes} bytes)`);
+          }
+          chunks.push(chunk);
+        }
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        options.signal?.throwIfAborted();
+        if (isNetworkConnectionErrorCode(readNormalizedConnectionErrorCode(error))) {
+          throw new RegistryFetchErrorV1({ state: 'unreachable' });
+        }
+        throw error;
       }
       try { return JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')) as unknown; }
       catch { throw new Error('Invalid npm registry JSON response'); }
