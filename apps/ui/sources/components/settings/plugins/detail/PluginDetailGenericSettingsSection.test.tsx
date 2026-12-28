@@ -1410,6 +1410,49 @@ describe('PluginDetailGenericSettingsSection', () => {
         expect(machinePluginSettingsSetMock).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('reads the password status from its contribution endpoint (separate sections: %s)', async (split) => {
+        const projection = createOpenCodeProjection();
+        const group = projection.editableSettingsGroups[0]!;
+        const endpoint = group.fields[0]!;
+        const otherGroup = {
+            ...group,
+            id: 'alternate-endpoint',
+            fields: [{
+                ...endpoint,
+                presentation: { control: 'text', binding: { kind: 'direct', settingId: 'alternateEndpoint' } } as const,
+            }],
+        };
+        const secretGroup = split ? {
+            ...group,
+            presentation: { ...group.presentation, sections: [
+                { id: 'connection', title: 'Connection', fields: [endpoint.key] },
+                { id: 'credentials', title: 'Credentials', fields: [OPENCODE_SERVER_PASSWORD_SETTING_ID] },
+            ] },
+        } : group;
+        const accountSettings = readyOpenCodeAccountSettings('https://configured.example.test/path');
+        scopedSettingsReadMock.mockResolvedValue({
+            ...accountSettings,
+            snapshot: {
+                ...accountSettings.snapshot,
+                values: { ...accountSettings.snapshot.values, alternateEndpoint: 'https://other.example.test' },
+            },
+        });
+        scopedDaemonSecretReadMock.mockImplementation((input: ScopedPluginDaemonSecretReadInput) => (
+            Promise.resolve(scopedDaemonSecretReady(input, input.canonicalOrigin === 'https://configured.example.test'
+                ? 'configured' : 'missing', 'origin-3'))
+        ));
+
+        const { screen } = await renderSection({ ...projection, editableSettingsGroups: [otherGroup, secretGroup] });
+        const groupId = split ? `${OPENCODE_GROUP_ID}/credentials` : OPENCODE_GROUP_ID;
+        const fieldId = `settings.plugins.detail.${OPENCODE_PLUGIN_ID}.settings.${groupId}.${OPENCODE_SERVER_PASSWORD_SETTING_ID}`;
+        expect(screen.findByTestId(`${fieldId}.input`)?.props.editable).toBe(true);
+        expect(screen.findByTestId(`${fieldId}.status`)).not.toBeNull();
+        expect(scopedDaemonSecretReadMock).not.toHaveBeenCalledWith(expect.objectContaining({
+            canonicalOrigin: 'https://other.example.test',
+        }));
+        await screen.unmount();
+    });
+
     it('routes the selected per-active-server OpenCode endpoint origin through the exact daemon secret owner', async () => {
         scopedSettingsReadMock.mockImplementation((input: Readonly<{ scope?: Readonly<{ kind?: string }> }>) => (
             input.scope?.kind === 'account'

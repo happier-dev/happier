@@ -612,14 +612,14 @@ function PluginSettingAccountSecretField(props: Readonly<{
  * presentation metadata only: the URL is never copied beside secret custody.
  */
 function readManagedServiceSecretCanonicalOrigin(params: Readonly<{
-    group: PluginProjectionEditableSettingsGroup;
+    contribution: PluginProjectionEditableSettingsGroup;
     field: PluginProjectionEditableSettingField;
     values: Readonly<Record<string, unknown>>;
     perActiveServerIdentityId: string | null;
 }>): string | null {
     const endpointSettingId = params.field.managedServiceOrigin?.endpointSettingId;
     if (!endpointSettingId) return null;
-    const endpointField = params.group.fields.find((field) => field.key === endpointSettingId);
+    const endpointField = params.contribution.fields.find((field) => field.key === endpointSettingId);
     if (!endpointField) return null;
     const endpoint = readManagedServiceEndpointUrl(readScopedPluginSettingsDeclaredFieldValue({
         values: params.values,
@@ -651,6 +651,7 @@ type ManagedServiceSecretPresentationState =
 export function PluginSettingDaemonSecretField(props: Readonly<{
     pluginId: string;
     group?: PluginProjectionEditableSettingsGroup;
+    contribution?: PluginProjectionEditableSettingsGroup;
     field: PluginProjectionEditableSettingField;
     values?: Readonly<Record<string, unknown>>;
     perActiveServerIdentityId?: string | null;
@@ -679,14 +680,14 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
     }>) => React.ReactNode;
 }>) {
     const hasManagedServiceOrigin = Boolean(props.field.managedServiceOrigin);
-    const canonicalOrigin = React.useMemo(() => hasManagedServiceOrigin && props.group
+    const canonicalOrigin = React.useMemo(() => hasManagedServiceOrigin && props.contribution
         ? readManagedServiceSecretCanonicalOrigin({
-            group: props.group,
+            contribution: props.contribution,
             field: props.field,
             values: props.values ?? {},
             perActiveServerIdentityId: props.perActiveServerIdentityId ?? null,
         })
-        : null, [hasManagedServiceOrigin, props.field, props.group, props.perActiveServerIdentityId, props.values]);
+        : null, [hasManagedServiceOrigin, props.field, props.contribution, props.perActiveServerIdentityId, props.values]);
     const originIsReady = !hasManagedServiceOrigin || canonicalOrigin !== null;
     const endpointSettingsLoading = hasManagedServiceOrigin && props.endpointSettingsLoading === true;
     const targetKey = props.target
@@ -1306,11 +1307,12 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
     const asDisclosures = props.presentation?.kind === 'disclosures';
     const orderedSections = React.useMemo(() => sortedGroups.flatMap((group) => {
         if (group.presentation.sections.length === 0) {
-            return [{ ...group, fields: [...group.fields].sort(compareSettingsFields) }];
+            return [{ ...group, contribution: group, fields: [...group.fields].sort(compareSettingsFields) }];
         }
         const fieldById = new Map(group.fields.map((field) => [field.key, field] as const));
         return group.presentation.sections.map((section) => ({
             ...group,
+            contribution: group,
             id: `${group.id}/${section.id}`,
             title: localizedPresentationText(section.title),
             description: localizedPresentationText(section.description) || null,
@@ -1547,6 +1549,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                                     key={`${field.key}:${secretLifetimeIdentity}`}
                                     pluginId={props.pluginId}
                                     group={group}
+                                    contribution={group.contribution}
                                     field={field}
                                     values={values}
                                     perActiveServerIdentityId={props.perActiveServerIdentityId ?? null}
