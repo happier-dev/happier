@@ -91,7 +91,9 @@ export function createCloudTranscriptObservation(input: Readonly<{
             const result = await input.readCloudTranscript({ after: cursor, signal, ...(retainedTurn ? { retainedTurn } : {}) });
             if (signal.aborted) return unavailable;
             if (result.status !== 'replay') {
-                if (result.retryAfterMs !== undefined) {
+                // Keep automatic retries for failed sign-ins. An explicit read can use a newly saved key.
+                if (result.retryAfterMs !== undefined && result.diagnostic.code !== 'credential_unavailable'
+                    && result.diagnostic.code !== 'provider_endpoint_auth_required') {
                     pace.heldUntilMs = Math.max(pace.heldUntilMs, Date.now() + (result.retryAfterMs ?? longerGap()));
                     pace.heldCode = result.diagnostic.code;
                 }
