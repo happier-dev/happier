@@ -1,0 +1,84 @@
+import * as React from 'react';
+import { shallow } from 'zustand/shallow';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+
+import { matchesPeopleQuery } from '@/components/friends/peopleQuery';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import type { StorageState } from '@/sync/store/types';
+import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+
+type ReceivedShare = Readonly<{
+    session: Session | SessionListRenderableSession;
+    username?: string;
+}>;
+
+const EMPTY_SHARES: readonly ReceivedShare[] = Object.freeze([]);
+
+function selectReceivedShares(
+    state: StorageState,
+    serverId: string,
+    ownerFilter?: string,
+): readonly ReceivedShare[] {
+    const viewer = state.profile?.id;
+    if (!viewer || !state.isDataReady) return EMPTY_SHARES;
+    const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId);
+    const received = (session: Session | SessionListRenderableSession) => {
+        const owner = session.ownerAccountId ?? session.owner;
+        return owner && owner !== viewer && (ownerFilter === undefined || ownerFilter === owner);
+    };
+    const shares: ReceivedShare[] = [];
+    for (const row of Object.values(rows ?? {})) {
+        if (!received(row)) continue;
+        const detail = state.sessions[row.id];
+        const username = detail && (!detail.serverId || detail.serverId === serverId)
+            && (detail.ownerAccountId ?? detail.owner) === (row.ownerAccountId ?? row.owner)
+            ? detail.ownerProfile?.username ?? undefined : undefined;
+        shares.push({ session: row, username });
+    }
+    // Older hydrated records can predate the list-row projection. A held row
+    // owns current access and presentation for its address.
+    for (const session of Object.values(state.sessions)) {
+        if (rows?.[session.id] || (session.serverId && session.serverId !== serverId) || !received(session)) continue;
+        shares.push({ session, username: session.ownerProfile?.username ?? undefined });
+    }
+    return shares.sort((left, right) => right.session.updatedAt - left.session.updatedAt);
+}
+
+/**
+ * Shared by active-Home People and Person pages. A page shows one Session list page of shares and `loadMore` adds the
+ * next; only shown rows demand their titles, and hidden ones never do.
+ */
+export function useReceivedSharedSessions({ ownerAccountId, enabled = true, query = '' }: Readonly<{
+    ownerAccountId?: string;
+    enabled?: boolean;
+    query?: string;
+}> = {}) {
+    const { serverId } = useActiveServerSnapshot();
+    const isVisible = useSessionRecordingVisibility(enabled);
+    const select = React.useCallback((state: StorageState) => enabled && serverId
+        ? selectReceivedShares(state, serverId, ownerAccountId) : EMPTY_SHARES,
+    [enabled, serverId, ownerAccountId]);
+    const shares = useStorage(select, undefined, (previous, next) => previous === next ||
+        (previous.length === next.length && previous.every((share, index) => shallow(share, next[index]))));
+    const visible = React.useMemo(() => shares.filter(({ session }) => isVisible({ serverId, sessionId: session.id })),
+        [shares, serverId, isVisible]);
+    const addresses = React.useMemo(() => visible.map(({ session }) => ({ serverId, sessionId: session.id })),
+        [serverId, visible]);
+    const titles = useSessionDisplayNameProjections(addresses, projectSessionDisplayTitle);
+    const matching = React.useMemo(() => visible.flatMap(({ session, username }, index) =>
+        matchesPeopleQuery(query, titles[index], username)
+            ? [{ ...addresses[index]!, title: titles[index], username, accessLevel: session.accessLevel }] : []),
+    [addresses, query, titles, visible]);
+    const [limit, setLimit] = React.useState(SESSION_LIST_PAGE_DEFAULT_LIMIT);
+    const loadMore = React.useCallback(() => setLimit(current => current + SESSION_LIST_PAGE_DEFAULT_LIMIT), []);
+    const shown = React.useMemo(() => matching.slice(0, limit), [limit, matching]);
+    useSessionContentDemand(shown, { tag: 'friends.receivedShares', hydrate: 'unsettled', contentDemand: 'list-display' });
+    return { sessions: shown, loadMore: matching.length > limit ? loadMore : null };
+}

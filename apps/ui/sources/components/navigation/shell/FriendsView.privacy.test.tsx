@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { t } from '@/text';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { useRecoveryKeyReminder } from '@/components/account/useRecoveryKeyReminder';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
@@ -53,15 +55,53 @@ it('leaves the pending account recovery reminder on Home when visiting People', 
 });
 afterEach(async () => { setScreenSharingPrivacyActive(false); standardCleanup(); storage.setState(previous, true); await homes.reset(); });
 
+it('mounts and names one page of a long shared list, then the next on request, and still searches all of it', async () => {
+    const serverId = await homes.addHome({ name: 'People', serverUrl: 'https://people-many-shares.test', accountId: 'viewer' });
+    await homes.selectHomes([serverId]);
+    storage.setState({ isDataReady: true, profile: { ...previous.profile, id: 'viewer' }, sessions: {} });
+    storage.getState().applyServerScopedSessionListRows(serverId, Array.from({ length: 300 }, (_, index) =>
+        createSessionListRenderableSessionFixture({ id: `share-${index}`, serverId, ownerAccountId: 'teammate', accessLevel: 'view',
+            updatedAt: 1_000 - index, metadata: index === 299 ? { summaryText: 'Oldest plan', path: '', host: '' } : null })),
+    { source: 'ordinary', mode: 'replace' });
+    const { sync } = await import('@/sync/syncEngine');
+    const demanded = new Set<string>();
+    const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockImplementation(async (addresses) => {
+        for (const { sessionId } of addresses) demanded.add(sessionId);
+    });
+    try {
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><FriendsView /></InjectedAuthProvider>);
+        const untitled = () => screen.getTextContent().split(t('session.untitled')).length - 1;
+        expect({ rows: untitled(), titles: demanded.size }).toEqual({ rows: 50, titles: 50 });
+        await screen.pressByTestIdAsync('people-shared-load-more');
+        expect({ rows: untitled(), titles: demanded.size }).toEqual({ rows: 100, titles: 100 });
+        expect(screen.getTextContent()).not.toContain('Oldest plan');
+        await act(async () => { screen.root.findAll(node => node.props.search?.testID === 'people-search')[0]!.props.search.onChangeText('oldest'); });
+        expect(screen.getTextContent()).toContain('Oldest plan');
+        expect(screen.findByTestId('people-shared-load-more')).toBeNull();
+    } finally {
+        hydrate.mockRestore();
+    }
+});
+
 it('withdraws private shared Sessions from People and restores them after sharing', async () => {
     const serverId = await homes.addHome({ name: 'People', serverUrl: 'https://people-privacy.test', accountId: 'viewer' });
     await homes.selectHomes([serverId]);
     storage.setState({ isDataReady: true, profile: { ...previous.profile, id: 'viewer' }, sessions: {
         private: createSessionFixture({ id: 'private', serverId, owner: 'friend', metadata: { name: 'Secret launch', path: '/secret', host: 'tester.local' } }),
-        public: createSessionFixture({ id: 'public', serverId, owner: 'friend', metadata: { name: 'Public plan', path: '/public', host: 'tester.local' } }),
     } });
+    storage.getState().applyServerScopedSessionListRows(serverId, [
+        createSessionListRenderableSessionFixture({ id: 'private', serverId, ownerAccountId: 'friend', accessLevel: 'view',
+            metadata: { summaryText: 'Secret launch', path: '/secret', host: 'tester.local' } }),
+        createSessionListRenderableSessionFixture({ id: 'public', serverId, ownerAccountId: 'friend', accessLevel: 'view',
+            metadata: { summaryText: 'Public plan', path: '', host: '' } }),
+        createSessionListRenderableSessionFixture({ id: 'owned', serverId, ownerAccountId: 'viewer',
+            metadata: { summaryText: 'My own plan', path: '', host: '' } }),
+    ], { source: 'ordinary', mode: 'replace' });
+    expect(storage.getState().sessions.public).toBeUndefined();
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><FriendsView /></InjectedAuthProvider>);
     expect(screen.getTextContent()).toContain('Secret launch');
+    expect(screen.getTextContent()).toContain('Public plan');
+    expect(screen.getTextContent()).not.toContain('My own plan');
     await act(async () => {
         storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
         storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'private', ['private']);
