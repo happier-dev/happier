@@ -794,7 +794,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             : input.resolveManagedPurposeBindingIntentSelection;
           const unavailable = () => ({ status: 'error' as const,
             error: createProviderErrorV1('provider_catalog_unavailable', { machineId: request.machineId }) });
-          if (!resolveSelection || request.providerConnection || request.sourceConnectionId) return unavailable();
+          if (!resolveSelection || request.providerConnection || request.sourceConnectionId
+            || (request.application && !brokerApplication)) return unavailable();
           const invokeNative = accountContext ? accountContext.invokeConnectedAccountNativeModels : input.invokeConnectedAccountNativeModels;
           // The Account that keeps this computer reads its own accounts, also when a request names it.
           const admission = accountContext?.savedSecretOperationContext?.machineAdmission;
@@ -912,7 +913,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             invoke: invokeNative, observe, resolveContributedCatalogParsers: leasedCatalogParserResolver(lease) }) : undefined;
           const projections = await awaitWithinProviderOperation(Promise.allSettled(sources.map(async source => {
             const projection = await projectConnectedAccountCatalog({
-              request: { ...sourceRequest, connectedAccountTarget: source.target,
+              request: { ...sourceRequest, application: brokerApplication, connectedAccountTarget: source.target,
                 ...(source.favoriteModelKeys ? { currentSelection: undefined } : {}) }, registry,
               agentPurpose: source.agentPurpose, provider: source.provider,
               sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
