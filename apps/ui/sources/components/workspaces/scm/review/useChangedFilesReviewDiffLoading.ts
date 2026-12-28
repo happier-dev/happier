@@ -225,7 +225,8 @@ export function useChangedFilesReviewDiffLoading(input: {
             let baseText: string | null = null;
             const readCancellation = mergeAbortSignals([contextRead.signal, findContextReadRef.current?.signal]);
             try {
-                if (file?.status === 'added' || file?.status === 'untracked') baseText = '';
+                const addedWithIndexBase = diffArea === 'pending' && file?.hasIncludedDelta;
+                if (file?.status === 'untracked' || (file?.status === 'added' && !addedWithIndexBase)) baseText = '';
                 else if (scope && (!hasScopedDiffs || captured?.beforeBlobId)) {
                     const { fetchWorkspaceFileAtRevision } = await import('@/scm/files/fetchWorkspaceFileAtRevision');
                     const read = await fetchWorkspaceFileAtRevision({ scope,

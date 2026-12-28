@@ -130,6 +130,40 @@ describe('review Find context loading', () => {
         expect(hook.getCurrent().diffStateSource.getDiffState('coast.ts')).not.toHaveProperty('context');
     });
 
+    it.each([
+        { diffArea: 'pending', status: 'added', hasIncludedDelta: true, needsRevision: true },
+        { diffArea: 'included', status: 'added', hasIncludedDelta: true, needsRevision: false },
+        { diffArea: 'pending', status: 'untracked', hasIncludedDelta: false, needsRevision: false },
+    ] as const)('finds an unchanged line for $status in $diffArea', async ({ diffArea, status, hasIncludedDelta, needsRevision }) => {
+        const afterText = baseText.replace('coast 27', 'changed 27');
+        const addition = '@@ -0,0 +1,30 @@\n' + afterText.trimEnd().split('\n').map(line => '+' + line).join('\n') + '\n';
+        const pending = '@@ -25,6 +25,6 @@\n coast 24\n coast 25\n coast 26\n-coast 27\n+changed 27\n coast 28\n coast 29\n';
+        scm.diff.mockResolvedValue({ success: true, diff: needsRevision ? pending : addition });
+        const bytes = Buffer.from(baseText);
+        scm.read.mockResolvedValue({ success: true, contentBase64: bytes.toString('base64'), sizeBytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex') });
+        const reviewFiles: ScmFileStatus[] = [{ ...files[0]!, status, hasIncludedDelta }];
+        const hook = await renderHook(() => {
+            const loading = useChangedFilesReviewDiffLoading({ sessionId: '', isRepo: true, reviewFiles,
+                diffArea, selectedPath: 'coast.ts', tooLarge: false, normalizeError: String, fallbackError: 'unavailable',
+                fetchUnifiedDiffForPath: fetchDiff, workspaceScope, findContext: true });
+            const [find] = React.useState(createChangedFilesReviewFind);
+            React.useEffect(() => find.connect({ paths: ['coast.ts'], diffStateSource: loading.diffStateSource, reveal() {} }), [find, loading.diffStateSource]);
+            return find;
+        });
+        await act(() => { hook.getCurrent().open(); hook.getCurrent().setQuery('hidden cedar'); });
+        await vi.waitFor(() => {
+            expect(hook.getCurrent().status).toMatchObject({ kind: 'results', current: 1, total: 1, coverage: 'complete' });
+        });
+        if (needsRevision) {
+            expect(scm.read).toHaveBeenCalledExactlyOnceWith('machine-a', expect.objectContaining({
+                cwd: '/coast', path: 'coast.ts', selector: { side: 'before', area: 'pending' },
+            }), expect.objectContaining({ serverId: 'home-a' }));
+        } else {
+            expect(scm.read).not.toHaveBeenCalled();
+        }
+    });
+
     it.each([2, 20])('indexes %s captured paths once across Find close and reopen', async (count) => {
         let pathReads = 0;
         const paths = Array.from({ length: count }, (_, index) => `file-${index}.ts`);
