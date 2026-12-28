@@ -312,8 +312,7 @@ describe('Machine RPC replacement Home custody', () => {
     const credentials = { token: 'captured-owner-account', encryption: null } as const;
     const owner = await createHome(credentials.token);
     const { callMachineAction } = createCliMachineActionTransport({
-      token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
-      serverHttpBaseUrl: owner.url,
+      credentials, serverHttpBaseUrl: owner.url,
     });
     const requirement = { detachedScope: true, startAndWait: false, exactInputResults: true,
       runScopedAgentBindings: false, secretReferenceOverlay: false };

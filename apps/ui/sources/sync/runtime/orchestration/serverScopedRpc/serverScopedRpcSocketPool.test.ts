@@ -121,7 +121,7 @@ describe('serverScopedRpcSocketPool', () => {
         });
         const certificateEndpoint = await prepareHomeClientCertificateEndpoint(reconfirmationHome, null);
         if (!certificateEndpoint) throw new Error('Expected the existing desktop certificate');
-        const target = { serverUrl: reconfirmationHome, token: 'refused-token', certificateEndpoint };
+        const target = { serverUrl: reconfirmationHome, token: 'refused-token', certificateEndpoint, timeoutMs: 5_000 };
         const restoreFetch = pushRuntimeFetchOverlay(() => async () => Response.json({ error: 'invalid_token' }, { status: 401 }));
         const first = pool.acquire(target).then(client => ({ client }), error => ({ error }));
         try {

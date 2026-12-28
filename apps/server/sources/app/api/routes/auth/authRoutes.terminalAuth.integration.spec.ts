@@ -1410,7 +1410,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         });
         expect(polled.statusCode).toBe(200);
         expect(Object.keys(polled.json())).toEqual(["state"]);
-        expect(polled.json<{ state: string }>().state).toBe("authorized");
+        expect(polled.json().state).toBe("authorized");
     });
 
     it.each([

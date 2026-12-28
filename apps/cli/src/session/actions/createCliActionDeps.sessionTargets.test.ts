@@ -89,7 +89,7 @@ describe('CLI Session target composition', () => {
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/v2/sessions/read-batch')) {
         expect(body).toMatchObject({ underSessionId: sessionId });
-        batches.push(body.sessionIds);
+        batches.push((body as { sessionIds: string[] }).sessionIds);
         return { status: 200, data: createSessionReadBatchResponseFixture({ request: body, sessions: [
           parent, ...(!detached ? [child] : []),
         ] }) };
@@ -993,7 +993,8 @@ describe('CLI Session target composition', () => {
     expect(recursive, JSON.stringify(recursive)).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
       { target: { sessionId: childId } }, { target: { sessionId: grandchildId } }, { target: { sessionId: archivedChildId } },
     ] } });
-    expect(patchedSessionIds).toEqual([childId, archivedChildId, grandchildId]);
+    // The three Sessions are read side by side, so their order is open.
+    expect([...patchedSessionIds].sort()).toEqual([childId, grandchildId, archivedChildId]);
   });
 
   it.each(['complete', 'private_facts_unavailable', 'repeated_cursor'] as const)(

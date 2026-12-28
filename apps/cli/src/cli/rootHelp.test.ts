@@ -324,7 +324,7 @@ actions: [{ scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon'
     expect(findCommandDispatchDescriptor(installedCommand)).toBeNull();
     expect(findCommandDispatchDescriptor('codex')).toBeNull();
     const help = await resolveRootHelpEntries(happyHomeDir);
-    expect(help.some(entry => ['codex', installedCommand].includes(entry.command))).toBe(false);
+    expect(help.some(entry => ['codex', installedCommand].includes(entry.command ?? ''))).toBe(false);
     const completion = await resolveReadOnlyCommandCompletionDeclarations(happyHomeDir, ['']);
     expect(completion.paths.some(path => ['codex', installedCommand].includes(path[0] ?? ''))).toBe(false);
   });
