@@ -4,7 +4,7 @@ import { readSessionStopHoldCauseV1, resolveSessionAutoResumeAdmissionV1 } from 
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
-import { resolvePendingActivationBanner } from './resolvePendingActivationBanner';
+import { readReplacedMachinePendingActivation, resolvePendingActivationBanner } from './resolvePendingActivationBanner';
 import { resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
@@ -17,7 +17,7 @@ const EMPTY_STORAGE_SCOPE = Object.freeze({});
  */
 export function useSessionPendingActivationPresentation(input: Readonly<{
     sessionId: string;
-    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement'>;
+    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement' | 'replacementContinuation'>;
     /** The Session's owner metadata view (explicit stop lives there); null when unreadable. */
     ownerMetadata: unknown;
     /** Canonical Machine reachability; `null` while unknown. */
@@ -47,10 +47,12 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     const autoResumeAdmission = resolveSessionAutoResumeAdmissionV1({ metadata: ownerMetadata, archivedAt: session.archivedAt,
         machineAvailable: machineReachable === true, authorityAvailable: ownerMetadata !== null });
     const holdCause = readSessionStopHoldCauseV1(ownerMetadata);
+    const authorization = machineReachable && readReplacedMachinePendingActivation(session)
+        ? null : session.pendingActivationAuthorization;
     const presentation = React.useMemo(() => suppressed || deliveryFailure?.recovery === 'new_session' ? null : resolvePendingActivationBanner({
-        authorization: session.pendingActivationAuthorization, activeAt: session.activeAt, active: session.active,
+        authorization, activeAt: session.activeAt, active: session.active,
         machineReachable, canWrite, canStart, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
     }), [autoResumeAdmission, holdCause, canWrite, canStart, deliveryFailure?.recovery, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
-        session.active, session.activeAt, session.pendingActivationAuthorization, suppressed]);
+        session.active, session.activeAt, authorization, suppressed]);
     return { presentation, deliveryFailure, managedWakeProjection, autoResumeAdmission, resumingAt };
 }

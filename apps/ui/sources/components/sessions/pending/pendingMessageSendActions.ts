@@ -8,6 +8,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
+import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { presentMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -22,6 +23,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { canUseDirectPendingDeliveryActions, type PendingMessagesPresentation } from './pendingMessageVisualState';
+import { readReplacedMachinePendingActivation } from './resolvePendingActivationBanner';
 
 export function getPendingMaterializingKey(message: Pick<PendingMessage, 'id' | 'localId'>): string {
     return typeof message.localId === 'string' && message.localId.length > 0 ? message.localId : message.id;
@@ -89,8 +91,16 @@ export async function sendPendingMessageWithIntent(opts: {
     const context = { surface: 'ui', authority: 'present_user', defaultSessionId: opts.sessionId,
         serverId: opts.serverId, expectedAccountId: opts.expectedAccountId } as const;
     try {
+        const localId = getPendingMaterializingKey(message);
+        const homeId = opts.serverId ?? opts.session?.serverId;
+        if (opts.deliveryIntent === 'interrupt_and_send' && homeId && !isEmbedWindowContext()
+            && message.pendingDeliveryStatus === 'server_queued' && !message.recipient
+            && readReplacedMachinePendingActivation(opts.session)?.requestId === localId) {
+            await emitSessionResumeRequest(opts.sessionId, homeId, undefined, { heldOriginalLocalId: localId });
+            return;
+        }
         const result = await opts.executor.execute('session.pending.sendNow', {
-            sessionId: opts.sessionId, localId: getPendingMaterializingKey(message), serverId: opts.serverId,
+            sessionId: opts.sessionId, localId, serverId: opts.serverId,
             ...(message.recipient ? { targetExecutionRunId: message.recipient.runId } : {}),
             deliveryIntent: opts.deliveryIntent,
         }, context);

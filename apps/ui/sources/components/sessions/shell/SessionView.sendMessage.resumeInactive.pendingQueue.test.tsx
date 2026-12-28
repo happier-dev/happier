@@ -2685,6 +2685,87 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
+    it.each(['Resume', 'Send now'] as const)('uses %s to recover a queued message after a Rebuild', async action => {
+        const { listNewSessionDraftProjections, purgeSessionDraftPresentation } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        for (const { draftId } of listNewSessionDraftProjections(scope())) {
+            await purgeSessionDraftPresentation({ scope: scope(), address: { kind: 'newSession', draftId } });
+        }
+        const replacementId = 'rebuilt-queue-machine';
+        const continuation = { status: 'resume' as const, predecessorMachineId: 'm-target',
+            machineId: replacementId, installationId: 'rebuilt-installation' };
+        const row = { ...durablePendingRow('queued-during-rebuild', 'enqueue'), authorAccountId: 'account-a' };
+        pendingReadOverride = () => Response.json({ pending: [{ localId: row.localId, messageRole: 'user', authorAccountId: row.authorAccountId,
+            requestedAction: row.pendingRequestedAction, content: { t: 'plain', v: row.rawRecord },
+            status: 'queued', deliveryStatus: { status: 'queued' }, position: 0, createdAt: row.createdAt, updatedAt: row.updatedAt,
+        }] });
+        await publishDurablePendingState(row, { requestId: row.localId!, requestedAt: row.createdAt, status: 'waiting',
+            // A fresh owner detail omits the retired admission. The App may still have the earlier update.
+            ...(action === 'Send now' ? { admittedTarget: { homeId: runtime.serverIdentityId, accountId: 'account-a', sessionId: 's1',
+                machineId: continuation.predecessorMachineId, installationId: 'retired-installation' } } : {}),
+        });
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const replacement = createHydratedPlainMachineFixture({ id: replacementId, accountId: 'account-a', machine: {
+            installationId: continuation.installationId, active: true, activeAt: Date.now(), accessClass: 'full',
+        } });
+        const predecessor = { ...ownerMachineRow('m-target'), active: false, activeAt: 0, replacedByMachineId: replacementId };
+        const successor = createPlainMachineRowFixture({ id: replacementId, accountId: 'account-a', machine: replacement });
+        setMachineOnline(false);
+        const retired = { ...storage.getState().machines['m-target']!, replacedByMachineId: replacementId };
+        const replacementHome: NonNullable<typeof guestResumeHttp> = { machine: predecessor, request: async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/machines') return Response.json([predecessor, successor]);
+            if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+                return createMachineReadBatchResponseFixture(init.body,
+                    id => id === replacementId ? successor : id === predecessor.id ? predecessor : null);
+            }
+            if (url.pathname === `/v1/machines/${replacementId}`) return Response.json({ machine: successor });
+            if (url.pathname !== '/v2/sessions/s1') return null;
+            const { session } = createPlainSessionByIdResponseFixture(currentSession());
+            return Response.json({ session: { ...session, replacementContinuation: continuation } });
+        } };
+        storage.setState({ settings: { ...storage.getState().settings, sessionReplayEnabled: true } });
+        resumeResponse = async () => ({ type: 'error', errorCode: 'SPAWN_FAILED',
+            errorMessage: 'Agent native Session construction failed',
+            errorDetail: { kind: 'launch_error', code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', message: 'Conversation absent' },
+        });
+        const offline = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(offline)?.text).toBe('session.pendingActivation.waiting_offline.title');
+            expect(resumeCalls()).toHaveLength(0);
+        } finally { await offline.unmount(); }
+
+        guestResumeHttp = replacementHome;
+        await publishMachineInventoryForTest(scope(), [retired, replacement]);
+        updateSession({ replacementContinuation: continuation });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            if (action === 'Resume') await pressQueueLineAction(screen, 'session.pendingActivation.actions.resume');
+            else await send(screen, { deliveryIntent: 'interrupt', sendNextQueued: true });
+
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[2])
+                .toEqual(expect.arrayContaining([expect.objectContaining({ text: 'session.startFailure.continueWithHistory' })])));
+            expect(resumeCalls().map(call => call.targetId)).toEqual([replacementId]);
+            const continuationButton = modalMockState.current?.spies.alert.mock.calls.at(-1)?.[2]
+                ?.find(button => button.text === 'session.startFailure.continueWithHistory');
+            await act(async () => { continuationButton?.onPress?.(); });
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
+            })));
+            const { draftId } = routerPushSpy.mock.calls.at(-1)![0].params;
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            expect(readNewSessionDraftFromRepository({ scope: scope(), draftId })).toMatchObject({
+                selectedMachineId: replacementId,
+                input: row.text,
+                continuedSession: { sourceContext: { sourceSessionId: 's1', continuation: true },
+                    waiting: { messages: [{ localId: row.localId, text: row.text }] } },
+            });
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: row.localId, pendingRequestedAction: { kind: 'enqueue' } }]);
+            expect(pendingWrites()).toEqual([]);
+            expect(actionWrites()).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
     it('shows waiting while offline and keeps the exact durable row queued', async () => {
         setMachineOnline(false);
         const screen = await renderSessionView();

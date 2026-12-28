@@ -2,7 +2,7 @@ import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protoc
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionAutoResumeAdmissionV1, SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
-import type { PendingMessage } from '@/sync/domains/state/storageTypes';
+import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 
 export type PendingActivationBannerPresentation = Readonly<{
@@ -44,6 +44,18 @@ function isEligiblePendingUserRow(message: PendingMessage): boolean {
 function comparePendingRows(left: PendingMessage, right: PendingMessage): number {
     if (left.createdAt !== right.createdAt) return left.createdAt - right.createdAt;
     return (left.localId ?? left.id).localeCompare(right.localId ?? right.id);
+}
+
+/** A waiting start for the retired Machine needs a fresh Resume. Home can omit its retired target from owner detail. */
+export function readReplacedMachinePendingActivation(
+    session: Pick<Session, 'active' | 'activeAt' | 'pendingActivationAuthorization' | 'replacementContinuation'> | null,
+) {
+    const activation = session?.pendingActivationAuthorization;
+    const replacement = session?.replacementContinuation;
+    if (!session || session.active || replacement?.status !== 'resume' || activation?.status !== 'waiting'
+        || activation.requestedAt <= session.activeAt || activation.managedWakeTargetV1) return null;
+    const admittedTarget = activation.admittedTarget;
+    return !admittedTarget || admittedTarget.machineId === replacement.predecessorMachineId ? activation : null;
 }
 
 export function resolvePendingActivationBanner(input: Readonly<{
