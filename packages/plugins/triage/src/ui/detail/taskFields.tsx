@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
@@ -953,7 +954,7 @@ function TriageTaskTextEditor(props: Readonly<{
  * different entry never inherits another one's draft.
  */
 export function TriageEditTaskScope(props: Readonly<{
-  row: TriageListRowV1; instance?: TriageConfiguredSourceInstanceV1; disabled: boolean; onApplied(): Promise<void>;
+  row: TriageListRowV1; instance?: TriageConfiguredSourceInstanceV1; disabled: boolean; onApplied: TriageDetailRefresh;
   taskVersion?: number;
   /**
    * The detail's read is still out. A tabbed story's first step will carry the properties, so until it can claim them

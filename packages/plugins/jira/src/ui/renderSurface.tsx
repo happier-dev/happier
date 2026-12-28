@@ -4,13 +4,22 @@ import { Button, ErrorState, LoadingState, Metadata, Text, defineUiSurface, useE
 import { TriageDetailInstance, TriageDetailPanel, TriageDetailStory, TriageSourceCommentComposer, useTriageDetailRequest } from '@happier-dev/triage-sources/ui';
 import { TriageDetailSurfaceInputV1Schema, TriageSourceConnectedAccountInputsV1, describeTriageSourceFailureV1, type TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import { JIRA_ACTIONS, JIRA_PLUGIN_ID } from '../contracts.js';
-import { JiraDetailResultSchema, type JiraDetailResult } from '../source/detailContract.js';
+import { JiraDetailResultSchema, JiraOverviewSchema, type JiraDetailResult, type JiraOverview } from '../source/detailContract.js';
 
 const action = { pluginId: JIRA_PLUGIN_ID, localId: JIRA_ACTIONS.detail };
 const commentAction = { pluginId: JIRA_PLUGIN_ID, localId: JIRA_ACTIONS.comment };
+type OverviewProps = { input: TriageDetailSurfaceInputV1; request: ReturnType<typeof useTriageDetailRequest> };
+
 function Overview({ input }: { input: TriageDetailSurfaceInputV1 }): React.ReactElement {
-    const text = usePluginTranslation();
     const request = useTriageDetailRequest(input);
+    const overview = JiraOverviewSchema.safeParse(input.detailData);
+    return overview.success
+        ? <OverviewStory input={input} request={request} result={overview.data} />
+        : <OverviewFallback input={input} request={request} />;
+}
+
+function OverviewFallback({ input, request }: OverviewProps): React.ReactElement {
+    const text = usePluginTranslation();
     const { active, activeSignal } = useTabPanelActivity();
     const { execute } = useExecutePluginAction(action);
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
@@ -34,6 +43,11 @@ function Overview({ input }: { input: TriageDetailSurfaceInputV1 }): React.React
     if (!result) return <LoadingState title={text('plugins.jira.detail.loading', 'Reading Jira issue')} />;
     if (result.kind === 'failed') return <ErrorState title={describeTriageSourceFailureV1(result.failure, text('plugins.jira.detail.unavailable', 'Jira issue unavailable'), text)}
         action={<Button variant="secondary" title={text('plugins.jira.detail.retry', 'Retry')} onPress={retry} />} />;
+    return <OverviewStory input={input} request={request} result={result} />;
+}
+
+function OverviewStory({ input, request, result }: OverviewProps & { result: JiraOverview }): React.ReactElement {
+    const text = usePluginTranslation();
     const webUrl = input.observation.locator.webUrl;
     return <TriageDetailStory>
         <Text value={result.body || text('plugins.jira.detail.noDescription', 'No description')} />

@@ -960,6 +960,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   labelOutcome?: 'refused' | 'uncertain';
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   rereadFails?: boolean;
+  holdNotesReread?: Promise<void>;
   recoveryValues?: TriageTaskFieldsV1;
   writeTask?: (edit: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>) => Promise<Readonly<{ values: TriageTaskFieldsV1; version: number }>>;
   version?: number;
@@ -1029,10 +1030,10 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             transitions: options.transitions ?? [] }} sourceName="Jira" onApplied={async () => undefined} />;
         const scoped = <TriageEditTaskScope row={detail.row ?? row} instance={configuredInstance} disabled={false}
           {...(options.reading ? { reading: true } : {})}
-          taskFields={detail.exactRead?.taskFields} taskVersion={detail.exactRead?.taskVersion} taskFieldChoices={detail.exactRead?.taskFieldChoices} onApplied={async () => {
+          taskFields={detail.exactRead?.taskFields} taskVersion={detail.exactRead?.taskVersion} taskFieldChoices={detail.exactRead?.taskFieldChoices} onApplied={async (refreshOptions) => {
             rereads++;
             if (options.rereadFails) throw new Error('Refresh unavailable');
-            await detail.completePostMutation();
+            await detail.completePostMutation(refreshOptions);
           }}
           relationRows={relationWindow.rows}
           {...(relationWindow.loading ? { relationRowsLoading: true } : {})}>
@@ -1062,6 +1063,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             new AbortController().signal).then(resolved => ({ status: resolved ? 'applied' : 'unavailable' }));
           if (action === 'entries/reobserve-v1') {
             reads++;
+            if (reads > 1 && options.holdNotesReread !== undefined) await options.holdNotesReread;
             if (options.readFailed) throw new Error('Source unavailable');
             const { entryRef: _entryRef, ...projected } = observation;
             if (options.native) {
@@ -1424,6 +1426,33 @@ it('edits the full body independently of truncated display facts and sends only 
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save changes' })); });
   expect(saved[0]?.fields).toEqual({ body: 'Updated body\n\nKeep whitespace.  \n' });
   expect(saved[0]).not.toHaveProperty('expectedVersion');
+});
+
+it('retires old Notes while the confirmed edit is being reread', async () => {
+  const reread = Promise.withResolvers<void>();
+  const { fixture, saved, reads } = await mountEditor({
+    version: 1, values: { title: 'Current title', body: 'Original notes' }, holdNotesReread: reread.promise,
+  });
+  const press = async (name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  };
+  expect(document.body.textContent).toContain('Original notes');
+  await press('Edit title and notes');
+  const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Saved notes');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  try {
+    await press('Save changes');
+    expect(saved).toMatchObject([{ fields: { body: 'Saved notes' } }]);
+    expect(reads()).toBe(2);
+    expect(document.body.textContent).not.toContain('Original notes');
+  } finally {
+    await act(async () => { reread.resolve(); });
+  }
+  expect(document.body.textContent).toContain('Saved notes');
+  expect(document.body.textContent).not.toContain('Original notes');
 });
 
 it('keeps Notes readable while the exact issue exposes only title editing', async () => {

@@ -12,6 +12,8 @@ import type { TriageListWindowStoreV1 } from '../../projection/listWindowStore.j
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 
+export type TriageDetailRefresh = (reason?: 'notesSaved') => Promise<void>;
+
 /** Acquired entries publish to the retained owner; exact-only opens keep their separate read scope. */
 export function useTriagePostMutationRow(
   windowRow: TriageListRowV1 | null,
@@ -108,8 +110,13 @@ export function useTriagePostMutationRow(
     }
     if (reobservation.current === controller) reobservation.current = null;
   }, [entryRef, hostApi, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
-  const completePostMutation = React.useCallback(() => reobserveRow(row === null ? row
-    : publication?.getRow(triageEntryRowKey(row.entryRef)) ?? row), [publication, reobserveRow, row]);
+  const completePostMutation = React.useCallback<TriageDetailRefresh>(reason => {
+    if (reason === 'notesSaved') {
+      setState(current => current.ownerKey === ownerKey && current.generation === state.generation
+        ? { ...current, exactRead: null } : current);
+    }
+    return reobserveRow(row === null ? row : publication?.getRow(triageEntryRowKey(row.entryRef)) ?? row);
+  }, [ownerKey, publication, reobserveRow, row, state.generation]);
   const reobserveSelection = React.useEffectEvent((opening: boolean) => reobserveRow(windowRow, true, opening));
   React.useEffect(() => {
     // A list publication replaces local row facts. Only the next exact read can clear an exact refusal.

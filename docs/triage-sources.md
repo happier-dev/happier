@@ -1759,8 +1759,11 @@ Jira issue identity uses the numeric issue id, not the mutable issue key. Enhanc
 JQL search supplies continuation tokens, status categories refine task state,
 and schema-identified Sprint fields, parent/subtasks and inward blocking links
 remain live read facts. Exact reads expose offered edit fields and executable
-native transitions; writes reauthorize against fresh provider metadata and
-confirm their outcome through reads. Create, edit and transition bind the task
+native transitions. Jira Overview uses Notes and metadata from the same exact
+read. Refresh and completed writes replace that presentation with a fresh exact
+read. A host without exact presentation data can still use the Jira Detail
+Action. Writes reauthorize against fresh provider metadata and confirm their
+outcome through reads. Create, edit and transition bind the task
 roles; comment is an ordinary named Action. A present person's own press starts
 each of them without a second question, in Linear too. An ambiguous write is never blindly
 replayed. Provider rate-limit evidence uses the shared pacing contract, and a

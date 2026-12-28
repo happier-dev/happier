@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { PluginError, type JsonValue, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { usePluginHostApi, usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
@@ -72,8 +73,14 @@ function createTaskWriteOperation() {
     snapshot = Object.freeze(next);
     for (const listener of listeners) listener();
   };
+  const refreshReason = () => {
+    if (intent?.action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) return;
+    const edit = TriageEditTaskActionInputV1Schema.safeParse(intent.input);
+    return edit.success && edit.data.fields.body !== undefined ? 'notesSaved' as const : undefined;
+  };
   return {
     snapshot: () => snapshot,
+    refreshReason,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     abort() { active?.abort(); },
     dispose() { retired = true; active?.abort(); listeners.clear(); },
@@ -111,7 +118,7 @@ function createTaskWriteOperation() {
       publish({ ...snapshot, result: null, busy: true, checking: false, rebase: null, progress: transition?.label ?? null });
       return { input };
     },
-    settle(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: () => Promise<void>, execution: TaskExecution) {
+    settle(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: TriageDetailRefresh, execution: TaskExecution) {
       if (retired || !snapshot.busy || intent === null) return;
       const { action, input } = intent;
       let result: TriageTaskWriteResultV1;
@@ -153,12 +160,13 @@ function createTaskWriteOperation() {
       }
       if (retired) return;
       active = null;
+      const reason = result.kind === 'applied' ? refreshReason() : undefined;
       if (result.kind !== 'uncertain' && !isTaskVersionConflict(result)) intent = null;
       publish({ result, busy: false, checking: false, rebase: null,
         progress: result.kind === 'uncertain' ? snapshot.progress : null, sessionLink, linkSessionId,
         sessionLinkFailure, originErrorLink, originErrorLinkFailure, originError, reviewLink, reviewLinkFailure, originReview, createdEntryRef });
       // A slow aggregate refresh never holds the confirmed write or its UI hostage.
-      if (result.kind === 'applied' || result.kind === 'uncertain') void Promise.resolve().then(onApplied).catch(() => {
+      if (result.kind === 'applied' || result.kind === 'uncertain') void onApplied(reason).catch(() => {
         host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
           message: 'The task write settled, but its authoritative reread was unavailable.' });
       });
@@ -310,7 +318,7 @@ function useTaskWriteOperation(key: string | null) {
   return { snapshot, operation };
 }
 
-export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: TaskWriteAddress, linkedSessionIds?: readonly string[]) {
+export function useTriageTaskCommit(onApplied: TriageDetailRefresh, address?: TaskWriteAddress, linkedSessionIds?: readonly string[]) {
   const host = usePluginHostApi();
   const scope = usePluginUiEphemeralSharedScope();
   const key = address === undefined ? null : 'entryRef' in address ? sharedKey(address.entryRef)
@@ -326,6 +334,11 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
     lease?.value.adoptCreated(created);
     lease?.release();
   };
+  const reobserve: TriageDetailRefresh = async (reason) => {
+    // Retire saved Notes before the editor closes. Other writes can refresh in the background.
+    if (reason === undefined) await Promise.resolve();
+    await onApplied(reason);
+  };
   // Action controls retain the controller that prepared the gesture, including its operation when selection moves.
   let preparedOwner: TaskWriteOperation | null = null;
   const { rebase, ...write } = snapshot;
@@ -340,7 +353,7 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
     settle: (execution: PluginUiActionControlExecution) => {
       const owner = preparedOwner;
       if (owner === null) return;
-      const result = owner.settle(host, onApplied, hostTaskExecution(execution));
+      const result = owner.settle(host, reobserve, hostTaskExecution(execution));
       adoptCreated(owner);
       return result;
     },
@@ -355,18 +368,19 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
     },
     settleOriginRepair: (execution: PluginUiActionControlExecution) => preparedOwner?.settleOriginRepair(hostTaskExecution(execution)) ?? false,
     dismissConflict: () => {
-      if (operation()?.dismissConflict()) void Promise.resolve().then(onApplied).catch(() => {
+      if (operation()?.dismissConflict()) void reobserve().catch(() => {
         host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
           message: 'The current task could not be read after dismissing its edit conflict.' });
       });
     },
     checkAgain: async () => {
+      const reason = operation()?.refreshReason();
       let resolved = false;
       try {
         if (address !== undefined && 'entryRef' in address) resolved = TriageMountedUiResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1,
           { v: 1, entryRef: address.entryRef })).status === 'applied';
       } catch { /* Read failure cannot resolve the preceding write. */ }
-      if (resolved) void Promise.resolve().then(onApplied).catch(() => {});
+      if (resolved) void reobserve(reason).catch(() => {});
       const latest = operation()?.snapshot().rebase;
       return { applied: resolved, rebase: latest != null && 'fields' in latest ? latest : null };
     },

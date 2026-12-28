@@ -127,6 +127,7 @@ import { planTriageDetailTabsV1 } from './tabs.js';
 import { projectPullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
 import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
+import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageTaskStory } from './taskStory.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
@@ -183,7 +184,7 @@ export type TriageDetailRegionProps = Readonly<{
   /** The selection remains, but its row is no longer in the current window. */
   lastKnown?: boolean;
   /** Reobserves the shell-owned selected snapshot used by both identity and body. */
-  completePostMutation(): Promise<void>;
+  completePostMutation: TriageDetailRefresh;
   /** Bumped once per press of the page's refresh; the open entry's Activity re-reads its source on each bump. */
   refreshGeneration?: number;
   onFixPullRequestsRetryChange?: (retry: (() => void) | null) => void;
