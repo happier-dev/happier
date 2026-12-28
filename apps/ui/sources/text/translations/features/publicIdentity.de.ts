@@ -235,7 +235,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         feature_disabled: 'Öffentliche Profile sind auf diesem Dienst ausgeschaltet.',
         username_required: 'Wähle zuerst einen Benutzernamen.',
         report_contact_unconfigured:
-          'Dieser Dienst hat noch keinen Kontakt für Meldungen festgelegt, daher können keine Seiten veröffentlicht werden. Frag den Betreiber.',
+          'Dieser Dienst hat noch keinen Kontakt für Meldungen festgelegt, daher können keine Seiten veröffentlicht werden. Ein Eigentümer kann ihn in den Homeeinstellungen ergänzen: Suche dort nach „report“.',
         public_ingress_unconfigured:
           'Dieser Dienst hat noch keine öffentliche Adresse festgelegt, daher können keine Seiten veröffentlicht werden. Frag den Betreiber.',
         not_published: 'Deine Seite ist nicht veröffentlicht.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Deine Nutzung konnte nicht zum Teilen vorbereitet werden. Versuche es erneut.',
         usage_query_result_invalid: 'Deine Nutzung kam unvollständig zurück. Versuche es erneut.',
         project_visibility_unavailable:
-          'Es ließ sich nicht bestätigen, dass ein Projekt öffentlich ist. Versuche es erneut.',
+          'Es ließ sich nicht bestätigen, dass ein Projekt öffentlich ist. Das prüft einer deiner Rechner: Verbinde einen und versuche es erneut, oder schalte Projekte unter Öffentliche Daten aus.',
         preparation_unavailable: 'Dieses Gerät kann deine Seite gerade nicht vorbereiten.',
       },
     },

@@ -235,7 +235,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         feature_disabled: '此服务已关闭公开资料。',
         username_required: '请先选择用户名。',
         report_contact_unconfigured:
-          '此服务尚未设置举报联系方式，因此无法发布页面。请询问其运营者。',
+          '此服务尚未设置举报联系方式，因此无法发布页面。所有者可以在“Home设置”中搜索“report”来添加。',
         public_ingress_unconfigured:
           '此服务尚未设置公开地址，因此无法发布页面。请询问其运营者。',
         not_published: '你的页面尚未发布。',
@@ -249,7 +249,8 @@ export const publicIdentity: PublicIdentityTranslations = {
         period_unavailable: '用量时段不可用。请选择时段后重试。',
         invalid_snapshot: '无法准备可分享的用量数据。请重试。',
         usage_query_result_invalid: '你的用量返回不完整。请重试。',
-        project_visibility_unavailable: '无法确认某个项目是否公开。请重试。',
+        project_visibility_unavailable:
+          '无法确认某个项目是否公开。这由你的一台机器检查：请连接一台机器后重试，或在“公开数据”中关闭“项目”。',
         preparation_unavailable: '此设备目前无法准备你的页面。',
       },
     },

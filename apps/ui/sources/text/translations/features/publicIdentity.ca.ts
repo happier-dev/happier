@@ -235,7 +235,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         feature_disabled: 'Els perfils públics estan desactivats en aquest servei.',
         username_required: 'Tria primer un nom d’usuari.',
         report_contact_unconfigured:
-          'Aquest servei encara no ha definit un contacte per a denúncies, així que no es poden publicar pàgines. Consulta-ho amb el seu operador.',
+          'Aquest servei encara no ha definit un contacte per a denúncies, així que no es poden publicar pàgines. Un propietari el pot afegir a Configuració del Home: cerca «report».',
         public_ingress_unconfigured:
           'Aquest servei encara no ha definit una adreça pública, així que no es poden publicar pàgines. Consulta-ho amb el seu operador.',
         not_published: 'La teva pàgina no està publicada.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'No s’ha pogut preparar el teu ús per compartir-lo. Torna-ho a provar.',
         usage_query_result_invalid: 'El teu ús ha arribat incomplet. Torna-ho a provar.',
         project_visibility_unavailable:
-          'No s’ha pogut confirmar que un projecte és públic. Torna-ho a provar.',
+          'No s’ha pogut confirmar que un projecte és públic. Ho comprova una de les teves màquines: connecta’n una i torna-ho a provar, o desactiva Projectes a Dades públiques.',
         preparation_unavailable: 'Aquest dispositiu no pot preparar la teva pàgina ara mateix.',
       },
     },

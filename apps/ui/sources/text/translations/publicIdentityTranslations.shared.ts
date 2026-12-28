@@ -224,7 +224,7 @@ export const publicIdentityEn = {
         feature_disabled: 'Public profiles are turned off on this service.',
         username_required: 'Choose a username first.',
         report_contact_unconfigured:
-          'This service hasn’t set a contact for reports yet, so pages can’t be published. Ask its operator.',
+          'This service hasn’t set a contact for reports yet, so pages can’t be published. An owner can add one in Home settings: search for “report”.',
         public_ingress_unconfigured:
           'This service hasn’t set a public address yet, so pages can’t be published. Ask its operator.',
         not_published: 'Your page isn’t published.',
@@ -243,7 +243,7 @@ export const publicIdentityEn = {
         usage_query_result_invalid:
           'Your usage came back incomplete. Try again.',
         project_visibility_unavailable:
-          'Couldn’t confirm a project is public. Try again.',
+          'Couldn’t confirm a project is public. One of your computers checks that: connect one and try again, or turn Projects off in Public data.',
         preparation_unavailable:
           'This device can’t prepare your page right now.',
       },

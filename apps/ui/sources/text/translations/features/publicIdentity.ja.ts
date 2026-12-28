@@ -235,7 +235,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         feature_disabled: 'このサービスでは公開プロフィールがオフになっています。',
         username_required: '先にユーザー名を選んでください。',
         report_contact_unconfigured:
-          'このサービスには通報の連絡先がまだ設定されていないため、ページを公開できません。運営者にお問い合わせください。',
+          'このサービスには通報の連絡先がまだ設定されていないため、ページを公開できません。所有者は「Home設定」で「report」を検索して追加できます。',
         public_ingress_unconfigured:
           'このサービスには公開アドレスがまだ設定されていないため、ページを公開できません。運営者にお問い合わせください。',
         not_published: 'ページは公開されていません。',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: '共有用の利用状況を準備できませんでした。もう一度お試しください。',
         usage_query_result_invalid: '利用状況が不完全な状態で返されました。もう一度お試しください。',
         project_visibility_unavailable:
-          'プロジェクトが公開であることを確認できませんでした。もう一度お試しください。',
+          'プロジェクトが公開であることを確認できませんでした。確認はあなたのマシンが行います。マシンを接続してもう一度試すか、「公開データ」で「プロジェクト」をオフにしてください。',
         preparation_unavailable: '現在、このデバイスではページを準備できません。',
       },
     },

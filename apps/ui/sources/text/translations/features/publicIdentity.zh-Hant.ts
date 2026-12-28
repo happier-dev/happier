@@ -235,7 +235,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         feature_disabled: '此服務已關閉公開檔案。',
         username_required: '請先選擇使用者名稱。',
         report_contact_unconfigured:
-          '此服務尚未設定檢舉聯絡方式，因此無法發布頁面。請詢問其營運者。',
+          '此服務尚未設定檢舉聯絡方式，因此無法發布頁面。擁有者可以在「Home設定」中搜尋「report」來新增。',
         public_ingress_unconfigured:
           '此服務尚未設定公開位址，因此無法發布頁面。請詢問其營運者。',
         not_published: '你的頁面尚未發布。',
@@ -249,7 +249,8 @@ export const publicIdentity: PublicIdentityTranslations = {
         period_unavailable: '用量時段無法使用。請選擇時段後重試。',
         invalid_snapshot: '無法準備可分享的用量資料。請重試。',
         usage_query_result_invalid: '你的用量回傳不完整。請重試。',
-        project_visibility_unavailable: '無法確認某個專案是否公開。請再試一次。',
+        project_visibility_unavailable:
+          '無法確認某個專案是否公開。這由你的一台機器檢查：請連接一台機器後再試一次，或在「公開資料」中關閉「專案」。',
         preparation_unavailable: '此裝置目前無法準備你的頁面。',
       },
     },

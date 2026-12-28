@@ -235,7 +235,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         feature_disabled: 'I profili pubblici sono disattivati su questo servizio.',
         username_required: 'Scegli prima un nome utente.',
         report_contact_unconfigured:
-          'Questo servizio non ha ancora impostato un contatto per le segnalazioni, quindi le pagine non possono essere pubblicate. Chiedi al suo operatore.',
+          'Questo servizio non ha ancora impostato un contatto per le segnalazioni, quindi le pagine non possono essere pubblicate. Un proprietario può aggiungerlo nelle Impostazioni dell’Home: cerca “report”.',
         public_ingress_unconfigured:
           'Questo servizio non ha ancora impostato un indirizzo pubblico, quindi le pagine non possono essere pubblicate. Chiedi al suo operatore.',
         not_published: 'La tua pagina non è pubblicata.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Non è stato possibile preparare il tuo uso per la condivisione. Riprova.',
         usage_query_result_invalid: 'Il tuo uso è arrivato incompleto. Riprova.',
         project_visibility_unavailable:
-          'Impossibile confermare che un progetto sia pubblico. Riprova.',
+          'Impossibile confermare che un progetto sia pubblico. Lo verifica una delle tue macchine: collegane una e riprova, oppure disattiva Progetti in Dati pubblici.',
         preparation_unavailable: 'Questo dispositivo non può preparare la tua pagina in questo momento.',
       },
     },
