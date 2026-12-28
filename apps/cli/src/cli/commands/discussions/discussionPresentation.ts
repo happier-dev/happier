@@ -127,7 +127,7 @@ export function formatDiscussionMessageForHuman(
   const author = message.producerV1?.kind === 'agent' ? `${actor} · Via Agent` : actor;
   const content = message.content === null
     ? '[content unavailable]'
-    : renderContent(message.content, mentionLabels).split('\n').map(terminalText).join('\n');
+    : renderContent(message.content, mentionLabels).split('\n').map(line => terminalText(line)).join('\n');
   return `${message.seq}. ${author}: ${content}`;
 }
 

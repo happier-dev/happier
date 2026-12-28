@@ -34,7 +34,7 @@ function renderInstallSummary(heading: readonly string[], { plugin, summary }: A
     .map(({ family, count }) => `${family.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('.', ' ').toLowerCase()} (${count})`);
   const section = (title: string, items: readonly string[]) => {
     output.blank();
-    output.section(title, body => body.bullets(items.map(terminalText)));
+    output.section(title, body => body.bullets(items.map(line => terminalText(line))));
   };
   output.line(terminalText(`${plugin.title} ${plugin.version} (${plugin.pluginId})`));
   for (const line of heading) output.line(terminalText(line));

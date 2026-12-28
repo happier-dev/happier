@@ -53,7 +53,7 @@ export async function describeActionSummaryPrompt(actionId: string, getInput: ((
     const spec = await loadActionSpecAsync(actionId);
     const summary = spec?.approvalPresentation?.summary?.(getInput());
     if (typeof summary === 'string' && summary.trim().length > 0) {
-      return [...summary.trim().split('\n').map(terminalText), '', prompt].join('\n');
+      return [...summary.trim().split('\n').map(line => terminalText(line)), '', prompt].join('\n');
     }
   } catch {
     // Fall back to the generic prompt when local summary formatting fails.
@@ -78,7 +78,7 @@ async function describeApprovalPrompt(
   if (readPreview && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)) {
     const { workflowTriggerReview } = readRecord(await readPreview());
     return typeof workflowTriggerReview === 'string'
-      ? [...workflowTriggerReview.split('\n').map(terminalText), '', prompt].join('\n') : undefined;
+      ? [...workflowTriggerReview.split('\n').map(line => terminalText(line)), '', prompt].join('\n') : undefined;
   }
   if (readPreview) {
     const { resolvePartialMachineReferenceReviewReaderV1 } = await import('@happier-dev/protocol/machines/machineReferenceCensusV1');
@@ -118,7 +118,7 @@ async function describeIrreversiblePrompt(actionId: string, getInput: (() => unk
     return [`${row.title}: ${name ?? row.value}`];
   }));
   const summary = await describeActionSummaryPrompt(actionId, getInput, '');
-  return [spec.title, ...summary.trim().split('\n'), ...targets.flat()].filter(Boolean).map(terminalText)
+  return [spec.title, ...summary.trim().split('\n'), ...targets.flat()].filter(Boolean).map(line => terminalText(line))
     .concat("This can't be undone.", '', prompt).join('\n');
 }
 
