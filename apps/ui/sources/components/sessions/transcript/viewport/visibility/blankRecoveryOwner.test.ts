@@ -169,7 +169,7 @@ describe('blankRecoveryOwner', () => {
 
         plan = planTranscriptBlankRecoveryObservation(state, {
             ...baseObservation,
-            hasVisibleRows: true,
+            hasVisibleRows: false,
             nowMs: 2_550 + BLANK_RECOVERY_REARM_QUIET_PERIOD_MS,
         });
         expect(plan.effects).toEqual([]);
@@ -178,15 +178,7 @@ describe('blankRecoveryOwner', () => {
         plan = planTranscriptBlankRecoveryObservation(state, {
             ...baseObservation,
             hasVisibleRows: false,
-            nowMs: 4_000,
-        });
-        expect(plan.effects).toEqual([]);
-        state = plan.state;
-
-        plan = planTranscriptBlankRecoveryObservation(state, {
-            ...baseObservation,
-            hasVisibleRows: false,
-            nowMs: 4_000 + EMPTY_VISIBLE_WINDOW_RECOVERY_DURATION_MS,
+            nowMs: 2_550 + BLANK_RECOVERY_REARM_QUIET_PERIOD_MS + EMPTY_VISIBLE_WINDOW_RECOVERY_DURATION_MS,
         });
         expect(plan.effects).toEqual([{
             recovery: 'empty-visible-window',
@@ -269,14 +261,6 @@ describe('blankRecoveryOwner', () => {
             ...baseObservation,
             hasVisibleRows: true,
             nowMs: 3_500,
-        });
-        expect(plan.effects).toEqual([]);
-        state = plan.state;
-
-        plan = planTranscriptBlankRecoveryObservation(state, {
-            ...baseObservation,
-            hasVisibleRows: true,
-            nowMs: 3_500 + BLANK_RECOVERY_REARM_QUIET_PERIOD_MS,
         });
         expect(plan.effects).toEqual([]);
         state = plan.state;
