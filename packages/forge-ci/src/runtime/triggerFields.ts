@@ -98,12 +98,15 @@ export function reconcileForgeCiTriggerDraftV1(input: Readonly<{
   const { projection } = input;
   if (input.baseline?.projection === projection && input.values === undefined) return input.baseline;
   const baseline = input.baseline?.projection.definition.workflowId === projection.definition.workflowId ? input.baseline : undefined;
+  const carriedIssues = baseline?.projection.definition.ref === projection.definition.ref
+    ? baseline?.issues
+    : baseline?.issues.filter(issue => issue.reason !== 'removed_field');
   // Definition metadata has no authority over an open form's edited/defaulted values.
   if (baseline && input.values === undefined && projection.formHints === baseline.projection.formHints
-    && projection.bindings === baseline.projection.bindings) return { ...baseline, projection };
+    && projection.bindings === baseline.projection.bindings) return { ...baseline, projection, issues: carriedIssues ?? [] };
   const explicit = input.values ?? baseline?.values ?? {};
   const values: Record<string, unknown> = {};
-  const issues: ForgeCiTriggerFieldIssueV1[] = input.values === undefined ? [...(baseline?.issues ?? [])] : [];
+  const issues: ForgeCiTriggerFieldIssueV1[] = input.values === undefined ? [...(carriedIssues ?? [])] : [];
   const definitions = new Map(projection.definition.inputs.map(field => [field.name, field]));
   for (const [name, value] of Object.entries(explicit)) {
     const field = definitions.get(name);
@@ -135,7 +138,7 @@ export function updateForgeCiTriggerDraftV1(draft: ForgeCiTriggerDraftV1, input:
 
 export function readForgeCiTriggerValuesV1(draft: ForgeCiTriggerDraftV1): Readonly<{ kind: 'value'; value: ForgeCiTriggerValuesV1 }>
   | Readonly<{ kind: 'unavailable'; issues: readonly ForgeCiTriggerFieldIssueV1[] }> {
-  const issues: ForgeCiTriggerFieldIssueV1[] = [...draft.issues, ...draft.projection.unavailable];
+  const issues: ForgeCiTriggerFieldIssueV1[] = [...draft.issues.filter(issue => issue.reason !== 'removed_field'), ...draft.projection.unavailable];
   if (!draft.projection.definition.dispatchable) issues.push({ name: '', reason: 'not_dispatchable' });
   const entries: Array<[string, string | boolean | number]> = [];
   for (const field of draft.projection.definition.inputs) {

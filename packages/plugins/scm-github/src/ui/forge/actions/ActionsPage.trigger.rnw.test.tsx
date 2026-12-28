@@ -22,7 +22,7 @@ const mounted: PluginUiTestkit[] = [];
 afterEach(async () => { await act(async () => { for (const fixture of mounted.splice(0)) await fixture.dispose(); }); });
 
 /** Host scope and Action transport only; activation, mounted parser, reads, page and Form are real. */
-async function mount(subPath: string, trigger: 'manual' | 'events' | 'unavailable' = 'manual', branch: string | null = 'main', selectedListed = true) {
+async function mount(subPath: string, trigger: 'manual' | 'events' | 'unavailable' | 'removed-input' = 'manual', branch: string | null = 'main', selectedListed = true) {
   const entries = new Map<string, { value: unknown; dispose(): void }>();
   function acquire<T>(key: string, create: () => { value: T; dispose(): void }) {
     if (!entries.has(key)) entries.set(key, create());
@@ -61,10 +61,14 @@ async function mount(subPath: string, trigger: 'manual' | 'events' | 'unavailabl
           if (id === GITHUB_CI_ACTION_IDS_V1.readTrigger) {
             if (trigger === 'unavailable') return { kind: 'unavailable', failure: { class: 'permission', code: 'definition_denied' } };
             const ref = typeof input === 'object' && input !== null && 'ref' in input ? String(input.ref) : '';
-            const manual = ref !== 'events-only' && (trigger === 'manual' || ref === 'release/current');
+            const manual = ref !== 'events-only' && (trigger === 'manual' || trigger === 'removed-input' || ref === 'release/current');
             return { kind: 'value', value: { workflowId: '42', ref, revision: (ref === 'main' ? 'a' : 'b').repeat(40),
               dispatchable: manual, triggers: manual ? ['push', 'workflow_dispatch'] : ['push', 'pull_request'],
-              inputs: manual ? [{ name: 'flag', type: 'boolean' }, { name: 'count', type: 'number' }, { name: 'target', type: 'environment', required: true }] : [] } };
+              inputs: manual ? [
+                { name: 'flag', type: 'boolean' },
+                ...(trigger === 'removed-input' && ref === 'release/current' ? [] : [{ name: 'count', type: 'number' }]),
+                { name: 'target', type: 'environment', required: true },
+              ] : [] } };
           }
           if (id === GITHUB_CI_ACTION_IDS_V1.listEnvironments) {
             const next = typeof input === 'object' && input !== null && 'cursor' in input;
@@ -226,6 +230,35 @@ describe('Actions trigger and lens parity', () => {
     await fixture.getByText('Manual dispatch');
     await act(async () => { await fixture.retire(); });
     await expect(control({ kind: 'setTriggerDraft', values: {} })).rejects.toMatchObject({ code: 'ui_host_unavailable' });
+  });
+
+  it('warns about a removed input, clears the notice on return, and dispatches without the input', async () => {
+    const { fixture, calls, control } = await mount('workflows/42', 'removed-input');
+    const notice = '“count” is no longer an input on this branch, so it won’t be sent.';
+    const run = () => fixture.getByRole('button', { name: 'Run workflow' });
+    await act(async () => { await fixture.press(await run()); });
+    const setDraft = async (count: number) => {
+      await fixture.getByRole('textbox', { label: 'count' });
+      await act(async () => { await control({ kind: 'setTriggerDraft', values: { flag: false, count, target: 'production' } }); });
+    };
+    const setRef = async (ref: string) => {
+      await act(async () => { await control({ kind: 'setTriggerRef', ref }); });
+      await fixture.getByRole('textbox', { label: 'Use workflow from', value: ref });
+    };
+    await setDraft(0);
+    await setRef('release/current');
+    await fixture.getByText(notice);
+    expect((await run()).state?.disabled).not.toBe(true);
+    await setRef('main');
+    await fixture.getByRole('textbox', { label: 'count' });
+    expect(await fixture.queryByText(notice)).toBeUndefined();
+    await setDraft(1);
+    await setRef('release/current');
+    await fixture.getByText(notice);
+    await act(async () => { await fixture.press(await run()); });
+    expect(calls.filter(call => call.id === GITHUB_CI_ACTION_IDS_V1.dispatchWorkflow)).toEqual([
+      { id: GITHUB_CI_ACTION_IDS_V1.dispatchWorkflow, input: { repository, workflowId: '42', ref: 'release/current', inputs: { flag: false, target: 'production' } } },
+    ]);
   });
 
   it('keeps visible Cancel available when the open form changes to an event-only ref', async () => {

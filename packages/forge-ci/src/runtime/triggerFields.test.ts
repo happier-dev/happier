@@ -37,7 +37,7 @@ describe('canonical trigger field projection and open drafts', () => {
     expect(readForgeCiTriggerValuesV1(zero)).toEqual({ kind: 'value', value: { mode: 'two', count: 0 } });
   });
 
-  it('preserves compatible explicit values by native name/type across reorder but requires review for removed fields/options/types', () => {
+  it('preserves compatible explicit values across reorder and blocks changed choices until corrected', () => {
     const first = projectForgeCiTriggerFieldsV1({ definition: definition([{ name: 'mode', type: 'choice', options: ['one', 'two'] }, { name: 'count', type: 'number' }]) });
     const draft = reconcileForgeCiTriggerDraftV1({ projection: first, values: { mode: 'two', count: 0 } });
     const reordered = projectForgeCiTriggerFieldsV1({ definition: definition([{ name: 'count', type: 'number' }, { name: 'mode', type: 'choice', options: ['one', 'two'] }], 'new') , baseline: first });
@@ -45,8 +45,10 @@ describe('canonical trigger field projection and open drafts', () => {
     expect(readForgeCiTriggerValuesV1(reconcileForgeCiTriggerDraftV1({ projection: reordered, baseline: draft }))).toEqual({ kind: 'value', value: { count: 0, mode: 'two' } });
     const changed = projectForgeCiTriggerFieldsV1({ definition: definition([{ name: 'mode', type: 'choice', options: ['one'] }], 'newer'), baseline: reordered });
     const reviewed = reconcileForgeCiTriggerDraftV1({ projection: changed, baseline: draft });
-    expect(readForgeCiTriggerValuesV1(reviewed)).toMatchObject({ kind: 'unavailable', issues: expect.arrayContaining([{ name: 'mode', reason: 'changed_options' }, { name: 'count', reason: 'removed_field' }]) });
-    expect(readForgeCiTriggerValuesV1(reconcileForgeCiTriggerDraftV1({ projection: changed, values: { mode: 'one' } }))).toEqual({ kind: 'value', value: { mode: 'one' } });
+    expect(readForgeCiTriggerValuesV1(reviewed)).toMatchObject({ kind: 'unavailable', issues: expect.arrayContaining([{ name: 'mode', reason: 'changed_options' }]) });
+    const corrected = updateForgeCiTriggerDraftV1(reviewed, { fields: { f0: 'one' } });
+    expect(corrected.issues).toEqual([{ name: 'count', reason: 'removed_field' }]);
+    expect(readForgeCiTriggerValuesV1(corrected)).toEqual({ kind: 'value', value: { mode: 'one' } });
   });
 
   it('keeps empty/denied environment options typed and never substitutes free text or a malformed select', () => {
