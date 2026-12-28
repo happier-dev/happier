@@ -42,7 +42,7 @@ export async function startHappySessionInVisibleWindowsConsole(params: {
     try { child = spawn(invocation.command, invocation.args, {
       cwd: params.workingDirectory,
       env: params.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     }); } catch (error) {
       const spawnFailure = classifySpawnFailure(error, { syscall: 'spawn', limits: params.readSpawnFailureLimits?.() });
@@ -51,19 +51,10 @@ export async function startHappySessionInVisibleWindowsConsole(params: {
     }
     observeProcessLaunch(child);
     let stdout = '';
-    let stderr = '';
 
     child.stdout?.on('data', (data) => {
       stdout = (
         stdout
-        + (Buffer.isBuffer(data)
-          ? data.toString('utf8')
-          : String(data))
-      ).slice(-16_384);
-    });
-    child.stderr?.on('data', (data) => {
-      stderr = (
-        stderr
         + (Buffer.isBuffer(data)
           ? data.toString('utf8')
           : String(data))
@@ -86,10 +77,7 @@ export async function startHappySessionInVisibleWindowsConsole(params: {
       if (code !== 0) {
         safeResolve({
           ok: false,
-          errorMessage:
-            `PowerShell exit ${
-              typeof code === 'number' ? code : 'unknown'
-            }. ${stderr.trim() || stdout.trim()}`.trim(),
+          errorMessage: `PowerShell exit ${typeof code === 'number' ? code : 'unknown'}.`,
         });
         return;
       }
@@ -98,8 +86,7 @@ export async function startHappySessionInVisibleWindowsConsole(params: {
       if (!identity) {
         safeResolve({
           ok: false,
-          errorMessage:
-            `Failed to parse exact Agent identity from PowerShell output: ${stdout.trim()}`,
+          errorMessage: 'PowerShell did not report an exact Agent identity.',
         });
         return;
       }

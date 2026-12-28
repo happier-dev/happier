@@ -103,7 +103,7 @@ describe('startHappySessionInVisibleWindowsConsole', () => {
     expect(spawnOptions?.env?.HAPPIER_VISIBLE_CONSOLE_AMBIENT_ONLY_TEST).toBeUndefined();
   });
 
-  it('returns error when pid is missing', async () => {
+  it('reports the missing identity without PowerShell output', async () => {
     const child = createFakeChildProcess();
     vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
 
@@ -114,11 +114,12 @@ describe('startHappySessionInVisibleWindowsConsole', () => {
       args: ['--version'],
     });
 
-    child.stdout.emit('data', Buffer.from('nope\r\n'));
+    child.stdout.emit('data', Buffer.from('example-private-argument\r\n'));
     child.emit('close', 0);
 
     const result = await p;
-    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ ok: false, errorMessage: expect.stringContaining('identity') });
+    expect(JSON.stringify(result)).not.toContain('example-private-argument');
   });
 
   it('returns error when pid is not a positive integer', async () => {
@@ -139,7 +140,7 @@ describe('startHappySessionInVisibleWindowsConsole', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('returns error when powershell exits non-zero', async () => {
+  it.each(['stdout', 'stderr'] as const)('reports a nonzero exit without PowerShell %s', async (stream) => {
     const child = createFakeChildProcess();
     vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
 
@@ -150,14 +151,11 @@ describe('startHappySessionInVisibleWindowsConsole', () => {
       args: ['--version'],
     });
 
-    child.stderr.emit('data', Buffer.from('cannot start process'));
+    child[stream].emit('data', Buffer.from('example-private-argument'));
     child.emit('close', 1);
 
     const result = await p;
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.errorMessage).toContain('PowerShell exit 1');
-      expect(result.errorMessage).toContain('cannot start process');
-    }
+    expect(result).toMatchObject({ ok: false, errorMessage: expect.stringContaining('PowerShell exit 1') });
+    expect(JSON.stringify(result)).not.toContain('example-private-argument');
   });
 });
