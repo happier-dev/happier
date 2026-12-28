@@ -1099,6 +1099,20 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
           }
         }
 
+        let viewportHeight = window.innerHeight;
+        window.addEventListener('resize', () => {
+          const previousHeight = viewportHeight;
+          viewportHeight = window.innerHeight;
+          if (!view || currentReadOnly || !view.hasFocus || viewportHeight <= 0 || viewportHeight >= previousHeight) return;
+          const caret = view.state.selection.main;
+          if (!caret.empty) return;
+          // Use the visual caret even on a logical line that wraps below the old viewport.
+          const coords = view.coordsAtPos(caret.head, caret.assoc || 1);
+          if (coords && coords.bottom > viewportHeight && coords.bottom <= previousHeight) {
+            view.dispatch({ effects: EditorView.scrollIntoView(caret, { y: 'nearest' }) });
+          }
+        });
+
         document.addEventListener('message', onMessage);
         window.addEventListener('message', onMessage);
 

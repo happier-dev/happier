@@ -3,7 +3,8 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
-import { useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
+import { FloatingChromeClearanceReservedContext, useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
+import { useKeyboardOpen } from '@/hooks/ui/useKeyboardHeight';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { Text } from '@/components/ui/text/Text';
@@ -16,6 +17,7 @@ import { HappierPressable, type HappierPressableProps } from '@happier-dev/plugi
 export type EditorAccessoryBarProps = Readonly<{
     children: React.ReactNode;
     variant?: 'panel' | 'inline';
+    keyboardSticky?: boolean;
     /** Panel only: keys that never scroll away, before the row (hide keyboard). */
     leading?: React.ReactNode;
     /** Panel only: the pinned end of the bar (Undo and the editor's Save stay in reach while the keys scroll). */
@@ -84,7 +86,17 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
         </View>
     </View>;
     const provided = <EditorAccessoryReachContext.Provider value={PANEL_KEY_REACH}>{bar}</EditorAccessoryReachContext.Provider>;
-    return <KeyboardStickyFooter onLayout={onSeatLayout} style={{ backgroundColor }}>{provided}</KeyboardStickyFooter>;
+    const footer = <KeyboardStickyFooter enabled={props.keyboardSticky} onLayout={onSeatLayout} style={{ backgroundColor }}>{provided}</KeyboardStickyFooter>;
+    return props.keyboardSticky === false ? <ResizedEditorFooterClearance>{footer}</ResizedEditorFooterClearance> : footer;
+}
+
+function ResizedEditorFooterClearance({ children }: React.PropsWithChildren) {
+    const keyboardOpen = useKeyboardOpen();
+    const clearanceReserved = React.useContext(FloatingChromeClearanceReservedContext);
+    // While the resized editor meets the keyboard, the chrome under it needs no room.
+    return <FloatingChromeClearanceReservedContext.Provider value={clearanceReserved || keyboardOpen}>
+        {children}
+    </FloatingChromeClearanceReservedContext.Provider>;
 }
 
 /**

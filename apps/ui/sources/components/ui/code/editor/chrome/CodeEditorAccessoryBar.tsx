@@ -50,6 +50,7 @@ export type EditorAccessorySave = Readonly<{
 
 export type CodeEditorAccessoryBarProps = Readonly<{
   editor: TextEditorHandle | null;
+  keyboardSticky?: boolean;
   save: EditorAccessorySave;
   /** Present when the file has change marks: steps to the next change and opens its peek. */
   onChanges?: () => void;
@@ -156,6 +157,7 @@ export const CodeEditorAccessoryBar = React.memo(
     const testID = props.testID ?? 'code-editor-accessory';
     return (
       <EditorAccessoryBar
+        keyboardSticky={props.keyboardSticky}
         testID={testID}
         accessibilityLabel={t('files.editing.editorKeys')}
         above={<EditorSignatureStrip help={signature} testID={`${testID}-signature`} />}

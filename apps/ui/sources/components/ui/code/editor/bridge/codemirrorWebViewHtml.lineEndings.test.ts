@@ -114,7 +114,7 @@ function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, r
             if (type === 'message') document.removeEventListener(type, listener);
         }
         for (const [type, listener] of windowListeners.mock.calls) {
-            if (type === 'message') window.removeEventListener(type, listener);
+            if (type === 'message' || type === 'resize') window.removeEventListener(type, listener);
         }
     };
     return { messages, send, getView, cleanup };
@@ -200,6 +200,47 @@ describe('native CodeMirror WebView line endings', () => {
             nativeBoundary.postMessage.mockReset();
             nativeBoundary.onMessage = null;
         }
+    });
+
+    it.each(['short line', 'wrapped row end'] as const)('reveals the focused caret at a %s after the WebView shrinks during typing', layout => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+        vi.stubGlobal('innerHeight', 768);
+        const bridge = bootBridge();
+        cleanup = bridge.cleanup;
+        const lines = Array.from({ length: 112 }, (_, index) => 'line ' + index);
+        const wrapped = layout === 'wrapped row end';
+        bridge.send('init', { doc: [...lines, wrapped ? 'wrapped '.repeat(160) : 'line 112'].join('\n') });
+        const editor = bridge.getView();
+        const reveal = vi.spyOn(view.EditorView, 'scrollIntoView');
+        editor.focus();
+        const length = editor.state.doc.length;
+        const typedAt = wrapped ? editor.state.doc.line(113).from + 80 : length;
+        const caret = state.EditorSelection.cursor(typedAt + 1, wrapped ? -1 : 0);
+        editor.dispatch({
+            changes: { from: typedAt, insert: 'x' }, selection: state.EditorSelection.create([caret]),
+            userEvent: 'input.type', scrollIntoView: true,
+        });
+        vi.runOnlyPendingTimers();
+        expect(editor.hasFocus).toBe(true);
+        expect(editor.state.selection.main.head).toBe(typedAt + 1);
+        reveal.mockClear();
+        // JSDOM has no visual wrapping. At a wrap boundary, the same character position either
+        // shows a caret at the end of the visible row or the start of the already hidden next row.
+        vi.spyOn(editor, 'coordsAtPos').mockImplementation((_pos, side) =>
+            wrapped && side !== -1 ? { left: 12, right: 12, top: 770, bottom: 792 }
+                : { left: 32, right: 32, top: 668, bottom: 690 });
+        const position = editor.lineBlockAt(typedAt + 1);
+        const blockBottom = wrapped ? 840 : 690;
+        editor.scrollDOM.scrollTop = Math.max(0, position.bottom - blockBottom);
+        vi.spyOn(editor.contentDOM, 'getBoundingClientRect').mockReturnValue(
+            new DOMRect(0, blockBottom - position.bottom, 400, position.bottom),
+        );
+
+        vi.stubGlobal('innerHeight', 460);
+        window.dispatchEvent(new Event('resize'));
+        vi.runOnlyPendingTimers();
+        expect(reveal).toHaveBeenCalledExactlyOnceWith(caret, { y: 'nearest' });
+        expect(editor.state.doc.length).toBe(length + 1);
     });
 
     it('sets monospace fallbacks in the isolated editor for a native-only font', () => {
