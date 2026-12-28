@@ -144,6 +144,14 @@ export type ReviewCommentsActionInputById = {
         clientMutationId: string;
         commentId: string;
         reason?: string | undefined;
+        suggestionReason?: undefined | {
+            kind: 'already_fixed';
+        } | {
+            kind: 'duplicate';
+            commentId: string;
+        } | {
+            kind: 'oversized_fix';
+        };
         authorDeviceId?: string | undefined;
         clientLamport?: number | undefined;
         eventEnvelope?: ActionDtoShape_2f9394d7bd8ade4f;
