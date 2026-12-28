@@ -83,7 +83,7 @@ import {
 import type { DesignFillControls, DesignFillCreateRequest, DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
-import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
+import { designViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
   buildDesignCommentParts,
   createDesignPresenceStore,
@@ -1792,9 +1792,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }).then(() => (work.frames[frameId] ? frameId : undefined));
   }
 
-  function addViewport() {
-    // The same next-width decision the editor's Add viewport label reads; the personal overlay is never persisted.
-    updateViewports(snapshot => designNextViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] }));
+  function addViewport(viewport: DesignWorkV1['viewports'][number]) {
+    updateViewports(snapshot => {
+      const current = designViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] });
+      return current.some(size => size.id === viewport.id) ? null : [...current, viewport];
+    });
   }
 
   /**

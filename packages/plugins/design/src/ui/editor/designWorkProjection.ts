@@ -531,17 +531,13 @@ const NEXT_VIEWPORTS = [
   { width: 1920, height: 1080, name: say('plugins.design.ui.wide', 'Wide') },
 ] as const;
 
-/**
- * The Work's viewports with one more: the widths it is drawn at today (its breakpoints when it lists no viewports, so
- * adding one never drops the ones on the canvas), then the next common width it lacks. The one decision both the
- * editor's Add viewport label and the `viewports/update` write read.
- */
-export function designNextViewports(work: DesignWorkV1, projection?: DesignBreakpointProjection): DesignWorkV1['viewports'] {
-  const current = designViewports(work, projection).map(({ id, name, width, height, frameOnly }) => ({ id, name, width, height, ...(frameOnly ? { frameOnly } : {}) }));
+/** The next common width the canvas does not already draw at. */
+export function designNextViewport(work: DesignWorkV1): DesignViewport {
+  const current = designViewports(work);
   const taken = new Set(current.filter((viewport) => !viewport.frameOnly).map((viewport) => viewport.width));
   const next = NEXT_VIEWPORTS.find((candidate) => !taken.has(candidate.width))
     ?? { width: Math.max(...taken) + 160, height: 1024, name: say('plugins.design.ui.custom', 'Custom') };
   let id = `vp-${next.width}`;
   for (let n = 2; current.some((viewport) => viewport.id === id); n++) id = `vp-${next.width}-${n}`;
-  return [...current, { id, name: next.name, width: next.width, height: next.height }];
+  return { id, ...next };
 }

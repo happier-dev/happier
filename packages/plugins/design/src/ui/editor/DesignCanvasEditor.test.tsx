@@ -1154,7 +1154,7 @@ mix-blend-mode: ;`);
     expect(onCreateFrame).toHaveBeenCalledWith('pricing');
     await act(async () => editor.button('Frame')!.click());
     await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-menu .dce-mi')].find((item) => item.textContent?.includes('Add viewport'))!.click());
-    expect(onAddViewport).toHaveBeenLastCalledWith('pricing-page');
+    expect(onAddViewport).toHaveBeenLastCalledWith(expect.objectContaining({ width: 768 }));
     await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-addvp')!.click());
     expect(onAddViewport).toHaveBeenCalledTimes(2);
     await act(async () => editor.button('New page')!.click());

@@ -3875,6 +3875,19 @@ describe('Studio tools on a brand-new Work', () => {
         input.dispatchEvent(new Event('input', { bubbles: true }));
     };
 
+    it.each(['slot', 'frame menu'])('saves the next advertised viewport from the %s without saving a personal width', async control => {
+        const work = createPricingWork();
+        const studio = await mountBlank({ opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 },
+            title: 'Pricing', work, canEdit: true, breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [768] } } });
+        if (control === 'frame menu') await act(async () => studio.button('Frame').click());
+        const item = control === 'slot' ? studio.host.querySelector<HTMLButtonElement>('.dce-addvp')
+            : [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-menu .dce-mi')]
+                .find(button => button.textContent?.includes('Add viewport'));
+        expect(item?.textContent).toContain('1024');
+        await act(async () => item!.click());
+        expect(studio.head().work.viewports.map(view => view.width)).toEqual([...work.viewports.map(view => view.width), 1024]);
+    });
+
     it('the Work menu\'s Viewports page turns a social preset on through one viewports/update', async () => {
         const studio = await mountBlank();
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());

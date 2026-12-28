@@ -171,7 +171,7 @@ import {
   designAddViewportSlots,
   designColorLabel,
   designDefaultModeId,
-  designNextViewports,
+  designNextViewport,
   type DesignStylesOf,
   designTokenLabel,
   type DesignFramePlacement,
@@ -269,7 +269,7 @@ export type DesignCanvasEditorProps = Readonly<{
    */
   onCreateFrame?: (pageId: string | null, layerTree?: DesignLayerTreeV1) => void | Promise<string | undefined>;
   /** Draw a linked frame at one more viewport. */
-  onAddViewport?: (frameId: string) => void;
+  onAddViewport?: (viewport: DesignWorkV1['viewports'][number]) => void;
   /** Add a page; resolves with the new page once the Work shows it, so the editor opens it. */
   onCreatePage?: () => void | Promise<string | undefined>;
   /** Resolve a comment thread (its Discussion closes). */
@@ -2793,7 +2793,7 @@ type CanvasProps = {
   /** Changes when the selection does, so a selection under chrome is brought clear. */
   selectionKey: string;
   onNewFrame?: () => void;
-  onAddViewport?: (frameId: string) => void;
+  onAddViewport?: (viewport: DesignWorkV1['viewports'][number]) => void;
   /** The editable Studio's Insert menu, beside Text in the tool pill. */
   insert?: ReactNode;
   children?: ReactNode;
@@ -3646,7 +3646,7 @@ function Canvas(props: CanvasProps) {
   const twins = placements.filter((placement) => placement.linked && !placement.primary);
   const slots = designAddViewportSlots(placements);
   const { onAddViewport, insert } = props;
-  const nextViewport = designNextViewports(work).at(-1)!;
+  const nextViewport = designNextViewport(work);
   // Add viewport links the frame in view (or the page's first frame) to one more width.
   const viewportTarget = placements.find((placement) => placement.frameId === props.activeFrameRef.current && !work.frames[placement.frameId]?.viewportId)
     ?? placements.find((placement) => !work.frames[placement.frameId]?.viewportId)
@@ -3738,7 +3738,7 @@ function Canvas(props: CanvasProps) {
             className="dce-addvp"
             aria-label={say('plugins.design.ui.addViewport', 'Add viewport')}
             style={{ left: slot.x, top: slot.y, width: slot.width, height: slot.height, ['--sw' as string]: slot.width }}
-            onClick={() => onAddViewport(slot.frameId)}
+            onClick={() => onAddViewport(nextViewport)}
           >
             <div>
               <span className="pl">
@@ -3829,7 +3829,7 @@ function Canvas(props: CanvasProps) {
                 role="menuitem"
                 onClick={() => {
                   props.onFrameMenu(false);
-                  onAddViewport(viewportTarget.frameId);
+                  onAddViewport(nextViewport);
                 }}
               >
                 <span className="g">
