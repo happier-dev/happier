@@ -82,8 +82,7 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
             permission: { id: 'question', status: 'approved', answeredBy: { kind: 'person' } } }, metadata: null,
             answeringSession: { sessionId: 'manager', name: 'Bot owner' } });
         expect(person.answeredBy).toEqual({ kind: 'person' });
-        expect(person.answeredByLabel).toBeTruthy();
-        expect(person.answeredByLabel).not.toContain('Bot owner');
+        expect(person.answeredByLabel).toBeNull();
         expect(model.title).toBe(withoutActor.title);
         expect(model.subtitle).toBe(withoutActor.subtitle);
         const unnamed = resolveToolHeaderTextPresentation({ tool, metadata: null,

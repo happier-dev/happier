@@ -48,7 +48,9 @@ describe('resolveToolHeaderTextPresentation', () => {
         const model = resolveToolHeaderTextPresentation({ tool, metadata: null,
             answeringSession: { sessionId: 'manager', name: 'Daily' } });
         expect(model.answeredBy).toEqual(answeredBy);
-        expect(model.answeredByLabel).toBeTruthy();
+        // An answer typed in the Agent's own terminal records no Account, so the row names nobody.
+        if (answeredBy.kind === 'session') expect(model.answeredByLabel).toContain('Daily');
+        else expect(model.answeredByLabel).toBeNull();
         expect(resolveToolHeaderTextPresentation({ tool: { ...tool, permission: { ...tool.permission!, answeredBy: undefined } },
             metadata: null }).answeredByLabel).toBeNull();
     });
