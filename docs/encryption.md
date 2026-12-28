@@ -115,6 +115,11 @@ details; this list is the overview.
   the name of a person you chose, within the access you gave them.
   On a computer added as Restricted, the Home alone says which of the people you
   chose starts something there.
+- **Somebody who was given a computer's key and also controls the Home can work
+  there as its owner.** Direct computer commands, such as running a shell command,
+  accept that key together with the Home's word about who is asking. Showing the
+  Vault recovery phrase and work that uses your Account's keys need your own
+  device's proof as well.
 - **What your Agents may do on somebody else's computer arrives on the Home's
   word, like the start itself.** With an encrypted Account your own device sends
   your Action choices there. A dishonest Home could loosen them on that
