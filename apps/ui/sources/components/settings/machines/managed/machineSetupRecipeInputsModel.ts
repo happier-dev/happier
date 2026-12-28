@@ -30,7 +30,12 @@ export function readMachineSetupRecipeInputState(setup: MachineSetupV1, projecti
             !Object.hasOwn(input, key) && issue.pointer === `/${key.replace(/~/g, '~0').replace(/\//g, '~1')}`));
         const valid = form.missing === null && schemaValid
             && machineRecipeInputConstraintsSatisfiedV1(recipe.definition, inputs);
-        return [{ index, recipe, input, ...form, valid }];
+        // Fields whose present value the recipe refuses, or that it still lacks.
+        const refused = form.fields.filter(field => {
+            const pointer = `/${field.path.split('.').join('/')}`;
+            return issues.some(issue => issue.pointer === pointer || issue.pointer.startsWith(`${pointer}/`));
+        });
+        return [{ index, recipe, input, ...form, refused, valid }];
     });
     return { valid: rows.every(row => row.valid), rows };
 }
