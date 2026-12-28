@@ -14,7 +14,7 @@ import { AccountServiceMark } from '@/components/settings/account/AccountService
 import { AccountAddDeviceAction } from '@/components/settings/account/AccountAddDeviceAction';
 import { ThisComputerServersMenuSection } from '@/components/settings/machines/localControl/ThisComputerServersMenuSection';
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
-import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayAddress, resolveDirectoryHomeDisplayLabel, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -381,7 +381,7 @@ function AccountStep(props: Readonly<{
                 actions={service.linkedHomes.map((home) => ({
                     id: `account-directory-home-${home.homeServerIdentityId}`,
                     testID: `connection-popover-account-directory-home-${home.homeServerIdentityId}`,
-                    label: home.label,
+                    label: resolveDirectoryHomeDisplayLabel(home),
                     subtitle: resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl),
                     icon: <HomeMark serverUrl={home.canonicalServerUrl} />,
                 }))}
