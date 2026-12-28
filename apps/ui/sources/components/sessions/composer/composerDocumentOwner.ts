@@ -284,13 +284,15 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
         for (const listener of listeners) listener();
     };
 
-    const replaceDocument = (nextInput: ComposerDraftDocument): number => {
-        const reconciled = reconcileComposerDraftDocumentTextReplacementInternal(document, nextInput);
-        const next = freezeDocument(reconciled.document);
+    const commitDocument = (
+        nextInput: ComposerDraftDocument,
+        reconciled?: Pick<ReturnType<typeof reconcileComposerDraftDocumentTextReplacementInternal>, 'mentionsKnownDifferent' | 'mentionsKnownUnchanged'>,
+    ): number => {
+        const next = freezeDocument(nextInput);
         const textChanged = document.text !== next.text;
-        const mentionsChanged = reconciled.mentionsKnownDifferent
+        const mentionsChanged = reconciled?.mentionsKnownDifferent
             ? true
-            : reconciled.mentionsKnownUnchanged
+            : reconciled?.mentionsKnownUnchanged
                 ? false
                 : !sameComposerList(document.structuredInputMentions, next.structuredInputMentions);
         const attachmentsChanged = !sameComposerList(document.composerAttachments, next.composerAttachments);
@@ -303,6 +305,11 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
         if (attachmentsChanged) composerAttachmentsMutationRevision += 1;
         emit();
         return revision;
+    };
+
+    const replaceDocument = (nextInput: ComposerDraftDocument): number => {
+        const reconciled = reconcileComposerDraftDocumentTextReplacementInternal(document, nextInput);
+        return commitDocument(reconciled.document, reconciled);
     };
 
     const owner: MutableComposerDocumentOwner = {
@@ -330,7 +337,7 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
                 }),
                 composerAttachments: mutation.attachments.map(composerAttachmentViewToDraft),
             };
-            return { status: 'applied', revision: replaceDocument(next) };
+            return { status: 'applied', revision: commitDocument(next) };
         },
         captureCurrentness: () => ({
             ref: input.ref,

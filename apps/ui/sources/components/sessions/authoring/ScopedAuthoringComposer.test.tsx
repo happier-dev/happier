@@ -194,6 +194,43 @@ describe('ScopedAuthoringComposer', () => {
         });
     });
 
+    it('retains the bound chip between two Workflow edits until a typed edit crosses its token', async () => {
+        const custody = (await import('@/components/sessions/authoring/authoringComposerCustody'))
+            .createWorkflowAuthoringComposerCustody('workflow-edits').entryFor('review');
+        const reference = { kind: 'partner.reference', ref: 'partner:issue-42', token: '@issue', label: 'Issue #42' };
+        const screen = await renderScreen(<ScopedAuthoringComposer
+            custody={custody}
+            scope={{ kind: 'session', sessionId: 's1', serverId: runtime.serverId }}
+            document={{ text: 'Read @issue now', references: [reference], attachments: [] }}
+            onChangeDocument={() => {}}
+            placeholder="Describe the step"
+        />);
+        const initial = readComposerPresentationSnapshot(custody.ref);
+        if (!initial) throw new Error('Expected mounted Workflow composer target');
+        const boundReference = { ...reference, start: 5, end: 11 };
+        expect(initial.references).toEqual([boundReference]);
+
+        await act(async () => {
+            expect(applyComposerPresentationTransaction({
+                ref: custody.ref,
+                transaction: { expectedRevision: initial.revision, operations: [
+                    { kind: 'text.replaceRange', range: { start: 0, end: 4 }, text: 'Open' },
+                    { kind: 'text.replaceRange', range: { start: 12, end: 15 }, text: 'too' },
+                ] },
+            })).toEqual({ status: 'applied', revision: initial.revision + 1 });
+        });
+        expect(readComposerPresentationSnapshot(custody.ref)).toMatchObject({
+            revision: initial.revision + 1, text: 'Open @issue too', references: [boundReference],
+        });
+
+        await act(async () => {
+            screen.findByType<typeof AgentInput>(AgentInput).props.onChangeText?.('Open @other too');
+        });
+        expect(readComposerPresentationSnapshot(custody.ref)).toMatchObject({
+            revision: initial.revision + 2, text: 'Open @other too', references: [],
+        });
+    });
+
     it('round-trips and removes portable Workflow references and attachments through the shared composer owner', async () => {
         const onChangeDocument = vi.fn();
         const custody = (await import(
