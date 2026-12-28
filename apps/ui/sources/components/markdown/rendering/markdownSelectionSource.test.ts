@@ -142,6 +142,15 @@ describe('locatePublicReviewPinInMarkdown', () => {
         expect(locatePublicReviewPinInMarkdown('Same. Same.', pin('Same.', {}, 0.5))).toEqual({ start: 6, end: 11 });
     });
 
+    it('keeps a quote that ends in bracketed words which are no link', () => {
+        const source = 'Read the [guide][handbook] first [optional].\n\n[handbook]: https://example.test/guide';
+        const captured = pin('guide first [optional].', { prefix: 'Read the ' }, 0.2);
+        expect(locatePublicReviewPinInMarkdown(source, captured)).toEqual({
+            start: source.indexOf('guide'),
+            end: source.indexOf('[optional].') + '[optional].'.length,
+        });
+    });
+
     it('detaches an edited quote when two words have become one', () => {
         const quote = { kind: 'text_quote', exact: 'now here', prefix: 'We are ', suffix: '.' } as const;
         const captured = encodeMarkdownTextQuoteAnchor(quote, { start: 7, end: 15, totalLength: 16 });

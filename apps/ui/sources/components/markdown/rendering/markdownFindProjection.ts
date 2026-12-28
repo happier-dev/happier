@@ -6,7 +6,7 @@ import { normalizeInlineCodeText } from '../parseMarkdownSpansCore';
 import { markdownUiLinkPolicy } from '../enriched/enrichedMarkdownLinkHandling';
 import { readInlineCodeMarkdownLink, type MarkdownLinkNormalizationOptions } from '../markdownLinkPolicyCore';
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
-import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax, readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
 import { splitMarkdownRenderSegments } from '@/components/markdown/rendering/splitMarkdownRenderSegments';
 import { normalizeLooseListContinuations } from '@/components/markdown/rendering/normalizeLooseListContinuations';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
@@ -80,6 +80,7 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
             cursor = newline + 1;
         }
     };
+    let referenceDestinations: ReadonlyMap<string, string>;
     const visit = (node: SyntaxNode, source: string, base: number, styles: MarkdownSpan['styles'] = [], url?: string | null): void => {
         if (hiddenMarks.has(node.name) || node.name === 'LinkReference' || node.name === 'HorizontalRule') return;
         // md4c 0.5.0's actual Text projection omits entities outside code; Find
@@ -111,7 +112,16 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
             const start = marks[0]?.to ?? node.from;
             const end = marks[1]?.from ?? node.to;
             const destination = node.getChild('URL');
-            const linkUrl = node.name === 'Link' && destination ? source.slice(destination.from, destination.to) : null;
+            const referenceUrl = !destination && marks.length === 2
+                ? readMarkdownReferenceDestination(source, node, start, end, referenceDestinations) : undefined;
+            if (!destination && marks.length === 2 && referenceUrl === undefined) {
+                appendText(source, node.from, start, base, styles, url);
+                visitRange(node, source, base, start, end, styles, url);
+                appendText(source, end, node.to, base, styles, url);
+                return;
+            }
+            const linkUrl = node.name === 'Link'
+                ? destination ? source.slice(destination.from, destination.to) : referenceUrl ?? null : null;
             visitRange(node, source, base, start, end, styles, linkUrl);
             return;
         }
@@ -178,7 +188,9 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
         if (segment.type === 'enriched-markdown') {
             const renderMarkdown = segment.renderMarkdown ?? segment.markdown;
             const definitionPrefixLength = renderMarkdown.length - segment.markdown.length;
-            visit(parseMarkdownSyntax(renderMarkdown).topNode, renderMarkdown, segment.sourceStart - definitionPrefixLength);
+            const tree = parseMarkdownSyntax(renderMarkdown);
+            referenceDestinations = readMarkdownReferenceDestinations(renderMarkdown, tree);
+            visit(tree.topNode, renderMarkdown, segment.sourceStart - definitionPrefixLength);
             continue;
         }
         if (segment.type === 'container-block') {

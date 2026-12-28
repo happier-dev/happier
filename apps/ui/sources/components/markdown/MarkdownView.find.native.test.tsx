@@ -23,6 +23,23 @@ describe('Native Markdown Find fallback', () => {
         expect(screen.findByType('Link').props.asChild).toBe(true);
     });
 
+    it('keeps reference links and highlights their exact label when the definition is in another run', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const markdown = [
+            'Read the [guide][handbook] first.',
+            '',
+            '```txt', 'guide', '```',
+            '',
+            '[handbook]: https://example.test/guide',
+        ].join('\r\n');
+        const start = markdown.indexOf('guide');
+        const screen = await renderScreen(<MarkdownView markdown={markdown}
+            findSourceRanges={[{ start, end: start + 'guide'.length, current: true }]} />);
+
+        expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['guide']);
+        expect(screen.findByType('Link').props.href).toBe('https://example.test/guide');
+    });
+
     it('highlights literal option text without changing option activation', async () => {
         const { MarkdownView } = await import('./MarkdownView');
         const markdown = '<options>\n<option>**needle**</option>\n<option>needle</option>\n</options>';

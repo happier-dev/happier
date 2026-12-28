@@ -104,7 +104,20 @@ describe('projectMarkdownFindText', () => {
             const children = Array.isArray(value.children) ? value.children : [];
             return (typeof value.content === 'string' ? value.content : '') + children.map(readText).join('');
         };
-        for (const source of ['**bold *nested***', '\\* &amp; &#x1F600; `&amp;`', '[shown][ref]\n\n[ref]: https://hidden', '<i>visible</i>', '# heading ###', 'heading\n====', ' visible 😀 ', 'a \nb', 'a  \nb', 'a\n  b']) {
+        for (const source of [
+            'Read the [guide][handbook] first.\n\n[handbook]: https://example.test/guide',
+            'Read [undefined] and [guide][missing].',
+            '**bold *nested***',
+            '\\* &amp; &#x1F600; `&amp;`',
+            '[shown][ref]\n\n[ref]: https://hidden',
+            '<i>visible</i>',
+            '# heading ###',
+            'heading\n====',
+            ' visible 😀 ',
+            'a \nb',
+            'a  \nb',
+            'a\n  b',
+        ]) {
             const ast: unknown = await runtime.parseMarkdown(source);
             expect(projectMarkdownFindText(source).text).toBe(readText(ast));
         }
