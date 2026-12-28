@@ -18,6 +18,7 @@ import { writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTri
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
@@ -72,10 +73,15 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
     const then = set.target ? readTriggerThen(set.target, set.context?.executionTarget, set.context?.inputs) : null;
     const runsInChoice = then?.kind === 'sendPrompt' ? then.runsIn : undefined;
     const sessionId = runsInChoice?.kind === 'session' ? runsInChoice.sessionId : set.scopeSessionId;
-    const runsIn = runsInChoice && runsInChoice.kind !== 'session' ? t(`workflows.triggers.then.runsInChoice.${runsInChoice.kind}`)
+    const otherDestination = runsInChoice && runsInChoice.kind !== 'session' ? t(`workflows.triggers.then.runsInChoice.${runsInChoice.kind}`)
         : set.context?.executionTarget?.kind === 'detached_run' ? t('workflows.triggers.then.runsInChoice.backgroundRun')
-            : sessionId ? readSessionDisplayTitle({ sessionId, serverId: serverId ?? source?.serverId }) ?? t('workflows.triggers.then.session')
-                : set.project?.directory;
+            : null;
+    const isSessionVisible = useSessionRecordingVisibility(otherDestination === null && !!sessionId);
+    const sessionServerId = serverId ?? source?.serverId;
+    const runsIn = otherDestination ?? (sessionId
+        ? (isSessionVisible({ sessionId, serverId: sessionServerId })
+            ? readSessionDisplayTitle({ sessionId, serverId: sessionServerId }) : null) ?? t('workflows.triggers.then.session')
+        : set.project?.directory);
     const body = then?.kind === 'sendPrompt' ? then.prompt : then?.kind === 'notifyMe' ? then.message
         : describeTriggerTarget(set.target, () => null);
     const openTrigger = binding && source?.navigate ? (view?: 'history') => {
