@@ -7,7 +7,7 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { retainDesignLockedStylesheet } from '../artifacts/designCode.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { DesignBreakpointProjectionSchema } from '../artifacts/designSystemV1.js';
+import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designId, importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
@@ -32,7 +32,7 @@ import {
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -49,6 +49,7 @@ const variantSaveInput = DesignPanelVariantDraftSchema.extend({
     hypothesis: DesignPanelCandidateSchema.shape.hypothesis,
     target: DesignPanelTargetSchema,
     breakpoints: DesignBreakpointProjectionSchema.shape.breakpoints.optional(),
+    sharedBreakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)),
 });
 
 const [completedVariant, failedVariant] = DesignPanelVariantOutcomesSchema.element.options;
@@ -146,8 +147,11 @@ export const designPanelResultActions = {
                 const targetFrame = target.frames[0]!;
                 const opened = await openDesignWorkRevision(context, target.ref, target.revision);
                 const { work: seed, artifact: { header } } = opened;
-                const breakpoints = input.breakpoints ?? (await readWorkBreakpoints(context, serverId, opened)).breakpoints;
-                const scene = resolveDesignRenderScene(seed, targetFrame, { breakpoints, personalBreakpoints: [] });
+                const sharedBreakpoints = input.sharedBreakpoints === undefined
+                    ? await readWorkBaseWidths(context, serverId, opened) : input.sharedBreakpoints;
+                const scene = resolveDesignRenderScene(seed, targetFrame, {
+                    breakpoints: resolveDesignBreakpoints(sharedBreakpoints ?? undefined), personalBreakpoints: [],
+                });
                 if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The Panel target frame is unavailable.' });
                 const work: DesignWorkV1 = {
                     ...emptyWork,
@@ -157,7 +161,8 @@ export const designPanelResultActions = {
                         ...(scene.frame.viewportId ? { viewportId: scene.frame.viewportId } : {}),
                         ...(scene.frame.modeId ? { modeId: scene.frame.modeId } : {}) } },
                     viewports: seed.viewports,
-                    themeModes: seed.themeModes, breakpoints: [...breakpoints],
+                    themeModes: seed.themeModes,
+                    ...(sharedBreakpoints ? { breakpoints: [...sharedBreakpoints] } : {}),
                     ...(seed.designSystem ? { designSystem: seed.designSystem } : {}),
                 };
                 const scenes = Object.values(work.frames);
@@ -222,8 +227,7 @@ export const designPanelResultActions = {
                     signal.throwIfAborted();
                     try {
                         const { revision, ...ref } = variant;
-                        const { work } = await openDesignWorkRevision(context, ref, revision, { includeAssets: false });
-                        return work;
+                        return await openDesignWorkRevision(context, ref, revision, { includeAssets: false });
                     } catch (error) {
                         signal.throwIfAborted();
                         if (!isPluginError(error) || !['artifact_not_found', 'artifact_encryption_material_unavailable',
@@ -245,26 +249,28 @@ export const designPanelResultActions = {
                         pending = readFrames(candidate);
                         framesByRevision.set(key, pending);
                     }
-                    const work = await pending;
-                    if (!work || !candidate.frameIds.every(frameId => Object.hasOwn(work.frames, frameId))) return undefined;
-                    const frames = candidate.frameIds.map(frameId => work.frames[frameId]!);
-                    return { candidate, frames, work };
+                    const opened = await pending;
+                    if (!opened || !candidate.frameIds.every(frameId => Object.hasOwn(opened.work.frames, frameId))) return undefined;
+                    const frames = candidate.frameIds.map(frameId => opened.work.frames[frameId]!);
+                    return { candidate, frames, opened };
                 }));
                 const candidates = admitted.filter(candidate => candidate !== undefined);
-                const renderTargets = candidates.flatMap(({ candidate, frames, work }) => {
+                const renderTargets = (await Promise.all(candidates.map(async ({ candidate, frames, opened }) => {
                     const { revision, ...ref } = candidate.variant;
+                    const projection = !opened.work.viewports.length && frames.some(frame => frame.viewportId === undefined)
+                        ? await readWorkBreakpoints(context, ref.serverId, opened) : undefined;
                     return frames.flatMap(({ frameId, frameRevision }) => {
-                        const scene = resolveDesignRenderScene(work, { frameId, frameRevision });
+                        const scene = resolveDesignRenderScene(opened.work, { frameId, frameRevision }, projection);
                         return scene.ok ? [{ ref, revision, frameId, frameRevision, viewportId: scene.viewportId, modeId: scene.modeId }] : [];
                     });
-                });
+                }))).flat();
                 return projectNativeJsonValueForTransport({ renderTargets, ...(candidates.length ? {
                     judgeCandidates: candidates.map(({ candidate: { variant, frameIds } }) => ({ variant, frameIds })),
                     reviewFrames: candidates.map(({ candidate, frames }) => ({ candidate,
                         frames: frames.map(({ frameId, frameRevision, layerTree }) => ({ frameId, frameRevision, layerTree })),
                     })),
                 } : {}) });
-            }),
+            }, { settings: true }),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelJudgeCandidatesResultSchema, improveBestResult, improveDraftResult, DesignPanelJudgeImagesResultSchema])),
     },
     [DESIGN_ACTION_IDS.panelSummary]: {

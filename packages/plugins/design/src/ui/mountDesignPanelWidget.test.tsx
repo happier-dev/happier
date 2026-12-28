@@ -1663,6 +1663,38 @@ describe('Design Panel journeys from the mounted card', () => {
     /** The person goes to the other pane. */
     const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
 
+    it('draws the Mix at the viewer width in the saved mode without saving that width', async () => {
+        const { native, hostApi } = await mixedDesigns();
+        const original = native.rows.get('destination')!;
+        delete original.breakpoints;
+        delete original.frames[frameId]!.viewportId;
+        original.viewports = [];
+        original.frames[frameId]!.modeId = 'dark';
+        original.themeModes = [
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-mix': '#fff' } },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-mix': '#123' } },
+        ];
+        const page = await mountJourney(runId, {
+            ...hostApi,
+            executeAction: ((id, input, options) => id === DESIGN_ACTION_IDS.settings
+                ? Promise.resolve({ preferences: { breakpoints: [511] } })
+                : hostApi.executeAction!(id, input, options)) as typeof hostApi.executeAction,
+        });
+        await page.click('Select parts');
+        await page.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(page.element, 2)!.click());
+        await page.pick(['ArrowDown', ' ']);
+        await page.click('Mix');
+        const preview = page.element.querySelector<HTMLElement>('.dpc-live .dpc-stage');
+        expect(preview?.style.width).toBe('511px');
+        const drawing = preview?.querySelector('.dpc-host')?.shadowRoot;
+        expect(drawing?.querySelector<HTMLElement>('[data-sc-frame]')?.style.getPropertyValue('--sc-mix')).toBe('#123');
+        await page.click('Apply to Pricing');
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        expect(native.rows.get('destination')?.breakpoints).toBeUndefined();
+        expect(native.rows.get('destination')?.viewports).toEqual([]);
+    });
+
     it('offers to follow the remaining design after a saved Mix and an interrupted watch', async () => {
         const { native, applied, hostApi } = await mixedDesigns();
         native.titles.set('second', 'Second');

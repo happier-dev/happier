@@ -24,6 +24,7 @@ import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_
 import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, type PublishedDesignSystemScope } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
+import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
@@ -1149,7 +1150,7 @@ export async function mountDesignPage(context: RenderContext) {
                 const proposalId = globalThis.crypto.randomUUID();
                 const preview: DesignPanelMix = {
                     destination: title, parts: parts.filter(part => copied.has(designMixPartKey(part))),
-                    work: composed.work, frameId: composed.frame.frameId,
+                    work: designWorkWithEffectiveViewports(composed.work, destination.opened.breakpointProjection), frameId: composed.frame.frameId,
                     ...(destination.opened.media ? designBrowserMedia(destination.opened.media) : {}),
                     onBack() {
                         controls.preview(undefined);

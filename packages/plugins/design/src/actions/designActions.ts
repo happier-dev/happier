@@ -736,7 +736,7 @@ export const designActions = {
             }
             const basis = await openSelectedWork(context, input.ref, input.revision, { includeAssets: input.includeAssets === true });
             const { work } = basis;
-            const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);
+            const { breakpoints, personalBreakpoints, sharedBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);
             const breakpointProjection = { breakpoints: [...breakpoints], personalBreakpoints: [...personalBreakpoints] };
             const mergedBreakpoints = [...new Set([...breakpoints, ...personalBreakpoints])];
             const { artifact } = basis;
@@ -749,7 +749,7 @@ export const designActions = {
                     frameId: frame.frameId, frameRevision: frame.frameRevision, viewportId: scene.viewportId, modeId: scene.modeId };
             })();
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
-                breakpoints: mergedBreakpoints, breakpointProjection, ...(renderTarget ? { renderTarget } : {}) };
+                breakpoints: mergedBreakpoints, breakpointProjection, sharedBreakpoints, ...(renderTarget ? { renderTarget } : {}) };
         }, { invokingUi: true, settings: true, returnsContent: 'files',
             description: 'Start here to look at or change a Design. Pass ref { kind: "artifact", serverId, artifactId }. Returns the revision and, in work.frames, each frame’s id, frameRevision and layers.' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,

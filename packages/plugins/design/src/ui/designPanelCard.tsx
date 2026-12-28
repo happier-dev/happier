@@ -34,6 +34,7 @@ import {
   type DesignMixPinned,
 } from './editor/designNavigation.js';
 import { designFrameViewports, designViewports } from './editor/designWorkProjection.js';
+import { resolveDesignFrameModeId } from '../render/resolveDesignRenderScene.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
 
@@ -645,7 +646,7 @@ export function DesignPanelCardStatus(props: Readonly<{
 
 export function DesignPanelCard(props: DesignPanelCardProps) {
   // Previews open in the work's mode matching the app's appearance (its first mode when it has no such mode).
-  const [modeKind, setModeKind] = useState<'light' | 'dark' | null>(props.appearance ?? null);
+  const [modeKind, setModeKind] = useState<'light' | 'dark' | null>(null);
   const focus =
     props.variants.find((variant) => variant.id === props.focusVariantId) ??
     props.variants[0];
@@ -659,7 +660,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   const light = focusWork?.themeModes.find((mode) => mode.kind === 'light');
   const dark = focusWork?.themeModes.find((mode) => mode.kind === 'dark');
   const modeId = (work: DesignWorkV1): string | null =>
-    work.themeModes.find((mode) => mode.kind === modeKind)?.id ?? work.themeModes[0]?.id ?? null;
+    work.themeModes.find((mode) => mode.kind === (modeKind ?? props.appearance))?.id ?? work.themeModes[0]?.id ?? null;
   const selectedMode = focusWork ? modeId(focusWork) : null;
   const { pickedHere, previousPicks } = useMemo(() => {
     const pickedHere: { layerId: string; label: string }[] = [];
@@ -1129,7 +1130,9 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           >
             {mix ? (
               <>
-                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={modeId(mix.work)} height={previewHeight} reflow
+                <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={resolveDesignFrameModeId(
+                  mix.work.frames[mix.frameId]?.modeId, mix.work.themeModes.find(mode => mode.kind === modeKind)?.id, modeId(mix.work),
+                ) ?? null} height={previewHeight} reflow
                   fit={props.inDetails ? 'width' : 'contain'} resolveAsset={mix.resolveAsset ?? props.resolveAsset} fonts={mix.fonts} />
                 {mix.outcome ? (
                   <span className="dpc-ribbon" role="status">

@@ -30,6 +30,7 @@ export async function readOpenedDesignBreakpoints(opened: OpenedDesignBreakpoint
         read.readPreferences(),
         readOpenedDesignBaseWidths(opened, sourceId => read.readProjectBreakpoints(sourceId)),
     ]);
-    return projectDesignBreakpoints({ work: base,
-        account: account.breakpoints, alwaysIncludePersonal: account.alwaysIncludePersonalBreakpoints });
+    return { ...projectDesignBreakpoints({ work: base,
+        account: account.breakpoints, alwaysIncludePersonal: account.alwaysIncludePersonalBreakpoints }),
+        sharedBreakpoints: base ?? null };
 }

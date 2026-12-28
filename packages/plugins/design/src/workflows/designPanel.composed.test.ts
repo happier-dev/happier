@@ -76,6 +76,7 @@ import { createPluginRuntimeOccurrenceId } from '../../../../../apps/cli/src/plu
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { createDesignMixFixture, parentMessageRef, pinned, work } from '../../testkit/designMixFixture.js';
 import { createSignedJudgeHome } from '../../testkit/signedJudgeHome.js';
@@ -118,6 +119,7 @@ it.each([
     { judge: 'invalid_with_unreadable', allFailed: false },
     { judge: 'failed', allFailed: false },
     { judge: 'rendered', allFailed: false },
+    { judge: 'viewer_width_only', allFailed: false },
     { judge: 'signed', allFailed: false },
     { judge: 'signed_replay', allFailed: false },
     { judge: 'signed_improve', allFailed: false },
@@ -157,7 +159,9 @@ it.each([
     const workspace = { machineId: signedHome?.machineId ?? 'remote-machine', directory: '/repo', checkoutRootPath: '/repo' };
     const originSessionId = 'coding-session';
     const accountId = signedHome?.accountId ?? 'requester';
-    const rendered = judge === 'rendered' || Boolean(signedHome);
+    const viewerWidthOnly = judge === 'viewer_width_only';
+    const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: true };
+    const rendered = judge === 'rendered' || viewerWidthOnly || Boolean(signedHome);
     const session = { serverId: 'home', sessionId: originSessionId };
     const target = { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: signedImprovement ? 1 : 3 },
         frames: [{ frameId: 'hero', frameRevision: 3 }] };
@@ -206,10 +210,10 @@ it.each([
         { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-brand': '#f03' } },
         { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-brand': '#09f' } },
     ];
-    seed.viewports = [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
-    seed.frames.hero!.viewportId = 'phone';
+    seed.viewports = viewerWidthOnly ? [] : [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
+    if (!viewerWidthOnly) seed.frames.hero!.viewportId = 'phone';
     seed.frames.hero!.modeId = 'light';
-    if (!changingWidths) seed.breakpoints = [1024];
+    if (!changingWidths && !viewerWidthOnly) seed.breakpoints = [1024];
     seed.designSystem = { serverId: 'home', artifactId: 'brand-system', bodyVersion: 2 };
     if (signedImprovement) expect(await signedHome!.save(target.ref.artifactId,
         { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed' }, seed)).toEqual(target.revision);
@@ -352,8 +356,12 @@ it.each([
                             header: artifact.header, body: JSON.stringify(artifact.body) } };
                     },
                     async openRepo() { throw new Error('Expected the saved design to render'); },
+                    readBreakpoints: opened => readOpenedDesignBreakpoints(opened, {
+                        readPreferences: async () => preferences,
+                        readProjectBreakpoints: async () => undefined,
+                    }),
                     async render(frames) {
-                        expect(frames).toMatchObject([{ viewport: { width: 390, height: 844 }, operation: { kind: 'screenshot' } }]);
+                        expect(frames).toMatchObject([{ viewport: { width: viewerWidthOnly ? 511 : 390, height: 844 }, operation: { kind: 'screenshot' } }]);
                         if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
                         if (structureReview || judge === 'retained' || twoStructuralCandidates) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
@@ -384,7 +392,7 @@ it.each([
             const port = {
                 plugin: { id: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version }, signal: signal ?? context.signal,
                 accountScope: { serverId: context.serverId, accountId: context.expectedAccountId },
-                services: { storage: { account: { kv: { get: async () => ({ value: { breakpoints: [390], alwaysIncludePersonalBreakpoints: true } }) } } }, actions: { async execute(id: string | { pluginId: string; localId: string }, value: unknown) {
+                services: { storage: { account: { kv: { get: async () => ({ value: preferences }) } } }, actions: { async execute(id: string | { pluginId: string; localId: string }, value: unknown) {
                     expect(context.expectedAccountId).toBe(accountId);
                     if (id === PROJECT_SOURCE_READ_ACTION_ID_V1 && changingWidths) {
                         expect(value).toEqual({ serverId: 'home', sourceId: 'project-source' });
@@ -1586,11 +1594,15 @@ it.each([
         expect(artifact.body.themeModes).toEqual(seed.themeModes);
         expect(artifact.body.breakpoints).toEqual(seed.breakpoints);
         expect(artifact.body.designSystem).toEqual(seed.designSystem);
-        expect(frame.viewportId).toBe('phone');
+        expect(frame.viewportId).toBe(viewerWidthOnly ? undefined : 'phone');
         expect(frame.modeId).toBe('light');
-        for (const mode of seed.themeModes) {
-            expect(resolveDesignRenderScene(artifact.body, { frameId: frame.frameId, frameRevision: 1, modeId: mode.id }))
-                .toMatchObject({ ok: true, viewport: { width: 390, height: 844 }, tokens: mode.tokens });
+        if (viewerWidthOnly) {
+            expect(artifact.body.viewports).toEqual([]);
+        } else {
+            for (const mode of seed.themeModes) {
+                expect(resolveDesignRenderScene(artifact.body, { frameId: frame.frameId, frameRevision: 1, modeId: mode.id }))
+                    .toMatchObject({ ok: true, viewport: { width: 390, height: 844 }, tokens: mode.tokens });
+            }
         }
         expect(Object.values(frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: artifact.header.title });
     }
@@ -1646,6 +1658,7 @@ it.each([
     } else if (judge === 'unreadable') {
         expect(summary.critique).toMatchObject({ status: 'failed', reviews: [], unreviewed: [0] });
     } else expect(summary.critique).toBeUndefined();
+    if (viewerWidthOnly) expect(capturedFrames).toHaveLength(candidates.length);
     if (rendered || retained) {
         expect(noteThreads).toHaveLength(rendered ? 4 : 2);
         const card = await openFinishedPanel(summary);

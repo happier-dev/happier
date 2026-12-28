@@ -178,7 +178,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         input: { title: result('draft', ['title']), html: result('draft', ['html']),
                             hypothesis: result('draft', ['hypothesis']),
                             target: input('target'),
-                            breakpoints: result('seed', ['breakpointProjection', 'breakpoints'], { kind: 'outer', levels: 1 }) },
+                            sharedBreakpoints: { ...result('seed', ['sharedBreakpoints'], { kind: 'outer', levels: 1 }), optional: true } },
                     },
                 ],
             },
