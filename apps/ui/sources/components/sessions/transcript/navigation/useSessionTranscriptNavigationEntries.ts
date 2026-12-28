@@ -35,7 +35,7 @@ export type SessionTranscriptNavigationEntriesState = Readonly<{
     sessionMessagePins: readonly PersistedSessionMessagePinV1[];
     togglePersistedSessionMessagePin: (pin: PersistedSessionMessagePinV1) => void;
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
-    /** The remote history reached the session's start: no earlier turn exists that is not listed. */
+    /** The outline has reached the start of the displayed transcript. */
     historyComplete: boolean;
     hasEarlierTranscript: boolean;
     /** Asks the history owner for its next earlier page (the reader's "Load earlier turns"). */
@@ -148,8 +148,8 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     // Every session owns its own seq range, forked or not, so its own prior turns are always
     // pageable — a fork that stood down entirely left the trail holding only whatever turns the
     // window happened to have materialized (observed live: 3 markers, and 0 on a sibling, where
-    // the rail needs 2 to appear at all). Ancestor segments stay unpaged: they are read-only
-    // context rendered above the fork divider, not turns of this session.
+    // the rail needs 2 to appear at all). The turn projection covers only this session.
+    // The transcript pager supplies ancestor context above the fork divider.
     const transcriptNavigationRemoteHistory = useUserMessageHistoryRemoteEntries({
         initialBeforeSeq: transcriptNavigationRemoteBeforeSeq,
         sessionId,
@@ -231,7 +231,9 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
         sessionMessagePins,
         togglePersistedSessionMessagePin,
         transcriptNavigationEntries,
-        historyComplete: transcriptHistory.isLoaded && (!transcriptHistory.hasOlder || !remoteHistoryHasMore),
+        // A fork can still have inherited turns after its own turn projection is exhausted.
+        historyComplete: transcriptHistory.isLoaded
+            && (!transcriptHistory.hasOlder || (!forkedTranscriptEnabled && !remoteHistoryHasMore)),
         hasEarlierTranscript: transcriptHistory.isLoaded && transcriptHistory.hasOlder,
         requestEarlierHistory: requestRemoteHistoryNextPage,
     };
