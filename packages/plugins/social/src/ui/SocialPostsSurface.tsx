@@ -27,6 +27,10 @@ import {
 
 const SCHEDULED_POST_CONTEXT_KIND = 'scheduled-post';
 const EMPTY_PROJECTS = Object.freeze([]);
+
+function scheduledPostRecord(post: Readonly<{ id: string }>) {
+  return { kind: buildQualifiedPluginContributionKey(socialRef(SCHEDULED_POST_CONTEXT_KIND)), id: post.id };
+}
 const INITIAL_INBOX_STATE = {
   items: [] as readonly SocialInboxEntry[],
   publications: [] as NonNullable<RepliesInboxPage['publications']>,
@@ -316,6 +320,16 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     });
   };
 
+  const [detailLaunchFailure, setDetailLaunchFailure] = useState<ReturnType<typeof projectPluginActionRejectionV1> | null>(null);
+  const openDetailAgent = async (...args: Parameters<typeof openAgent>) => {
+    setDetailLaunchFailure(null);
+    try {
+      await openAgent(...args);
+    } catch (error) {
+      setDetailLaunchFailure(projectPluginActionRejectionV1(error, t));
+    }
+  };
+
   const publishParts = async (post: SocialQueuedPost, start: number) => {
     const row = rowsById.get(post.id);
     if (!row) return;
@@ -328,7 +342,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const parts = draftInput(remaining);
     if (remaining.some(part => part.media?.some(media => !media.artifactId))) {
       // An app page has no workspace. Resolve relative attachments from the saved project in a Session.
-      await openAgent(`Review and publish the saved post with post-publish, passing scheduledPostId and startIndex ${start}.`, post);
+      await openDetailAgent(`Review and publish the saved post with post-publish, passing scheduledPostId and startIndex ${start}.`, post);
       return;
     }
     const result = await publish.execute({
@@ -536,6 +550,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
       {sitesRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reloadSites} /> : null}
+      {detailLaunchFailure && <Action.Failure execution={detailLaunchFailure} />}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
       {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
         ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
@@ -562,10 +577,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     </>}
     intents={{
       draftWithAgent: () => openAgent('Draft a social post for my review.'),
-      editWithAgent: post => openAgent('Review and edit this scheduled post.', post, {
-        kind: buildQualifiedPluginContributionKey(socialRef(SCHEDULED_POST_CONTEXT_KIND)), id: post.id,
-      }),
-      reschedule: post => openAgent('Help me reschedule this missed post.', post),
+      editWithAgent: post => openDetailAgent('Review and edit this scheduled post.', post, scheduledPostRecord(post)),
+      reschedule: post => openDetailAgent('Help me reschedule this missed post.', post),
       rescheduleAccounts: post => {
         const row = rowsById.get(post.id);
         if (!row?.automation?.automationId) return [];
@@ -575,7 +588,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             return account?.displayName ?? accountId;
           });
       },
-      relinkFile: post => openAgent('Help me relink the missing attachment for this post.', post),
+      relinkFile: post => openDetailAgent('Help me relink the missing attachment for this post.', post),
       nextSlot: (post, localTime) => {
         const row = rowsById.get(post.id);
         return row ? readNextSlot(rescheduleGroup(row).map(sibling => sibling.account), localTime, row.id) : Promise.resolve(null);
@@ -584,7 +597,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const row = rowsById.get(post.id);
         if (!row) return false;
         if (patch.parts && findUnboundMedia(patch.parts)) {
-          await openAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
+          await openDetailAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post, scheduledPostRecord(post));
           return false;
         }
         const result = await update.execute({ ...providerOperand(row.account), scheduledPostId: row.id,
@@ -613,7 +626,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       },
       verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
       openLink: url => hostApi.openExternalLink(url),
-      replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${reply.postId} for my review.`, { id: post.recordId }),
+      replyWithAgent: (reply, post) => openDetailAgent(`Draft a reply to ${reply.id} on post ${reply.postId} for my review.`, { id: post.recordId }),
       renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`metrics:${post.account.network}:${post.account.id}:${post.id}`}
         host={hostApi} post={post} clock={clock} narrow={narrow}
         {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
@@ -623,7 +636,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const project = (await projectForPost(post.recordId)) ?? projects[0];
         if (!project) {
           // No project is known here, so a Session in one schedules it; the page claims nothing until it does.
-          await openAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });
+          await openDetailAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });
           return false;
         }
         const result = await autoPlug.execute({ scheduledPostId: post.recordId, part: { text: plug.text }, delayMinutes: plug.delayMinutes, project });
@@ -633,7 +646,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const result = await evergreen.execute({ scheduledPostId: post.recordId });
         if (result.status === 'success' || result.status === 'error') reloadHistory();
       },
-      rewordEvergreen: post => openAgent('Reword this evergreen post so it reads fresh, then repost it with evergreen-queue and parts.', { id: post.recordId }),
+      rewordEvergreen: post => openDetailAgent('Reword this evergreen post so it reads fresh, then repost it with evergreen-queue and parts.', { id: post.recordId }),
       renderPublishedReplies: (post, postId) => <PublishedReplies key={JSON.stringify([post.recordId, postId])} host={hostApi} account={post.account} postId={postId} />,
       openSettings: () => hostApi.openSurface(socialRef(SOCIAL_SETTINGS_PAGE)),
     }}

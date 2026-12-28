@@ -2020,6 +2020,54 @@ describe('Growth → Social → New post', () => {
     expect(await page.findByRole('button', { name: 'Edit post…' })).toBeDefined();
   });
 
+  it.each(['Edit with an agent', 'Review with agent'])('keeps the selected scheduled post when %s is refused', async button => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const chosen = queuedFrom(lumenProject)().items[0]!;
+    const ambient = queuedFrom({ machineId: 'other-machine', directory: '/work/elsewhere' })().items[0]!;
+    const presentActionFailure = vi.fn(() => ({
+      reason: 'Connect the machine that owns this post’s project.', nextStep: null, technicalDetails: [],
+    }));
+    const openSideChat = vi.fn(() => {
+      throw new PluginError({ code: 'route_claim_unavailable', message: 'The saved project is unavailable.' });
+    });
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return {
+          items: [{ ...ambient, id: 'ambient', parts: [{ text: 'Other post' }] }, chosen], nextCursor: null,
+        };
+        if (action === 'connectedServices.accounts.list') return nativeAccounts;
+        return null;
+      },
+      openSideChat,
+      presentActionFailure,
+    }, undefined, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'alice' },
+    }));
+    await page.press(await buttonNamed(page, 'Queued post'));
+    if (button === 'Review with agent') {
+      await page.press(await buttonNamed(page, 'Edit post…'));
+      await page.press(await buttonNamed(page, 'Add attachment'));
+      await enterText('Attachment 1 workspace path', 'screens/cover.png');
+    }
+    await page.press(await buttonNamed(page, button));
+    expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ seed: expect.objectContaining({
+        prompt: expect.stringContaining('Scheduled post ID: queued.'),
+        placement: { kind: 'exactTarget', serverId: 'home', ...lumenProject },
+      }) }),
+    }));
+    expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ record: { kind: 'happier.social/scheduled-post', id: 'queued' } }),
+    }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Connect the machine that owns this post’s project.'));
+    expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+      failure: expect.objectContaining({ errorCode: 'route_claim_unavailable', message: 'The saved project is unavailable.' }),
+    }));
+    if (button === 'Review with agent') {
+      expect(document.querySelector<HTMLInputElement>('[aria-label="Attachment 1 workspace path"]')?.value).toBe('screens/cover.png');
+    }
+  });
+
   it('names the two queued accounts that will move when their shared scheduled time changes', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const initial = queuedFrom(lumenProject)().items[0]!;
