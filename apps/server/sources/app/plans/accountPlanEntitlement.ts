@@ -1207,9 +1207,10 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     const allowance = hosted.allowance;
     const limit = allowance.kind === 'unlimited' ? MAX_HOSTED_USAGE_BUCKET_UNITS
         : allowance.kind === 'limited' ? Math.min(allowance.value, MAX_HOSTED_USAGE_BUCKET_UNITS) : 0;
-    return reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
+    const reservation = await reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
         accountId: input.accountId,
         metric: input.metric, delta: input.units, upTo: input.upTo, limit, now: input.now });
+    return reservation.ok ? { ...reservation, baseLimit: limit } : reservation;
 }
 
 function hostedAnalyticsOwnerKey(owner: string | Readonly<{ teamId: string }>): string {

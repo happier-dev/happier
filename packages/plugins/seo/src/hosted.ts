@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { crawlSite as crawlHtml } from './crawler.js';
-export { MAX_SITEMAP_PAGES } from './crawler.js';
+import { crawlSite as crawlHtml, MAX_SITEMAP_PAGES, type CrawlPageBudget } from './crawler.js';
+export { MAX_CRAWL_CONCURRENCY, MAX_SITEMAP_PAGES } from './crawler.js';
 import { httpUrl } from './sites.js';
 
 export { projectHostedBingObservation } from './searchPerformance.js';
@@ -12,7 +12,7 @@ export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHost
 
 /** Hosted crawls use the crawler's public-address, connection-pinned transport and the admitted Plan ceiling. */
 export function crawlSite(input: { baseUrl: string; maxPages?: number; noSitemapPageLimit?: number; reservedPages: number;
-    signal: AbortSignal; onPage?: (current: number) => void | Promise<void> }) {
+    reserveMorePages?: CrawlPageBudget['reserveMorePages']; signal: AbortSignal; onPage?: (current: number) => void | Promise<void> }) {
     const url = httpUrl(input.baseUrl);
     const noSitemapPageLimit = input.noSitemapPageLimit ?? input.maxPages;
     if (!url || noSitemapPageLimit === undefined
@@ -20,7 +20,10 @@ export function crawlSite(input: { baseUrl: string; maxPages?: number; noSitemap
         throw new PluginError({ code: 'invalid_input' });
     }
     return crawlHtml({ baseUrl: url.href, sitemapPageLimit: input.maxPages, noSitemapPageLimit }, undefined, input.signal,
-        input.onPage, { maxPages: input.reservedPages });
+        input.onPage, input.reserveMorePages
+            ? { maxPages: Math.max(input.maxPages ?? MAX_SITEMAP_PAGES, noSitemapPageLimit),
+                pageBudget: { reservedPages: input.reservedPages, reserveMorePages: input.reserveMorePages } }
+            : { maxPages: input.reservedPages });
 }
 
 export { cloudCrawlRows, createCrawlRecord } from './crawlRepository.js';

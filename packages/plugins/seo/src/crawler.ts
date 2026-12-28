@@ -31,12 +31,17 @@ const ROBOTS_REDIRECTS = 5;
 // Bound each attempt, including DNS and a stalled response body.
 const REQUEST_TIMEOUT_MS = 30_000;
 
-type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number; maxPages?: number;
+export type CrawlPageBudget = Readonly<{
+    reservedPages: number;
+    reserveMorePages: (upTo: number) => Promise<number>;
+}>;
+
+type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number; maxPages?: number; pageBudget?: CrawlPageBudget;
     /** The person's own computer may read the address they saved, also a private one. Links and redirects elsewhere stay public. */
     allowPrivateSite?: boolean }>;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const MAX_RETRY_AFTER_MS = 5_000;
-const MAX_CRAWL_CONCURRENCY = 6;
+export const MAX_CRAWL_CONCURRENCY = 6;
 
 function retryDelay(headers: Headers, attempt: number): number {
     const value = headers.get('retry-after')?.trim() ?? '';
@@ -58,14 +63,22 @@ export async function crawlSite(
     const minHostDelayMs = options.minHostDelayMs ?? 150;
     // Discovery documents and robots redirects do not spend the content-page allowance.
     const pageAllowance = options.maxPages ?? Math.max(MAX_SITEMAP_PAGES, site.noSitemapPageLimit);
-    const requestLimit = pageAllowance + MAX_SITEMAP_FILES + ROBOTS_REDIRECTS + 2;
+    let reservedPages = options.pageBudget?.reservedPages ?? pageAllowance;
     let requests = 0;
     let truncated = false;
     function hasRequest() {
-        if (requests < requestLimit) return true;
+        if (requests < reservedPages + MAX_SITEMAP_FILES + ROBOTS_REDIRECTS + 2) return true;
         truncated = true;
         return false;
     }
+    async function extendPageBudget(claimed: number, pageLimit: number) {
+        const budget = options.pageBudget!;
+        reservedPages = await budget.reserveMorePages(Math.min(MAX_CRAWL_CONCURRENCY, pageLimit - claimed));
+        if (claimed < reservedPages) return true;
+        truncated = true;
+        return false;
+    }
+
     async function request(url: string) {
         const target = new URL(url);
         let deadline: AbortSignal | undefined;
@@ -247,6 +260,8 @@ export async function crawlSite(
     for (;;) {
         if (robotDocument.status === 'inconclusive') return failed('inconclusive');
         if (!mayFetch(base)) return failed('robots_disallowed');
+        if (options.pageBudget && pages.size >= reservedPages
+            && !await extendPageBudget(pages.size, sitemap ? pageLimitFor(sitemap) : maxPages)) break;
         if (!hasRequest()) return failed('request_limit_reached');
         const home = await visit(base.href, false);
         if (home.fetchError || (home.statusCode ?? 0) >= 500) return failed(home.fetchError ?? 'site_unreachable');
@@ -314,25 +329,37 @@ export async function crawlSite(
         if (page.redirectUrl) enqueue(page.redirectUrl);
     };
 
-    const launchNext = () => {
+    const launchNext = async () => {
         while (!stopped && !hasError && inFlight.size < MAX_CRAWL_CONCURRENCY && cursor < queue.length) {
-            const url = queue[cursor++]!;
+            const url = queue[cursor]!;
             const existing = pages.get(url);
             if (existing) {
+                cursor++;
                 existing.inSitemap ||= sitemapPages.has(url);
                 discoverFrom(existing);
                 continue;
             }
-            if (claimed.has(url)) continue;
-            if (!hasRequest()) {
-                stopped = true;
-                break;
+            if (claimed.has(url)) {
+                cursor++;
+                continue;
             }
             if (claimed.size >= pageLimit) {
                 truncated = true;
                 stopped = true;
                 break;
             }
+            if (options.pageBudget && claimed.size >= reservedPages) {
+                if (inFlight.size > 0) break;
+                if (!await extendPageBudget(claimed.size, pageLimit)) {
+                    stopped = true;
+                    break;
+                }
+            }
+            if (!hasRequest()) {
+                stopped = true;
+                break;
+            }
+            cursor++;
             claimed.add(url);
             const task = visit(url, sitemapPages.has(url)).then(discoverFrom).catch(error => {
                 if (!hasError) {
@@ -346,11 +373,10 @@ export async function crawlSite(
         }
     };
 
-    launchNext();
-    while (inFlight.size > 0) {
+    await launchNext();
+    while (inFlight.size > 0 && !hasError) {
         await Promise.race(inFlight);
-        if (hasError) break;
-        launchNext();
+        if (!hasError) await launchNext();
     }
     if (inFlight.size > 0) await Promise.allSettled(inFlight);
     if (hasError) throw firstError;

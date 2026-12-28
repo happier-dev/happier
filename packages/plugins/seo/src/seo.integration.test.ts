@@ -2050,6 +2050,16 @@ describe('crawler network boundaries and sitemap limits', () => {
         })).rejects.toMatchObject({ code: 'inconclusive', details: { crawlId: 'failed-cloud-crawl' } });
     });
 
+    it('explains an exhausted Cloud crawl allowance and preserves its typed cause', async () => {
+        const { site, host, services } = await hostFixture(fixtureOrigin, { cloudPlacement: true });
+        await expect(host.invokeAction(SEO_ACTION_IDS.crawlRun, { siteId: site.id }, {
+            ...placement,
+            services: { growthPlacement: { ...services.growthPlacement, async runSeoCrawl() {
+                return { ok: false, error: 'bucket_limit_exceeded' };
+            } } } as PluginTestServicesFixture,
+        })).rejects.toMatchObject({ code: 'bucket_limit_exceeded', message: expect.not.stringMatching(/^bucket_limit_exceeded$/) });
+    });
+
     it('never follows a saved local site to another port or address of the computer', async () => {
         const requests: string[] = [];
         const listen = async (answer: (url: string) => string | null) => {

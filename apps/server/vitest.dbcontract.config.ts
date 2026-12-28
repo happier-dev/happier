@@ -68,6 +68,7 @@ export default defineConfig({
                 'sources/app/machines/managed/managedPairingApproval.composed.integration.spec.ts',
                 'sources/app/retention/rules/sessionSidechainMessageRetentionRule.postgres.integration.spec.ts',
                 'sources/app/workers/homeMonitorWorker.sqlite.integration.spec.ts',
+                'sources/app/workers/growthWorkerCrawlBudget.integration.spec.ts',
                 'sources/app/api/routes/connect/connectRoutes.externalAuthParams.core.integration.spec.ts',
                 'sources/app/deployments/deploymentChildAuthorization.sqlite.composed.integration.spec.ts',
                 'sources/app/automations/automationActionAdmission.composed.integration.spec.ts',

@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { MAX_SITEMAP_PAGES } from '@happier-dev/plugins-seo/hosted';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { MAX_CRAWL_CONCURRENCY } from '@happier-dev/plugins-seo/hosted';
 
-import { cloudSeoCrawlPageCeiling, readCloudSeoCrawlTarget, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import { readCloudSeoCrawlTarget, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { reserveHostedGrowthUsageInTx, type HostedGrowthMetric } from '@/app/plans/accountPlanEntitlement';
-import { addSettledHostedUsageBucketInTx, MAX_HOSTED_USAGE_BUCKET_UNITS, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
+import { addSettledHostedUsageBucketInTx, MAX_HOSTED_USAGE_BUCKET_UNITS, reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -46,26 +47,52 @@ export async function reserveCloudGrowthOccurrenceUsage(
         }
         const target = run.cloudJobKind === 'seo_crawl' ? readCloudSeoCrawlTarget(run.cloudGrowthTarget) : null;
         if (run.cloudJobKind === 'seo_crawl' && !target) return { ok: false as const, error: 'invalid_input' };
-        const minimumPages = target === null ? null : cloudSeoCrawlPageCeiling(target);
         if (run.cloudGrowthUsageReservation !== null) {
-            const reservedPages = minimumPages === null ? null : crawlReservation.parse(run.cloudGrowthUsageReservation).reservedPages;
-            if (reservedPages !== null && minimumPages !== null && reservedPages < minimumPages) {
-                throw new Error('Cloud crawl reservation does not match the frozen page ceiling');
-            }
-            return { ok: true as const, reservedPages };
+            const reservedPages = target ? crawlReservation.parse(run.cloudGrowthUsageReservation).reservedPages : null;
+            return { ok: true as const, reservedPages, reserveMorePages: undefined };
         }
         const reservation = await reserveHostedGrowthUsageInTx(tx, {
             accountId: attempt.accountId, teamId: run.cloudTeamId, env, now: new Date(),
-            metric: selectVerifiedCloudGrowthJob(run.cloudJobKind).metric, units: minimumPages ?? 1,
-            upTo: target && target.maxPages === undefined ? MAX_SITEMAP_PAGES : undefined,
+            metric: selectVerifiedCloudGrowthJob(run.cloudJobKind).metric, units: 1,
+            upTo: target ? Math.min(MAX_CRAWL_CONCURRENCY, Math.max(
+                target.maxPages ?? MAX_CRAWL_CONCURRENCY, target.noSitemapPageLimit ?? 0,
+            )) : undefined,
         });
         if (!reservation.ok) return reservation;
         const { ownerKind, ownerId, period } = reservation.bucket;
-        const reservedPages = minimumPages === null ? null : reservation.reservedUnits;
+        const reservedPages = target ? reservation.reservedUnits : null;
         await tx.automationRun.update({ where: { id: attempt.runId }, data: {
             cloudGrowthUsageReservation: { ownerKind, ownerId, period, ...(reservedPages === null ? {} : { reservedPages, usedPages: 0 }) },
         }, select: { id: true } });
-        return { ok: true as const, reservedPages };
+        const baseLimit = 'baseLimit' in reservation ? reservation.baseLimit : undefined;
+        const reserveMorePages = target && baseLimit !== undefined
+            ? (upTo: number) => extendCloudSeoCrawlReservation(attempt, baseLimit, upTo, signal)
+            : undefined;
+        return { ok: true as const, reservedPages, reserveMorePages };
+    }, { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
+}
+
+async function extendCloudSeoCrawlReservation(
+    attempt: CloudGrowthAttempt, limit: number, upTo: number, signal?: AbortSignal,
+) {
+    return inTx(async tx => {
+        const run = await lockActiveGrowthRunInTx(tx, attempt);
+        if (run?.cloudJobKind !== 'seo_crawl' || run.cloudGrowthUsageReservation === null) {
+            throw new PluginError({ code: 'growth_job_cancelled' });
+        }
+        const previous = crawlReservation.parse(run.cloudGrowthUsageReservation);
+        const { ownerKind, ownerId, period } = previous;
+        const extra = await reserveHostedUsageBucketInTx(tx, {
+            ownerKind, ownerId, period, metric: 'growth_crawl_pages', accountId: attempt.accountId,
+            delta: 1, upTo, limit,
+        });
+        if (!extra.ok) return previous.reservedPages;
+        const reservedPages = previous.reservedPages + extra.reservedUnits;
+        // The crawler requests a new batch after finishing the previous one.
+        await tx.automationRun.update({ where: { id: attempt.runId }, data: {
+            cloudGrowthUsageReservation: { ...previous, reservedPages, usedPages: previous.reservedPages },
+        }, select: { id: true } });
+        return reservedPages;
     }, { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
 }
 
@@ -90,12 +117,10 @@ export async function reconcileStoppedCloudSeoCrawlPages(attempt: CloudGrowthAtt
             id: attempt.runId, accountId: attempt.accountId, cloudJobKind: 'seo_crawl',
             claimedByWorkerId: attempt.workerId, attempt: attempt.attempt,
             state: { in: ['cancelled', 'failed', 'succeeded', 'outcome_uncertain'] },
-        }, select: { cloudGrowthTarget: true, cloudGrowthUsageReservation: true } });
+        }, select: { cloudGrowthUsageReservation: true } });
         if (!run?.cloudGrowthUsageReservation) return false;
         const reservation = crawlReservation.parse(run.cloudGrowthUsageReservation);
-        const target = readCloudSeoCrawlTarget(run.cloudGrowthTarget);
-        if (!target || cloudSeoCrawlPageCeiling(target) > reservation.reservedPages || !Number.isSafeInteger(observedPages)
-            || observedPages < 0 || observedPages > reservation.reservedPages) return false;
+        if (!Number.isSafeInteger(observedPages) || observedPages < 0 || observedPages > reservation.reservedPages) return false;
         const event = await tx.automationRunEvent.findFirst({ where: {
             runId: attempt.runId, type: 'seo_crawl_progress',
         }, select: { id: true } });

@@ -145,7 +145,7 @@ function seoTarget(siteId: string, baseUrl = 'http://93.184.216.34', maxPages = 
     return { siteId, jobKind: 'seo_crawl' as const, baseUrl, maxPages };
 }
 
-async function savedSeoAutomation(accountId: string, target: ReturnType<typeof seoTarget>) {
+async function savedSeoAutomation(accountId: string, target: Omit<ReturnType<typeof seoTarget>, 'maxPages'> & { maxPages?: number; noSitemapPageLimit?: number }) {
     return db.automation.create({ data: {
         accountId, name: 'Cloud SEO crawl', templateCiphertext: 'opaque-seo-definition',
         templateVersion: 1, cloudSiteId: target.siteId, cloudJobKind: target.jobKind, cloudGrowthTarget: target,
@@ -270,7 +270,7 @@ describe('Growth worker SQLite execution', () => {
         expect(entered).toBeGreaterThanOrEqual(3);
     });
 
-    it('reserves the crawl ceiling before its first socket and settles the pages visited', async () => {
+    it('reserves pages before its first socket and settles the pages visited', async () => {
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);
         const automation = await savedSeoAutomation(owner.id, seoTarget(siteId));
@@ -297,9 +297,14 @@ describe('Growth worker SQLite execution', () => {
             kind: 'crawlPage', value: { crawlId, page: { title: 'Hosted' } },
         }]);
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
+        for (let remaining = 2; remaining > 0; remaining--) {
+            const repeated = await startSeoRun(owner.id, automation.id);
+            expect(await waitSeoRun(repeated.id)).toMatchObject({ state: 'succeeded' });
+        }
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 3 });
         const calls = network.mock.calls.length;
-        const repeated = await startSeoRun(owner.id, automation.id);
-        expect(await waitSeoRun(repeated.id)).toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
+        const exhausted = await startSeoRun(owner.id, automation.id);
+        expect(await waitSeoRun(exhausted.id)).toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
         expect(network).toHaveBeenCalledTimes(calls);
     });
 
@@ -1158,6 +1163,9 @@ describe('Growth worker SQLite execution', () => {
         expect(await waitSeoRun((await startSeoRun(first.id, firstAutomation.id)).id)).toMatchObject({ state: 'succeeded' });
         expect(await usage(team.id, 'growth_crawl_pages')).toMatchObject({ ownerKind: 'team', reserved: 0, settled: 1 });
         const secondAutomation = await savedSeoAutomation(second.id, seoTarget(secondSite.siteId));
+        expect(await waitSeoRun((await startSeoRun(second.id, secondAutomation.id)).id)).toMatchObject({ state: 'succeeded' });
+        expect(await waitSeoRun((await startSeoRun(first.id, firstAutomation.id)).id)).toMatchObject({ state: 'succeeded' });
+        expect(await usage(team.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 3 });
         expect(await waitSeoRun((await startSeoRun(second.id, secondAutomation.id)).id))
             .toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
     });

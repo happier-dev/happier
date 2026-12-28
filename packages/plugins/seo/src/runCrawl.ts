@@ -38,7 +38,10 @@ export async function runCrawl(
         const result = await service.runSeoCrawl(site.id, {
             baseUrl: site.baseUrl, ...cloudCrawlLimits(site), displayName: site.displayName,
         }, { idempotencyKey: context.invocationId ?? globalThis.crypto.randomUUID(), signal: context.signal });
-        if (!result.ok) throw new PluginError({ code: result.error });
+        if (!result.ok) throw new PluginError({
+            code: result.error,
+            message: result.error === 'bucket_limit_exceeded' ? english['plugins.seo.ui.crawlStoppedAtThePage'] : undefined,
+        });
         const { ok: _ok, ...crawl } = result;
         publish(site.id);
         rejectFailedCrawl(crawl);

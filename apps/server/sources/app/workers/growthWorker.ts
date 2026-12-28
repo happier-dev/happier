@@ -185,7 +185,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             .execute(input, reservation.reservedPages, attemptSignal, total => {
                                 const progress = crawlProgress.current;
                                 if (progress) progress.usedPages = Math.max(progress.usedPages, total);
-                            });
+                            }, reservation.reserveMorePages);
                         attemptSignal.throwIfAborted();
                         const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
                         const crawl = createCrawlRecord(claim.runId, {
