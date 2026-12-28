@@ -242,7 +242,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
 
             refuseSessionRead = async () => sessionNotFound();
             const socket = await vi.waitFor(() => {
-                const current = sessionSockets.findLast(candidate => candidate.listenersAny().length > 0);
+                const current = sessionSockets.filter(candidate => candidate.listenersAny().length > 0).at(-1);
                 if (!current) throw new Error('Session socket ingress has not mounted');
                 return current;
             });
