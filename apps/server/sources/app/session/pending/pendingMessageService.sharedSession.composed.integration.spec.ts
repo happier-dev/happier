@@ -11034,9 +11034,6 @@ describe("pendingMessageService (shared sessions)", () => {
         });
         const params = { sessionId: session.id, runId: "run-a" };
         const body = { v: 1, localId: "target-http", targetMachineId: publisher.machineId, messageRole: "user", content: { t: "encrypted", c: "cipher-target-http" } };
-        const invalid = await route("POST").invoke({ userId: collaborator.id, params, body: { ...body, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } } });
-        expect(invalid.reply.statusCode).toBe(400);
-        expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
         expect((await route("POST").invoke({ userId: collaborator.id, params, body })).response).toMatchObject({ didWrite: true, pending: { recipient: { kind: "execution_run", runId: "run-a" }, authorAccountId: collaborator.id } });
         expect((await route("GET").invoke({ userId: collaborator.id, params })).response).toMatchObject({
             pendingCount: 1,

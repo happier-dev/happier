@@ -99,6 +99,7 @@ describe("Pending HTTP credential authority (integration)", () => {
                 [`${session}/pending`, { ...body, requestedAction: { v: 1, kind: "unknown" } }],
                 [`${session}/pending`, { ...body, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } }],
                 [`${executionRun}/pending`, { ...runBody, requestedAction: { v: 1, kind: "unknown" } }],
+                [`${executionRun}/pending`, { ...runBody, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } }],
                 [`${session}/pending/${localId}/withdraw`, { reason: "unknown" }],
             ] as const) {
                 const response = await app.inject({ method: "POST", url, headers: headers(fixture.accountToken), payload });
