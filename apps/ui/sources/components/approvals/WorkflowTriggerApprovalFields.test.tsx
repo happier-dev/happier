@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import {
+    WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+} from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -25,7 +27,7 @@ const definitionId = '00000000-0000-4000-8000-000000000274';
 const command = (id: string, value: string) => ({ kind: 'action' as const, id, actionId: 'machines.command.run' as const,
     input: { command: { kind: 'literal' as const, value } } });
 
-async function renderRequest(actionId: typeof WORKFLOW_TRIGGER_ADD_ACTION_ID | typeof WORKFLOW_TRIGGER_UPDATE_ACTION_ID, actionArgs: import('./approvalFieldRows').ApprovalFieldsRequest['actionArgs']) {
+async function renderRequest(actionId: import('./approvalFieldRows').ApprovalFieldsRequest['actionId'], actionArgs: import('./approvalFieldRows').ApprovalFieldsRequest['actionArgs']) {
     const accountId = 'trigger-approval-account';
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
@@ -68,7 +70,8 @@ it.each([
     ['a new trigger', WORKFLOW_TRIGGER_ADD_ACTION_ID, { workflow: definitionId, project: { machineId: 'machine-1', directory: '/repo' },
         actionApproval: 'automatic', trigger: { kind: 'schedule', enabled: true,
             schedule: { kind: 'cron', scheduleExpr: '0 3 * * *', everyMs: null, timezone: 'UTC' } } }],
-] as const)('names the Workflow and each command before %s may run them without asking', async (_case, actionId, actionArgs) => {
+    ['a saved trigger started now', WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, { automationId: 'automation-nightly' }],
+] as const)('names the Workflow and each command before %s may run them', async (_case, actionId, actionArgs) => {
     const card = await renderRequest(actionId, actionArgs);
     // Folded, as the prompt in a Session shows it: this is what the person says yes to.
     await vi.waitFor(() => {
@@ -77,6 +80,12 @@ it.each([
         expect(text).toContain('make clean build');
         expect(text).toContain('docker image prune --force');
     }, { timeout: 10_000 });
+});
+
+it('names the Workflow whose saved triggers a request removes', async () => {
+    const card = await renderRequest(WORKFLOW_TRIGGER_REMOVE_ACTION_ID, { automationId: 'automation-nightly' });
+    await vi.waitFor(() => expect(card.getTextContent()).toContain('Nightly cleanup'), { timeout: 10_000 });
+    expect(card.getTextContent()).not.toContain('make clean build');
 });
 
 it('does not list the steps when the trigger keeps asking', async () => {

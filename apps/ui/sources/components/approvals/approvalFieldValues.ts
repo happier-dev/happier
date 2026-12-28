@@ -13,7 +13,9 @@ import {
 import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import {
+    WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+} from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -172,6 +174,14 @@ export function readPluginEventTriggerApprovalEnvironmentId(input: WorkflowTrigg
 
 export function readTriggerUpdateApprovalAutomationId(input: WorkflowTriggerApprovalInput): string | null {
     return readWorkflowTriggerApproval(input)?.updated?.automationId ?? null;
+}
+
+/** The saved triggers that a request starts now or removes: it holds only their id, so the card adds what they run. */
+export function readSavedTriggerApproval(input: WorkflowTriggerApprovalInput): Readonly<{ automationId: string; runs: boolean }> | null {
+    const runs = input.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID;
+    if (!runs && input.actionId !== WORKFLOW_TRIGGER_REMOVE_ACTION_ID) return null;
+    const automationId = readRecord(input.actionArgs)?.automationId;
+    return typeof automationId === 'string' ? { automationId, runs } : null;
 }
 
 /** The review of a trigger whose Workflow will run without asking again, or null when each step still asks. */
