@@ -127,29 +127,31 @@ async function readSubmittedInserts(quiescencePrefix: string) {
     return submitted.map(({ value }) => submittedInsert(value));
 }
 
-export type HostedAnalyticsEnvironmentScope = Readonly<{ projectSourceId: string; id: string }>;
+export type HostedAnalyticsEnvironmentScope = Readonly<{
+    projectSourceId: string;
+    id: string;
+    telemetryEventsEnabled: boolean;
+    telemetryMachineId: string | null;
+}>;
 
 /** Account retirement and Environment removal both consume admitted write custody before clearing a partition. */
 function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
-    const { url, visitorSaltSecret } = readHostedAnalyticsIngestConfiguration(env);
+    const { url } = readHostedAnalyticsIngestConfiguration(env);
     const store = url ? createClickHouseAnalyticsStore({ url }) : undefined;
-    return async (partition: string, markerKey?: string): Promise<boolean> => {
+    return async (partition: string, markerKey: string): Promise<boolean> => {
+        if (!store) return false;
         const inflightPrefix = hostedAnalyticsInFlightPrefix(partition);
         const quiescencePrefix = hostedAnalyticsQuiescencePrefix(partition);
         const submitted = await readSubmittedInserts(quiescencePrefix);
-        if (store) {
-            if (!await store.hasQuiescentInserts(submitted)) return false;
-            await store.clear(partition);
-        } else if (submitted.length || visitorSaltSecret || requiresHappierCloudTerms(env)) {
-            return false;
-        }
+        if (!await store.hasQuiescentInserts(submitted)) return false;
+        await store.clear(partition);
         await inTx(async tx => {
             await tx.simpleCache.deleteMany({
                 where: {
                     OR: [
                         { key: { startsWith: inflightPrefix } },
                         { key: { startsWith: quiescencePrefix } },
-                        ...(markerKey ? [{ key: markerKey }] : []),
+                        { key: markerKey },
                     ],
                 },
             });
@@ -163,7 +165,10 @@ export async function recordHostedAnalyticsEnvironmentErasureInTx(
     tx: Tx, environment: HostedAnalyticsEnvironmentScope, env: NodeJS.ProcessEnv,
 ): Promise<void> {
     const { url, visitorSaltSecret } = readHostedAnalyticsIngestConfiguration(env);
-    if (!url && !visitorSaltSecret && !requiresHappierCloudTerms(env)) return;
+    // Events without a collector computer were kept by this Home, even if its store address is missing now.
+    // Not covered while the address is missing: visits from before Events was turned off or a collector was chosen.
+    const keptHere = environment.telemetryEventsEnabled && environment.telemetryMachineId === null;
+    if (!keptHere && !url && !visitorSaltSecret && !requiresHappierCloudTerms(env)) return;
     const key = `${environmentErasurePrefix}${environment.id}`;
     await tx.simpleCache.upsert({
         where: { key },

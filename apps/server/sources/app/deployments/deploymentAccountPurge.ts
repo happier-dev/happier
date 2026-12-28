@@ -1,4 +1,4 @@
-import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
+import { recordHostedAnalyticsEnvironmentErasureInTx, type HostedAnalyticsEnvironmentScope } from './hostedAnalyticsService';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
@@ -58,7 +58,7 @@ type PurgeDecision = ReturnType<typeof refused> | Readonly<{
     status: 'ok';
     /** The person's own targets without proof of removal. They are told about them; the deletion goes on. */
     remainingDeployments: readonly RemainingDeployment[];
-    retiringEnvironments: readonly Readonly<{ projectSourceId: string; id: string }>[];
+    retiringEnvironments: readonly HostedAnalyticsEnvironmentScope[];
     retiringEnvironmentControllerIds: readonly string[];
     retiringSetups: ReadonlyMap<string, string>;
     retiringDefaults: ReadonlyMap<string, string>;
@@ -344,7 +344,8 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     const retiringEnvironmentControllerIds = [...new Set(environments.flatMap(({ deletedAt, controllerMachineId }) =>
         deletedAt === null && controllerMachineId ? [controllerMachineId] : []))];
     const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds, remainingDeployments: remaining, retiringSetups, retiringDefaults,
-        retiringEnvironments: environments.map(({ id, projectSourceId }) => ({ id, projectSourceId })) };
+        retiringEnvironments: environments.map(({ id, projectSourceId, telemetryEventsEnabled, telemetryMachineId }) =>
+            ({ id, projectSourceId, telemetryEventsEnabled, telemetryMachineId })) };
     if (input.preflight) return admitted;
     const retiredRowsWhere = (ids: string[]) => ({ id: { in: ids }, deletedAt: { not: null } });
     for (const [field, ids] of retiredEnvironmentMachines) {

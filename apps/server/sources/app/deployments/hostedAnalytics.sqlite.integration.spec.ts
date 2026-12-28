@@ -585,21 +585,46 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         })).toBe(0);
     });
 
-    it('reports unfinished Analytics erasure when its visitor salt remains configured without a ClickHouse URL', async () => {
+    it.each(['retained-test-salt', ''])('reports unfinished Account analytics erasure without a ClickHouse URL (salt: %j)', async salt => {
         await start();
         const retiring = await fixture(false);
         expect((await ingest(retiring)).statusCode).toBe(200);
-        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', 'retained-test-salt');
+        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', salt);
         vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
+        const marker = () => db.simpleCache.findUnique({
+            where: { key: `hosted-analytics.environment-erasure.v1:${retiring.environmentId}` },
+        });
 
         expect(await deleteAccountForErasure({ accountId: retiring.ownerId }))
             .toMatchObject({ status: 'deleted', unconfirmedExternalSteps: ['hosted_analytics'] });
         expect(await db.account.findUnique({ where: { id: retiring.ownerId } })).toBeNull();
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        expect(await marker()).not.toBeNull();
         expect(rows.size).toBe(1);
 
         vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL);
         await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        expect(await marker()).toBeNull();
         expect(rows.size).toBe(0);
+    });
+
+    it('leaves nothing pending for Events that a collector computer keeps on a Home without Analytics', async () => {
+        await start();
+        const collected = await fixture(false);
+        const machine = await db.machine.findFirstOrThrow({ where: { accountId: collected.ownerId } });
+        const environment = await db.deploymentEnvironment.update({ where: { id: collected.environmentId }, data: {
+            controllerMachineId: null, telemetryMachineId: machine.id,
+        } });
+        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', '');
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
+
+        expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, collected.ownerId, {
+            serverId, environmentId: collected.environmentId, expectedRevision: environment.revision,
+            requestKey: randomUUID(), teardownDeploymentIds: [],
+        }))).toMatchObject({ ok: true });
+        expect(await db.simpleCache.findUnique({
+            where: { key: `hosted-analytics.environment-erasure.v1:${collected.environmentId}` },
+        })).toBeNull();
     });
 
     it('keeps the committed Environment partition until an aged admitted insert in transit settles', async () => {
@@ -627,14 +652,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 where: { key: { startsWith: `hosted-analytics.inflight.v1:source:${f.sourceId}:` } },
                 data: { createdAt: new Date(0) },
             });
+            vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', '');
+            vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
             expect((await remove()).statusCode).toBe(200);
             expect((await ingest(f)).statusCode).toBe(401);
-            expect(await db.simpleCache.count({ where: { key: { startsWith: 'hosted-analytics.environment-erasure' } } })).toBe(1);
+            expect(await db.simpleCache.findUnique({
+                where: { key: `hosted-analytics.environment-erasure.v1:${f.environmentId}` },
+            })).not.toBeNull();
         } finally {
             release();
             await inserting;
         }
         expect((await inserting).statusCode).toBe(200);
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL);
         await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
         expect(rows.size).toBe(0);
     });
@@ -678,6 +708,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(pending.json()).toMatchObject({ ok: true, environmentId: removed.environmentId });
         expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: removed.environmentId } })).deletedAt).not.toBeNull();
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${removed.sourceId}:${removed.environmentId}`)).toHaveLength(1);
+        vi.stubEnv('HAPPIER_ANALYTICS_VISITOR_SALT_SECRET', '');
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', '');
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        expect(await db.simpleCache.findUnique({
+            where: { key: `hosted-analytics.environment-erasure.v1:${removed.environmentId}` },
+        })).not.toBeNull();
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL);
         failClear = false;
         let deadline: AbortController;
         const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
