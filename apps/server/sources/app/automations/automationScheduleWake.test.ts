@@ -86,18 +86,18 @@ it('carries the earliest committed Voice mint deadline through Redis and reconci
     const committedDeadlines: Array<number | undefined> = [];
     const worker = startSplitRoleWakes('test-deployment', (deadlineMs?: number) => committedDeadlines.push(deadlineMs));
     stop = worker.stop;
-    await worker.ready;
+    await vi.advanceTimersByTimeAsync(0);
     connection.emit('message', channel, message);
     // The undated token also reaches any worker still running the preceding decoder.
     expect(message.split(',')).toContain('voice');
-    expect(committedDeadlines).toEqual([earlierDeadline]);
+    expect(committedDeadlines).toEqual([undefined, earlierDeadline]);
 
     connection.emit('message', channel, 'voice');
-    expect(committedDeadlines).toEqual([earlierDeadline, undefined]);
+    expect(committedDeadlines).toEqual([undefined, earlierDeadline, undefined]);
     connection.emit('close');
     connection.emit('ready');
     await vi.advanceTimersByTimeAsync(0);
-    expect(committedDeadlines).toEqual([earlierDeadline, undefined, undefined]);
+    expect(committedDeadlines).toEqual([undefined, earlierDeadline, undefined, undefined]);
 });
 
 it('retries rejected publishes with backoff while the Redis connection stays ready', async () => {
@@ -200,7 +200,6 @@ it('reconciles all due work after Redis rejects SUBSCRIBE on a connection that s
     const split = startSplitRoleWakes('test-deployment', () => seen.push('voice'));
     stop = split.stop;
     try {
-        await split.ready;
         await vi.advanceTimersByTimeAsync(49);
         expect(seen).toEqual([]);
         await vi.advanceTimersByTimeAsync(1);

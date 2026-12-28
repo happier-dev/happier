@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { createWakeSubscriberConnection } from "@/testkit/wakeSubscriberConnection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -42,13 +43,17 @@ vi.doMock("@/storage/prisma", async () => {
 });
 
 
-vi.mock("@/storage/redis/redis", () => ({
-    getRedisClient: () => ({
+const duplicateWakeConnection = vi.hoisted(() => vi.fn());
+
+vi.mock("@/storage/redis/redis", () => {
+    const client = Object.assign(new EventEmitter(), {
+        status: "ready",
         ping: async () => "PONG",
         publish: async () => 1,
-        duplicate: () => createWakeSubscriberConnection(),
-    }),
-}));
+        duplicate: () => duplicateWakeConnection(),
+    });
+    return { getRedisClient: () => client };
+});
 
 async function withStartedServer(check: () => void | Promise<void>) {
     const { startServer } = await import("./startServer");
@@ -72,10 +77,40 @@ describe("startServer light shutdown ordering", () => {
         startServerDbMocks.dbDisconnect.mockImplementation(dbDisconnect);
         startServerDbMocks.shutdownDbPglite.mockImplementation(shutdownDbPglite);
         startServerHarness.reset();
+        duplicateWakeConnection.mockReset().mockImplementation(createWakeSubscriberConnection);
     });
 
     afterEach(() => {
         startServerHarness.restore();
+    });
+
+    it("starts durable Voice work before Redis acknowledges the due-work subscription", async () => {
+        startServerHarness.prepareImport({
+            SERVER_ROLE: "worker",
+            HAPPIER_WORKER_ROLES: "runtime",
+            REDIS_URL: "redis://localhost:6379",
+            HAPPIER_SOCKET_ADAPTER: "redis-streams",
+            VOICE_BRIDGE_INTERNAL_PORT: undefined,
+        });
+        const acknowledgement = Promise.withResolvers<number>();
+        const subscribe = vi.fn((_channel: string) => acknowledgement.promise);
+        duplicateWakeConnection.mockReturnValueOnce(Object.assign(new EventEmitter(), {
+            status: "ready",
+            subscribe,
+            disconnect() {},
+        }));
+        const readVoiceLeases = vi.fn(async () => []);
+        Object.assign(startServerDbMocks.module.db, {
+            voiceSessionLease: { findMany: readVoiceLeases },
+            $queryRaw: async () => [{ remainingCount: 0 }],
+        });
+
+        await withStartedServer(async () => {
+            expect(subscribe).toHaveBeenCalledWith(expect.stringMatching(/#due-work$/));
+            await vi.waitFor(() => expect(readVoiceLeases).toHaveBeenCalledTimes(2));
+            acknowledgement.resolve(1);
+            await vi.waitFor(() => expect(readVoiceLeases).toHaveBeenCalledTimes(4));
+        });
     });
 
     it("disconnects Prisma before stopping pglite", async () => {

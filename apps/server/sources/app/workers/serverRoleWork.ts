@@ -87,8 +87,6 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
         },
         async start(api?: ApiRuntime): Promise<Stop> {
             const stops: Stop[] = [];
-            // Once subscribed, the owners' startup passes cover all earlier commits.
-            await wakes?.ready;
             if (shutdownSignal.aborted) return async () => {};
             let localAutomation: ReturnType<(typeof import('@/app/api/socket/workerSocket'))['automationWorkerRuntimeFromApi']> | undefined;
             if (api && (

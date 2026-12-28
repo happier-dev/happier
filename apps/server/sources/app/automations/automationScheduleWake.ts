@@ -165,7 +165,7 @@ type DueWake = 'schedule' | 'reply' | 'voice';
 let dueWake: Readonly<{
     channel: string;
     publisher?: ReturnType<typeof startDueWakePublisher>;
-    worker?: { wakeVoice: (deadlineMs?: number) => void; initial: (subscribed: boolean) => boolean };
+    worker?: { wakeVoice: (deadlineMs?: number) => void };
 }> | undefined;
 
 function deliverDueWake(kind: DueWake, deadlineMs?: number): void {
@@ -281,16 +281,12 @@ function subscribeDueWakeChannel(connection: NonNullable<typeof hostedPresetSubs
         channel: current.channel,
         wanted: () => connection === hostedPresetSubscriber && dueWake === current,
         subscribed: () => {
-            if (worker.initial(true)) return;
-            // A subscriber that missed hints rejoins the existing durable scans.
+            // Acknowledgement covers commits that missed the subscription, including during startup.
             deliverDueWake('schedule');
             deliverDueWake('reply');
             deliverDueWake('voice');
         },
-        failed: () => {
-            worker.initial(false);
-            warn({ module: 'due-work-wake' }, 'Could not subscribe for due-work wakes');
-        },
+        failed: () => warn({ module: 'due-work-wake' }, 'Could not subscribe for due-work wakes'),
     });
 }
 
@@ -308,7 +304,6 @@ function ensureWakeSubscriber(redisClient?: HostedPresetRedisClient): NonNullabl
         if (connection !== hostedPresetSubscriber) return;
         cancelWakeSubscriptions(connection);
         setHostedPresetSubscribed(false);
-        dueWake?.worker?.initial(false);
     });
     connection.on('message', (channel, message) => {
         if (channel === dueWake?.channel) {
@@ -367,18 +362,7 @@ function closeWakeSubscriberIfIdle(): void {
 
 /** One split-role connection owner. API processes publish and the singleton worker subscribes. */
 export function startSplitRoleWakes(channelPrefix: string, voiceWake?: (deadlineMs?: number) => void) {
-    let resolve!: () => void;
-    const ready = new Promise<void>((complete) => { resolve = complete; });
-    let initializing = true;
-    const worker = voiceWake && {
-        wakeVoice: voiceWake,
-        initial(subscribed: boolean) {
-            if (!initializing) return false;
-            initializing = false;
-            resolve();
-            return subscribed;
-        },
-    };
+    const worker = voiceWake && { wakeVoice: voiceWake };
     const channel = `${channelPrefix}#due-work`;
     const publisher = worker ? undefined : (wakePublisher ??= startDueWakePublisher());
     const current = { channel, publisher, worker };
@@ -386,15 +370,11 @@ export function startSplitRoleWakes(channelPrefix: string, voiceWake?: (deadline
     if (worker) {
         const connection = ensureWakeSubscriber();
         if (connection.status === 'ready') subscribeDueWakeChannel(connection);
-    } else {
-        resolve();
     }
     return {
-        ready,
         async stop() {
             if (dueWake !== current) return;
             cancelSubscriptionRetry(channel);
-            worker?.initial(false);
             if (worker && hostedPresetRedisListeners.size && hostedPresetSubscriber?.status === 'ready') {
                 void hostedPresetSubscriber.unsubscribe(current.channel).catch(() => undefined);
             }
