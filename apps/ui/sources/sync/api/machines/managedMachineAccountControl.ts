@@ -19,7 +19,7 @@ import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@
 import { readMachineRows } from './machineRowsApi';
 import { createUiManagedAccountHome, createUiManagedAccountHomeRequest,
     normalizeUiManagedAccountMachine } from './managedMachineAccountHome';
-import { createUiManagedAccountNative, readUiManagedAccountAdmission } from './managedMachineAccountNative';
+import { createUiManagedAccountNative, readUiManagedAccountControlAdmission } from './managedMachineAccountNative';
 import { createUiManagedAccountCredential } from './managedMachineAccountCredential';
 import { hydrateUiManagedOpaquePreset, isUiManagedOpaquePresetCarrier,
     type UiManagedOpaquePresetHydration } from './managedMachineAccountAcquire';
@@ -116,7 +116,7 @@ export async function executeUiManagedAccountControl(params: Readonly<{
                 ...(warning ? { warning } : {}),
                 ...(params.context.operationAcceptance ? { operation: { operationId: params.context.operationAcceptance.operationId } } : {}) } });
             if (machine.desiredWhen !== 'now') return accepted();
-            const admitted = readUiManagedAccountAdmission(params.context, machine);
+            const admitted = opaque?.admission ?? readUiManagedAccountControlAdmission(params.account, machine);
             const client = createUiManagedAccountHome({ ...params, requestId, provisioner: admitted.provisioner,
                 ...(opaque === null ? {} : { normalizer: opaque.normalizer }) });
             const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });

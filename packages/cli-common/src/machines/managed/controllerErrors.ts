@@ -39,6 +39,7 @@ export class ManagedMachineControllerError extends Error {
             new ManagedMachineControllerError(this.code, this.status, this.details, failureCause, this.cause), phase);
         return { ok: false, ...normalized, errorCode: this.code,
             ...(this.code === 'terms_acceptance_required' ? { error: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } : {}),
+            ...(this.code === 'provider_unavailable' ? { error: 'The provider is unavailable. Try again shortly.' } : {}),
             ...(phase === MANAGED_POWER_SET_ACTION_ID_V1 && this.code === 'controller_unavailable' && this.status === 409
                 ? { error: 'Power control needs an available controller. Re-attach a controller to this managed Machine and retry.' } : {}),
             ...(phase === MANAGED_INSPECT_ACTION_ID_V1 && this.code === 'controller_unavailable' && this.status === 409

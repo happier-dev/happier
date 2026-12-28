@@ -11,22 +11,20 @@ export async function readCliManagedAccountGuestDiagnostics(input: Readonly<{
     machine: ManagedMachineFullV1; context: ActionExecutorContext; credentials: StoredCredentials;
     serverUrl: string; signal?: AbortSignal;
 }>) {
-    const provisioner = input.machine.reviewedFacts?.provisioner;
     return readManagedGuestDiagnostics({ machine: input.machine,
         requesterAccountId: input.context.runtimeAccountId ?? readAccountIdFromToken(input.credentials.token) ?? undefined,
         requestId: input.context.actionRequestId ?? undefined,
-        transport: input.machine.controller ? undefined : provisioner?.bootstrapTransport,
         signal: input.signal,
-        native: { exec: async request => {
+        native: input.machine.controller ? undefined : async () => {
             const requestId = input.context.actionRequestId;
-            if (!provisioner || !requestId || !input.context.hostReviewedChild) throw new ManagedMachineControllerError('admission_unavailable');
+            if (!requestId || !input.context.hostReviewedChild) throw new ManagedMachineControllerError('admission_unavailable');
             const selected = await readCurrentAccountPluginExecutionSelection({ pluginId: input.machine.launch.provider.pluginId,
                 credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
             if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
             const currentProvisioner = resolveCliManagedAccountProvisioner(input.machine, selected);
-            if (!currentProvisioner) throw new ManagedMachineControllerError('provider_unavailable');
+            if (currentProvisioner?.bootstrapTransport?.kind !== 'native') return undefined;
             const invoke = createCliManagedAccountNativeInvocation({ ...input, provisioner: currentProvisioner, selected, requestId });
-            return createManagedNativeBootstrapIO({ resource: input.machine.resource! }, invoke).exec(request);
-        } },
+            return createManagedNativeBootstrapIO({ resource: input.machine.resource! }, invoke);
+        },
     });
 }

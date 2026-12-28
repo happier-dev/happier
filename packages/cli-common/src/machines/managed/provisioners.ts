@@ -9,6 +9,7 @@ import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineControllerError } from './controllerErrors.js';
 
 export type ManagedProvisionerDiscoveryAction = 'machines.provisioners.list' | 'machines.provisioners.check' | 'machines.provisioners.options';
 export type ManagedProvisionerDiscoveryEntry = MachineProvisionersListResultV1['provisioners'][number];
@@ -127,15 +128,10 @@ export async function prepareManagedAcquireProvisionerAdmissionV1(
         : { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
 }
 
-function provisionerExecutionFacts({ title: _title, kindTitle: _kindTitle, description: _description, icon: _icon,
-    ...facts }: MachineProvisionerContributionV1) {
-    return facts;
-}
-
 function matchesSelectedProvisioner(provider: ManagedProvisionerDiscoveryEntry['contribution'],
     descriptor: MachineProvisionerContributionV1, entries: readonly ManagedProvisionerDiscoveryEntry[] | null): boolean {
     const selected = entries?.find(entry => sameStrictJsonValue(entry.contribution, provider));
-    return Boolean(selected && sameStrictJsonValue(provisionerExecutionFacts(selected.descriptor), provisionerExecutionFacts(descriptor)));
+    return Boolean(selected && sameStrictJsonValue(selected.descriptor, descriptor));
 }
 
 /** Review facts name roles only; a denied read leaves control permission to Home admission. */
@@ -154,12 +150,13 @@ export async function prepareManagedPowerProvisionerAdmissionV1(machine: Managed
         if (canInspectManagedMachineWithoutProvider(machine)) return { children: [] };
     }
     const resize = isManagedResizeActionIdV1(actionId);
-    const entries = resize || machine.reviewedFacts?.provisioner ? await readSelected(machine.launch.provider.pluginId) : null;
-    if (entries && 'ok' in entries) return entries;
-    const selected = resize ? entries?.find(entry => sameStrictJsonValue(entry.contribution, machine.launch.provider)) : undefined;
-    const provisioner = resize ? selected?.descriptor : machine.reviewedFacts?.provisioner;
-    if (!provisioner || !resize && !matchesSelectedProvisioner(machine.launch.provider, provisioner, entries))
-        return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    const entries = await readSelected(machine.launch.provider.pluginId);
+    if (entries && 'ok' in entries) {
+        return entries.errorCode === 'plugin_account_execution_unavailable'
+            ? new ManagedMachineControllerError('provider_unavailable').toActionFailure(actionId) : entries;
+    }
+    const provisioner = resolveRetainedMachineProvisioner(entries ?? undefined, machine.launch)?.descriptor;
+    if (!provisioner) return new ManagedMachineControllerError('provider_unavailable').toActionFailure(actionId);
     const { readMachineProvisionerActionRolesV1, readManagedLifecycleProvisionerRolesV1 } = await import('@happier-dev/protocol/plugins/contributions/machineProvisioners');
     // Account Cancel reviews the same cleanup children as Delete.
     const roles = readManagedLifecycleProvisionerRolesV1(actionId === MANAGED_CANCEL_ACTION_ID_V1 ? MANAGED_DELETE_ACTION_ID_V1 : actionId,

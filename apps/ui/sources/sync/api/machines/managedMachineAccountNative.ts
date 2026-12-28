@@ -1,5 +1,5 @@
 import { bindManagedMachineRoleCredentials, createManagedOpaquePresetReviewedChildPortV1, ManagedMachineControllerError, projectManagedMachineRolePurposeBindingsV1,
-    readManagedMachineRoleCredentialConfigurationsV1,
+    projectAccountManagedProvisioners, readManagedMachineRoleCredentialConfigurationsV1, resolveRetainedMachineProvisioner,
     type ManagedNativeInvocation, type ManagedReconciliationNative } from '@happier-dev/cli-common/machines/managed';
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
@@ -20,6 +20,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 export type UiManagedAccountNativeAdmission = Readonly<{
     provisioner: MachineProvisionerContributionV1;
     providerPluginId: string;
+    selected?: Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>;
 }>;
 export type UiManagedAccountOneOffAcquireInput = Extract<ManagedAcquireInputV1, Readonly<{
     selection: Readonly<{ kind: 'one-off' }>;
@@ -42,6 +43,15 @@ export function readUiManagedAccountAdmission(context: ActionExecutorContext, ma
     const reviewedFacts = input.reviewedFacts;
     if (!reviewedFacts?.provisioner) throw new ManagedMachineControllerError('provider_unavailable');
     return { input, provisioner: reviewedFacts.provisioner, providerPluginId: reviewedFacts.launch.provider.pluginId };
+}
+
+export function readUiManagedAccountControlAdmission(account: LazyActionAccountContext, machine: ManagedMachineFullV1): UiManagedAccountNativeAdmission {
+    const providerPluginId = machine.launch.provider.pluginId;
+    const selected = readPluginAccountAvailability(account.accountLifetime.scope).readCurrentAccountExecution(providerPluginId);
+    if (selected.kind !== 'available') throw new ManagedMachineControllerError('provider_unavailable');
+    const provisioner = resolveRetainedMachineProvisioner(projectAccountManagedProvisioners([selected]), machine.launch)?.descriptor;
+    if (!provisioner) throw new ManagedMachineControllerError('provider_unavailable');
+    return { provisioner, providerPluginId, selected };
 }
 
 /** Account roles retain the authenticated parent and the exact local launch selection. */

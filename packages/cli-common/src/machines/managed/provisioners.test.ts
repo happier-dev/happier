@@ -90,12 +90,27 @@ describe('Account managed power role preparation', () => {
             throw new Error('Native controller owns its own declaration');
         })).toBeNull();
     });
-    it('refuses an unavailable or changed selected Account declaration before preparing roles', async () => {
-        expect(await prepareManagedPowerProvisionerAdmissionV1(machine, async () => null))
-            .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
-        expect(await prepareManagedPowerProvisionerAdmissionV1(machine, async () => [{ ...selected[0]!,
-            descriptor: { ...provisioner, actions: { ...provisioner.actions, power: 'foreign-power' } } }]))
-            .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+    it.each(['missing', 'uninstalled', 'plugin', 'local', 'schema'] as const)('reports an unavailable retained provider (%s)', async mismatch => {
+        const candidate = { ...selected[0]!,
+            contribution: {
+                pluginId: mismatch === 'plugin' ? 'acme.other' : launch.provider.pluginId,
+                localId: mismatch === 'local' ? 'other-vm' : launch.provider.localId,
+            },
+            descriptor: { ...provisioner, schemaVersion: mismatch === 'schema' ? 2 : 1 },
+        };
+        expect(await prepareManagedPowerProvisionerAdmissionV1(machine, async () => {
+            if (mismatch === 'missing') return null;
+            if (mismatch === 'uninstalled') return { ok: false, errorCode: 'plugin_account_execution_unavailable', error: 'plugin_account_execution_unavailable' };
+            return [candidate];
+        })).toMatchObject({ ok: false, errorCode: 'provider_unavailable', error: 'The provider is unavailable. Try again shortly.' });
+    });
+    it('reviews the selected power role even after the retained role id changes', async () => {
+        const descriptor = { ...provisioner, actions: { ...provisioner.actions, power: 'current-power' } };
+        expect(await prepareManagedPowerProvisionerAdmissionV1(machine, async () => [{ ...selected[0]!, descriptor }]))
+            .toEqual({ children: [
+                { action: { pluginId: 'acme.compute', localId: 'observe' }, role: 'inspect' },
+                { action: { pluginId: 'acme.compute', localId: 'current-power' }, role: 'power' },
+            ] });
     });
     it('reviews inspection without mutation roles and installation retry without power or destroy roles', async () => {
         expect(await prepareManagedPowerProvisionerAdmissionV1(boundMachine, async () => selected, 'machines.managed.inspect'))

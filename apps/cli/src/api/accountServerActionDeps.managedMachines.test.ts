@@ -985,6 +985,70 @@ describe('managed inventory CLI Home adapter', () => {
     expect(paths).not.toContain('/v1/machines/managed/actions/inspect');
   });
 
+  it.each([
+    ['machines.managed.inspect', {}, 'inspect'],
+    ['machines.managed.delete', { intent: 'delete', when: 'now', expectedRevision: 2, reviewedDependencies: true }, 'destroy'],
+    ['machines.managed.power.set', { intent: 'stop', when: 'now', expectedRevision: 2 }, 'power'],
+    ['machines.managed.bootstrap.retry', { expectedIntentRevision: 2 }, 'bootstrap'],
+  ] as const)('reviews %s for the November Agent37 machine in the CLI Account path', async (actionId, input, role) => {
+    const { PLUGIN } = await import('../../../../packages/plugins/machine-agent37/src/manifest');
+    const { createHistoricalAgent37Machine, fakeAgent37PackageAssetArchive } = await import('../../../../packages/plugins/machine-agent37/src/machine/retainedProvisioner.testkit');
+    const retained = createHistoricalAgent37Machine('srv_home', 'owner');
+    const manifest = normalizePluginManifestV2(PLUGIN.manifest);
+    app.post('/v1/machines/managed/actions/get', async () => retained);
+    app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => ({
+      availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+      intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'enabled',
+        writableCollections: [], revision: 'agent37-intent' },
+      release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+        normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+        packageAssetArchive: fakeAgent37PackageAssetArchive(manifest) },
+      uiArtifacts: [], packageAssets: [],
+    }));
+    const deleting = actionId === 'machines.managed.delete';
+    // The effect must also use the reviewed release when historical role names differ.
+    const historical = retained.reviewedFacts!;
+    let machine = { ...retained, reviewedFacts: { ...historical,
+      provisioner: { ...historical.provisioner!, actions: { ...historical.provisioner!.actions,
+        destroy: 'retired-destroy', inspect: 'retired-inspect', power: 'retired-power' } } } };
+    const observation = { observedAt: 20, availability: 'present', power: 'stopped' };
+    app.post('/v1/machines/managed/controller/context', async () => ({ machine, requestId: 'original-creation' }));
+    app.post('/v1/machines/managed/controller/report', async request => {
+      expect(request.body).toMatchObject({ result: { kind: 'bound', resource: retained.resource }, observation });
+      return { machine: { ...machine, observation } };
+    });
+    app.post('/v1/machines/managed/controller/admit-control', async () => {
+      machine = { ...machine, desired: deleting ? 'delete' : 'stop', intentRevision: 3 };
+      return { machine, replayed: false };
+    });
+    app.post('/v1/machines/managed/controller/submit-intent', async () => ({ machine, submitted: true }));
+    app.post('/v1/machines/managed/controller/report-intent', async request => {
+      expect(request.body).toMatchObject({ result: { kind: 'confirmed' } });
+      return { machine: deleting ? { ...machine, allocation: 'confirmed-absent', resource: undefined } : { ...machine, observation } };
+    });
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'route-home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'http://home.test' });
+    const actionInput = { homeId: retained.homeId, managedId: retained.id, ...input };
+    const actionContext: MutableContext<ActionExecutorContext> = { ...context, actionRequestId: 'agent37-control', runtimeAccountId: 'owner' };
+    const plan = await prepareCliManagedProvisionerAdmission({ actionId, input: actionInput, context: actionContext },
+      { credentials: { token: 'bound', encryption: null }, serverUrl: 'http://home.test', managedMachineAction: deps.managedMachineAction });
+    expect(plan).toMatchObject({ children: expect.arrayContaining([{
+      action: { pluginId: manifest.id, localId: role }, role,
+    }]) });
+    if (actionId === 'machines.managed.bootstrap.retry') return;
+    if (!plan || !('children' in plan)) throw new Error('Expected selected Agent37 children');
+    const native = vi.fn(async (body: unknown) => {
+      expect(body).toMatchObject({ input: { resource: retained.resource!.value } });
+      return { ok: true as const, result: (body as { action: { localId: string } }).action.localId === 'inspect'
+        ? observation : { kind: 'confirmed' } };
+    });
+    actionContext.hostReviewedChild = createHostReviewedChildPortV1({ actionId, input: actionInput, context: actionContext,
+      plan, reviewAdmitted: true, execute: native });
+    expect(await deps.managedMachineAction!({ actionId, input: actionInput, context: actionContext }))
+      .toMatchObject(actionId === 'machines.managed.inspect' ? { machine: { observation } } : { kind: 'accepted', managedId: retained.id });
+    expect(native).toHaveBeenCalledWith(expect.objectContaining({ action: { pluginId: manifest.id, localId: role },
+      input: { resource: retained.resource!.value, ...(role === 'power' ? { intent: 'stop' } : {}) } }), expect.anything(), 'action.invoke');
+  });
+
   it('lists and gets retained resources through the real CLI executor without a controller or answering app', async () => {
     const seen: Array<{ url: string; body: unknown; authorization?: string }> = [];
     app.post('/v1/machines/managed/actions/list', async request => {

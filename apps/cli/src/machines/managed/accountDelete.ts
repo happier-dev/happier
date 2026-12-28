@@ -36,21 +36,13 @@ export async function executeCliManagedAccountDelete(input: Omit<Parameters<type
     let { machine } = await openManagedPresetCarrier(admitted, hydrator, input.signal);
     if (!input.context.hostReviewedChild) throw new ManagedMachineControllerError('admission_unavailable');
     if (machine.controller) throw new ManagedMachineControllerError('controller_unavailable');
-    let selected: Awaited<ReturnType<typeof readCurrentAccountPluginExecutionSelection>> | undefined;
-    if (!machine.reviewedFacts?.provisioner) {
-        selected = await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
-            credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
-        if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
-    }
-    const provisioner = machine.reviewedFacts?.provisioner
-        ?? (selected?.kind === 'available' ? resolveCliManagedAccountProvisioner(machine, selected) : undefined);
-    if (!provisioner) throw new ManagedMachineControllerError('provider_unavailable');
+    const selected = await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
+        credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
+    if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
+    const provisioner = resolveCliManagedAccountProvisioner(machine, selected);
     const correlation = (current = machine) => ManagedControllerCurrentnessV1Schema.parse({ homeId: current.homeId, managedId: current.id,
         expectedIntentRevision: current.intentRevision, requestId });
-    const invoke = withManagedControlConnections(async (role, body, io) => {
-        selected ??= await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
-            credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
-        if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
+    const invoke = withManagedControlConnections((role, body, io) => {
         const native = createCliManagedAccountNativeInvocation({ machine, provisioner, selected,
             context: input.context, signal: input.signal, requestId });
         return native(role, body, io);

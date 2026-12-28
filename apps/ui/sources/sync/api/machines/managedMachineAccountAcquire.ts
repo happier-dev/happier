@@ -45,7 +45,7 @@ import { createUiManagedAccountCredential } from './managedMachineAccountCredent
 import { readUiManagedProvisioners } from '@/sync/ops/actions/managedProvisionerAction';
 import { captureManagedMachinePresetCustodyV1, type ManagedMachinePresetCustodyV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
 import { readManagedMachinePresetAuthorshipRefusal } from '@/sync/ops/machines/managedMachineReadBasis';
-import { createUiManagedAccountNative, readUiManagedAccountAdmission, type UiManagedAccountNativeAdmission,
+import { createUiManagedAccountNative, readUiManagedAccountAdmission, readUiManagedAccountControlAdmission, type UiManagedAccountNativeAdmission,
 } from './managedMachineAccountNative';
 import { admitUiManagedAccountHome, createUiManagedAccountHome, createUiManagedAccountHomeRequest, normalizeUiManagedAccountMachine,
     type ManagedAcquireResponseRecovery, type UiManagedAccountMachineNormalizer } from './managedMachineAccountHome';
@@ -526,7 +526,7 @@ export async function executeUiManagedAccountRecovery(params: Omit<UiManagedAcco
         ? await hydrateUiManagedOpaquePreset({ account: params.account, carrier: retained, signal: params.signal }) : null;
     try {
         const retainedMachine = opaque?.machine ?? normalizeUiManagedAccountMachine(undefined, retained.machine);
-        const admitted = opaque?.admission ?? readUiManagedAccountAdmission(params.context, retainedMachine);
+        const admitted = opaque?.admission ?? readUiManagedAccountControlAdmission(params.account, retainedMachine);
         const client = createUiManagedAccountHome({ ...recipe, provisioner: admitted.provisioner,
             ...(opaque ? { normalizer: opaque.normalizer } : {}) });
         const machine = await runUiManagedAccountRecipe(recipe, admitted, client, retainedMachine, params.action,
@@ -537,12 +537,12 @@ export async function executeUiManagedAccountRecovery(params: Omit<UiManagedAcco
         if (!('includeGuestDiagnostics' in params.input) || !params.input.includeGuestDiagnostics) return { machine: structural };
         const guestDiagnostics = await readManagedGuestDiagnostics({ machine, requesterAccountId: params.account.accountId,
             requestId: retained.requestId,
-            transport: admitted.provisioner.bootstrapTransport, signal: params.signal,
-            native: { exec: request => {
+            signal: params.signal,
+            native: admitted.provisioner.bootstrapTransport?.kind === 'native' ? { exec: request => {
                 const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
                 const native = createUiManagedAccountNative(recipe, admitted, () => machine, () => undefined, credential);
                 return createManagedNativeBootstrapIO({ resource: machine.resource! }, native.invoke).exec(request);
-            } },
+            } } : undefined,
         });
         return { machine: structural, guestDiagnostics };
     } finally {

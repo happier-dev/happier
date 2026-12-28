@@ -35,9 +35,12 @@ import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFea
 
 import { createLinuxGuestEnvironment } from '../../../../../packages/plugin-sdk/src/testing/linuxGuestEnvironment';
 
+import { PLUGIN as AGENT37_PLUGIN } from '../../../../../packages/plugins/machine-agent37/src/manifest';
+import { createHistoricalAgent37Machine, fakeAgent37PackageAssetArchive } from '../../../../../packages/plugins/machine-agent37/src/machine/retainedProvisioner.testkit';
+
 const execFileAsync = promisify(execFile);
 
-it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)('replays signed Agent Retry with %s requester custody without allocating a new guest', async custody => {
+it.skipIf(process.platform === 'win32').each(['installed', 'separate', 'november-agent37'] as const)('replays signed Agent Retry with %s requester custody without allocating a new guest', async custody => {
     const app = fastify();
     const serverHttpBaseUrl = 'https://retained-retry.test';
     const serverId = 'route-home';
@@ -45,13 +48,14 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)
     const actionId = MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
     const token = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
     const requester = { token: token('requester'), encryption: null };
-    const custodian = custody === 'installed' ? requester : { token: token('installed-account'), encryption: null };
+    const custodian = custody === 'separate' ? { token: token('installed-account'), encryption: null } : requester;
     const keys = tweetnacl.sign.keyPair();
     const target = { kind: 'machine', machineId: 'session-host' } as const;
     const actionCaller = { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 } as const;
     const requestId = 'retry-request';
     const retainedRequestId = 'original-creation';
-    const input = { homeId, managedId: 'managed-guest', expectedIntentRevision: 7 };
+    const historical = custody === 'november-agent37' ? createHistoricalAgent37Machine(homeId, 'requester') : undefined;
+    const input = { homeId, managedId: historical?.id ?? 'managed-guest', expectedIntentRevision: 7 };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-retry', binding: {
         accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
         accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId: target.machineId, installationId: 'source-installation',
@@ -60,21 +64,21 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)
         sessionActionSource: { machineId: target.machineId, installationId: 'source-installation' },
     } });
     const base = managedFixture({ nativeTransport: true });
-    const manifest = normalizePluginManifestV2({ ...base.manifest, contributes: { ...base.manifest.contributes,
+    const manifest = normalizePluginManifestV2(historical ? AGENT37_PLUGIN.manifest : { ...base.manifest, contributes: { ...base.manifest.contributes,
         actions: base.manifest.contributes.actions.map(action => ({ ...action, hostAccess: undefined,
             execution: { target: 'account', account: { artifactId: 'native', exportName: 'activate' } } })),
     } });
     const provisioner = manifest.contributes.machineProvisioners[0]!;
     const provider = { pluginId: manifest.id, localId: provisioner.id };
     const roles = readMachineProvisionerActionRolesV1(provisioner);
-    const launch = { provider, schemaVersion: 1, name: 'Retained Guest', choices: {} };
-    const resource = { contributionRef: provider, schemaVersion: 1, value: { guest: 'same-instance' } };
+    const launch = historical?.launch ?? { provider, schemaVersion: 1, name: 'Retained Guest', choices: {} };
+    const resource = historical?.resource ?? { contributionRef: provider, schemaVersion: 1, value: { guest: 'same-instance' } };
     let machine = ManagedMachineV1Schema.parse({
         id: input.managedId, homeId, custodianAccountId: 'requester', launch, resource,
         enrolledMachineId: 'same-guest', enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
         allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 7,
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
+        reviewedFacts: historical?.reviewedFacts ?? { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
             retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
     });
     const paths: string[] = [];
@@ -115,11 +119,12 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)
         expect(request.headers.authorization).toBe(`Bearer ${requester.token}`);
         return {
             availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
-            intent: { pluginId: provider.pluginId, desiredVersion: '1.0.0', enabled: true, offlineUiHosting: 'enabled',
+            intent: { pluginId: provider.pluginId, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'enabled',
                 writableCollections: [], revision: 'intent-1' },
-            release: { ref: { pluginId: provider.pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+            release: { ref: { pluginId: provider.pluginId, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
                 normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
-                packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } }, uiArtifacts: [], packageAssets: [],
+                packageAssetArchive: historical ? fakeAgent37PackageAssetArchive(manifest)
+                    : { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } }, uiArtifacts: [], packageAssets: [],
         };
     });
     if (custody === 'separate') app.addHook('onRequest', async request => {
@@ -181,6 +186,7 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)
                 const role = roles.find(candidate => candidate.action === localId)?.role;
                 if (!role) throw new Error('Expected native role');
                 native.push(role);
+                if (role === 'inspect' || role === 'bootstrap') expect(body.input).toMatchObject({ resource: resource.value });
                 if (role === 'bootstrap') return { ok: true, result: { kind: 'native', transport: { contributionRef: provider, schemaVersion: 1 } } };
                 if (role === 'inspect') return { ok: true, result: { observedAt: 8, availability: 'present', power: 'running' } };
                 if (role === 'putFile' && 'guestPath' in body.input && 'bytesBase64' in body.input) {
@@ -218,7 +224,7 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)
         expect(native).not.toContain('acquire');
         expect(allocations).toBe(0);
         const retryReads = featureReads.slice(beforeRetry);
-        expect(retryReads.filter(header => header === `Bearer ${requester.token}`)).toHaveLength(custody === 'installed' ? 0 : 1);
+        expect(retryReads.filter(header => header === `Bearer ${requester.token}`)).toHaveLength(custody === 'separate' ? 1 : 0);
         if (custody === 'separate') expect(retryReads).not.toContain(`Bearer ${custodian.token}`);
     } finally {
         fetchBoundary.mockRestore();

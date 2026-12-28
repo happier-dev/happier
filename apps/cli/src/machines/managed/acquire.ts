@@ -2176,13 +2176,12 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     output.guestDiagnostics = await readManagedGuestDiagnostics({ machine,
                         requesterAccountId: requester ?? readAccountIdFromToken(input.credentials.token) ?? undefined,
                         requestId: retained.requestId,
-                        transport: provisioner?.bootstrapTransport,
                         signal: options.signal,
-                        native: { exec: request => {
+                        native: provisioner?.bootstrapTransport?.kind === 'native' ? { exec: request => {
                             const native = createManagedNativeInvocation({ input, options: recoveryOptions, client: recoveryClient,
                                 machine, action, includeGuestDiagnostics: true }, () => machine);
                             return createManagedNativeBootstrapIO({ resource: machine.resource! }, native.invoke).exec(request);
-                        } },
+                        } } : undefined,
                     });
                 }
                 // Reconciliation keeps its private custodian snapshot. Only the

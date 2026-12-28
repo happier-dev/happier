@@ -44,27 +44,21 @@ export async function executeCliManagedAccountInspect(input: ManagedAccountTrans
         homeId: input.machine.homeId, managedId: input.machine.id, expectedIntentRevision: input.machine.intentRevision,
     });
     const machine = retained.machine;
-    let selected: Awaited<ReturnType<typeof readCurrentAccountPluginExecutionSelection>> | undefined;
-    let provisioner = machine.reviewedFacts?.provisioner;
     let native: ManagedNativeInvocation | undefined;
     const observed = await inspectManagedMachine({ machine, requestId: retained.requestId,
-        provisioner, signal: input.signal,
+        signal: input.signal,
         resolveProvisioner: async () => {
-            selected = await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
+            const selected = await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
                 credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
             if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
-            return provisioner = resolveCliManagedAccountProvisioner(machine, selected);
+            const provisioner = resolveCliManagedAccountProvisioner(machine, selected);
+            native = createCliManagedAccountNativeInvocation({ ...input, machine, provisioner, selected, requestId: retained.requestId });
+            return provisioner;
         },
         home,
         invoke: async (role, body, io) => {
-            if (!native) {
-                if (!provisioner) throw new ManagedMachineControllerError('provider_unavailable');
-                selected ??= await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
-                    credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
-                if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
-                native = createCliManagedAccountNativeInvocation({ ...input, machine, provisioner, selected, requestId: retained.requestId });
-            }
-            return await native(role, body, io);
+            if (!native) throw new ManagedMachineControllerError('provider_unavailable');
+            return native(role, body, io);
         },
     });
     if (machine.submittedNativeEffect?.intent === 'delete') await retireManagedMachineProviderState(observed, input);
