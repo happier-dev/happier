@@ -255,7 +255,7 @@ async function resolveTargetWithFallback<TTarget extends object>(params: Readonl
 async function settleProviderAttachCleanup(
     sessionId: string,
     step: string,
-    cleanup: () => Promise<void>,
+    cleanup: () => void | Promise<void>,
 ): Promise<void> {
     try {
         await cleanup();

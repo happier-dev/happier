@@ -45,7 +45,7 @@ export function SessionIsolationOutcomeLine(
   ) : null;
   // Keep the Agent choice's clearance reserved for remote workspaces.
   const remote = outcome.speaks && (outcome.copy || outcome.kind === 'remote'
-    || ((props.outcome.kind === 'offline' || props.outcome.kind === 'absent') && props.outcome.inRemoteWorkspace === true));
+    || ((outcome.kind === 'offline' || outcome.kind === 'absent') && outcome.inRemoteWorkspace === true));
   return props.reserveSpace
     ? <View testID="session-isolation-outcome-slot" style={[styles.slot, remote ? styles.slotWithControl : null]}>{content}</View>
     : content;
