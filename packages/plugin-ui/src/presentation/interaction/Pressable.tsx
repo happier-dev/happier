@@ -444,6 +444,12 @@ export function HappierPressable({
         return;
       }
       if (Platform.OS === 'web' && key === 'Enter') consumedKeyboardPressRef.current = null;
+      // RNW leaves Enter on a link to the browser, which only follows an element with an address.
+      if (Platform.OS === 'web' && accessibilityRole === 'link' && key === 'Enter') {
+        candidate.preventDefault?.();
+        candidate.stopPropagation?.();
+        handlePress(event as HappierGestureResponderEvent);
+      }
       return;
     }
 

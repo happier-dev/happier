@@ -40,6 +40,23 @@ describe('shared pressable focus ownership', () => {
             expect(opener.getAttribute('aria-disabled')).not.toBe('true');
         } finally { finish(); mounted.unmount(); }
     });
+    it.each(['link', 'button'] as const)('presses a %s without its own address once on Enter', async role => {
+        let activations = 0;
+        const mounted = mountThroughReactNativeWeb(<HappierPressable testID="destination" accessibilityRole={role}
+            accessibilityLabel="Machines" onPress={() => { activations++; }} />);
+        try {
+            const control = mounted.container.querySelector<HTMLElement>('[data-testid="destination"]')!;
+            await act(async () => {
+                control.focus();
+                const down = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                control.dispatchEvent(down);
+                control.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+                // A native button clicks on Enter by itself; jsdom doesn't imitate it.
+                if (control.tagName === 'BUTTON' && !down.defaultPrevented) control.click();
+            });
+            expect(activations).toBe(1);
+        } finally { mounted.unmount(); }
+    });
     it('uses pressed for toggle buttons and checked for checkboxes', () => {
         const mounted = mountThroughReactNativeWeb(<>
             <HappierPressable accessibilityRole="button" accessibilityLabel="Editor first" selected checked />
