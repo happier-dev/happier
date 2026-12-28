@@ -146,6 +146,7 @@ async function createFixture(homeNames: keyof typeof secrets,
       contentRoot: deriveAccountContentRootV2(secrets.guest), dataKey: runDataKey, randomBytes })),
     launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
   const order: string[] = [];
+  const sessionReads: string[] = [];
   const folderChecks: unknown[] = [];
   const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, accessEnded: false, servesKeyCopy: false, keyCopy: null as string | null, grants: new Array<SessionSecretGrantRequestV1>() };
   const births: z.infer<typeof SessionBirthSchema>[] = [];
@@ -182,7 +183,7 @@ async function createFixture(homeNames: keyof typeof secrets,
       const body = SessionBirthSchema.parse(sent);
       const existing = rows.get(body.tag);
       order.push(existing ? 'rejoin' : 'birth');
-      births.push(body);
+      if (!existing) births.push(body);
       const row = existing ?? createSessionRecordFixture({ id: body.preparedFinalSessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
         metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata, agentState: body.agentState,
         dataEncryptionKey: body.dataEncryptionKey, share: null });
@@ -221,7 +222,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     // As the Home answers a computer about a Session that was moved away from it or deleted.
     if (!row && /^\/v2\/sessions\/[^/]+$/u.test(path)) return { status: 404, data: { error: 'Session not found' } };
     if (!row) throw new Error(`Unexpected GET ${path}`);
-    order.push('attach');
+    sessionReads.push(row.id);
     // The computer's own sign-in gets the key sealed to the computer, never the guest's own copy.
     const servesKeyCopy = home.servesKeyCopy && config?.headers?.Authorization !== `Bearer ${token('alice')}`;
     return { status: 200, data: { session: { ...row, ...(servesKeyCopy ? {} : { dataEncryptionKey: null }) }, accessKey: { machineEnvelope: home.keyCopy ?? machineEnvelopes.get(row.id) ?? null }, restrictedRuntimeAdmission: { v: 1 } } };
@@ -251,11 +252,15 @@ async function createFixture(homeNames: keyof typeof secrets,
       installation, isCurrent: async () => true, isAcceptedStep });
   };
   // The computer itself is signed in as Alice; only the signed start says whose Session this is.
-  const launch = async ({ authorization }: Awaited<ReturnType<typeof prepare>>, options?: LaunchOptions) => await commitDaemonLaunchSession({
-    api: { getOrCreateSession: async () => { throw new Error('The owner of the computer must not create this Session'); } },
-    credentials: { token: token('alice'), encryption: null }, directory: '/repo', onCommitted: () => { order.push('receipt'); },
-    options: options ?? { directory: '/repo', spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
-  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, folderChecks, births, nativeLaunches, toolNotices, startContentNotices, bearers, post, prepare, launch };
+  const launch = async ({ authorization }: Awaited<ReturnType<typeof prepare>>, options?: LaunchOptions) => {
+    const committed = await commitDaemonLaunchSession({
+      api: { getOrCreateSession: async () => { throw new Error('The owner of the computer must not create this Session'); } },
+      credentials: { token: token('alice'), encryption: null }, directory: '/repo', onCommitted: () => { order.push('receipt'); },
+      options: options ?? { directory: '/repo', spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
+    if (committed.ok && committed.session.attachPayload?.restrictedSessionRuntime) order.push('attach');
+    return committed;
+  };
+  return { rows, installation, home, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, sessionReads, folderChecks, births, nativeLaunches, toolNotices, startContentNotices, bearers, post, prepare, launch };
 }
 
 /** The Workflow startup of this computer up to the Session launch, for one prepared step. */
@@ -649,7 +654,9 @@ describe('prepareHeldWorkflowSessionStart', () => {
 
       const again = await f.launch(await f.prepare());
       expect(again).toMatchObject({ ok: true, session: { sessionId, created: false } });
-      expect(f.births[1]?.tag).toBe(f.births[0]?.tag);
+      expect(f.births).toHaveLength(1);
+      expect(f.rows.size).toBe(1);
+      expect(f.order.filter(event => event === 'rejoin')).toHaveLength(1);
       const other = await f.prepare(f.held, `workflow:${runId}:other-step`);
       expect(other.authorization.binding.requestId).not.toBe((await f.prepare()).authorization.binding.requestId);
     });
@@ -887,13 +894,13 @@ describe('prepareHeldWorkflowSessionStart', () => {
       // The Session comes from the person's device, never from the Home alone, and never as another one.
       expect(await due(undefined, sessionId)).toEqual(refused('workflow_trigger_target_save_required'));
       expect(await due(named, 'another-session')).toEqual(refused('workflow_trigger_target_save_required'));
-      const reads = f.order.length;
+      const reads = f.sessionReads.length;
       for (const change of [async () => await due({ ...named, keyDigest: digestScopedSessionKey(sessionId, randomBytes(32)) }),
         async () => { await keep(digest, 'carol'); return await due(named); },
         async () => { await keep(digest, 'bob', 'another-installation'); return await due(named); }]) {
         expect(await change()).toEqual(refused('workflow_conversation_unavailable'));
       }
-      expect(f.order.length).toBe(reads);
+      expect(f.sessionReads.length).toBe(reads);
       // The Home puts another key in its place, or doesn't answer: the Session is still here, so the schedule isn't over.
       await keep(digest);
       f.home.keyCopy = encodeBase64((await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey: randomBytes(32), randomBytes,
@@ -1045,7 +1052,10 @@ describe('prepareHeldWorkflowSessionStart', () => {
     await withGuestRun('guest', async f => {
       const started = await f.prepare();
       const result = await runStartup(f, started);
-      expect(result).toMatchObject({ sessionId: f.births[0]?.preparedFinalSessionId });
+      expect(f.births).toHaveLength(1);
+      const sessionId = f.births[0]?.preparedFinalSessionId;
+      expect(result).toMatchObject({ sessionId });
+      expect(f.nativeLaunches).toEqual([{ sessionId, hasProviderCredential: false }]);
       expect(f.births[0]).toMatchObject({ originKind: 'run_step', originRunId: runId });
       expect(f.order).toEqual(['mint', 'birth', 'key', 'receipt', 'attach']);
     });
@@ -1270,6 +1280,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const started = await f.launch(await f.prepare(lending, undefined, pick('work')));
       if (!started.ok) throw new Error(JSON.stringify(started.result));
       expect(f.order).toEqual(['mint', 'birth', 'key', 'grants', 'receipt', 'attach']);
+      expect(f.births).toHaveLength(1);
       expect(f.home.grants).toMatchObject([{ sessionId: started.session.sessionId, machineId,
         grants: [{ credential: { kind: 'connectedService', service: anthropic, accountId: 'work' } }] }]);
       const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
