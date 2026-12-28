@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { applyApiTokenApprovalProfileUpdateV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { describeApprovalProfile } from '@/components/settings/actions/profile/describeApprovalProfile';
@@ -18,7 +18,7 @@ import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
-import { API_TOKEN_READ_ONLY_GRANT_V1, setApiTokenGrantAllActions, setApiTokenGrantProfile } from './apiTokenGrantDraft';
+import { setApiTokenGrantAllActions, setApiTokenGrantProfile } from './apiTokenGrantDraft';
 
 const TEST_ID = 'api-token-grant-actions-choice';
 const PROFILE_PREFIX = 'profile:';
@@ -68,7 +68,11 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
             onChange(setApiTokenGrantAllActions(value, false));
             props.onOpenList();
         } else if (id === 'all') onChange(setApiTokenGrantAllActions(value, true));
-        else if (id === 'readOnly') onChange({ ...setApiTokenGrantAllActions(value, true), approvalProfile: API_TOKEN_READ_ONLY_GRANT_V1.approvalProfile });
+        else if (id === 'readOnly') onChange(applyApiTokenApprovalProfileUpdateV1(value, {
+            kind: 'bind',
+            binding: { profileId: READ_ONLY_APPROVAL_PROFILE_ID },
+            actions: null,
+        }));
         else {
             const row = own.find((candidate) => `${PROFILE_PREFIX}${candidate.id}` === id);
             if (row) onChange(setApiTokenGrantProfile(value, row));
