@@ -753,6 +753,21 @@ test('a round takes the last landed files first, the others keep their turn thro
   assert.equal(Object.keys((await tests()).ran).length, 168);
 });
 
+test('ordinary tests that a time limit cut off get a run of their own with more time', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  // Every run that may take the usual 15 minutes needs longer.
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('unset NODE_TEST_CONTEXT', `unset NODE_TEST_CONTEXT
+printf '#!/bin/sh\\n[ "$3" = 15m ] && exit 124\\nshift 3; exec "$@"\\n' >"$copy/node_modules/.bin/timeout"; chmod +x "$copy/node_modules/.bin/timeout"`));
+  write('packages/cli-common/registerSourceRuntime.mjs', '');
+  write('scripts/git/long.test.mjs', "import test from 'node:test'; test('is long', () => {});");
+  file('long', "it('is long', () => expect(value).toBe(1));");
+  commit('test: add two long ones', 'TWO');
+  assert.deepEqual(Object.keys((await tests()).ran), []);
+  const { ran, page } = await tests();
+  assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/long.test.ts', 'scripts/git/long.test.mjs'], page);
+});
+
 test('ordinary tests have one place in the line, the others let every run go first, and what needs more memory runs again with more', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');

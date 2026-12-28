@@ -538,22 +538,23 @@ export async function tests({ entry, sha, tell, quick }) {
       const suite = configuredSuites.find(({ files, setups }) => setups.length && files.test(posix.relative(folder, file)));
       if (suite) return suite.kind;
     }
-    if (entry.open[file]?.large) return 'large';
     return 'usual';
   };
-  const ordinary = kind => kind === 'usual' || kind === 'node';
-  const mine = [...new Set([...waiting, ...failed])].filter(file => !integrationNode(file) && (quick === undefined || quick === ordinary(kindOf(file))));
+  const large = file => Boolean(entry.open[file]?.large);
+  const ordinary = file => ['usual', 'node'].includes(kindOf(file)) && !large(file);
+  const mine = [...new Set([...waiting, ...failed])].filter(file => !integrationNode(file) && (quick === undefined || quick === ordinary(file)));
   const [never, again] = [mine.filter(file => entry.open[file]?.since && !entry.open[file].tried), mine.filter(file => !entry.open[file]?.since || entry.open[file].tried)];
   const [fresh, repeated] = quick === false ? [10, 5] : [160, 60];
   const chosen = [...never.sort((a, b) => entry.open[b].since - entry.open[a].since).slice(0, fresh), ...again.sort((a, b) => (entry.open[a]?.tried ?? 0) - (entry.open[b]?.tried ?? 0)).slice(0, repeated)];
   for (const file of chosen) taken.set(file, entry.open[file]?.since);
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
-  const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)}`).values()].flatMap(all => {
+  const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)} ${large(file)}`).values()].flatMap(all => {
     const folder = folderOf(all[0]);
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
-    const size = ordinary(kind) ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
-    return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
+    const quickly = ordinary(all[0]);
+    const size = quickly ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
+    return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, quickly, large: large(all[0]), setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup, kind }) => {
     const files = group.map(file => quote(posix.relative(folder, file))).join(' ');
@@ -563,7 +564,9 @@ export async function tests({ entry, sha, tell, quick }) {
       ? `NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" ${node} scripts/test_ci.mjs ${files}`
       : `${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs ${files}`;
   };
-  const finish = ({ folder, group, setups, setup, kind }, run) => {
+  const finish = (one, run) => {
+    let { group } = one;
+    const { folder, setups, setup, kind } = one;
     const { code, output, reports: [report], reason } = run;
     const leftOut = [];
     const seen = new Set();
@@ -611,9 +614,9 @@ export async function tests({ entry, sha, tell, quick }) {
         }
       }
     }
-    // Ordinary tests that needed more memory than their run may use get a large run of their own in the other loop.
-    if (kind === 'usual' && noMemory(run)) for (const file of group) if (entry.open[file]?.next === 'round') entry.open[file].large = true;
-    const next = leftOut.length && setups[setup + 1] && { folder, kind, setups, setup: setup + 1, group: leftOut };
+    // Ordinary tests that needed more memory or time than their run may use get a large run of their own in the other loop.
+    if (one.quickly && (noMemory(run) || code === 124)) for (const file of group) if (entry.open[file]?.next === 'round') entry.open[file].large = true;
+    const next = leftOut.length && setups[setup + 1] && { ...one, setup: setup + 1, group: leftOut };
     if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
     else leave(leftOut, 'the configuration leaves it out', 'change');
     const events = compare(entry, { failures, keep: ({ file }, key) => !seen.has(file) || skipped.has(key) || key.startsWith('start file ') }, sha, 'tests', read);
@@ -623,7 +626,7 @@ export async function tests({ entry, sha, tell, quick }) {
   };
   // Ordinary tests share these runs, behind the question whether the start files load, and wait like everybody. Each other group
   // has its own place and lets all others go first.
-  const together = groups.filter(({ kind }) => ordinary(kind)).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
+  const together = groups.filter(({ quickly }) => quickly).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
   if (quick !== false && entry.startsSeen !== sha && known.has(ENTRY_LOADS)) together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
   const shared = async part => {
     const argument = quote(JSON.stringify(part.map(([folder, command]) => [folder, command])));
@@ -631,7 +634,6 @@ export async function tests({ entry, sha, tell, quick }) {
     for (const [, , , group] of part.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
   };
   const alone = async one => { // what its first setup leaves out goes to the next one; what needs more memory runs again with more
-    if (one.kind === 'large') one.large = true;
     while (one) {
       tell({ now: [one.folder] });
       const options = one.large ? '--large --queue-first' : '--queue-last';
@@ -641,7 +643,7 @@ export async function tests({ entry, sha, tell, quick }) {
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
   };
-  await Promise.all([...[...Map.groupBy(together, (_, i) => i % TEST_PLACES).values()].map(shared), ...groups.filter(({ kind }) => !ordinary(kind)).map(alone)]);
+  await Promise.all([...[...Map.groupBy(together, (_, i) => i % TEST_PLACES).values()].map(shared), ...groups.filter(({ quickly }) => !quickly).map(alone)]);
   if (!chosen.length) return;
   entry.notes = [`${ran.size} test files ran`, `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`];
   tell();
