@@ -15,6 +15,7 @@ import { API_TOKEN_FULL_GRANT_V1, AutomationStoredWorkflowDefinitionRecipeV2Sche
 import { connect as connectSdk } from '@happier-dev/sdk';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -68,6 +69,7 @@ import { registerPluginAvailabilityRoutes } from '../../../../server/sources/app
 import { registerProjectAccountRowRoutes } from '../../../../server/sources/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '../../../../server/sources/app/api/routes/account/registerAccountProfileRoute';
+import { registerApiTokenIntrospectionRoute } from '../../../../server/sources/app/api/routes/auth/registerApiTokenIntrospectionRoute';
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { registerAccountSettingsRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
@@ -88,6 +90,10 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptio
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { RpcHandler } from '@/api/rpc/types';
+import { createAccountServerPatEncryptionAccessReader } from '@/daemon/auth/accountServerPatEncryptionAccess';
+import { createAccountServerPatIntrospector } from '@/daemon/auth/accountServerPatIntrospector';
+import { createDaemonPatVerifier } from '@/daemon/auth/daemonPatVerifier';
+import { registerDaemonExternalActionRoute } from './registerDaemonExternalActionRoute';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -127,6 +133,7 @@ import { createSignedRootActionApprovalAcknowledgement } from './signedRootActio
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -184,6 +191,12 @@ type PermittedTokenChange = Readonly<{
   sessionKey?: Uint8Array;
 }>;
 
+type PatSelfExchange = Readonly<{ status: number; body: unknown; homeStatus: number; homeBody: unknown }>;
+type DaemonWrappingObservation = Readonly<{
+  onWrapping: (response: PatSelfExchange) => void;
+  onAction: () => void;
+}>;
+
 type StartedSession = Readonly<{ sessionId: string; permissionMode?: string; directory: string; rules?: object }>;
 
 // Real OAuth, Home admission and routes, the daemon's own packet handler, Action
@@ -208,7 +221,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   /** A limited token its person made for this Session. `alter` changes what the person signed or what Home stores. */
   permittedSdk: (alter?: PermittedTokenChange) => Promise<ReturnType<typeof connectSdk>>;
   /** A client that signs in with exactly this token. */
-  connectToken: (token: string) => ReturnType<typeof connectSdk>;
+  connectToken: (token: string, viaDaemon?: DaemonWrappingObservation) => ReturnType<typeof connectSdk>;
   /** The visitor's page: it knows its own key and what the host's backend passed on, nothing else. */
   openPage: () => Readonly<{ embedPublicKey: string; open: (sealed: string) => Uint8Array;
     /** Calls the owner's computer the way the page does, with the proof it received. */
@@ -269,6 +282,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   let gitRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   let daemon: ReturnType<typeof connectSocket> | undefined;
   let restoreHttp: (() => void) | undefined;
+  let patIngress: ReturnType<typeof fastify> | undefined;
   try {
     const account = await createEncryptedAccount(17);
     // The computer holds a terminal sign-in; the person connects from an app sign-in.
@@ -327,7 +341,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     }) } });
     registerExternalActionRoutes(typed, { dispatch });
     for (const register of [sessionRoutes, sessionPendingRoutes, artifactsRoutes, registerAccountEncryptionRoutes, registerAccountProfileRoute,
-      registerAccountSettingsRoutes, registerAutomationV3Routes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes,
+      registerAccountSettingsRoutes, registerAutomationV3Routes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes,
+      registerApiTokenIntrospectionRoute, machinesRoutes,
       registerSavedSecretResourceRoutes, registerPrivateLabelRecipientCensusRoute, registerProjectAccountRowRoutes,
       registerPluginAvailabilityRoutes, registerPluginAccountSettingsRoutes]) register(typed);
     registerWorkflowRunStorageRoutes(typed);
@@ -408,7 +423,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       isSessionCallerCurrent,
       externalActionApprovalExecutionOriginCurrentness: approvalExecutionOriginCurrentness,
       // An approved Ask opens its token's request again with the same producer.
-      externalActionIngressOwner: { currentServerId: serverIdentityId, resolveEncryption,
+      externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: serverIdentityId, resolveEncryption,
         executor: { execute: unmounted('ingressExecutor') }, resolveTarget: unmounted('ingressTarget') },
       externalActionContributedApprovalReplay: createDaemonExternalActionContributedApprovalReplay({ credentials: installed,
         isApprovalExecutionOriginCurrent: approvalExecutionOriginCurrentness, acquireRuntimeRegistryLease: async () => pluginLease,
@@ -435,7 +450,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
       machineId, currentServerId: serverIdentityId, currentServerHttpBaseUrl: address,
       resolveAccountId: async () => account.id, resolveInstallationId: () => installationId,
-      readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(installed),
+      receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(installed) },
       externalActionMachineRequestPrivateKey: installation.secretKey,
       verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
         privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
@@ -587,7 +602,35 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId, accountId: account.id, contentPublicKey,
         permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot) }) });
     };
-    const connectToken = (token: string) => connectSdk({ endpoint: address, transport: { fetch: fetchForSdk }, token });
+    const connectToken = (token: string, viaDaemon?: DaemonWrappingObservation) => {
+      if (viaDaemon && !patIngress) {
+        patIngress = fastify();
+        registerDaemonExternalActionRoute(patIngress, {
+          currentMachineId: machineId, currentServerId: serverIdentityId,
+          receivingCustody: testAccountActionCustody, executor: { execute: unmounted('ingressExecutor') },
+          resolveTarget: unmounted('ingressTarget'),
+          verifyPat: createDaemonPatVerifier({ accountId: account.id, introspect: createAccountServerPatIntrospector({
+            daemonConnectionToken: installed.token, serverBaseUrl: address,
+          }) }),
+          readEncryptionAccess: createAccountServerPatEncryptionAccessReader({ accountId: account.id, serverBaseUrl: address }),
+        });
+      }
+      const ingress = patIngress;
+      return connectSdk({ endpoint: address, token, transport: { fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (!viaDaemon || !ingress || path !== ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1) {
+          if (viaDaemon && path === '/v1/actions/session.transcript.get') viaDaemon.onAction();
+          return fetchForSdk(url, init);
+        }
+        const headers = Object.fromEntries(new Headers(init?.headers));
+        const response = await ingress.inject({ method: 'POST', url: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1,
+          headers, payload: typeof init?.body === 'string' ? init.body : undefined });
+        const direct = await fetchForSdk(url, init);
+        const body: unknown = response.json();
+        viaDaemon.onWrapping({ status: response.statusCode, body, homeStatus: direct.status, homeBody: await direct.json() });
+        return Response.json(body, { status: response.statusCode });
+      } } });
+    };
     const openPage = () => {
       const seed = randomBytes(32);
       const open = (sealed: string) => {
@@ -795,6 +838,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     finally { if (reviewWorkspace || startsSessions) { env.restore(); reloadConfiguration(); } }
     daemon?.disconnect(); await io.close(); await app.close();
     resetActiveAccountSettingsSnapshotForTests();
+    await patIngress?.close();
     restoreHttp?.(); vi.unstubAllGlobals(); vi.restoreAllMocks(); await sqlite.close();
   }
 }
@@ -1273,6 +1317,34 @@ it('lets an Embed start chats on its person\'s computer, and its visitor start o
     }
     await agent.dispose();
   }, { startsSessions: true });
+}, 90_000);
+
+it('opens a child token through the daemon with the same maker binding as Home', async () => {
+  await withRemoteAssistantHome(async ({ permittedSdk, connectToken, sessionId, machineId, mountSessionRunner }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'],
+      actions: { ids: ['session.spawn_new', 'session.transcript.get'], families: [] },
+      targets: { sessions: [sessionId], machines: [machineId] } };
+    const maker = await permittedSdk({ grant });
+    try {
+      const made = await maker.apiTokens.createChild({ label: 'Daemon reader', grant,
+        expiresAt: new Date(Date.now() + 900_000).toISOString() });
+      const wrapping = vi.fn<(response: PatSelfExchange) => void>();
+      const action = vi.fn();
+      const client = connectToken(made.token, { onWrapping: wrapping, onAction: action });
+      try {
+        await Promise.allSettled([client.sessions.get(sessionId).history()]);
+        const exchange = wrapping.mock.calls[0]?.[0];
+        expect(exchange?.homeStatus).toBe(200);
+        expect(exchange?.status).toBe(200);
+        expect(exchange?.body).toEqual(exchange?.homeBody);
+        expect(exchange?.body).toMatchObject({
+          tokenId: made.apiToken.parentTokenId, encryptionAccess: { v: 3 },
+        });
+        expect(action).toHaveBeenCalledTimes(1);
+      } finally { await client.close(); }
+    } finally { await maker.close(); }
+  });
 }, 90_000);
 
 it('lets a limited token make another one for a Session it holds and for new ones', async () => {

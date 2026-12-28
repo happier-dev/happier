@@ -3,6 +3,7 @@ import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryp
 
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { readUnverifiedEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 
 export type AccountServerPatReader = (
   token: string, signal?: AbortSignal,
@@ -24,8 +25,19 @@ export function createAccountServerPatEncryptionAccessReader(options: Readonly<{
       });
       signal?.throwIfAborted();
       const parsed = AccountApiTokenEncryptionAccessResponseV1Schema.safeParse(response.data);
-      if (response.status === 200 && parsed.success && parsed.data.accountId === options.accountId
-        && parsed.data.tokenId === bearer.tokenId) return { statusCode: 200, body: parsed.data };
+      if (response.status === 200 && parsed.success && parsed.data.accountId === options.accountId) {
+        const { tokenId, encryptionAccess } = parsed.data;
+        if (tokenId === bearer.tokenId) return { statusCode: 200, body: parsed.data };
+        if (encryptionAccess.v === 3) {
+          // For a child, Home returns the statement and recipient of its maker.
+          const maker = readUnverifiedEmbedSessionRecipientBindingV2(encryptionAccess.embedSessionRecipientBinding);
+          if (maker && maker.tokenId === tokenId && maker.accountId === options.accountId
+            && maker.homeId === encryptionAccess.serverIdentityId
+            && maker.recipientPublicKey === encryptionAccess.embedSessionRecipientPublicKey) {
+            return { statusCode: 200, body: parsed.data };
+          }
+        }
+      }
       if (response.status === 401) return { statusCode: 401, body: { error: 'invalid_token' } };
       const failure = AccountApiTokensServerErrorV1Schema.safeParse(response.data);
       if ((response.status === 403 || response.status === 409) && failure.success) {
