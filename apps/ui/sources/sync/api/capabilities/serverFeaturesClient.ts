@@ -1599,7 +1599,9 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
 
     const targetEndpointUrl = normalizeExplicitEndpointUrl(params.endpointUrl);
     const verifiedEndpointUrl = normalizeExplicitEndpointUrl(verified.endpointUrl);
-    if (!targetEndpointUrl || !verifiedEndpointUrl || targetEndpointUrl !== verifiedEndpointUrl) {
+    const expectedIdentity = String(params.serverIdentityId ?? '').trim() || null;
+    // A Home saved at the address it was reached at also has its main address; its identity below joins the two.
+    if (!targetEndpointUrl || !verifiedEndpointUrl || (targetEndpointUrl !== verifiedEndpointUrl && !expectedIdentity)) {
         return null;
     }
 
@@ -1611,7 +1613,6 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
     const verifiedCarrierId = verified.homeCarrierEndpointId ?? null;
     if (targetCarrierId !== verifiedCarrierId) return null;
 
-    const expectedIdentity = String(params.serverIdentityId ?? '').trim() || null;
     const verifiedIdentity = String(
         verified.serverIdentityId
         ?? verified.snapshot.serverIdentityId
