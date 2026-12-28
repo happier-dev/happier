@@ -23,12 +23,13 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 
-import type { ApiTokenSettingsController, ApiTokenSettingsErrorCode, ApiTokenSettingsToken } from './apiTokenSettingsController';
+import type { ApiTokenSettingsController, ApiTokenSettingsToken } from './apiTokenSettingsController';
 import {
     resolveApiTokenListPresentation,
     resolveApiTokenOperationErrorMessageKey,
 } from './apiTokenSettingsPresentation';
 import { ApiTokenRow } from './ApiTokenRow';
+import { ApiTokenListRetry } from './ApiTokenListRetry';
 import { API_TOKENS_CONNECT_PATH, apiTokenRowHref } from './collection/apiTokensCollection';
 import { ApiTokenSettingsScope, useApiTokenSettingsNow, useOptionalApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from './grant/useApiTokenGrantCatalogs';
@@ -56,13 +57,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     notice: {
         color: theme.colors.state.success.textForeground,
     },
-    listErrorContainer: {
-        paddingVertical: theme.space.s20,
-    },
-    retryAction: {
-        alignItems: 'center',
-        marginTop: theme.space.s12,
-    },
     tokenListTransition: {
         overflow: 'visible',
     },
@@ -79,45 +73,6 @@ function SkeletonRows() {
                 lines={2}
                 accessibilityLabel={t('settingsApiTokens.tokens')}
             />
-        </ItemGroup>
-    );
-}
-
-function ApiTokenListRetry(props: Readonly<{
-    controller: ApiTokenSettingsController;
-    error: ApiTokenSettingsErrorCode | null;
-    testID: string;
-    retryTestID: string;
-    disabled: boolean;
-}>) {
-    const styles = stylesheet;
-    return (
-        <ItemGroup>
-            <View
-                testID={props.testID}
-                style={styles.listErrorContainer}
-                accessibilityRole="alert"
-                accessibilityLiveRegion="assertive"
-                role="alert"
-                aria-live="assertive"
-            >
-                <SurfaceStateCard
-                    kind="error"
-                    size="page"
-                    title={t('settingsApiTokens.errors.listTitle')}
-                    reason={t(resolveApiTokenOperationErrorMessageKey(props.error))}
-                    diagnosticCode={props.error}
-                />
-                <View style={styles.retryAction}>
-                    <RoundButton
-                        size="normal"
-                        title={t('common.retry')}
-                        testID={props.retryTestID}
-                        disabled={props.disabled}
-                        action={props.controller.refresh}
-                    />
-                </View>
-            </View>
         </ItemGroup>
     );
 }

@@ -16,6 +16,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { RecordFacts } from '@/components/ui/lists/RecordFacts';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { ApiTokenProfileNotice } from './profile/ApiTokenProfileNotice';
+import { ApiTokenListRetry } from './ApiTokenListRetry';
 import { ApiTokenAccessSection } from './record/ApiTokenAccessSection';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -23,7 +24,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 
-import { apiTokenDisplayName, buildApiTokenRowPresentation, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
+import { apiTokenDisplayName, buildApiTokenRowPresentation, resolveApiTokenListPresentation, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import { API_TOKENS_COLLECTION_ROOT, API_TOKENS_CONNECT_PATH, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
 import { useApiTokenSettingsNow, useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
@@ -57,7 +58,8 @@ export const ApiTokenDetailScreen = React.memo(function ApiTokenDetailScreen() {
 
     if (token?.embedConfig) return <Redirect href={apiTokenEmbedDetailPath(token.tokenId) as never} />;
     if (!token) {
-        if ((state.phase === 'idle' || state.phase === 'loading') && state.tokens.length === 0) {
+        const presentation = resolveApiTokenListPresentation(state);
+        if (presentation === 'skeleton' || state.isRefreshing) {
             return (
                 <ItemList>
                     <SettingsPageHeader />
@@ -65,6 +67,20 @@ export const ApiTokenDetailScreen = React.memo(function ApiTokenDetailScreen() {
                         <ItemLoadStateRows testID="settings-api-token-detail-loading" state={{ kind: 'loading' }} rows={4} lines={2}
                             accessibilityLabel={t('settingsApiTokens.title')} />
                     </ItemGroup>
+                </ItemList>
+            );
+        }
+        if (presentation === 'error' || presentation === 'listWithRetry' || presentation === 'emptyWithRetry') {
+            return (
+                <ItemList>
+                    <SettingsPageHeader />
+                    <ApiTokenListRetry
+                        controller={controller}
+                        error={state.listError}
+                        testID="settings-api-token-detail-error"
+                        retryTestID="settings-api-token-detail-retry"
+                        disabled={state.operation !== null}
+                    />
                 </ItemList>
             );
         }

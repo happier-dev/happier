@@ -118,6 +118,35 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
 const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp' };
 
 describe('a key’s record', () => {
+    it('retries a failed cold detail load on the same route before deciding the token is missing', async () => {
+        const token = apiTokenReadWireFixture({
+            tokenId, label: 'Claude', displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z',
+            lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        });
+        const home = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [token] });
+        const { ApiTokenSettingsScope } = await import('../collection/ApiTokenSettingsScope');
+        const { ApiTokenDetailScreen } = await import('../ApiTokenDetailScreen');
+        home.setListAvailable(false);
+
+        const screen = await renderScreen(
+            <ApiTokenSettingsScope controller={home.controller}>
+                <ApiTokenDetailScreen />
+            </ApiTokenSettingsScope>,
+        );
+        await vi.waitFor(() => expect(home.controller.getState().listError).toBeTruthy());
+        expect(screen.findByTestId('settings-api-token-detail-missing')).toBeNull();
+
+        home.setListAvailable(true);
+        await screen.pressByTestIdAsync('settings-api-token-detail-retry');
+        await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-edit-access')).toBeTruthy());
+        expect(screen.getTextContent()).toContain('Claude');
+
+        home.removeRow(tokenId);
+        await React.act(async () => { await home.controller.refresh(); });
+        expect(screen.findByTestId('settings-api-token-detail-missing')).toBeTruthy();
+    });
+
     it.each([
         ['ordinary', {}, 'e2ee', false, 0],
         ['OAuth on an encrypted Account', { oauth }, 'e2ee', true, 1],
