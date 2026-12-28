@@ -199,8 +199,10 @@ it('keeps the refusal of the effect guard, whatever happened to the connection',
 it.each([
     { desired: 'delete', effect: 'destroy', visible: true },
     { desired: 'stop', effect: 'power', visible: true },
+    { desired: 'start', effect: 'power', visible: true },
     { desired: 'delete', effect: 'destroy', visible: false },
     { desired: 'stop', effect: 'power', visible: false },
+    { desired: 'start', effect: 'power', visible: false },
     { desired: 'delete', effect: 'destroy', visible: false, outage: true },
 ] as const)('uses the reconnected E2B account for $desired only when the sandbox is visible ($visible)', async scenario => {
     const { desired, effect, visible } = scenario;
@@ -226,7 +228,8 @@ it.each([
         calls.push(role);
         if (role === 'inspect') {
             if (outage) return { observedAt: 1, availability: 'unavailable', reason: 'provider_unavailable' };
-            return visible || 'outage' in scenario ? { observedAt: 1, availability: 'present', power: 'suspended', storage: 'retained' }
+            return visible || 'outage' in scenario ? { observedAt: 1, availability: 'present',
+                power: desired === 'start' && calls.includes('power') ? 'running' : 'suspended', storage: 'retained' }
                 : { observedAt: 1, availability: 'absent', storage: 'lost' };
         }
         return { kind: 'confirmed' };
@@ -247,6 +250,7 @@ it.each([
         await expect(work).resolves.toMatchObject({ result: { kind: 'confirmed' },
             observation: { availability: desired === 'delete' ? 'absent' : 'present' } });
         expect(calls).toEqual(desired === 'delete' ? ['inspect', effect] : ['inspect', effect, 'inspect']);
+        if (desired === 'start') await expect(work).resolves.toMatchObject({ observation: { power: 'running' } });
     } else {
         await expect(work).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
         expect(calls).toEqual(['inspect']);

@@ -7,6 +7,7 @@ import { MachineProvisionerDestroyResultV1Schema } from '@happier-dev/protocol/p
 import { isManagedProviderResourceObservationAuthoritativeV1, ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ConnectedAccountPurposeTargetSource } from '../../connectedAccounts/purposeInventory.js';
 import { reconcileManagedAcquisitionIdentity, settleManagedNativeIntent, type ManagedMachineReconciliation, type ManagedReconciliationReportHome,
@@ -84,7 +85,7 @@ function readJsonObject(value: unknown): Readonly<Record<string, unknown>> | und
 }
 
 /**
- * Stop and Delete run with the recorded connection. Only when that one is gone or its key is refused does another connection
+ * Power and Delete run with the recorded connection. Only when that one is gone or its key is refused does another connection
  * to the same provider account continue; without one, the person learns that the connection is missing.
  */
 export function withManagedControlConnections(invoke: ManagedNativeInvocation, readMachine: () => ManagedMachineFullV1,
@@ -94,11 +95,14 @@ export function withManagedControlConnections(invoke: ManagedNativeInvocation, r
     return async (role, body, io) => {
         const machine = readMachine();
         const recorded = machine.launch.credentials?.length === 1 ? machine.launch.credentials[0] : undefined;
-        const stopping = (machine.desired === 'stop' || machine.desired === 'suspend')
+        const waking = machine.desired === 'start' || machine.desired === 'resume';
+        const e2bPower = (waking || machine.desired === 'stop' || machine.desired === 'suspend')
             && buildQualifiedPluginContributionKey(machine.launch.provider) === E2B_PROVISIONER;
-        const canReconnect = machine.desired === 'delete' ? DELETE_ROLES.has(role) : stopping && (role === 'power' || role === 'inspect');
+        const canReconnect = machine.desired === 'delete' ? DELETE_ROLES.has(role) : e2bPower && (role === 'power' || role === 'inspect');
+        if (selected && (canReconnect || e2bPower && waking && (role === 'bootstrap' || role === 'exec'))) {
+            return await invoke(role, body, { ...io, credentials: selected });
+        }
         if (!canReconnect || !recorded || !('account' in recorded)) return await invoke(role, body, io);
-        if (selected) return await invoke(role, body, { ...io, credentials: selected });
         let guardRefused = false;
         let beforeDestroy = io?.beforeDestroy;
         const guardedIo = io && { ...io,
@@ -149,6 +153,10 @@ export function withManagedControlConnections(invoke: ManagedNativeInvocation, r
                             seen.nativeCause ? { kind: 'managedNative', nativeCause: seen.nativeCause } : undefined);
                     }
                     if (!isManagedProviderResourceObservationAuthoritativeV1(seen, false)) continue;
+                    if (role === 'inspect' && sameStrictJsonValue(readJsonObject(body)?.resource, scope.resource)) {
+                        selected = credentials;
+                        return seen;
+                    }
                 } catch (error) {
                     signal.throwIfAborted();
                     if (error instanceof ManagedMachineControllerError && error.code === 'provider_unavailable') providerFailure ??= error;
