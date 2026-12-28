@@ -143,12 +143,18 @@ export const automationRunCauseSelect = {
     occurrenceKey: true, causeSourceSelectorId: true, createdAt: true,
 } satisfies Prisma.AutomationRunSelect;
 
+export const automationRunUpdateSelect = {
+    id: true, automationId: true, state: true, scheduledAt: true, startedAt: true, finishedAt: true,
+    updatedAt: true, claimedByMachineId: true, attempt: true, replyHandoffState: true,
+} satisfies Prisma.AutomationRunSelect;
+
 export const automationRunItemSelect = {
     ...automationRunCauseSelect,
-    id: true, originKind: true, automationId: true, originSessionId: true,
+    ...automationRunUpdateSelect,
+    originKind: true, originSessionId: true,
     cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true, claimedByWorkerId: true,
     workflowAcceptedSnapshotEnvelope: true, managedCreationId: true,
-    accountId: true, state: true,
+    accountId: true,
     legacyManualIdempotencyKey: true, occurrenceEvidenceEqualityTag: true,
     triggerEvidenceEnvelope: true, executionInputEnvelope: true,
     workflowCustodyState: true,
@@ -159,12 +165,11 @@ export const automationRunItemSelect = {
     replyHandoffActionPluginId: true, replyHandoffActionLocalId: true,
     replyHandoffTargetMachineId: true, replyHandoffTargetMachineInstallationId: true,
     replyHandoffTargetMaterializationId: true, replyHandoffId: true,
-    replyHandoffState: true, replyHandoffAttempt: true, replyHandoffDueAt: true,
-    scheduledAt: true, dueAt: true,
-    claimedAt: true, startedAt: true, finishedAt: true, claimedByMachineId: true,
-    leaseExpiresAt: true, attempt: true, revision: true, summaryCiphertext: true,
+    replyHandoffAttempt: true, replyHandoffDueAt: true,
+    dueAt: true, claimedAt: true,
+    leaseExpiresAt: true, revision: true, summaryCiphertext: true,
     errorCode: true, errorMessage: true,
-    producedSessionId: true, createdAt: true, updatedAt: true,
+    producedSessionId: true, createdAt: true,
 } satisfies Prisma.AutomationRunSelect;
 
 export const automationRunDetailSelect = {

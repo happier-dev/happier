@@ -80,6 +80,8 @@ import { createAuthenticatedTestApp } from '../../../../../server/sources/app/ap
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
 import { upsertVerifiedMailboxEvidenceInTx } from '../../../../../server/sources/app/auth/verifiedMailboxEvidence';
 import { inTx } from '../../../../../server/sources/storage/inTx';
+import { portableQueryChunks } from '../../../../../server/sources/storage/portableQueryChunks';
+import { captureSqlTelemetry } from '../../../../../server/sources/utils/sqlTelemetry';
 import { mutatePluginAccountStorage } from '../../../../../server/sources/app/kv/pluginAccountStorage';
 import { admitAutomationRunTx } from '../../../../../server/sources/app/automations/automationRunAdmissionService';
 import { createAutomationWorkflowRecipeFixture } from '../../../../../server/sources/testkit/automationWorkflowRecipe';
@@ -93,7 +95,6 @@ import { encodeStoredText } from '../../../../../server/sources/storage/storedCo
 import { encryptLegacy } from '../../../../../cli/src/api/encryption';
 import { db } from '../../../../../server/sources/storage/db';
 import { readDatabaseTransactionTimeoutsFromEnv } from '../../../../../server/sources/config/databaseTransactions';
-import { logger as serverLogger } from '../../../../../server/sources/utils/logging/log';
 import { SERVER_IDENTITY_CACHE_KEY } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
@@ -180,7 +181,7 @@ const homeId = 'srv_encryption_settings_conversion';
 let database: Pick<LightSqliteHarness, 'close' | 'resetEnv'>;
 const measure = process.env.HAPPIER_MEASURE_WORKFLOW_SWITCH === '1';
 const measureOnPostgres = measure && process.env.HAPPIER_DB_PROVIDER === 'postgres' && !!process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID;
-let observeHome: ((event: { method: string; path: string; requestBytes: number; responseBytes: number; ms: number; status: number }) => void) | undefined;
+let observeHome: ((event: { method: string; path: string; requestBytes: number; responseBytes: number; ms: number; status: number; sqlCount?: number; replay?: { ms: number; status: number; sqlCount?: number } }) => void) | undefined;
 
 let app: ReturnType<typeof createAuthenticatedTestApp>;
 let terminalHomeUrl: string | undefined;
@@ -227,10 +228,21 @@ async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
         return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
     }
     const start = observeHome ? performance.now() : 0;
-    const result = await app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
+    const send = () => app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
         ...(init?.body ? { payload: String(init.body) } : {}) });
+    const measured = observeHome && method === 'POST' && url.pathname === '/v1/account/encryption/migrate'
+        ? await captureSqlTelemetry(send)
+        : undefined;
+    const result = measured ? measured.result : await send();
+    const ms = performance.now() - start;
+    let replay: { ms: number; status: number; sqlCount?: number } | undefined;
+    if (measured && result.statusCode === 200) {
+        const startedAt = performance.now();
+        const retry = await captureSqlTelemetry(send);
+        replay = { ms: performance.now() - startedAt, status: retry.result.statusCode, sqlCount: retry.summary?.sqlCount };
+    }
     observeHome?.({ method, path: url.pathname, requestBytes: Buffer.byteLength(String(init?.body ?? '')),
-        responseBytes: result.rawPayload.byteLength, ms: performance.now() - start, status: result.statusCode });
+        responseBytes: result.rawPayload.byteLength, ms, status: result.statusCode, sqlCount: measured?.summary?.sqlCount, replay });
     homeRequests.push(`${method} ${url.pathname} ${result.statusCode}`);
     if (method === 'POST' && url.pathname === '/v1/account/encryption/migrate') {
         migrations.push(result.statusCode);
@@ -2828,6 +2840,8 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
     const retainedCauses = measuredRunCount === undefined
         ? causes.filter(cause => ranAs.includes(cause.kind))
         : Array.from({ length: measuredRunCount }, () => causes[1]!);
+    const measuredRuns: Extract<NonNullable<Parameters<typeof db.automationRun.createMany>[0]>['data'], unknown[]> = [];
+    const measuredInvocations: Extract<NonNullable<Parameters<typeof db.workflowRunInvocation.createMany>[0]>['data'], unknown[]> = [];
     for (const cause of retainedCauses) {
         const runId = randomUUID();
         const [rootId, stepId] = [randomUUID(), randomUUID()];
@@ -2845,20 +2859,32 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
                 binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence: String(sequence), parentRecordId, memberOrdinal: '0', attempt: '0' },
                 progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: parentRecordId ? 'message' : '$root', scope: [] },
                     blockKind: parentRecordId ? 'step' : 'root', attempt: '0', logicalInvocationRecordId: id } })) });
-        await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, automationId: automation.id, state: 'succeeded',
-            scheduledAt: new Date(at), dueAt: new Date(at), finishedAt: new Date(), workflowCustodyState: 'settled', revision: 6,
+        const data = { id: runId, accountId, linkedAccountId: accountId, automationId: automation.id, state: 'succeeded' as const,
+            scheduledAt: new Date(at), dueAt: new Date(at), finishedAt: new Date(), workflowCustodyState: 'settled' as const, revision: 6,
             ...encodeAutomationRunCause(cause), claimedByMachineId: machineId,
             executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1', targetType: 'existing_session',
                 templateVersion: 1, templateCiphertext: template,
                 origin: cause.kind === 'manual' ? { kind: 'manual', invokedAt: at } : { kind: 'scheduled', scheduledFor: at } }),
             workflowAcceptedSnapshotEnvelope: accepted.acceptedEnvelope, workflowDisplaySummaryEnvelope: accepted.displayEnvelope,
             workflowHasCleanup: accepted.hasCleanup,
-            workflowCheckpointEnvelope: checkpoint.value, workflowCheckpointEnvelopeBytes: checkpoint.bytes,
-            workflowInvocations: { create: [invocation(rootId, 0, null), invocation(stepId, 1, rootId)] } } });
+            workflowCheckpointEnvelope: checkpoint.value, workflowCheckpointEnvelopeBytes: checkpoint.bytes };
+        const invocations = [invocation(rootId, 0, null), invocation(stepId, 1, rootId)];
+        if (measuredRunCount !== undefined && mode === 'plain') {
+            measuredRuns.push(data);
+            measuredInvocations.push(...invocations.map(row => ({ ...row, runId })));
+        } else {
+            await db.automationRun.create({ data: { ...data, workflowInvocations: { create: invocations } } });
+        }
         if (key?.mode === 'e2ee' && signedXWingRecipient) await db.workflowRunDataKeyEnvelope.create({ data: { runId, recipientAccountId: accountId,
             recipientContentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding).bindingFingerprint,
             encryptedDataKey: new Uint8Array(decodeBase64(key.dataEncryptionKey)) } });
         runs.push(runId);
+    }
+    for (const rows of portableQueryChunks({ values: measuredRuns, bindingsPerValue: row => Object.keys(row).length })) {
+        await db.automationRun.createMany({ data: [...rows] });
+    }
+    for (const rows of portableQueryChunks({ values: measuredInvocations, bindingsPerValue: row => Object.keys(row).length })) {
+        await db.workflowRunInvocation.createMany({ data: [...rows] });
     }
     const readContent = async () => ({
         template: (await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).templateCiphertext,
@@ -2877,7 +2903,7 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
         if (claimed.run) await db.automationRun.update({ where: { id: claimed.run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
         return { started: claimed.run?.id === run.id, state, errorCode };
     };
-    return { sessionId: session.id, template, readContent, startNextRun };
+    return { sessionId: session.id, automationId: automation.id, template, readContent, startNextRun };
 }
 
 it.each([
@@ -2949,7 +2975,6 @@ it.runIf(measure).each([501, 2_000, 5_000])('measures a populated Home switching
         try { return await build(input); }
         finally { clientMs += performance.now() - startedAt; }
     });
-    const warnings = vi.spyOn(serverLogger, 'warn');
     const events: Array<Parameters<NonNullable<typeof observeHome>>[0]> = [];
     observeHome = event => {
         if (event.path === '/v1/account/encryption/migrate/automations/inventory'
@@ -2959,30 +2984,41 @@ it.runIf(measure).each([501, 2_000, 5_000])('measures a populated Home switching
         await withCurrentAccount(async fixture => {
             const schedule = await createReleasedSessionSchedule(fixture, 'plain', [], runCount);
             const where = { id: fixture.scope.accountId };
-            const before = await db.account.findUniqueOrThrow({ where });
-            await withEncryptionSettings(fixture, async (toggle) => { await toggle(true); });
-            const after = await db.account.findUniqueOrThrow({ where });
             const provider = measureOnPostgres ? 'postgres' : 'sqlite';
-            const { timeoutMs, maxWaitMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, provider);
-            const rolledBackAtDeadline = warnings.mock.calls.some(([record]) => typeof record === 'object'
-                && record !== null && record.module === 'storage-tx' && record.event === 'transaction-rollback'
-                && 'outcome' in record && record.outcome === 'deadline-exceeded'
-                && 'callSite' in record && typeof record.callSite === 'string'
-                && record.callSite.includes('registerAccountEncryptionMigrateRoutes.ts'));
-            console.info(JSON.stringify({ db: provider, runCount, clientMs, events, timeoutMs, maxWaitMs, rolledBackAtDeadline,
-                mode: after.encryptionMode, committed: after.encryptionMode === 'e2ee' }));
-            expect(events.find(event => event.method === 'GET')?.status).toBe(200);
-            const post = events.find(event => event.method === 'POST');
-            expect(post).toBeDefined();
-            if (post?.status === 200) {
-                expect(after.encryptionMode).toBe('e2ee');
-                expect((await schedule.readContent()).snapshots).toEqual(Array(runCount).fill('encrypted'));
-            } else {
-                expect(after.encryptionMode).toBe(before.encryptionMode);
-                expect((await schedule.readContent()).snapshots).toEqual(Array(runCount).fill('plain'));
-                expect(post?.status).toBe(500);
-                expect(rolledBackAtDeadline).toBe(true);
-            }
+            const { timeoutMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, provider);
+            const mayReachDeadline = measureOnPostgres && runCount === 5_000;
+            const readRetainedRows = () => db.automationRun.findMany({
+                where: { automationId: schedule.automationId },
+                orderBy: { id: 'asc' },
+                include: { workflowInvocations: { orderBy: { id: 'asc' } } },
+            });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                for (const enable of [true, false]) {
+                    events.length = 0;
+                    clientMs = 0;
+                    const before = mayReachDeadline ? await readRetainedRows() : undefined;
+                    const source = mayReachDeadline ? await schedule.readContent() : undefined;
+                    await toggle(enable);
+                    const mode = enable ? 'e2ee' : 'plain';
+                    const post = events.find(event => event.method === 'POST');
+                    console.info(JSON.stringify({ db: provider, runCount, mode, timeoutMs, clientMs, events }));
+                    expect(events.find(event => event.method === 'GET')?.status).toBe(200);
+                    const account = await db.account.findUniqueOrThrow({ where, select: { encryptionMode: true } });
+                    const content = await schedule.readContent();
+                    if (mayReachDeadline && post?.status === 413) {
+                        expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionRequestTooLarge');
+                        expect(account.encryptionMode).toBe(enable ? 'plain' : 'e2ee');
+                        expect(content).toEqual(source);
+                        expect(await readRetainedRows()).toEqual(before);
+                        return;
+                    }
+                    expect(post?.status, JSON.stringify(alert.mock.calls)).toBe(200);
+                    expect(post?.replay?.status).toBe(200);
+                    expect(account.encryptionMode).toBe(mode);
+                    expect(content.snapshots).toEqual(Array(runCount).fill(enable ? 'encrypted' : 'plain'));
+                    expect(content.runKeys).toBe(enable ? runCount : 0);
+                }
+            });
         }, 'plain-created');
-    } finally { observeHome = undefined; warnings.mockRestore(); sealing.mockRestore(); database.resetEnv(); }
+    } finally { observeHome = undefined; sealing.mockRestore(); database.resetEnv(); }
 }, 300_000);

@@ -22,6 +22,7 @@ import type {
     AutomationRunWithAutomation,
 } from "./automationTypes";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
+import type { automationRunUpdateSelect } from "./automationPersistenceSelect";
 import { isTerminalAutomationRunState, projectAutomationRunState } from "./automationTypes";
 import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
 
@@ -194,7 +195,7 @@ export function emitAutomationDelete(params: {
 
 export function emitAutomationRunUpdated(params: {
     accountId: string;
-    run: AutomationRunItem | AutomationRunWithAutomation;
+    run: Pick<AutomationRunItem, keyof typeof automationRunUpdateSelect>;
     cursor: number;
 }): void {
     if (params.run.replyHandoffState === "ready") emitAutomationReplyHandoffWake();

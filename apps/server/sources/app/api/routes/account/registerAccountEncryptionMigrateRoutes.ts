@@ -14,7 +14,7 @@ import { listAccountFollowRules } from '@/app/session/follow/accountFollowRuleSe
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
-import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, isTransactionDeadlineExceededError, transactionResult, type Tx } from "@/storage/inTx";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { log } from "@/utils/logging/log";
 import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, AccountEncryptionMigrateTooLargeResponseSchema, createAccountEncryptionMigrationContinuationV1, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -2267,8 +2267,14 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     projectRows: projectRows ? projectRowsMigration.rows : undefined,
                     projectTrustRows: projectTrust ? projectTrustMigration.rows : undefined,
                 }));
+            }).catch((error: unknown) => {
+                if (isTransactionDeadlineExceededError(error) && error.transactionOutcome === "rolled_back") {
+                    return { type: "deadline-exceeded" as const };
+                }
+                throw error;
             });
 
+            if (result.type === "deadline-exceeded") return reply.code(413).send({ error: "migration_too_large" });
             if (result.type === "internal-error") return reply.code(500).send({ error: "internal" });
             if (result.type === "invalid-params") {
                 return result.check !== undefined

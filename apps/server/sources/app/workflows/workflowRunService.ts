@@ -93,6 +93,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storag
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { updateRowsFromValuesInTx } from "@/storage/updateRowsFromValues";
 import { log } from '@/utils/logging/log';
 
 import { assertWorkflowStoredEnvelopeOuterForMode, WorkflowStoredContentError } from "./runs/storedContent";
@@ -1269,6 +1270,20 @@ export async function writeWorkflowDestinationsInTx(tx: Tx, rootRecordId: string
         });
         await tx.workflowRunDestination.createMany({ data: rows.map(row => ({ rootRecordId, ...row })) });
     }
+}
+
+/** Account conversion replaces the retained destination bytes under the invocation CAS. */
+export async function rewriteWorkflowDestinationsInTx(tx: Tx, rows: readonly (WorkflowRunDestinationWriteV1 & {
+    rootRecordId: string; sourceContentEnvelope: string;
+})[]): Promise<boolean> {
+    return updateRowsFromValuesInTx(tx, {
+        table: "WorkflowRunDestination",
+        matchTypes: { ordinal: "bigint" },
+        rows: rows.map(row => ({
+            where: { rootRecordId: row.rootRecordId, ordinal: row.ordinal, contentEnvelope: row.sourceContentEnvelope },
+            set: { contentEnvelope: row.contentEnvelope },
+        })),
+    });
 }
 
 export async function initializeWorkflowRunExecution(params: Readonly<{

@@ -42,9 +42,10 @@ import {
 import type { AccountEncryptionMigrateAutomationInventoryItem, AccountEncryptionMigrateAutomationStageItem, AccountEncryptionMigrateAutomationsDirective, AccountEncryptionMigrateAutomationsDirectiveInput, AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import {
     assertWorkflowStoredEnvelopeOuterForMode,
+    createWorkflowStoredEnvelopeBatchAssertion,
     WorkflowStoredContentError,
 } from "@/app/workflows/runs/storedContent";
-import { invocationSelect, projectInvocation, writeWorkflowDestinationsInTx, type InvocationRow } from "@/app/workflows/workflowRunService";
+import { invocationSelect, projectInvocation, rewriteWorkflowDestinationsInTx, type InvocationRow } from "@/app/workflows/workflowRunService";
 import {
     readWorkflowRunKeyProjectionsInTx,
     replaceWorkflowRunKeyEnvelopesInTx,
@@ -134,6 +135,7 @@ import {
     automationRunDetailSelect,
     automationRunV3ListItemSelect,
     automationRunItemSelect,
+    automationRunUpdateSelect,
     automationTriggerSelect,
 } from "./automationPersistenceSelect";
 import {
@@ -144,6 +146,7 @@ import {
 import { rejoinAutomationOccurrenceInsertRace } from "./automationOccurrencePersistence";
 import { readAutomationRunCauseChainTx } from "./automationTriggerCauseChain";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
+import { updateRowsFromValuesInTx, type RowValueUpdate } from "@/storage/updateRowsFromValues";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "@/app/plugins/webhooks/endpointCorrespondence";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -3312,7 +3315,9 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     /** Persisted source validation only; new transition targets retain canonical admission. */
     allowLegacyResultSource?: boolean;
     writes?: AccountScopedWrite[];
+    assertWorkflowEnvelope?: ReturnType<typeof createWorkflowStoredEnvelopeBatchAssertion>;
 }>): void {
+    const assertWorkflowEnvelope = params.assertWorkflowEnvelope ?? assertWorkflowStoredEnvelopeOuterForMode;
     const isWorkflowRun = params.row.workflowCustodyState !== null;
     if (
         !isWorkflowRun
@@ -3346,20 +3351,20 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             );
         }
         const baseBinding = { v: 1 as const, accountId: params.row.accountId, runId: params.row.id };
-        assertWorkflowStoredEnvelopeOuterForMode({
+        assertWorkflowEnvelope({
             raw: params.content.workflowAcceptedSnapshotEnvelope,
             mode: params.mode,
             binding: { ...baseBinding, purpose: "accepted_snapshot" },
         });
         if (params.content.workflowCheckpointEnvelope !== null) {
-            assertWorkflowStoredEnvelopeOuterForMode({
+            assertWorkflowEnvelope({
                 raw: params.content.workflowCheckpointEnvelope,
                 mode: params.mode,
                 binding: { ...baseBinding, purpose: "checkpoint" },
             });
         }
         if (params.content.resultEnvelope !== null) {
-            assertWorkflowStoredEnvelopeOuterForMode({
+            assertWorkflowEnvelope({
                 raw: params.content.resultEnvelope,
                 mode: params.mode,
                 binding: { ...baseBinding, purpose: "final_result" },
@@ -3549,21 +3554,21 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             runId: params.row.id,
         };
         if (params.content.workflowAcceptedSnapshotEnvelope !== null) {
-            assertWorkflowStoredEnvelopeOuterForMode({
+            assertWorkflowEnvelope({
                 raw: params.content.workflowAcceptedSnapshotEnvelope,
                 mode: params.mode,
                 binding: { ...baseBinding, purpose: "accepted_snapshot" },
             });
         }
         if (params.content.workflowCheckpointEnvelope !== null) {
-            assertWorkflowStoredEnvelopeOuterForMode({
+            assertWorkflowEnvelope({
                 raw: params.content.workflowCheckpointEnvelope,
                 mode: params.mode,
                 binding: { ...baseBinding, purpose: "checkpoint" },
             });
         }
         if (params.content.resultEnvelope !== null) {
-            assertWorkflowStoredEnvelopeOuterForMode({
+            assertWorkflowEnvelope({
                 raw: params.content.resultEnvelope,
                 mode: params.mode,
                 binding: { ...baseBinding, purpose: "final_result" },
@@ -4199,6 +4204,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             collectAutomationMigrationDefinitionWrites(writes, template, targetTriggerDefinitions);
         }
         if (runRows.length > 0) {
+            const assertWorkflowEnvelope = createWorkflowStoredEnvelopeBatchAssertion();
             for (const row of runRows) {
                 const item = runsById.get(row.id)!;
                 const targetContent = automationRunMigrationDirectiveTargetContent(
@@ -4210,6 +4216,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     mode: sourceMode!,
                     content: automationRunMigrationStoredContent(row),
                     allowLegacyResultSource: true,
+                    assertWorkflowEnvelope,
                 });
                 assertAutomationRunOptionalContentNullnessPreserved({
                     source: automationRunMigrationStoredContent(row),
@@ -4219,6 +4226,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     row,
                     mode: params.toMode,
                     content: targetContent,
+                    assertWorkflowEnvelope,
                     writes,
                 });
                 const workflow = item.workflow;
@@ -4226,15 +4234,15 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     const byId = new Map(workflow.invocations.map((invocation) => [invocation.id, invocation]));
                     for (const invocation of workflowInvocationsByRunId.get(row.id)!) {
                         const binding = workflowInvocationStoredBinding(params.accountId, invocation);
-                        assertWorkflowStoredEnvelopeOuterForMode({ raw: invocation.contentEnvelope, mode: sourceMode!, binding });
+                        assertWorkflowEnvelope({ raw: invocation.contentEnvelope, mode: sourceMode!, binding });
                         const target = byId.get(invocation.id)!;
-                        assertWorkflowStoredEnvelopeOuterForMode({ raw: target.contentEnvelope, mode: params.toMode, binding });
+                        assertWorkflowEnvelope({ raw: target.contentEnvelope, mode: params.toMode, binding });
                         for (const [index, { ordinal, contentEnvelope }] of invocation.destinations.entries()) {
                             if (ordinal !== index) throw new WorkflowStoredContentError("invalid_input");
                             const destinationBinding = { v: 1 as const, purpose: "run_destination" as const,
                                 accountId: params.accountId, runId: row.id, ordinal };
-                            assertWorkflowStoredEnvelopeOuterForMode({ raw: contentEnvelope, mode: sourceMode!, binding: destinationBinding });
-                            assertWorkflowStoredEnvelopeOuterForMode({ raw: target.destinationEnvelopes![index]!, mode: params.toMode, binding: destinationBinding });
+                            assertWorkflowEnvelope({ raw: contentEnvelope, mode: sourceMode!, binding: destinationBinding });
+                            assertWorkflowEnvelope({ raw: target.destinationEnvelopes![index]!, mode: params.toMode, binding: destinationBinding });
                         }
                     }
                 }
@@ -4305,13 +4313,14 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         });
     }
 
-    for (const row of runRows) {
+    const runUpdates = runRows.map((row): RowValueUpdate => {
         const item = runsById.get(row.id)!;
         const cause = decodeAutomationRunCause(row);
         const sourceStoredCheckpoint = item.workflow ? encodeStoredText(item.workflow.sourceCheckpointEnvelope) : null;
         const storedCheckpoint = item.workflow ? encodeStoredText(item.workflow.checkpointEnvelope) : null;
         const storedResult = encodeStoredText(item.resultEnvelope);
-        const updated = await params.tx.automationRun.updateMany({
+        const placement = updateAdmittedTriggerDefinition(row.admittedPresetPlacement, item.triggerDefinitionEnvelope);
+        return {
             where: {
                 id: row.id,
                 accountId: params.accountId,
@@ -4326,12 +4335,12 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     ? { originKind: "direct", automationId: null, causeKind: null }
                     : encodeAutomationRunCause(cause)),
             },
-            data: {
+            set: {
                 triggerEvidenceEnvelope: item.triggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag:
                     item.occurrenceEvidenceEqualityTag,
                 executionInputEnvelope: item.executionInputEnvelope,
-                admittedPresetPlacement: updateAdmittedTriggerDefinition(row.admittedPresetPlacement, item.triggerDefinitionEnvelope),
+                ...(placement === undefined ? {} : { admittedPresetPlacement: JSON.stringify(placement) }),
                 ...(item.workflow ? {
                     workflowAcceptedSnapshotEnvelope: item.workflow.acceptedSnapshotEnvelope,
                     workflowCheckpointEnvelope: storedCheckpoint!.value,
@@ -4348,69 +4357,96 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                         ? row.errorMessage
                         : null),
                 summaryCiphertext: null,
-                revision: { increment: 1 },
-                updatedAt: new Date(),
             },
-        });
-        if (updated.count !== 1) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
-        }
+        };
+    });
+    const updatedAt = new Date();
+    const runsUpdated = await updateRowsFromValuesInTx(params.tx, {
+        table: "AutomationRun",
+        rows: runUpdates,
+        matchTypes: {
+            revision: "bigint",
+            workflowCheckpointEnvelopeBytes: "bytea",
+            causeKind: "enum",
+            causeTriggerKind: "enum",
+            causeTriggerRevision: "bigint",
+            causeOccurredAt: "timestamp",
+            causeScheduledFor: "timestamp",
+            causeSessionLifecycleEvent: "enum",
+            causeSessionLifecycleRequestKind: "enum",
+            causeSessionLifecyclePolicyKind: "enum",
+            causeSessionLifecycleConfiguredCount: "bigint",
+        },
+        setTypes: { admittedPresetPlacement: "jsonb", workflowCheckpointEnvelopeBytes: "bytea", resultEnvelopeBytes: "bytea" },
+        increment: "revision",
+        updatedAt,
+    });
+    if (!runsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
 
-        if (item.workflow) {
-            for (const invocation of item.workflow.invocations) {
-                const result = await params.tx.workflowRunInvocation.updateMany({
-                    where: { id: invocation.id, runId: row.id,
-                        contentRevision: BigInt(invocation.expectedContentRevision),
-                        contentEnvelope: invocation.sourceContentEnvelope },
-                    data: { contentEnvelope: invocation.contentEnvelope,
-                        contentRevision: { increment: 1 }, updatedAt: new Date() },
-                });
-                if (result.count !== 1) throw new AutomationAccountEncryptionMigrationConflictError();
-                if (invocation.destinationEnvelopes?.length) {
-                    await writeWorkflowDestinationsInTx(params.tx, invocation.id,
-                        invocation.destinationEnvelopes.map((contentEnvelope, ordinal) => ({ ordinal, contentEnvelope })));
-                }
-            }
-            try {
-                await replaceWorkflowRunKeyEnvelopesInTx(params.tx, {
-                    actorAccountId: params.accountId, runId: row.id, encryptionMode: params.toMode,
-                    expectedDataEncryptionKey: item.workflow.expectedDataEncryptionKey,
-                    recipientKeyEnvelopes: item.workflow.recipientKeyEnvelopes,
-                    ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint,
-                    targetAccountRecipient: params.targetAccountRecipient,
-                });
-            } catch (error) {
-                if (error instanceof WorkflowRunAccessError && error.code === "currentness_conflict") {
-                    throw new AutomationAccountEncryptionMigrationConflictError();
-                }
-                // Throw after mutations so the enclosing Account transaction rolls back.
-                throw error;
-            }
-        }
-
-        const run = await params.tx.automationRun.findFirst({
-            where: {
-                id: row.id,
-                accountId: params.accountId,
-            },
-            select: automationRunItemSelect,
-        });
-        if (!run) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
-        }
-        if (row.automationId !== null) {
-            const automationRun = projectAutomationOriginRun(run);
-            if (!automationRun) throw new AutomationAccountEncryptionMigrationConflictError();
-            const cursor = await markAutomationChangedTx(params.tx, {
-                accountId: params.accountId,
-                automationId: row.automationId,
+    const invocationUpdates: RowValueUpdate[] = [];
+    const destinations: (WorkflowRunDestinationWriteV1 & { rootRecordId: string; sourceContentEnvelope: string })[] = [];
+    const workflowKeys: Parameters<typeof replaceWorkflowRunKeyEnvelopesInTx>[1]["runs"][number][] = [];
+    for (const row of runRows) {
+        const workflow = runsById.get(row.id)!.workflow;
+        if (!workflow) continue;
+        const targetInvocations = new Map(workflow.invocations.map(invocation => [invocation.id, invocation]));
+        for (const source of workflowInvocationsByRunId.get(row.id)!) {
+            const invocation = targetInvocations.get(source.id)!;
+            invocationUpdates.push({
+                where: { id: invocation.id, runId: row.id,
+                    contentRevision: BigInt(invocation.expectedContentRevision), contentEnvelope: invocation.sourceContentEnvelope },
+                set: { contentEnvelope: invocation.contentEnvelope },
             });
+            for (const { ordinal, contentEnvelope } of source.destinations) {
+                destinations.push({ rootRecordId: invocation.id, ordinal, sourceContentEnvelope: contentEnvelope,
+                    contentEnvelope: invocation.destinationEnvelopes![ordinal]! });
+            }
+        }
+        workflowKeys.push({ runId: row.id, expectedDataEncryptionKey: workflow.expectedDataEncryptionKey,
+            recipientKeyEnvelopes: workflow.recipientKeyEnvelopes });
+    }
+    const invocationsUpdated = await updateRowsFromValuesInTx(params.tx, {
+        table: "WorkflowRunInvocation",
+        rows: invocationUpdates,
+        matchTypes: { contentRevision: "bigint" },
+        increment: "contentRevision",
+        updatedAt,
+    });
+    if (!invocationsUpdated || !await rewriteWorkflowDestinationsInTx(params.tx, destinations)) {
+        throw new AutomationAccountEncryptionMigrationConflictError();
+    }
+    try {
+        await replaceWorkflowRunKeyEnvelopesInTx(params.tx, {
+            actorAccountId: params.accountId, encryptionMode: params.toMode, runs: workflowKeys,
+            ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint,
+            targetAccountRecipient: params.targetAccountRecipient,
+        });
+    } catch (error) {
+        if (error instanceof WorkflowRunAccessError && error.code === "currentness_conflict") {
+            throw new AutomationAccountEncryptionMigrationConflictError();
+        }
+        throw error;
+    }
+
+    const cursors = new Map<string, AccountChangePublication>();
+    const automationRunIds = runRows.filter(row => row.automationId !== null).map(row => row.id);
+    for (const ids of automationPortableQueryChunks({ values: automationRunIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const updatedRuns = await params.tx.automationRun.findMany({
+            where: { id: { in: [...ids] }, accountId: params.accountId },
+            select: { ...automationRunUpdateSelect, originKind: true, causeKind: true },
+        });
+        if (updatedRuns.length !== ids.length) throw new AutomationAccountEncryptionMigrationConflictError();
+        for (const run of updatedRuns) {
+            if (!isAutomationCauseRow(run)) throw new AutomationAccountEncryptionMigrationConflictError();
+            const automationId = run.automationId;
+            let cursor = cursors.get(automationId);
+            if (!cursor) {
+                cursor = await markAutomationChangedTx(params.tx, { accountId: params.accountId, automationId });
+                cursors.set(automationId, cursor);
+            }
+            const publication = cursor;
             afterTx(params.tx, () => {
-                emitAutomationRunUpdated({
-                    accountId: params.accountId,
-                    run: automationRun,
-                    cursor: cursor.resolveCursor(),
-                });
+                emitAutomationRunUpdated({ accountId: params.accountId, run, cursor: publication.resolveCursor() });
             });
         }
     }
@@ -4547,11 +4583,13 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                 actorAccountId: params.accountId,
                 runIds: workflowRunIds,
             });
+        const assertWorkflowEnvelope = createWorkflowStoredEnvelopeBatchAssertion();
         for (const row of runRows) {
             assertAutomationRunStoredContentForAccountMode({
                 row,
                 mode: params.toMode,
                 content: automationRunMigrationStoredContent(row),
+                assertWorkflowEnvelope,
             });
             const item = runsById.get(row.id)!;
             if (item.workflow) {
@@ -4572,7 +4610,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                         || invocation.destinations.length !== (target.destinationEnvelopes?.length ?? 0)
                         || invocation.destinations.some(({ ordinal, contentEnvelope }, index) =>
                             ordinal !== index || contentEnvelope !== target.destinationEnvelopes?.[index])) return { status: "mismatch" };
-                    assertWorkflowStoredEnvelopeOuterForMode({ raw: invocation.contentEnvelope,
+                    assertWorkflowEnvelope({ raw: invocation.contentEnvelope,
                         mode: params.toMode, binding: workflowInvocationStoredBinding(params.accountId, invocation) });
                 }
                 const physicalKeyCount = physicalKeyCountByRunId.get(row.id) ?? 0;

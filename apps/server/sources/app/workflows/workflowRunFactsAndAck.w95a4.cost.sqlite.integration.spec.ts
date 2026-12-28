@@ -189,10 +189,8 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
             inTx((tx) =>
                 replaceWorkflowRunKeyEnvelopesInTx(tx, {
                     actorAccountId: ownerId,
-                    runId: plainRunId,
                     encryptionMode: "plain",
-                    expectedDataEncryptionKey: null,
-                    recipientKeyEnvelopes: [],
+                    runs: [{ runId: plainRunId, expectedDataEncryptionKey: null, recipientKeyEnvelopes: [] }],
                 }),
             ),
         );
@@ -221,10 +219,8 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
             inTx((tx) =>
                 replaceWorkflowRunKeyEnvelopesInTx(tx, {
                     actorAccountId: e2eeOwnerId,
-                    runId: e2eeRunId,
                     encryptionMode: "plain",
-                    expectedDataEncryptionKey: null,
-                    recipientKeyEnvelopes: [],
+                    runs: [{ runId: e2eeRunId, expectedDataEncryptionKey: null, recipientKeyEnvelopes: [] }],
                 }),
             ),
         ).rejects.toMatchObject({ code: "content_unavailable" });

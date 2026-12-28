@@ -24,7 +24,7 @@ import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow, readAccountResourceRecipientAdmissionsInTx, type AccountResourceRecipientAdmission } from "@/app/encryption/accountContentKeyAdmission";
-import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1, readTargetOwnerRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
+import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1, readTargetOwnerRecipientEnvelopeRejectionV1, type ResourceRecipientAccountRow } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
@@ -1077,24 +1077,22 @@ function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvel
         throw new WorkflowRunAccessError("invalid_input");
     }
 }
-async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
-    row: RunFacts; runId: string; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]; ownerContentPublicKeyFingerprint?: string;
+type PreparedRunEnvelopes = Readonly<{
+    runId: string; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
+    ownerId: string; audience: ReadonlySet<string>; ownerTargetFingerprint?: string;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
-}>): Promise<WorkflowRunRecipientKeyEnvelopeCommitResponseV1> {
-    const audience = new Set(await audienceFromFactsInTx(tx, input.row));
-    const ownerId = input.row.accountId;
-    const targetAccountRecipient = input.targetAccountRecipient;
-    if (targetAccountRecipient && targetAccountRecipient.recipientAccountId !== ownerId) {
-        throw new WorkflowRunAccessError("invalid_input");
-    }
-    const ownerTargetFingerprint = targetAccountRecipient?.bindingFingerprint ?? input.ownerContentPublicKeyFingerprint;
-    const recipientIds = input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)
-        .filter(id => audience.has(id) && !(ownerTargetFingerprint !== undefined && id === ownerId));
-    const accounts = await readExplicitResourceRecipientAccountsInTx(
-        tx, recipientIds, {},
-    );
-    const recipientsById = new Map(accounts.map(account => [account.id, account]));
+}>;
 
+function recipientIdsForPreparedEnvelopes(input: PreparedRunEnvelopes): string[] {
+    return input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)
+        .filter(id => input.audience.has(id) && !(input.ownerTargetFingerprint !== undefined && id === input.ownerId));
+}
+
+function admitPreparedEnvelopes(
+    input: PreparedRunEnvelopes,
+    recipientsById: ReadonlyMap<string, ResourceRecipientAccountRow>,
+) {
+    const { ownerId, audience, ownerTargetFingerprint, targetAccountRecipient } = input;
     const accepted: Prisma.WorkflowRunDataKeyEnvelopeCreateManyInput[] = [];
     const skippedRecipientAccountIds: string[] = [];
     for (const envelope of input.recipientKeyEnvelopes) {
@@ -1121,6 +1119,15 @@ async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
             encryptedDataKey: new Uint8Array(bytes),
             recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint });
     }
+    return { accepted, skippedRecipientAccountIds };
+}
+
+async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
+    row: RunFacts; runId: string; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
+}>): Promise<WorkflowRunRecipientKeyEnvelopeCommitResponseV1> {
+    const prepared = { ...input, ownerId: input.row.accountId, audience: new Set(await audienceFromFactsInTx(tx, input.row)) };
+    const accounts = await readExplicitResourceRecipientAccountsInTx(tx, recipientIdsForPreparedEnvelopes(prepared), {});
+    const { accepted, skippedRecipientAccountIds } = admitPreparedEnvelopes(prepared, new Map(accounts.map(account => [account.id, account])));
     const appliedRecipientAccountIds = accepted.map(row => row.recipientAccountId);
     if (accepted.length === 1) {
         const [row] = accepted;
@@ -1195,30 +1202,79 @@ export async function commitWorkflowRunRecipientKeyEnvelopesInTx(tx: Tx, input: 
     return { ...result, skippedRecipientAccountIds: [...result.skippedRecipientAccountIds, ...skippedRecipientAccountIds] };
 }
 
-/** The existing Account transition atomically replaces keys beside re-sealed Run content. */
+/** The Account transition replaces keys in the transaction that reseals their Run content. */
 export async function replaceWorkflowRunKeyEnvelopesInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; runId: string; encryptionMode: "plain" | "e2ee";
-    expectedDataEncryptionKey?: string | null; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
+    actorAccountId: string; encryptionMode: "plain" | "e2ee";
+    runs: readonly Readonly<{
+        runId: string; expectedDataEncryptionKey?: string | null;
+        recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
+    }>[];
     ownerContentPublicKeyFingerprint?: string;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<void> {
-    validateEnvelopeInputs(input.recipientKeyEnvelopes, input.actorAccountId);
-    const row = await readRunFactsInTx(tx, input.runId);
-    const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { encryptionMode: true } });
-    if (!row || !account || row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("currentness_conflict");
-    const owner = await tx.workflowRunDataKeyEnvelope.findUnique({ where: { runId_recipientAccountId: { runId: input.runId, recipientAccountId: row.accountId } } });
+    if (input.runs.length === 0) return;
+    const ownerId = input.actorAccountId;
+    const account = await tx.account.findUnique({ where: { id: ownerId }, select: { encryptionMode: true } });
+    if (!account) throw new WorkflowRunAccessError("currentness_conflict");
     const sourceMode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
-    if (sourceMode.status !== "ready" || sourceMode.mode === "e2ee" && !owner) throw new WorkflowRunAccessError("content_unavailable");
-    if (owner ? input.expectedDataEncryptionKey == null || !isDeepStrictEqual(new Uint8Array(owner.encryptedDataKey), privacyKit.decodeBase64(input.expectedDataEncryptionKey)) : input.expectedDataEncryptionKey != null) {
-        throw new WorkflowRunAccessError("currentness_conflict");
+    if (sourceMode.status !== "ready") throw new WorkflowRunAccessError("content_unavailable");
+
+    const runIds = input.runs.map(run => run.runId);
+    const select = { id: true, accountId: true, sourceArtifactId: true, visibleTeamId: true } as const;
+    const rowsById = new Map<string, Prisma.AutomationRunGetPayload<{ select: typeof select }>>();
+    const keysByRunId = new Map<string, Uint8Array>();
+    const idChunks = portableQueryChunks({ values: runIds, bindingsPerValue: 1, fixedBindings: 1 });
+    for (const ids of idChunks) {
+        const rows = await tx.automationRun.findMany({ where: { id: { in: [...ids] }, accountId: ownerId }, select });
+        for (const row of rows) rowsById.set(row.id, row);
+        const keys = await tx.workflowRunDataKeyEnvelope.findMany({
+            where: { runId: { in: [...ids] }, recipientAccountId: ownerId },
+            select: { runId: true, encryptedDataKey: true },
+        });
+        for (const key of keys) keysByRunId.set(key.runId, key.encryptedDataKey);
     }
-    if (input.encryptionMode === "plain" && input.recipientKeyEnvelopes.length > 0) throw new WorkflowRunAccessError("data_key_not_required");
-    if (input.encryptionMode === "e2ee" && !input.recipientKeyEnvelopes.some(envelope => envelope.recipientAccountId === row.accountId)) throw new WorkflowRunAccessError("content_unavailable");
-    await tx.workflowRunDataKeyEnvelope.deleteMany({ where: { runId: input.runId } });
+    const rows = input.runs.map(run => {
+        validateEnvelopeInputs(run.recipientKeyEnvelopes, ownerId);
+        const row = rowsById.get(run.runId);
+        if (!row) throw new WorkflowRunAccessError("currentness_conflict");
+        const ownerKey = keysByRunId.get(run.runId);
+        if (sourceMode.mode === "e2ee" && !ownerKey) throw new WorkflowRunAccessError("content_unavailable");
+        if (ownerKey ? run.expectedDataEncryptionKey == null
+            || !isDeepStrictEqual(new Uint8Array(ownerKey), privacyKit.decodeBase64(run.expectedDataEncryptionKey)) : run.expectedDataEncryptionKey != null) {
+            throw new WorkflowRunAccessError("currentness_conflict");
+        }
+        if (input.encryptionMode === "plain" && run.recipientKeyEnvelopes.length > 0) throw new WorkflowRunAccessError("data_key_not_required");
+        if (input.encryptionMode === "e2ee" && !run.recipientKeyEnvelopes.some(envelope => envelope.recipientAccountId === ownerId)) {
+            throw new WorkflowRunAccessError("content_unavailable");
+        }
+        return row;
+    });
+
+    const replacements: Prisma.WorkflowRunDataKeyEnvelopeCreateManyInput[] = [];
     if (input.encryptionMode === "e2ee") {
-        const applied = await applyPreparedEnvelopesInTx(tx, { row, runId: input.runId,
-            recipientKeyEnvelopes: input.recipientKeyEnvelopes, ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
-            targetAccountRecipient: input.targetAccountRecipient });
-        if (!applied.appliedRecipientAccountIds.includes(row.accountId)) throw new WorkflowRunAccessError("content_unavailable");
+        const targetAccountRecipient = input.targetAccountRecipient;
+        if (targetAccountRecipient && targetAccountRecipient.recipientAccountId !== ownerId) {
+            throw new WorkflowRunAccessError("invalid_input");
+        }
+        const ownerTargetFingerprint = targetAccountRecipient?.bindingFingerprint ?? input.ownerContentPublicKeyFingerprint;
+        const audiences = await resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx(tx, rows);
+        const prepared = input.runs.map((run, index) => ({
+            ...run, ownerId, audience: new Set(audiences[index]), ownerTargetFingerprint, targetAccountRecipient,
+        }));
+        const recipientIds = [...new Set(prepared.flatMap(recipientIdsForPreparedEnvelopes))];
+        const accounts = await readExplicitResourceRecipientAccountsInTx(tx, recipientIds, {});
+        const recipientsById = new Map(accounts.map(row => [row.id, row]));
+        for (const run of prepared) {
+            const { accepted } = admitPreparedEnvelopes(run, recipientsById);
+            if (!accepted.some(key => key.recipientAccountId === ownerId)) throw new WorkflowRunAccessError("content_unavailable");
+            for (const key of accepted) replacements.push(key);
+        }
+    }
+
+    for (const ids of idChunks) {
+        await tx.workflowRunDataKeyEnvelope.deleteMany({ where: { runId: { in: [...ids] } } });
+    }
+    for (const rows of portableQueryChunks({ values: replacements, bindingsPerValue: 4 })) {
+        await tx.workflowRunDataKeyEnvelope.createMany({ data: [...rows] });
     }
 }

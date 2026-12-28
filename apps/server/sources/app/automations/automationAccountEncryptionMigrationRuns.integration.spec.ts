@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
     admitAccountWritePolicy,
+    sealEncryptedDataKeyEnvelopeV1,
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     AutomationOccurrenceEvidenceEqualityTagV1Schema,
     AutomationPluginEventOccurrenceEvidenceV1Schema,
@@ -28,6 +29,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { verifyAccountContentKeyBindingForAccountPublicKey } from "@/app/encryption/accountContentKeyAdmission";
 import { applyAccountEncryptionTransitionInTx } from "@/app/encryption/accountEncryptionTransition";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -965,6 +967,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-automation-account-encryption-runs-",
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
     }, 120_000);
 
@@ -1351,6 +1354,74 @@ describe("Automation account-encryption Run migration (integration)", () => {
             where: { id: automation.id },
             select: { id: true },
         })).resolves.toEqual({ id: automation.id });
+    });
+
+    it("rewrites one batch of retained Workflow Runs and their keys with a fixed statement count", async () => {
+        harness.resetEnv({ HAPPIER_SQL_TELEMETRY: "1" });
+        const measure = async (count: number) => {
+            const account = await db.account.create({
+                data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
+            });
+            const encryptedDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                suite: "self",
+                purpose: "workflow-run",
+                contentRoot: new Uint8Array(32).fill(7),
+                dataKey: WORKFLOW_TRANSITION_RUN_DATA_KEY,
+                randomBytes: workflowTransitionRandomBytes,
+            }));
+            const runs = [];
+            for (let index = 0; index < count; index += 1) {
+                const runId = randomUUID();
+                const scope = { accountId: account.id, runId };
+                const snapshot = (mode: "e2ee" | "plain") => buildWorkflowAcceptedSnapshotEnvelope({
+                    ...scope, mode, machineId: "retained-workflow-machine", origin: { kind: "direct" },
+                });
+                const sourceAcceptedSnapshotEnvelope = snapshot("e2ee");
+                const acceptedSnapshotEnvelope = snapshot("plain");
+                const run = await db.automationRun.create({
+                    data: {
+                        id: runId, accountId: account.id, linkedAccountId: account.id, originKind: "direct",
+                        causeKind: null, state: "succeeded", workflowCustodyState: "settled",
+                        workflowAcceptedSnapshotEnvelope: sourceAcceptedSnapshotEnvelope,
+                        scheduledAt: new Date(0), dueAt: new Date(0),
+                    },
+                });
+                await db.workflowRunDataKeyEnvelope.create({
+                    data: { runId, recipientAccountId: account.id, encryptedDataKey, recipientContentPublicKeyFingerprint: "fixture" },
+                });
+                runs.push({
+                    runId, expectedRunRevision: run.revision, executionInputEnvelope: null,
+                    triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null, resultEnvelope: null,
+                    replyContextEnvelope: null, failureDetailEnvelope: null,
+                    workflow: {
+                        sourceAcceptedSnapshotEnvelope, acceptedSnapshotEnvelope,
+                        sourceCheckpointEnvelope: null, checkpointEnvelope: null,
+                        expectedDataEncryptionKey: encryptedDataKey.toString("base64"), recipientKeyEnvelopes: [], invocations: [],
+                    },
+                });
+            }
+            const directive = AccountEncryptionMigrateAutomationsDirectiveSchema.parse({ action: "migrate", templates: [], runs });
+            const migration = await captureSqlTelemetry(() => inTx(tx => migrateAutomationAccountEncryptionInTx({
+                tx, accountId: account.id, toMode: "plain", directive,
+            })));
+            expect(migration.result).toEqual({ status: "applied" });
+            const migrated = await db.automationRun.findMany({
+                where: { accountId: account.id },
+                select: { id: true, revision: true, workflowAcceptedSnapshotEnvelope: true },
+            });
+            expect(migrated).toHaveLength(count);
+            const targets = new Map(runs.map(run => [run.runId, run]));
+            for (const row of migrated) {
+                expect(row.revision).toBe(targets.get(row.id)!.expectedRunRevision + 1);
+                expect(row.workflowAcceptedSnapshotEnvelope).toBe(targets.get(row.id)!.workflow.acceptedSnapshotEnvelope);
+            }
+            expect(await db.workflowRunDataKeyEnvelope.count({ where: { recipientAccountId: account.id } })).toBe(0);
+            expect(migration.summary?.sqlCount).toBeGreaterThan(0);
+            return migration.summary!.sqlCount;
+        };
+        const four = await measure(4);
+        const sixteen = await measure(16);
+        expect(sixteen, `SQL statements for four Runs: ${four}, sixteen Runs: ${sixteen}`).toBe(four);
     });
 
     it("atomically migrates every retained Run-cause private envelope and converts a predecessor result", async () => {
