@@ -20,7 +20,7 @@ import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/se
 import { acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AuthCredentialLifecycleResult, AuthCredentialPersistenceOptions } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
-import { createHomeOAuthRequestContext, createTeamOAuthRequestContext } from '@/auth/providers/homeExternalAuthTarget';
+import { createHomeOAuthRequestContext, createTeamOAuthRequestContext, withHomeOAuthTransport } from '@/auth/providers/homeExternalAuthTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
 import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { describeHomeAuthenticationAction, describeOAuthProvider } from '@/components/account/auth/homeAuthenticationActionPresentation';
@@ -148,6 +148,7 @@ async function startTeamAdmissionConnect(input: Readonly<{
     presentation: WelcomeAuthenticationMethod['method']['presentation'];
     credentials: AuthCredentials;
     teamAdmission: NonNullable<ExecuteHomeAuthenticationOptions['teamAdmission']>;
+    home: NonNullable<ReturnType<typeof resolveHomeAuthenticationTarget>>;
     callbackTarget: Readonly<{ serverId: string; serverUrl: string }>;
     /** The exact Home whose saved credential starts this connect. */
     credentialTarget: Readonly<{ serverId: string; serverUrl: string }>;
@@ -159,15 +160,6 @@ async function startTeamAdmissionConnect(input: Readonly<{
     try {
         const provider = getAuthProvider(input.providerId, input.presentation);
         if (!provider) throw new Error('Home OAuth provider is unavailable');
-        const requestContext = createTeamOAuthRequestContext(
-            input.callbackTarget,
-            input.teamAdmission.teamId,
-            input.transport,
-            input.signal,
-            input.teamAdmission.invitationToken,
-            input.teamAdmission.origin,
-        );
-        if (!requestContext) throw new Error('Team OAuth target is unavailable');
         // The connect continuation owns its own return custody, exactly as the
         // Account Security link journey does; no keypair or proof is minted. It
         // is bound to the exact Home whose credential starts it, so the browser
@@ -181,7 +173,22 @@ async function startTeamAdmissionConnect(input: Readonly<{
         })) {
             throw new Error('Failed to persist pending external connection');
         }
-        const start = await provider.getConnectUrl(input.credentials, requestContext);
+        const start = await withHomeOAuthTransport({
+            serverIdentityId: input.home.serverIdentityId,
+            canonicalServerUrl: input.home.canonicalServerUrl,
+            fallbackAddress: input.home.endpointUrl,
+        }, input, async (transport) => {
+            const requestContext = createTeamOAuthRequestContext(
+                input.callbackTarget,
+                input.teamAdmission.teamId,
+                transport,
+                input.signal,
+                input.teamAdmission.invitationToken,
+                input.teamAdmission.origin,
+            );
+            if (!requestContext) throw new Error('Team OAuth target is unavailable');
+            return await provider.getConnectUrl(input.credentials, requestContext);
+        });
         if (input.signal?.aborted) throw new Error('Home authentication cancelled');
         if (!isSafeExternalAuthUrl(start.url)) throw new Error('Invalid Home OAuth URL');
         await openExternalAuthenticationUrl(start.url);
@@ -230,6 +237,7 @@ export async function proveCurrentAccountTeamSignIn(input: Readonly<{
         presentation: input.presentation,
         credentials,
         teamAdmission: { teamId: input.teamId },
+        home: resolvedTarget,
         callbackTarget: homeOAuthCallbackTarget(input.target, resolvedTarget),
         credentialTarget,
         returnTo: input.returnTo,
@@ -485,6 +493,7 @@ async function runExecutableHomeAuthentication(
                     presentation: request.method.presentation,
                     credentials: existing,
                     teamAdmission: options.teamAdmission,
+                    home: resolvedTarget,
                     callbackTarget,
                     credentialTarget: persistenceTarget,
                     returnTo: options.returnTo,

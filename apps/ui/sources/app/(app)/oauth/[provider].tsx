@@ -38,15 +38,16 @@ import {
 } from '@/sync/http/client';
 import { isSessionSharingSupported } from '@/sync/api/capabilities/sessionSharingSupport';
 import { getAuthProvider } from '@/auth/providers/registry';
+import type { HomeOAuthRequestContext } from '@/auth/providers/types';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
-import { createHomeOAuthRequestContext } from '@/auth/providers/homeExternalAuthTarget';
+import { createHomeOAuthRequestContext, withHomeOAuthTransport } from '@/auth/providers/homeExternalAuthTarget';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import type { CreatedAccountHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
 import { cancelAccountServiceOAuth, launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
-import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
+import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
 import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -190,10 +191,6 @@ function mapUsernameErrorToMessage(code: string): string {
         default:
             return t('errors.tokenExchangeFailed');
     }
-}
-
-function isAnotherHomeAnswer(error: unknown): boolean {
-    return error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE;
 }
 
 function mapFinalizeErrorToMessage(code: string): string {
@@ -557,7 +554,7 @@ function OAuthProviderReturnBody() {
                     } catch (error) {
                         if (signal?.aborted) return;
                         // Asking another Home again can't help, so its card leads back to choosing how to sign in.
-                        await showFinalizeFailure(isAnotherHomeAnswer(error) ? {
+                        await showFinalizeFailure(isHomeIdentityMismatch(error) ? {
                             title: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'token_exchange_failed' }).title,
                             body: t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(base) }),
                             action: { kind: 'leave', label: t('common.done') },
@@ -1722,9 +1719,17 @@ function OAuthProviderReturnBody() {
                     { serverId: connectTarget.serverId },
                 ).catch(() => null)
                 : credentialsFromAuth;
-            const connectRequestContext = connectTarget
-                ? createHomeOAuthRequestContext(connectTarget, undefined, controller.signal) ?? undefined
-                : undefined;
+            const withConnectRequestContext = async <T,>(
+                run: (context?: HomeOAuthRequestContext) => Promise<T>,
+            ): Promise<T> => {
+                if (!connectTarget) return await run();
+                const profile = getServerProfileById(connectTarget.serverId);
+                return await withHomeOAuthTransport({
+                    serverIdentityId: profile?.serverIdentityId ?? connectTarget.serverId,
+                    canonicalServerUrl: connectTarget.serverUrl,
+                }, { signal: controller.signal }, (transport) =>
+                    run(createHomeOAuthRequestContext(connectTarget, transport, controller.signal) ?? undefined));
+            };
             const finalizeConnectNavigation = async () => {
                 await TokenStorage.clearPendingExternalConnect();
                 safeReplace(connectReturnTo);
@@ -1734,7 +1739,7 @@ function OAuthProviderReturnBody() {
                 username: string;
             }>): Promise<boolean> => {
                 if (!credentials) return false;
-                const replacement = await provider.finalizeConnect(credentials, input, connectRequestContext);
+                const replacement = await withConnectRequestContext((context) => provider.finalizeConnect(credentials, input, context));
                 if (!replacement.token) return true;
                 const adopted = { ...credentials, token: replacement.token };
                 const lifecycle = await auth.loginWithCredentials(adopted, {
@@ -1744,7 +1749,7 @@ function OAuthProviderReturnBody() {
                 return lifecycle.kind === 'completed';
             };
             const describeConnectFailure = (error: unknown): string => {
-                if (isAnotherHomeAnswer(error)) {
+                if (isHomeIdentityMismatch(error)) {
                     return t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(connectTarget?.serverUrl ?? getActiveServerSnapshot().serverUrl) });
                 }
                 return error instanceof HappyError ? mapFinalizeErrorToMessage(error.message) : t('errors.operationFailed');
@@ -1813,9 +1818,9 @@ function OAuthProviderReturnBody() {
 
                 if (next == null) {
                     try {
-                        await provider.cancelConnectPending(credentials, pending, connectRequestContext);
+                        await withConnectRequestContext((context) => provider.cancelConnectPending(credentials, pending, context));
                     } catch (error) {
-                        await Modal.alert(t('common.error'), isAnotherHomeAnswer(error) ? describeConnectFailure(error) : t('errors.operationFailed'));
+                        await Modal.alert(t('common.error'), isHomeIdentityMismatch(error) ? describeConnectFailure(error) : t('errors.operationFailed'));
                     } finally {
                         await finalizeConnectNavigation();
                     }

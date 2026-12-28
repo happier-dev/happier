@@ -248,6 +248,32 @@ describe('MtlsCallbackScreen', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
+    it('reports an unconfirmed address when another Home answers for the saved certificate target', async () => {
+        const kept = 'http://kept-home.localhost:3033';
+        await adoptHomeProfile({
+            descriptor: { canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },
+            source: 'manual',
+            addressSelection: { serverIdentityId: 'srv_home_a', enteredUrl: kept, canonicalServerUrl: home.serverUrl, useCanonical: false },
+        });
+        const pending = await seedPending();
+        const answer = request.getMockImplementation()!;
+        const keptPaths: string[] = [];
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== kept) return await answer(input, init);
+            keptPaths.push(url.pathname);
+            return json(createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_another_home' }, server: { canonicalServerUrl: home.serverUrl } },
+            }));
+        });
+
+        await mountRoute();
+        await assertRefused('/setup/wizard', pending);
+        expect(claimCalls()).toHaveLength(0);
+        expect([...new Set(keptPaths)]).toEqual(['/v1/features']);
+        expect(screen?.getTextContent()).toContain('welcome.homeSignInRefusedTitle');
+        expect(screen?.getTextContent()).toContain('errors.homeAddressNotConfirmed(home=Fathom Studio)');
+    });
     it.each([
         { scenario: 'keeps the approved gateway', changedAddress: null },
         { scenario: 'refuses a different path on the same gateway', changedAddress: 'https://127.0.0.1:8443/other' },

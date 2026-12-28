@@ -1,4 +1,6 @@
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { readHomeTransportFailure } from '@/sync/http/client';
 import { NonRetryableServerResponseError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -177,6 +179,7 @@ export function describeSignInError(error: unknown): AccountServiceFailurePresen
         return describeAccountServiceFailure({ source: 'directory', code: error.code });
     }
     const unavailable = readHomeTransportFailure(error) !== null
+        || (error instanceof HomeCarrierPolicyError && isHomeIdentityMismatch(error))
         || error instanceof RetryableServerResponseError
         || (error instanceof NonRetryableServerResponseError || error instanceof AccountDirectoryRequestError) && error.status >= 500
         || error instanceof HappyError && (error.kind === 'config' || error.kind === 'network' || error.kind === 'server');

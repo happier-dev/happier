@@ -1,3 +1,4 @@
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
@@ -18,6 +19,24 @@ export function captureHomeExternalAuthTarget(input: Readonly<{
         ...(serverId ? { serverId } : {}),
         ...(serverUrl ? { serverUrl } : {}),
     };
+}
+
+/** Hold the exact Home transport only while its OAuth request is in flight. */
+export async function withHomeOAuthTransport<T>(
+    target: Readonly<{ serverIdentityId: string; canonicalServerUrl: string; fallbackAddress?: string }>,
+    options: Readonly<{ transport?: AccountDirectoryAuthTransport; signal?: AbortSignal }>,
+    run: (transport: AccountDirectoryAuthTransport) => Promise<T>,
+): Promise<T> {
+    const { transport, close } = await acquireHomeAuthenticationTransport({
+        ...target,
+        certificateScope: 'home',
+        signal: options.signal,
+    }, options.transport);
+    try {
+        return await run(transport);
+    } finally {
+        await close().catch(() => console.warn('[homeOAuth] Could not release the Home transport'));
+    }
 }
 
 export function createHomeOAuthRequestContext(

@@ -9,6 +9,11 @@ import { HappyError } from '@/utils/errors/errors';
  */
 export const HOME_IDENTITY_MISMATCH_AUTH_CODE = 'home-identity-mismatch';
 
+export function isHomeIdentityMismatch(error: unknown): boolean {
+    return error instanceof Error && 'code' in error
+        && (error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE || error.code === 'identity_mismatch');
+}
+
 /**
  * Client-side refusal code for a challenge that names an address the selected
  * endpoint did not, on a Home this device has never completed authentication

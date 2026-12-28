@@ -1,9 +1,11 @@
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import {
     HomeApplicationOriginV1Schema,
     HomeConnectionDescriptorV1Schema,
     type HomeConnectionDescriptorV1,
     type HomeCredentialDestinationSelectionV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
+import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, getSavedHomeConnectionSnapshot, getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
@@ -60,6 +62,7 @@ export type HomeEnrollmentTransportResolution =
         homeServerIdentityId: string;
         reason: HomeEnrollmentTransportFailureReason;
         certificateRepair?: HomeClientCertificateRepair;
+        cause?: HomeCarrierPolicyError;
     }>;
 
 /**
@@ -162,12 +165,15 @@ export async function resolveHomeEnrollmentTransport(
                     certificateRepair: acquired.certificateRepair,
                 };
             }
+            const cause = acquired.error instanceof HomeCarrierPolicyError && isHomeIdentityMismatch(acquired.error)
+                ? acquired.error : undefined;
             return {
                 ok: false,
                 homeServerIdentityId: descriptor.homeServerIdentityId,
                 reason: acquired.kind === 'unavailable' || acquired.fallbackAllowed
                     ? 'iroh_transport_unavailable'
                     : 'iroh_transport_failed_closed',
+                ...(cause ? { cause } : {}),
             };
         }
         endpointUrl = canonicalEndpointUrl;
@@ -311,6 +317,7 @@ export async function acquireHomeAuthenticationTransport(
                     const { address, failure } = resolved.certificateRepair;
                     throw new HomeClientCertificateTransportError(failure.code, address);
                 }
+                if (resolved.cause) throw resolved.cause;
                 throw new HappyError('Authentication transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
                     kind: resolved.reason === 'iroh_transport_unavailable' ? 'network' : 'config',
                     code: resolved.reason,

@@ -10,7 +10,7 @@ import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM }
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
-import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
+import { createAuthenticationFailure, isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
 import { readHomeEnrollmentTransportFailure } from '@/auth/enrollment/homeEnrollmentTransport';
 import { createServerFetchAtEndpoint, readHomeTransportFailure } from '@/sync/http/client';
@@ -39,7 +39,7 @@ type CertificateProblem =
     | { kind: 'certificate-transport'; code: HomeClientCertificateFailureCode }
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
     | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'client_certificate' | 'http_unavailable'; serverId?: string }
-    | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
+    | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed' | 'identity_mismatch'; serverId?: string }
     | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'link-spent' | 'failed' };
 
 type CertificateFailure = Readonly<CertificateProblem & { returnTo: string; restore?: () => void }>;
@@ -446,6 +446,8 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 const certificateFailure = readHomeClientCertificateFailure(error);
                 if (certificateFailure) {
                     setFailure({ ...destination, kind: 'certificate-transport', code: certificateFailure.code });
+                } else if (isHomeIdentityMismatch(error)) {
+                    setFailure({ ...destination, kind: 'unverified-home', code: 'identity_mismatch' });
                 } else if (enrollmentFailure === 'iroh_transport_failed_closed' || enrollmentFailure === 'no_approved_application_origin') {
                     setFailure({ ...destination, kind: 'unverified-home', code: enrollmentFailure });
                 } else {

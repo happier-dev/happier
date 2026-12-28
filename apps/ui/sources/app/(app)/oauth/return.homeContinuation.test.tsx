@@ -422,11 +422,13 @@ it.each([
 });
 
 /** A Home whose own address the person declined: it is used at `keptAddress`. */
-async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home') {
+async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home', savedDescriptor = false) {
     const declined = 'https://declined-home.example.test';
     const keptAddress = 'http://kept-home.localhost:3033';
     const home = await adoptHomeProfile({
-        descriptor: { serverUrl: declined, canonicalServerUrl: declined, displayName: 'Kept Home', homeServerIdentityId: 'srv_kept_home' },
+        descriptor: savedDescriptor
+            ? { v: 1, homeServerIdentityId: 'srv_kept_home', canonicalServerUrl: declined, revision: 1, endpoints: [{ kind: 'https', url: declined }] }
+            : { serverUrl: declined, canonicalServerUrl: declined, displayName: 'Kept Home', homeServerIdentityId: 'srv_kept_home' },
         source: 'manual', preserveUserLabel: true,
         addressSelection: { serverIdentityId: 'srv_kept_home', enteredUrl: keptAddress, canonicalServerUrl: declined, useCanonical: false },
     });
@@ -502,9 +504,13 @@ it.each([
 });
 
 it.each([
-    { step: 'link', focused: true }, { step: 'link', focused: false }, { step: 'withdrawal', focused: false },
-] as const)('sends a returning provider $step and the saved sign-in to nobody but the saved Home (focused: $focused)', async ({ step, focused }) => {
-    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress('srv_another_machine');
+    { step: 'link', focused: true, savedDescriptor: false },
+    { step: 'link', focused: false, savedDescriptor: false },
+    { step: 'withdrawal', focused: false, savedDescriptor: false },
+    { step: 'link', focused: false, savedDescriptor: true },
+    { step: 'withdrawal', focused: false, savedDescriptor: true },
+] as const)('reports another Home for a provider $step (focused: $focused, saved descriptor: $savedDescriptor)', async ({ step, focused, savedDescriptor }) => {
+    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress('srv_another_machine', savedDescriptor);
     if (!focused) {
         const other = createDirectoryHttpFixture();
         const elsewhere = await adoptHomeProfile({ descriptor: other.home.connectionDescriptor,

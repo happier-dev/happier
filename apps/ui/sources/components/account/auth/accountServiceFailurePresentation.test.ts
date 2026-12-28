@@ -1,3 +1,4 @@
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/text', async () => {
@@ -6,7 +7,7 @@ vi.mock('@/text', async () => {
 });
 
 import type { AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
-import { describeAccountPostAuthResultReason } from './accountServiceFailurePresentation';
+import { describeAccountPostAuthResultReason, describeSignInError } from './accountServiceFailurePresentation';
 
 function failure(overrides: Partial<Extract<AccountPostAuthResult, { kind: 'failure' }>>): AccountPostAuthResult {
     return {
@@ -55,5 +56,13 @@ describe('describeAccountPostAuthResultReason', () => {
             .toBe('connect.scanExistingHomeQrBody');
         expect(describeAccountPostAuthResultReason(failure({ recovery: 'use_home_auth' }), { ...context, signInToHome: true }))
             .toBe('settingsAccount.accountServiceOAuth.notLinked.body');
+    });
+});
+
+it('retains the unavailable sign-in copy when carrier admission detects a Home identity mismatch', () => {
+    const error = new HomeCarrierPolicyError('identity_mismatch', 'Another Home answered');
+    expect(describeSignInError(error)).toEqual({
+        title: 'settingsAccount.accountServiceOAuth.errors.unavailable.title',
+        body: 'settingsAccount.accountServiceOAuth.errors.unavailable.body',
     });
 });
