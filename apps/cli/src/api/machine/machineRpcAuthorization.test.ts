@@ -13,7 +13,7 @@ import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/prot
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
-import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
+import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, MACHINE_ACCESS_LOSS_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
   resolveSocketRpcSessionWriteAuthorizationMethod } from '@happier-dev/protocol/socketRpc';
 
 import { authorizeMachineRpcRequest, doesWorkspaceSyncSeedRootMatchRouting, verifyMachineRpcAdmissionCurrent, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
@@ -1192,6 +1192,26 @@ describe('authorizeMachineRpcRequest', () => {
     expect(await authorizeMachineRpcRequest(request, boundary)).toEqual({ ok: true });
     expect(await authorizeMachineRpcRequest({ ...request, params: { ...request.params, serverId: 'forged' } }, boundary))
       .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  });
+  it('admits the handoff export origin only for a handoff export', async () => {
+    const machineAdmission = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine-a',
+      installationId: 'installation-a', role: 'manage' as const, encryptionMode: 'e2ee' as const };
+    const boundary = { machineId: 'machine-a', resolveCustodianAccountId: async () => 'alice',
+      resolveInstallationId: () => 'installation-a', verifyMachineAdmission: async () => true };
+    const request = { method: `machine-a:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`, machineAdmission,
+      authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, params: {
+        t: 'session_handoff_finite_export_v1', handoffId: 'handoff', sessionId: 'session', actorAccountId: 'alice',
+        carrierGrantId: 'grant',
+        exporter: { machineId: 'machine-a', installationId: 'installation-a', custodianAccountId: 'alice' },
+        receiver: { machineId: 'machine-b', installationId: 'installation-b', custodianAccountId: 'alice' } } };
+    expect(await authorizeMachineRpcRequest(request, boundary, 'authenticated_home_socket')).toMatchObject({ ok: true });
+    for (const params of [
+      { t: 'workspace_file_download_v1', workingDirectory: '/work', path: 'notes.md', asZip: false },
+      { t: 'prompt_asset_download_v1', path: '/work/skill' },
+    ]) {
+      expect(await authorizeMachineRpcRequest({ ...request, params }, boundary, 'authenticated_home_socket'))
+        .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    }
   });
   it('keeps workspace SCM calls detached and accepts only the separately stamped Session scope', async () => {
     for (const method of ['scm.diffSummary.generate', 'scm.diffSummary.result.read']) {

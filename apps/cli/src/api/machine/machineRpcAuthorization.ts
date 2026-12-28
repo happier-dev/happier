@@ -57,6 +57,7 @@ import {
 } from '@happier-dev/protocol/socketRpc';
 import {
   isSocketRpcMachineReadServerOriginAuthorizationContext,
+  HandoffFiniteExportPrepareV1Schema,
   isHandoffFiniteExportServerOrigin,
   SOCKET_RPC_SERVER_ORIGIN_MACHINE_READ_METHODS,
 } from '@happier-dev/protocol/socketRpc';
@@ -2118,7 +2119,8 @@ async function authorizeMachineRpcRoute(
     return forbidden();
   const isHandoffExport = isHandoffFiniteExportServerOrigin(request.authorization);
   if (isHandoffExport && (source !== 'authenticated_home_socket' || !machine || !request.machineAdmission
-      || request.method !== `${machine.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`)) {
+      || request.method !== `${machine.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`
+      || !HandoffFiniteExportPrepareV1Schema.safeParse(request.params).success)) {
     return forbidden('machine_admission');
   }
   const isAccessLoss = request.method.endsWith(
