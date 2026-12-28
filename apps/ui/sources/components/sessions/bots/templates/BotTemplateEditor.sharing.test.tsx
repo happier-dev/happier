@@ -244,6 +244,26 @@ describe('reviewed template release from the editor', () => {
         expect(screen.findByTestId('bot-template-version')?.props.value).toBe('1.1.0');
         await screen.pressByTestIdAsync('bot-template-release');
         expect(screen.getTextContent()).toContain(`${sharingStatus} ${t('botTemplates.templateSectionDescription', { name: 'Garden draft' })}`);
+        await screen.pressByTestIdAsync('document-share-done');
+        await screen.unmount();
+
+        // A newer version goes to the people who have the template, at the access they have.
+        home.boundary.seedAccountGrant(releaseId, 'reader', 'view');
+        home.boundary.seedAccountGrant(releaseId, 'helper', 'edit');
+        const grants = home.boundary.readGrants(releaseId);
+        const editor = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={home.home.id} /></ModalProvider>);
+        await vi.waitFor(() => expect(editor.getTextContent()).toContain(sharingStatus));
+        await act(async () => { editor.changeTextByTestId('bot-template-version', '1.2.0'); });
+        await editor.pressByTestIdAsync('bot-template-release');
+        const sheet = editor.tree.root.findByType(ReviewedDocumentShareSheet);
+        const rows = (id: string) => sheet.findAll(node => node.props.testID === `document-share-grant-account:${id}`);
+        await vi.waitFor(() => expect(rows('reader')).not.toHaveLength(0));
+        expect(rows('helper')).not.toHaveLength(0);
+        await editor.pressByTestIdAsync('document-share-submit');
+        await vi.waitFor(() => expect(JSON.parse(home!.boundary.readPlainBody(releaseId)!).release.version).toBe('1.2.0'));
+        await vi.waitFor(() => expect(editor.findByTestId('document-share-submit')).toBeNull());
+        expect(home.boundary.readGrants(releaseId)).toEqual(grants);
+        await editor.unmount();
     });
 });
 

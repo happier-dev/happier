@@ -1833,10 +1833,10 @@ describe('DocumentShareSheet', () => {
 
     it('stages a signed-in template link until the reviewed Share is submitted', async () => {
         const submit = vi.fn(async () => {});
-        const screen = await renderScreen(<DocumentShareSheet artifactId="released-template" kind="bot_template.v1"
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="bot_template.v1"
             reviewedSelection={{ onSubmit: submit }} />);
         await settle();
-        expect(host.requests).toEqual([]);
+        expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);
         expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
         await screen.pressByTestIdAsync('document-share-public-link');
         const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
@@ -1845,8 +1845,25 @@ describe('DocumentShareSheet', () => {
         expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
         await screen.pressByTestIdAsync('document-share-submit');
         expect(submit).toHaveBeenCalledWith({ recipients: [], signedInLink: true });
-        expect(host.requests).toEqual([]);
+        expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);
         expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+    });
+
+    it('tells an admin who does not own the template that only its owner shares it, without naming anybody', async () => {
+        host.access = 'admin';
+        host.ownerAccountId = 'author';
+        // The Home gives anyone but the owner their own grant only.
+        host.grants = [{ ...ana, principal: { kind: 'account', accountId: 'owner' }, accessLevel: 'admin' }];
+        const submit = vi.fn(async () => {});
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="bot_template.v1"
+            reviewedSelection={{ onSubmit: submit }} />);
+        await settle();
+        expect(screen.getTextContent()).toContain(t('shareSheet.documents.errors.ownerOnly'));
+        expect(renderedTestIds(screen, 'document-share-grant-')).toEqual([]);
+        expect(screen.getTextContent()).not.toContain(t('shareSheet.owner'));
+        await screen.pressByTestIdAsync('document-share-submit');
+        expect(submit).not.toHaveBeenCalled();
+        await screen.unmount();
     });
 
     it('manages a released template link through signed-in create and revoke without anonymous options', async () => {

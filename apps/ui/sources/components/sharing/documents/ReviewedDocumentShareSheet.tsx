@@ -8,12 +8,13 @@ import { useSessionAccessDirectory } from '@/components/sessions/access/useSessi
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { presentSharePrincipal, sharePrincipalKey } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
-import type { SharePrincipalPresentation, ShareSheetActions, ShareSheetAdapter } from '../shareSheetTypes';
+import type { ShareGrantRowModel, SharePrincipalPresentation, ShareSheetActions, ShareSheetAdapter } from '../shareSheetTypes';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { createDocumentShareAdapter } from './documentShareAdapter';
+import { createDocumentShareAdapter, documentShareAccessLabel } from './documentShareAdapter';
+import { useDocumentShareController } from './useDocumentShareController';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
 import type { DocumentShareSheetProps } from './DocumentShareSheet';
 
@@ -23,6 +24,7 @@ export type ReviewedDocumentShareSelection = Readonly<{
 }>;
 
 const EMPTY_TEAMS: readonly [] = [];
+const EMPTY_GRANTS: readonly [] = [];
 const EMPTY_OPERATIONS = {};
 const noop = () => {};
 const styles = StyleSheet.create({
@@ -40,9 +42,17 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const [shared, setShared] = React.useState(false);
     const [failureMessage, setFailureMessage] = React.useState<string | null>(null);
     const [shareUrl, setShareUrl] = React.useState<string | null>(null);
-    const editable = !pending && !shared;
-    const directory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: EMPTY_TEAMS,
-        operations: EMPTY_OPERATIONS, revision: 0, enabled: editable });
+    const audience = useDocumentShareController({ artifactId: props.artifactId, kind: props.kind, scope: props.scope });
+    // Nothing released yet: nobody has access, and the first release creates the document.
+    const unreleased = audience.issue?.code === 'artifact_not_found';
+    // Only the owner releases, so only the owner sees who has it.
+    const owned = audience.model.owner !== null;
+    const present = owned ? audience.model.grants : EMPTY_GRANTS;
+    const editable = !pending && !shared && (owned || unreleased);
+    const firstDirectory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: EMPTY_TEAMS,
+        operations: EMPTY_OPERATIONS, revision: 0, enabled: editable && unreleased });
+    const directory = owned ? { sections: audience.model.directory.sections, retry: audience.actions.retryDirectory,
+        loadMore: audience.actions.loadMore } : firstDirectory;
     const [seen] = React.useState(() => ({ current: new Map<string, SharePrincipalPresentation>() }));
     const sections = React.useMemo(() => directory.sections.map(section => ({ ...section,
         ...(section.resolveCandidates ? { resolveCandidates: async (...args: Parameters<NonNullable<typeof section.resolveCandidates>>) => {
@@ -68,9 +78,12 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     };
     const profile = useShareViewerProfile(props.scope);
     const adapter: ShareSheetAdapter = {
-        ...createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind, description: props.description, grants: [], loading: false,
-            readOnly: false, retryContent: noop }),
-        levels: { view: { label: t('botTemplates.canCopy') } },
+        ...createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind, description: props.description,
+            grants: owned ? audience.grants : EMPTY_GRANTS, loading: audience.loading, ...(audience.issue && !unreleased ? { issue: audience.issue } : {}),
+            readOnly: !audience.loading && !audience.issue && !owned, retryContent: audience.retryContent }),
+        levels: { view: { label: t('botTemplates.canCopy') },
+            edit: { label: documentShareAccessLabel(props.artifactId, props.kind, 'edit') },
+            admin: { label: documentShareAccessLabel(props.artifactId, props.kind, 'admin') } },
         showsLevelLock: () => true,
         publicLink: {
             label: t('botTemplates.signedInLink'), stateLabel: t(signedInLink ? 'common.on' : 'common.off'),
@@ -78,8 +91,10 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
                 disabled={!editable} shareUrl={shareUrl} scope={props.scope} idPrefix={context.idPrefix} />,
         },
     };
+    // A new version reaches everyone who has it already; a first release needs somebody to reach.
+    const canSubmit = editable && (owned || selected.length > 0 || signedInLink);
     const submit = async () => {
-        if (!editable || (!selected.length && !signedInLink)) return;
+        if (!canSubmit) return;
         setPending(true); setFailureMessage(null);
         try {
             const result = await props.reviewedSelection.onSubmit({ recipients: selected.map(row => row.ref), signedInLink });
@@ -97,13 +112,17 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
             // after its write, instead of a disabled "Shared" button the person has to close around.
             primaryAction={shared ? undefined
                 : { testID: 'document-share-submit', label: t('common.share'),
-                    loading: pending, disabled: !editable || (!selected.length && !signedInLink), onPress: () => { void submit(); } }}
+                    loading: pending, disabled: !canSubmit, onPress: () => { void submit(); } }}
             model={{ revision: selected.length, draft: true, editable, stale: false,
-                owner: { principal: presentSharePrincipal({ ref: { kind: 'account', accountId: props.scope.accountId },
-                    profile, viewerAccountId: props.scope.accountId }) },
-                grants: selected.map(principal => ({ grant: principal.ref, principal,
+                owner: unreleased ? { principal: presentSharePrincipal({ ref: { kind: 'account', accountId: props.scope.accountId },
+                    profile, viewerAccountId: props.scope.accountId }) } : audience.model.owner,
+                // Whoever has it keeps that access: a release neither changes nor removes it, so these rows only say it.
+                grants: [...present.map((row): ShareGrantRowModel => {
+                    const reason = { code: 'has_access', message: documentShareAccessLabel(props.artifactId, props.kind, row.level.value) };
+                    return { ...row, level: { kind: 'locked', value: row.level.value, reason }, removal: { kind: 'blocked', reason } };
+                }), ...selected.map((principal): ShareGrantRowModel => ({ grant: principal.ref, principal,
                     level: { kind: 'locked', value: 'view', reason: { code: 'can_copy', message: t('botTemplates.canCopy') } },
-                    removal: { kind: 'allowed' }, operation: { kind: 'idle' } })),
+                    removal: { kind: 'allowed' }, operation: { kind: 'idle' } }))],
                 directory: { query, sections } }} />
     </View>;
 }
