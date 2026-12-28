@@ -85,17 +85,13 @@ const TURN_DETECTION_KEYS: ReadonlySet<string> = new Set([
 
 function parseKeyterms(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > 100) return null;
-  const out: string[] = [];
-  const seen = new Set<string>();
+  const terms = new Map<string, string>();
   for (const raw of value) {
     const trimmed = parseTrimmedString(raw, 1, 50);
     if (trimmed === null) return null;
-    const norm = trimmed.toLocaleLowerCase('en-US');
-    if (seen.has(norm)) return null;
-    seen.add(norm);
-    out.push(trimmed);
+    terms.set(trimmed.toLocaleLowerCase('en-US'), trimmed);
   }
-  return out;
+  return [...terms.values()];
 }
 
 function safeParseXaiRealtimeSettingsV1(value: unknown): PlainSafeParseResult<XaiRealtimeSettingsV1> {

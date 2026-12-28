@@ -17,6 +17,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { createVoiceSettingsAccountTestHarness } from '../voiceSettingsAccountTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { storage, useSetting } from '@/sync/domains/state/storage';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -28,6 +29,7 @@ import { setPreferredLanguageFromSettings, tLoose } from '@/text';
 import { VoiceGreetingItem } from '../VoiceGreetingItem';
 import { resolveVoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
+import { getVoiceSettingsDeclarationCatalog } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { useBundledConversationProviderSettings } from './useBundledConversationProviderSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { RealtimeProviderFields } from './RealtimeProviderFields';
@@ -264,6 +266,56 @@ describe('declared Voice field Action admission', () => {
             }
         } finally { standardCleanup(); await account.dispose(); }
     });
+    it('clears saved Grok instructions to their declared empty default', async () => {
+        const id = xai.providerId;
+        const settings = xai.providerSettings!;
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: id,
+            providers: { [id]: { schemaVersion: settings.schemaVersion, config: { ...settings.defaultConfig, instructions: 'Be concise' } } } } }));
+        try {
+            const screen = await renderScreen(<VoiceFields paths={['instructions']} />);
+            const instructions = screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'voice-realtime-field-instructions');
+            if (!instructions) throw new Error('Instructions field missing');
+            expect(instructions.props.value).toBe('Be concise');
+            await act(async () => { instructions.props.onCommit(''); });
+            await waitForTestEvent(account.subscribe, () => readVoiceProviderSettingsConfig(account.persistedSettings.voice, id)?.instructions,
+                value => value === '');
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('prepares Grok with case variants written through the Settings Action', async () => {
+        const id = xai.providerId;
+        const settings = xai.providerSettings!;
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: id,
+            providers: { [id]: { schemaVersion: settings.schemaVersion, config: settings.defaultConfig } } } }));
+        try {
+            const anchor = getVoiceSettingsDeclarationCatalog().find(row =>
+                row.storage?.options?.[0] === id && row.storage.options[1] === 'transcription.keyterms')?.anchor;
+            if (!anchor) throw new Error('Keyterms declaration missing');
+            const keyterms = ['Happier', 'daemon', 'happier'];
+            const context = { surface: 'ui' as const, authority: 'present_user' as const,
+                serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+            const executor = createDefaultActionExecutor();
+            expect(await executor.execute('settings.set', { anchor, value: JSON.stringify(keyterms) }, context)).toMatchObject({ ok: true });
+            const providerConfig = readVoiceProviderSettingsConfig(account.persistedSettings.voice, id);
+            expect(providerConfig).toMatchObject({ transcription: { keyterms } });
+            expect(await executor.execute('settings.set', { anchor, value: JSON.stringify(['']) }, context)).toMatchObject({ ok: false });
+
+            const { createXaiRealtimeProviderRuntime } = await import('../../../../../../../packages/plugins/xai/src/ui/voice/runtime');
+            const request: VoiceAccountOperationService['request'] = async () => ({
+                status: 200, finalUrl: 'https://api.x.ai/v1/realtime/client_secrets', headers: { 'content-type': 'application/json' },
+                body: new TextEncoder().encode(JSON.stringify({ value: 'short-lived', expires_at: Math.floor(Date.now() / 1000) + 300 })),
+            });
+            await expect(createXaiRealtimeProviderRuntime().protocol.prepare({
+                controlSessionId: 'keyterms', attemptId: 1, reason: 'initial',
+                providerConfig: VoiceRealtimeJsonValueSchema.parse(providerConfig),
+                platform: 'web', request: null, credentials: { phase: 'prepare', mediated: { request }, raw: null },
+                providerConversation: null, hostedConversation: null, signal: new AbortController().signal,
+            })).resolves.toMatchObject({ kind: 'prepared', session: { config: {
+                settings: { transcription: { keyterms: ['happier', 'daemon'] } },
+            } } });
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
     it('encodes declared keyterm arrays and structured custom voices through their existing bindings', async () => {
         const id = xai.providerId;
         const settings = xai.providerSettings!;
@@ -273,12 +325,11 @@ describe('declared Voice field Action admission', () => {
             const screen = await renderScreen(<VoiceFields paths={['transcription.keyterms', 'voice']} />);
             const terms = screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'voice-realtime-field-transcription-keyterms');
             if (!terms) throw new Error('Keyterms missing');
+            const keyterms = ['Happier', 'daemon', 'happier'];
             await act(async () => { terms.props.onCommit('Happier, daemon ,happier'); });
             await waitForTestEvent(account.subscribe, () => readVoiceProviderSettingsConfig(account.persistedSettings.voice, id)?.transcription,
                 value => typeof value === 'object' && value !== null && 'keyterms' in value
-                    && JSON.stringify(value.keyterms) === JSON.stringify(['happier', 'daemon']));
-            expect(readVoiceProviderSettingsConfig(account.persistedSettings.voice, id))
-                .toMatchObject({ transcription: { keyterms: ['happier', 'daemon'] } });
+                    && JSON.stringify(value.keyterms) === JSON.stringify(keyterms));
             const picker = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-realtime-field-voice');
             if (!picker) throw new Error('Voice picker missing');
             await act(async () => picker.props.onSelect('__custom__'));
@@ -288,7 +339,7 @@ describe('declared Voice field Action admission', () => {
             await waitForTestEvent(account.subscribe, () => readVoiceProviderSettingsConfig(account.persistedSettings.voice, id)?.voice,
                 value => typeof value === 'object' && value !== null && 'id' in value && value.id === 'my-cloned-voice');
             expect(readVoiceProviderSettingsConfig(account.persistedSettings.voice, id))
-                .toMatchObject({ voice: { kind: 'custom', id: 'my-cloned-voice' }, transcription: { keyterms: ['happier', 'daemon'] } });
+                .toMatchObject({ voice: { kind: 'custom', id: 'my-cloned-voice' }, transcription: { keyterms } });
         } finally { standardCleanup(); await account.dispose(); }
     });
     it.each(['approved', 'rejected', 'unavailable'] as const)('settles real provider consent without a duplicate UI writer (%s)', async consent => {

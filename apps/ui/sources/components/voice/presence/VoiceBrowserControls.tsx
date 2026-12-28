@@ -81,7 +81,7 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     const controlResult = React.useSyncExternalStore(
         mounted?.feature.subscribeComputerControlResult ?? noSubscription, readComputerResult, readComputerResult,
     );
-    const readRecording = () => mounted?.feature.readComputerRecording() ?? null;
+    const readRecording = () => mounted?.feature.readComputerRecording(computerShare) ?? null;
     const recording = React.useSyncExternalStore(
         mounted?.feature.subscribeComputerControlResult ?? noSubscription, readRecording, readRecording,
     );
@@ -108,7 +108,7 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
         return <View style={styles.column}>
             <View style={styles.shared}>
                 <SharedName name={name} access={computerShare.access} testID="voice-glance-computer-shared" />
-                {recording && recording.sourceId === computerShare.sourceId && isRunningComputerRecording(recording)
+                {recording && isRunningComputerRecording(recording)
                     ? <BrowserRecordingCapsule recording={recording} testID="voice-glance-computer-recording"
                         onStop={() => fireAndForget(mounted!.feature.stopComputerRecording(computerShare, recording), { tag: 'VoiceComputer.recording.stop' })} />
                     : null}

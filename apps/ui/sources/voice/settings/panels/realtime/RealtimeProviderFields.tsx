@@ -240,11 +240,12 @@ export function RealtimeProviderFields(props: Readonly<{
 
   const write = React.useCallback(async (
     field: RealtimeSettingsFieldDescriptor,
-    value: unknown,
+    input: unknown,
     expectedProviderId?: string,
   ) => {
     const latest = latestSettingsRef.current;
     if (expectedProviderId && latest.providerId !== expectedProviderId) return false;
+    const value = input === '' ? readRealtimeProviderConfigPath(latest.owner.defaultConfig, field.pathSegments) ?? null : input;
     const setting = settingRef(field.path);
     const binding = setting?.storage;
     const encoded = value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
@@ -268,7 +269,7 @@ export function RealtimeProviderFields(props: Readonly<{
 
   /** Saves a typed text value; an empty value clears it. Returns the text the field shows afterwards. */
   const commitText = React.useCallback((field: RealtimeSettingsFieldDescriptor, current: unknown, draft: string) => {
-    fireAndForget(write(field, draft.length > 0 ? draft : null, props.providerId), { tag: 'RealtimeProviderFields.text' });
+    fireAndForget(write(field, draft, props.providerId), { tag: 'RealtimeProviderFields.text' });
     return textValue(current);
   }, [props.providerId, write]);
 
@@ -451,8 +452,7 @@ export function RealtimeProviderFields(props: Readonly<{
           value={stringList(value).join(', ')}
           onCommit={(draft) => {
             const terms = draft.split(/[\n,]/u).map((term) => term.trim()).filter(Boolean);
-            const deduped = [...new Map(terms.map((term) => [term.toLocaleLowerCase('en-US'), term])).values()];
-            fireAndForget(write(field, deduped, props.providerId), { tag: 'RealtimeProviderFields.keyterms' });
+            fireAndForget(write(field, terms, props.providerId), { tag: 'RealtimeProviderFields.keyterms' });
             return stringList(value).join(', ');
           }} />;
       }
@@ -561,7 +561,7 @@ export function RealtimeProviderFields(props: Readonly<{
             return;
           }
           if (field.kind === 'voice_catalog') await write(field, field.valueShape === 'string' ? id : { kind: 'catalog', id });
-          else await write(field, id || (readRealtimeProviderConfigPath(props.owner.defaultConfig, field.pathSegments) ?? null));
+          else await write(field, id, props.providerId);
           setOpenField(null);
         }}
       />

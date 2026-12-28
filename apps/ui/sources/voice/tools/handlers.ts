@@ -557,8 +557,8 @@ export function createVoiceToolHandlers(
           : run(ctx?.signal).then(settleInput);
       };
       const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
-      const recording = stopsRecording ? feature.readComputerRecording() : null;
-      if (stopsRecording && (!recording || recording.sourceId !== share?.sourceId)) {
+      const recording = stopsRecording ? feature.readComputerRecording(share ?? null) : null;
+      if (stopsRecording && !recording) {
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
       }
       const result = await runComputer(actionId, recording ? { recordingId: recording.recordingId } : input ?? {});

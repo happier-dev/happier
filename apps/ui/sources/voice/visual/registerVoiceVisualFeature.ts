@@ -121,7 +121,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     followComputerRecording(selection: VoiceVisualComputerBinding, answer: unknown, durationMs?: unknown): void;
     /** What an open viewer's own Record, Stop or Discard answered. */
     publishComputerRecording(recording: ComputerRecordingSessionV1): void;
-    readComputerRecording(): ComputerRecordingSessionV1 | null;
+    readComputerRecording(selection?: VoiceVisualComputerBinding | null): ComputerRecordingSessionV1 | null;
     /** The person's own Stop, also pressed for them once nobody is left who asked for this recording. */
     stopComputerRecording(selection: VoiceVisualComputerBinding, recording: ComputerRecordingSessionV1): Promise<void>;
     browserWatch: Readonly<{
@@ -748,17 +748,23 @@ export async function registerVoiceVisualFeature(
     };
     let computerRecording: ComputerRecordingSessionV1 | null = null;
     let followedRecording: Readonly<{ recording: ComputerRecordingSessionV1; release: () => void }> | null = null;
-    const publishComputerRecording: RegisteredVoiceVisualFeature['publishComputerRecording'] = next => {
+    const sameRecordingSource = (recording: ComputerRecordingSessionV1, machineId: string, sourceId: string) =>
+        recording.machineId === machineId && recording.sourceId === sourceId;
+    const isSharedRecording = (recording: ComputerRecordingSessionV1, share: VoiceVisualComputerBinding | null) =>
+        share !== null && sameRecordingSource(recording, share.source.machineId, share.sourceId);
+    const sameRecording = (a: ComputerRecordingSessionV1, b: ComputerRecordingSessionV1) =>
+        sameRecordingSource(a, b.machineId, b.sourceId) && a.recordingId === b.recordingId;
+    const publishComputerRecording = (next: ComputerRecordingSessionV1) => {
         const running = isRunningComputerRecording(next);
         if (followedRecording) {
             const { recording, release } = followedRecording;
             // A Machine admits only one recording at a time for a source.
-            const sameClip = recording.recordingId === next.recordingId;
-            const sameSource = recording.machineId === next.machineId && recording.sourceId === next.sourceId;
-            if (sameClip ? !running : running && sameSource) release();
+            if (sameRecordingSource(recording, next.machineId, next.sourceId)) {
+                if (running ? recording.recordingId !== next.recordingId : recording.recordingId === next.recordingId) release();
+            }
         }
         // A Stop answer updates only the draft for the clip that stopped.
-        if (!running && computerRecording && computerRecording.recordingId !== next.recordingId) return;
+        if (!running && computerRecording && !sameRecording(computerRecording, next)) return;
         computerRecording = next;
         for (const listener of computerControlListeners) listener();
     };
@@ -864,7 +870,7 @@ export async function registerVoiceVisualFeature(
                 stop();
                 return;
             }
-            if (followedRecording?.recording.recordingId === recording.recordingId) return;
+            if (followedRecording && sameRecording(followedRecording.recording, recording)) return;
             followedRecording?.release();
             // The Machine ends a timed recording itself; Stop at that moment only joins it and answers with the clip.
             // Past the longest delay a client timer can hold, the person's own Stop answers with the clip.
@@ -882,8 +888,14 @@ export async function registerVoiceVisualFeature(
             signal.addEventListener('abort', onAbort, { once: true });
             publishComputerRecording(recording);
         },
-        publishComputerRecording,
-        readComputerRecording: () => computerRecording,
+        publishComputerRecording(recording) {
+            if (isRunningComputerRecording(recording)
+                ? !isSharedRecording(recording, registered.readComputerShare())
+                : !computerRecording) return;
+            publishComputerRecording(recording);
+        },
+        readComputerRecording: selection => computerRecording
+            && (selection === undefined || isSharedRecording(computerRecording, selection)) ? computerRecording : null,
         stopComputerRecording,
         readSharedContext(mode) {
             const textOnly = mode === 'text_only';

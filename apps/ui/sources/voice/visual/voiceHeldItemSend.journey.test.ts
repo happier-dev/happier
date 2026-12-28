@@ -144,7 +144,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         return other;
     };
     let clips = 0;
-    const recorder = createComputerRecording({ machineId: SOURCE_MACHINE, registry, options: {
+    const makeRecorder = (machineId: string) => createComputerRecording({ machineId, registry, options: {
         workingDirectory: directory, readTransferLifecycle: () => transfers,
         encoderFactory: Object.assign(async () => ({
             appendFrame() {},
@@ -158,6 +158,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             async discard() {},
         }), { resolveOutputMimeType: async () => 'video/mp4' as const }),
     } });
+    const recorder = makeRecorder(SOURCE_MACHINE);
     const machineStops: string[] = [];
     let transferId = '';
     const homeId = resolvePortableServerIdentityForRoutingId(serverId)!;
@@ -379,6 +380,28 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     return {
         inReply, worksWith, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
         machineStops,
+        async openOtherMachineViewer() {
+            const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
+            const { useSessionComputerRecording } = await import('@/components/computer/useSessionComputerRecording');
+            const other = makeRecorder(TARGET_MACHINE);
+            onTestFinished(() => other.service.dispose());
+            return renderHook(() => useSessionComputerRecording({
+                machineId: TARGET_MACHINE, serverId, sourceId: source.sourceId, enabled: true, capture: true,
+                publish: feature.publishComputerRecording,
+                async execute(actionId, input) {
+                    if (actionId === recordingIds.start) {
+                        const result = await other.start(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId].parse(input), source, undefined, accountId);
+                        return { ok: true, result };
+                    }
+                    if (actionId === recordingIds.list || actionId === recordingIds.stop) {
+                        const result = await other.dispatch(actionId, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId].parse(input),
+                            source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
+                        return { ok: true, result };
+                    }
+                    throw new Error(`Unexpected viewer action ${actionId}`);
+                },
+            }));
+        },
         defaultToOtherProvider: () => { provider = 'agent-desktop'; },
         openOtherProvider,
         async control(command: 'pause' | 'continue' | 'stop') {
@@ -1072,6 +1095,42 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect((await held.ending()).text).toContain('It is the Save button.');
         held.hangUp();
         await expectFinishedAndShown();
+    });
+
+    it.each(['card', 'spoken Stop', 'share release'] as const)('keeps the shared Machine recording when another viewer starts, then stops by %s', async ending => {
+        await begin();
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const card = await renderScreen(createElement(VoiceVisualControls, { canUseBrowserTools: false, processor: 'Voice', onStop() {} }));
+        const viewer = await held.openOtherMachineViewer();
+        try {
+            let recordingId: string | undefined;
+            await act(async () => { recordingId = idOf(await held.startsRecording()); });
+            expect(recordingId).toBeTruthy();
+            await act(async () => { viewer.getCurrent()?.onStart(); });
+            await vi.waitFor(() => expect(viewer.getCurrent()?.recording).toMatchObject({
+                machineId: TARGET_MACHINE, sourceId: held.shown()?.sourceId, status: 'recording',
+            }));
+            const otherClip = viewer.getCurrent()!.recording!;
+            expect(card.findByTestId('voice-glance-computer-recording-status-recording')).not.toBeNull();
+            if (ending === 'card') await card.pressByTestIdAsync('voice-glance-computer-recording-stop');
+            else if (ending === 'spoken Stop') await act(async () => {
+                expect(idOf(await held.saysStop())).toBe(recordingId);
+            });
+            else await act(async () => { held.stopSharing(); });
+            await act(expectFinishedAndShown);
+            expect(held.shown()).toMatchObject({ machineId: SOURCE_MACHINE, recordingId, status: 'finalized' });
+            expect(card.findByTestId('voice-glance-computer-recording-status-recording')).toBeNull();
+            expect(viewer.getCurrent()?.recording).toBe(otherClip);
+            await act(async () => { viewer.getCurrent()?.onStop(otherClip); });
+            await vi.waitFor(() => expect(viewer.getCurrent()?.finishedCaptures).toContainEqual(
+                expect.objectContaining({ recordingId: otherClip.recordingId, status: 'finalized' }),
+            ));
+            expect(held.shown()?.recordingId).toBe(recordingId);
+        } finally {
+            await viewer.unmount();
+            await card.unmount();
+        }
     });
 
     it('says so on the Voice card for as long as it runs, and stops from there', async () => {
