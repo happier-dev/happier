@@ -540,7 +540,7 @@ export async function publishProviderLinkedIdentityChangesInTx(
 }
 
 /**
- * GitHub's stored answers belong to the organizations it was asked about. After those change, each
+ * GitHub's stored answers belong to the organizations it was asked about and to how it was asked. After a change, each
  * linked Account is asked about again at its next request; one refused before stays refused until then,
  * unless no organization is required any more.
  */

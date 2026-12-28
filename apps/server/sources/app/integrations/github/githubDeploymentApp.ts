@@ -108,6 +108,12 @@ function readHttpStatus(error: unknown): number | undefined {
     return typeof error.status === "number" ? error.status : undefined;
 }
 
+/** Its configuration applies at the next start; until then every membership answer would be "no". */
+export function canDeploymentAppCheckOrgs(env: NodeJS.ProcessEnv, orgs: readonly string[]): boolean {
+    const config = resolveGithubAppConfigFromEnv(env);
+    return config !== null && orgs.every(org => config.installationsByOrg.has(org));
+}
+
 /**
  * Checks one user's membership in one organization through the deployment
  * App installation for that organization (purpose: login eligibility).

@@ -14,6 +14,8 @@ import { io as connectSocket } from 'socket.io-client';
 import { auth } from "@/app/auth/auth";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
+import { registerSignInPolicyEviction } from "@/app/auth/signInPolicyEviction";
+import { encryptString } from "@/modules/encrypt";
 import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
 import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
@@ -1432,6 +1434,82 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
             expect.objectContaining({ action: 'machine.infrastructure_action', target: expect.objectContaining({ kind: 'machine', id: own.id }) }),
         ]);
         expect((await post(app, path, member.token, { targetId: foreign.id })).statusCode).toBe(403);
+    });
+
+    async function linkGitHub(accountId: string, providerLogin: string, eligibilityStatus: "eligible" | "ineligible") {
+        await db.accountIdentity.create({ data: { accountId, provider: "github", providerUserId: accountId, providerLogin, profile: {},
+            token: encryptString(["user", accountId, "github", "token"], "member-token"), eligibilityStatus, eligibilityCheckedAt: new Date() } });
+    }
+
+    // The socket layer of a running Server registers this; it forgets earlier sign-in answers.
+    const forgetSignInAnswersOnChange = () => registerSignInPolicyEviction({
+        sockets: () => [], onSignInPolicyChange: listener => eventRouter.onSignInPolicyChange(listener) });
+
+    it.each([
+        { stored: "eligible", reopened: "unknown", member: false, before: 200, after: 403 },
+        { stored: "ineligible", reopened: "ineligible", member: true, before: 403, after: 200 },
+    ] as const)("asks GitHub again after the way of checking changes, about the deployment's organizations (stored $stored)", async ({ stored, reopened, member, before, after }) => {
+        vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "github");
+        vi.stubEnv("AUTH_GITHUB_ALLOWED_ORGS", "acme");
+        vi.stubEnv("AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE", undefined);
+        vi.stubEnv("AUTH_OFFBOARDING_ENABLED", "0");
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        await linkGitHub(owner.accountId, "home-owner", "eligible");
+        await linkGitHub(admin.accountId, "octocat", stored);
+        const release = forgetSignInAnswersOnChange();
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes("octocat")) asked.push(url);
+            return new Response(null, { status: member || !url.includes("octocat") ? 204 : 404 });
+        });
+        try {
+            const read = async () => (await post(app, "/v1/home/settings/get", admin.token, {})).statusCode;
+            expect(await read()).toBe(before);
+            expect(asked).toEqual([]);
+
+            const saved = await post(app, "/v1/home/settings/set", owner.token, {
+                expectedRevision: 0, values: { AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token" },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            // Organizations are still required, so a refusal stands until GitHub answers.
+            expect(await db.accountIdentity.findFirst({ where: { accountId: admin.accountId } })).toMatchObject({ eligibilityStatus: reopened, eligibilityCheckedAt: null });
+            expect(await read()).toBe(after);
+            expect(asked).toEqual([expect.stringContaining("/orgs/acme/")]);
+        } finally {
+            release();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("keeps the stored GitHub answers when the GitHub App that would check waits for a restart", async () => {
+        vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "github");
+        vi.stubEnv("AUTH_GITHUB_ALLOWED_ORGS", "acme");
+        vi.stubEnv("AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE", undefined);
+        vi.stubEnv("AUTH_OFFBOARDING_ENABLED", "0");
+        for (const key of ["AUTH_GITHUB_APP_ID", "AUTH_GITHUB_APP_PRIVATE_KEY", "AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG"]) vi.stubEnv(key, undefined);
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token" } } });
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const refused = await createAccount("member");
+        await linkGitHub(owner.accountId, "home-owner", "eligible");
+        await linkGitHub(refused.accountId, "octocat", "ineligible");
+        const answers = () => db.accountIdentity.findMany({ orderBy: { providerLogin: "asc" },
+            select: { providerLogin: true, eligibilityStatus: true, eligibilityCheckedAt: true, eligibilityNextCheckAt: true } });
+        const before = await answers();
+        const release = forgetSignInAnswersOnChange();
+        try {
+            const saved = await post(app, "/v1/home/settings/set", owner.token, {
+                expectedRevision: 1, values: { AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "github_app" },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect((await post(app, "/v1/home/settings/get", owner.token, {})).statusCode).toBe(200);
+            expect(await answers()).toEqual(before);
+        } finally {
+            release();
+        }
     });
 
     it("records role changes in the audit trail about the person", async () => {

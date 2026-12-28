@@ -11,6 +11,7 @@ import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimi
 import {
     MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError, readProviderLinkedAccountIdsInTx, reopenGitHubOrganizationChecksInTx,
 } from "@/app/auth/providers/accountIdentityLifecycle";
+import { resolveGitHubAuthRestrictionsFromEnv } from "@/app/auth/providers/github/restrictions";
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
@@ -28,6 +29,7 @@ import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDoma
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { projectHomeGovernancePolicyRow, readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
+import { canDeploymentAppCheckOrgs } from "@/app/integrations/github/githubDeploymentApp";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
@@ -691,9 +693,15 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     }
 
     await applyMtlsMapping?.();
-    if (changes.some(({ key }) => key === SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key || key === SERVER_CONFIG.AUTH_GITHUB_ORG_MATCH.key)) {
-        const organizations = values[SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key];
-        await reopenGitHubOrganizationChecksInTx(tx, Array.isArray(organizations) && organizations.length > 0);
+    const organizationsChanged = changes.some(({ key }) => key === SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key || key === SERVER_CONFIG.AUTH_GITHUB_ORG_MATCH.key);
+    if (organizationsChanged || changes.some(({ key }) => key === SERVER_CONFIG.AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE.key)) {
+        // The organizations in force: the deployment's own come before the saved ones.
+        const env = buildHomeConfigEnv(readRuntimeHomeBaseEnv() ?? process.env, values, registry);
+        const { allowedOrgs, orgMembershipSource } = resolveGitHubAuthRestrictionsFromEnv(env);
+        // The App's credentials wait for a restart; asked before it, everybody would be refused, the owner too.
+        if (organizationsChanged || orgMembershipSource === "oauth_user_token" || canDeploymentAppCheckOrgs(env, allowedOrgs)) {
+            await reopenGitHubOrganizationChecksInTx(tx, allowedOrgs.length > 0);
+        }
     }
 
     // Live sockets were admitted under the previous sign-in policy; each node re-decides them.
