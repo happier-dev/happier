@@ -10,7 +10,7 @@ import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleAr
 describe('what a role is for', () => {
   it('keeps the admitted plugin display name through the catalog and exports only the executable Artifact body', () => {
     const items = parseRolesListOutput({ items: [{ roleId: 'plugin:example/reviewer', role: BUILT_IN_ROLES_V1.reviewer,
-      pluginDisplayName: 'Example tools', shared: false, viewOnly: true, migratedFromV0_2: false }] });
+      pluginDisplayName: 'Example tools', shared: false, viewOnly: true, migratedFromV0_2: false }] })?.items;
     expect(items).toHaveLength(1);
     const [entry] = buildRoleCatalog({ items: items ?? [], overrides: {} });
     expect(entry?.pluginDisplayName).toBe('Example tools');

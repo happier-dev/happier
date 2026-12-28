@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1, type BuiltInRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { t } from '@/text';
-import { RoleActionEntryV1Schema } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { RoleActionEntryV1Schema, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { resolveRoleDefinitionV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ResolvedRoleV1, RoleInstructionsOverrideV1, WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
@@ -12,10 +12,18 @@ import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArt
 const RolesListItemSchema = RoleActionEntryV1Schema;
 export type RolesListItem = z.infer<typeof RolesListItemSchema>;
 
-const RolesListOutputSchema = z.object({ items: z.array(z.unknown()) });
+const RolesListOutputSchema = z.object({
+    items: z.array(z.unknown()),
+    sourceStatus: z.optional(z.unknown()),
+    lockedArtifactIds: z.optional(z.unknown()),
+});
 
-/** Parses a `roles.list` result, keeping every item that validates and dropping the rest. */
-export function parseRolesListOutput(output: unknown): ReadonlyArray<RolesListItem> | null {
+/** Keeps readable Roles even when the answer cannot describe every choice. */
+export function parseRolesListOutput(output: unknown): Readonly<{
+    items: ReadonlyArray<RolesListItem>;
+    choicesComplete: boolean;
+    lockedArtifactIds?: readonly string[];
+}> | null {
     const parsed = RolesListOutputSchema.safeParse(output);
     if (!parsed.success) return null;
     const items: RolesListItem[] = [];
@@ -23,7 +31,15 @@ export function parseRolesListOutput(output: unknown): ReadonlyArray<RolesListIt
         const item = RoleActionEntryV1Schema.safeParse(candidate);
         if (item.success) items.push(item.data);
     }
-    return items;
+    const { sourceStatus, lockedArtifactIds } = RoleActionOutputSchemasV1['roles.list'].shape;
+    const source = sourceStatus.safeParse(parsed.data.sourceStatus);
+    const locked = lockedArtifactIds.safeParse(parsed.data.lockedArtifactIds);
+    return {
+        items,
+        choicesComplete: source.success && source.data === 'ready'
+            && locked.success && !locked.data?.length && items.length === parsed.data.items.length,
+        ...(locked.success && locked.data?.length ? { lockedArtifactIds: locked.data } : {}),
+    };
 }
 
 export type RoleSourceKind = 'built_in' | 'user' | 'shared' | 'plugin';

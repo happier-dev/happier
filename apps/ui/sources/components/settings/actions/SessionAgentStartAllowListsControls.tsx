@@ -82,7 +82,7 @@ function AllowListField(props: Readonly<{
 function RoleAllowListMenu(props: MenuProps) {
     const catalog = useRoleCatalog();
     return <AllowListMenu {...props} choices={listRolesByOrigin(catalog.entries).map(({ entry, category }) => ({ id: entry.roleId, title: roleDisplayName(entry.role), category }))}
-        choicesComplete={catalog.status === 'ready'}
+        choicesComplete={catalog.choicesComplete}
         emptyLabel={catalog.status === 'loading' ? t('common.loading') : catalog.status === 'failed' ? t('roles.settings.loadFailed') : null}
         onRetry={catalog.status === 'failed' ? catalog.refresh : undefined} />;
 }

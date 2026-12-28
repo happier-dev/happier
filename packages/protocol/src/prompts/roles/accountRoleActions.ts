@@ -336,8 +336,8 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     context.signal?.throwIfAborted();
     RoleActionInputSchemasV1[actionId].parse(input);
     if (actionId === 'roles.list') {
-      const { entries, diagnostics, lockedArtifactIds } = await readWithOverrides(context.signal);
-      return { items: entries, diagnostics, ...(lockedArtifactIds ? { lockedArtifactIds } : {}) };
+      const { entries, diagnostics, lockedArtifactIds, status } = await readWithOverrides(context.signal);
+      return { items: entries, diagnostics, sourceStatus: status, ...(lockedArtifactIds ? { lockedArtifactIds } : {}) };
     }
     if (actionId === 'roles.get') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);

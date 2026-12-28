@@ -314,6 +314,12 @@ describe('Account Role Action refusal projection', () => {
     ]) });
     expect(exactReads).toBe(0);
     const execute = createAccountRoleActionExecutorV1({ readRoleSources: read, generateId: () => 'unused' });
+    const listSchema = RoleActionOutputSchemasV1['roles.list'];
+    const listed = listSchema.parse(await execute({ actionId: 'roles.list', input: {}, context }));
+    expect(listed).toMatchObject({ sourceStatus: 'partial', diagnostics: [], items: expect.arrayContaining([
+      expect.objectContaining({ roleId: 'known-role' }),
+    ]) });
+    expect(listSchema.safeParse({ items: listed.items, diagnostics: [] }).success).toBe(true);
     expect(await execute({ actionId: 'roles.get', input: { roleId: 'known-role' }, context }))
       .toMatchObject({ roleId: 'known-role', role: BUILT_IN_ROLES_V1.reviewer });
     await expect(execute({ actionId: 'roles.get', input: { roleId: 'unknown-role' }, context }))

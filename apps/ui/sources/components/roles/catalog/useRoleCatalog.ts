@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { roleArtifactSharingAdapterV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactSharingV1';
 
@@ -22,10 +21,11 @@ import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 export type RoleCatalogState = Readonly<{
     status: 'loading' | 'ready' | 'failed';
     entries: ReadonlyArray<RoleCatalogEntry>;
+    choicesComplete: boolean;
     refresh: () => void;
 }>;
 
-type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; lockedArtifactIds?: readonly string[]; failed: boolean }>;
+type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; lockedArtifactIds?: readonly string[]; choicesComplete?: boolean; failed: boolean }>;
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; lifetime?: ServerAccountScopeLifetime }>;
 
 const EMPTY_ENTRIES: ReadonlyArray<RoleCatalogEntry> = Object.freeze([]);
@@ -77,13 +77,9 @@ const loader = createScopedSnapshotLoader<Target>({
             surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, signal,
         }).catch(() => null);
         if (!lifetime.isCurrent() || !isCurrent()) return;
-        const items = result?.ok ? parseRolesListOutput(result.result) : null;
-        cell.stale = items === null;
-        const payload = result?.ok ? result.result as { lockedArtifactIds?: unknown } | null : null;
-        const locked = RoleActionOutputSchemasV1['roles.list'].shape.lockedArtifactIds.safeParse(payload?.lockedArtifactIds);
-        publish(cell, items === null ? { ...cell.snapshot, failed: true } : {
-            items, ...(locked.success && locked.data?.length ? { lockedArtifactIds: locked.data } : {}), failed: false,
-        });
+        const parsed = result?.ok ? parseRolesListOutput(result.result) : null;
+        cell.stale = parsed === null;
+        publish(cell, parsed === null ? { ...cell.snapshot, failed: true } : { ...parsed, failed: false });
     },
 });
 
@@ -172,12 +168,19 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
         status,
         selection,
         refresh,
-    }), [selection, refresh, status]);
+        scopeKey,
+        subscribeCatalog,
+    }), [selection, refresh, status, scopeKey, subscribeCatalog]);
 }
 
 export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccountScopeLifetime, active = true): RoleCatalogState {
-    const { selection: entries, status, refresh } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
-    return React.useMemo(() => ({ entries, status, refresh }), [entries, status, refresh]);
+    const { selection: entries, status, refresh, scopeKey, subscribeCatalog } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
+    const readChoicesComplete = React.useCallback(() => {
+        const snapshot = lastKnownByScope.get(scopeKey)?.snapshot;
+        return status === 'ready' && !snapshot?.failed && snapshot?.choicesComplete === true;
+    }, [scopeKey, status]);
+    const choicesComplete = React.useSyncExternalStore(subscribeCatalog, readChoicesComplete, readChoicesComplete);
+    return React.useMemo(() => ({ entries, status, refresh, choicesComplete }), [entries, status, refresh, choicesComplete]);
 }
 
 /** Detail reads subscribe to the exact Role; cross-Role consumers use the same projection separately. */

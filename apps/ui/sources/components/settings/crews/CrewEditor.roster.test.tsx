@@ -27,7 +27,7 @@ afterEach(standardCleanup);
 /** Happier's own Roles, as `roles.list` returns them and the catalog owner reads them. */
 const ROLE_ITEMS = parseRolesListOutput({ items: BUILT_IN_ROLE_IDS_V1.map(roleId => ({
     roleId, role: BUILT_IN_ROLES_V1[roleId], shared: false, viewOnly: false, migratedFromV0_2: false,
-})) })!;
+})) })!.items;
 const ROLES = buildRoleCatalog({ overrides: {}, items: ROLE_ITEMS });
 
 const crew: CrewArtifactV1 = {
@@ -92,7 +92,7 @@ it.each([['session', false], ['subagent', true]] as const)('offers a %s row the 
 
 it('says in every Role menu of a Crew which Builder is Happier’s and which is yours', async () => {
     const own = parseRolesListOutput({ items: [...ROLE_ITEMS, { roleId: 'my-builder', shared: false, viewOnly: false, migratedFromV0_2: false,
-        revision: { headerVersion: 1, bodyVersion: 1 }, role: BUILT_IN_ROLES_V1.builder }] })!;
+        revision: { headerVersion: 1, bodyVersion: 1 }, role: BUILT_IN_ROLES_V1.builder }] })!.items;
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     const view = await renderScreen(<CrewEditor api={api} roleEntries={buildRoleCatalog({ overrides: {}, items: own })} rolesStatus="ready" depthLimit={4}
         onCreated={() => {}} onClose={() => {}}
@@ -296,7 +296,7 @@ it('says which Role is gone or turned off, and only the lead’s own stops Start
 
     // Turned off in the reader's own Roles.
     const own = parseRolesListOutput({ items: [{ roleId: 'my-lead', role: { ...BUILT_IN_ROLES_V1.orchestrator, name: 'My lead', enabled: false },
-        shared: false, viewOnly: false, migratedFromV0_2: false }] })!;
+        shared: false, viewOnly: false, migratedFromV0_2: false }] })!.items;
     const lead = await render({ ...memberGone, lead: { ...memberGone.lead!, roleId: 'my-lead' } }, buildRoleCatalog({ overrides: {}, items: own }));
     expect(lead.findByTestId('crew.row.lead.roleProblem')).not.toBeNull();
     expect(startDisabled(lead)).toBe(true);

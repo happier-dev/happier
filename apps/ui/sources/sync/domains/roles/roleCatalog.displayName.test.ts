@@ -35,7 +35,7 @@ const [accountEntry] = buildRoleCatalog({
           migratedFromV0_2: false,
         },
       ],
-    }) ?? [],
+    })?.items ?? [],
 });
 
 describe('a role as people read it', () => {
