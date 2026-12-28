@@ -181,7 +181,7 @@ async function deliverPendingNotices(
                         }) } : {}),
                     },
                 })), logModule);
-                if (result.failedCount === 0) await rememberSent(pushKey, 'sent');
+                if (result.failedCount === result.retiredCount) await rememberSent(pushKey, 'sent');
             } catch {
                 log({ module: logModule, level: 'warn', reason: 'push_delivery_failed' }, 'Vault push notice pending');
             }
