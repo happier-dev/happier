@@ -27,7 +27,7 @@ import {
 
 import { runLocalHappierJsonCommand } from './happierCli.js';
 import { redactSshText } from '../ssh/index.js';
-import { extractSshHost, normalizeBootstrapChannel, parseFirstJsonObject, resolveDefaultKnownHostsPath, runCommandCapture } from './taskRuntime.js';
+import { extractSshHost, normalizeBootstrapChannel, parseFirstJsonObject, resolveBootstrapSshKnownHosts, runCommandCapture } from './taskRuntime.js';
 import { installOrUpdateRelayRuntimeDefault } from './relayRuntimeTasks.js';
 
 type SshConnectionConfig = SystemTaskSshConnectionConfig;
@@ -38,11 +38,12 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
   knownHostsMode: 'app' | 'system';
   signal?: AbortSignal;
 }>): Promise<RemoteHostTrustResolution> {
-  if (params.knownHostsMode === 'system') {
+  const knownHosts = resolveBootstrapSshKnownHosts(params.ssh, params.knownHostsMode);
+  if (knownHosts.mode === 'system') {
     return { status: 'trusted' };
   }
 
-  const knownHostsPath = params.ssh.knownHostsPath || resolveDefaultKnownHostsPath();
+  const knownHostsPath = knownHosts.path;
   const host = extractSshHost(params.ssh.target);
   const existingText = await readKnownHostsText(knownHostsPath);
 
@@ -111,9 +112,7 @@ export function createRemoteEnrollmentExecutorDefault(params: Readonly<{
         port: ssh.port,
         sshConfigFile: ssh.sshConfigFile,
         knownHostsMode: params.knownHostsMode,
-        knownHostsPath: params.knownHostsMode === 'app'
-          ? (ssh.knownHostsPath || resolveDefaultKnownHostsPath())
-          : undefined,
+        knownHostsPath: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode).path,
         auth: openSshAuth,
         remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
         signal: signal ?? params.signal,
@@ -190,7 +189,7 @@ export async function runRemoteBootstrapCommandDefault(
     const installed = await installOrUpdateRelayRuntimeDefault({
       target: {
         kind: 'ssh',
-        ssh,
+        ssh: { ...ssh, knownHostsPath: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode).path },
       },
       channel: params.parsed.channel,
       mode: params.parsed.relayRuntime?.mode ?? 'user',
@@ -272,9 +271,7 @@ async function runRemoteText(
     port: ssh.port,
     sshConfigFile: ssh.sshConfigFile,
     knownHostsMode,
-    knownHostsPath: knownHostsMode === 'app'
-      ? (ssh.knownHostsPath || resolveDefaultKnownHostsPath())
-      : undefined,
+    knownHostsPath: resolveBootstrapSshKnownHosts(ssh, knownHostsMode).path,
     auth,
     remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
     signal,

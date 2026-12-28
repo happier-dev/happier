@@ -18,7 +18,7 @@ import {
   runRemoteBootstrapCommandDefault,
   createRemoteEnrollmentExecutorDefault,
 } from '../systemTasks/remoteSshBootstrapTasks.js';
-import { resolveDefaultKnownHostsPath } from '../systemTasks/taskRuntime.js';
+import { resolveBootstrapSshKnownHosts } from '../systemTasks/taskRuntime.js';
 import {
   createProductionSetupRepairThisComputerInteractiveDeps,
   createSetupRepairThisComputerInteractiveTaskKind,
@@ -200,7 +200,7 @@ export function createDefaultInteractiveKinds(): InteractiveSystemTaskKindMap {
         const channel = parsed.channel ?? 'stable';
         return await installRemoteCli({ channel, signal,
           transport: systemTasks.createOpenSshRemoteCliTransport({ ssh: parsed.ssh, auth, knownHostsMode, channel, signal,
-            ...(knownHostsMode === 'app' ? { knownHostsPath: parsed.ssh.knownHostsPath || resolveDefaultKnownHostsPath() } : {}) }),
+            knownHostsPath: resolveBootstrapSshKnownHosts(parsed.ssh, knownHostsMode).path }),
           bootstrap: { parsed, context, createPromptId: randomUUID },
         });
       },

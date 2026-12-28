@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 
+import { resolveDefaultKnownHostsPath } from '@happier-dev/cli-common/ssh';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 
 import {
@@ -112,7 +113,14 @@ export function parseFirstJsonObject(text: string): unknown {
   return null;
 }
 
-export { resolveDefaultKnownHostsPath } from '@happier-dev/cli-common/ssh';
+export function resolveBootstrapSshKnownHosts(
+  ssh: Readonly<{ knownHostsPath?: string }>,
+  mode: 'app' | 'system' = ssh.knownHostsPath ? 'app' : 'system',
+): Readonly<{ mode: 'app'; path: string } | { mode: 'system'; path?: undefined }> {
+  return mode === 'app'
+    ? { mode, path: ssh.knownHostsPath || resolveDefaultKnownHostsPath() }
+    : { mode };
+}
 
 export function extractSshHost(target: string): string {
   const trimmed = String(target ?? '').trim();

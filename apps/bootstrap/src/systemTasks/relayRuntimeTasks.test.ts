@@ -58,6 +58,9 @@ import {
     readRelayRuntimeStatusDefault,
 } from './relayRuntimeTasks.js';
 
+import { runRemoteBootstrapCommandDefault } from './remoteSshBootstrapTasks.js';
+import { runRemoteRelayRuntimeCommandDefault, testRemoteSshConnectionDefault } from './remoteSshManageHostTasks.js';
+
 afterEach(() => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
@@ -124,15 +127,26 @@ function createFakeSsh(): Readonly<{
     writeFileSync(
         sshPath,
         `#!/usr/bin/env node
-const { appendFileSync } = require('node:fs');
+const { appendFileSync, readFileSync } = require('node:fs');
 
 const logPath = process.env.HAPPIER_FAKE_SSH_LOG_PATH;
 const argv = process.argv.slice(2);
 appendFileSync(logPath, JSON.stringify(argv) + '\\n');
+const expectedHostKey = process.env.HAPPIER_FAKE_SSH_HOST_KEY;
+if (expectedHostKey) {
+    const knownHosts = argv.find((arg) => arg.startsWith('UserKnownHostsFile='))?.slice('UserKnownHostsFile='.length);
+    if (!knownHosts || readFileSync(knownHosts, 'utf8').trim() !== expectedHostKey) {
+        process.stderr.write('Host key verification failed.\\n');
+        process.exit(255);
+    }
+}
 const remoteCommand = String(argv.at(-1) ?? '');
 const next = (() => {
     if (remoteCommand.includes('uname -s') && remoteCommand.includes('uname -m')) {
         return { status: 0, stdout: '{"platform":"linux","arch":"x86_64"}\\n', stderr: '' };
+    }
+    if (remoteCommand.includes('previous_target=') && remoteCommand.includes('version_path')) {
+        return { status: 0, stdout: 'current=1.2.3\\nprevious=\\nversion=1.2.3\\n', stderr: '' };
     }
     if (remoteCommand.includes('printf') && remoteCommand.includes('$HOME')) {
         return { status: 0, stdout: '/home/test\\n', stderr: '' };
@@ -444,6 +458,86 @@ describe('installOrUpdateRelayRuntimeDefault', () => {
             expect(remoteCommands).not.toContain('hstack');
             expect(remoteCommands).toMatch(/"\$HOME"\/\S*\.happier\/cli\/current\/happier\S* relay host install/u);
         } finally {
+            fakeSsh.cleanup();
+        }
+    }, 15_000);
+});
+
+describe('SSH trust for remote Relay operations', () => {
+    const hostKey = 'example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+
+    it.each(['default app', 'explicit app', 'system'] as const)('uses the %s trust file for connection, status, and control', async (trust) => {
+        const fakeSsh = createFakeSsh();
+        const home = join(fakeSsh.binDir, '..', 'home');
+        const appPath = join(home, 'ssh', 'known_hosts');
+        const explicitPath = join(home, 'chosen_known_hosts');
+        vi.stubEnv('HAPPIER_HOME_DIR', home);
+        const params = {
+            ssh: { target: 'dev@example.test', auth: 'agent' as const, ...(trust === 'default app' ? {} : { knownHostsPath: explicitPath }) },
+            auth: { mode: 'agent' as const },
+            knownHostsMode: trust === 'system' ? 'system' as const : 'app' as const,
+            channel: 'stable' as const,
+            mode: 'user' as const,
+        };
+        try {
+            if (trust !== 'system') {
+                mkdirSync(join(home, 'ssh'), { recursive: true });
+                writeFileSync(trust === 'default app' ? appPath : explicitPath, hostKey + '\n');
+                vi.stubEnv('HAPPIER_FAKE_SSH_HOST_KEY', hostKey);
+            }
+            await withPatchedPath(fakeSsh.binDir, async () => {
+                await testRemoteSshConnectionDefault(params);
+                await expect(runRemoteRelayRuntimeCommandDefault({ ...params, action: 'status' })).resolves.toMatchObject({
+                    installed: false,
+                });
+                await runRemoteRelayRuntimeCommandDefault({ ...params, action: 'stop' });
+            });
+            const invocations = fakeSsh.readInvocations();
+            expect(invocations.some((args) => args.at(-1)?.includes('systemctl --user stop'))).toBe(true);
+            const expected = trust === 'system' ? [] : [`UserKnownHostsFile=${trust === 'default app' ? appPath : explicitPath}`];
+            for (const args of invocations) {
+                expect(args.filter((arg) => arg.startsWith('UserKnownHostsFile='))).toEqual(expected);
+            }
+        } finally {
+            fakeSsh.cleanup();
+        }
+    });
+
+    it('uses the default app trust file during bootstrap install and relocation runtime preparation', async () => {
+        const fakeSsh = createFakeSsh();
+        const home = join(fakeSsh.binDir, '..', 'home');
+        const payloadRoot = join(home, 'payload');
+        mkdirSync(payloadRoot, { recursive: true });
+        writeFileSync(join(payloadRoot, 'happier'), '', { mode: 0o755 });
+        vi.stubEnv('HAPPIER_HOME_DIR', home);
+        preparePayloadMock.mockResolvedValue({ versionId: '1.2.3', payloadRoot, source: null, cleanup: async () => {} });
+        const ssh = { target: 'dev@example.test', auth: 'agent' as const };
+        const auth = { mode: 'agent' as const };
+        const knownHostsMode = 'app' as const;
+        try {
+            mkdirSync(join(home, 'ssh'), { recursive: true });
+            writeFileSync(join(home, 'ssh', 'known_hosts'), hostKey + '\n');
+            vi.stubEnv('HAPPIER_FAKE_SSH_HOST_KEY', hostKey);
+            await withPatchedPath(fakeSsh.binDir, async () => {
+                await expect(runRemoteBootstrapCommandDefault({
+                    label: 'relay.runtime.install',
+                    parsed: { ssh, channel: 'stable', relay: { relayUrl: 'https://relay.example.test' } },
+                    auth,
+                    knownHostsMode,
+                })).resolves.toMatchObject({ ok: true });
+                await expect(runRemoteRelayRuntimeCommandDefault({
+                    ssh, auth, knownHostsMode, channel: 'stable', mode: 'user', action: 'installOrUpdate',
+                    purpose: { kind: 'personal-home', canonicalServerUrl: 'https://home.example.test:3005' },
+                })).resolves.toMatchObject({ relayUrl: 'http://127.0.0.1:3005' });
+            });
+            const installCommands = fakeSsh.readInvocations().filter((args) => args.at(-1)?.includes('relay host install'));
+            expect(installCommands).toHaveLength(2);
+            expect(installCommands[1]?.at(-1)).toContain('HAPPIER_CANONICAL_SERVER_URL');
+            for (const args of fakeSsh.readInvocations()) {
+                expect(args).toContain(`UserKnownHostsFile=${join(home, 'ssh', 'known_hosts')}`);
+            }
+        } finally {
+            preparePayloadMock.mockReset();
             fakeSsh.cleanup();
         }
     }, 15_000);

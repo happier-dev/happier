@@ -25,7 +25,7 @@ import { runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-c
 
 import { buildScpCommand, redactSshText } from '../ssh/index.js';
 import { getReleaseRingPublicLabel } from '@happier-dev/release-runtime/releaseRings';
-import { parseFirstJsonObject, runCommandCapture, type CommandExecutionResult } from './taskRuntime.js';
+import { parseFirstJsonObject, resolveBootstrapSshKnownHosts, runCommandCapture, type CommandExecutionResult } from './taskRuntime.js';
 import { loadOrganizationPolicy } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 
 const organizationPolicy = loadOrganizationPolicy();
@@ -153,17 +153,6 @@ export async function controlRelayRuntimeDefault(
   await engine.control(params);
 }
 
-function resolveKnownHostsConfig(ssh: SshConnectionConfig, knownHostsMode?: 'app' | 'system') {
-  const mode = knownHostsMode === 'app' || knownHostsMode === 'system'
-    ? knownHostsMode
-    : ssh.knownHostsPath
-      ? 'app'
-      : 'system';
-  return mode === 'app'
-    ? { mode: 'app' as const, path: ssh.knownHostsPath ?? '' }
-    : { mode: 'system' as const };
-}
-
 async function runRemoteTextCapture(
   ssh: SshConnectionConfig,
   remoteCommand: string,
@@ -173,7 +162,7 @@ async function runRemoteTextCapture(
   onStderrChunk?: (chunk: string) => void,
 ): Promise<CommandExecutionResult> {
   const sshWithPassword = ssh as SshConnectionWithPasswordConfig;
-  const knownHosts = resolveKnownHostsConfig(sshWithPassword, knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(sshWithPassword, knownHostsMode);
   return await runOpenSshRemoteCommand({
     target: sshWithPassword.target,
     port: sshWithPassword.port,
@@ -212,7 +201,7 @@ async function copyLocalDirectoryToRemoteCapture(params: Readonly<{
       identityFile: ssh.identityFile,
       ...(ssh.auth === 'password' ? { password: ssh.password } : {}),
     },
-    knownHosts: resolveKnownHostsConfig(ssh, params.knownHostsMode),
+    knownHosts: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode),
   });
   const result = await runCommandCapture({
     command: invocation.command,

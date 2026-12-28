@@ -24,7 +24,7 @@ import {
 
 import { redactSshText } from '../ssh/index.js';
 import { checkRelayRuntimeHealthDefault, controlRelayRuntimeDefault, installOrUpdateRelayRuntimeDefault, readRelayRuntimeStatusDefault } from './relayRuntimeTasks.js';
-import { normalizeBootstrapChannel, resolveDefaultKnownHostsPath } from './taskRuntime.js';
+import { normalizeBootstrapChannel, resolveBootstrapSshKnownHosts } from './taskRuntime.js';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyPayloadInstaller.js';
 
 type RemoteSshAuth =
@@ -48,14 +48,6 @@ function buildRemoteSshConnection(
     ...(auth.mode === 'keyFile' ? { identityFile: auth.privateKeyPath } : {}),
     ...(auth.mode === 'password' ? { password: auth.password } : {}),
   };
-}
-
-function resolveKnownHostsConfig(
-  ssh: SystemTaskSshConnectionConfig,
-  knownHostsMode: 'app' | 'system',
-): Readonly<{ mode: 'app'; path: string } | { mode: 'system' }> {
-  if (knownHostsMode === 'system') return { mode: 'system' };
-  return { mode: 'app', path: ssh.knownHostsPath || resolveDefaultKnownHostsPath() };
 }
 
 function resolveOpenSshAuth(ssh: SshConnectionWithPasswordConfig): OpenSshAuth {
@@ -99,7 +91,7 @@ export async function testRemoteSshConnectionDefault(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const auth: OpenSshAuth = ssh.auth === 'keyfile'
     ? { mode: 'keyFile', privateKeyPath: String(ssh.identityFile ?? '') }
     : ssh.auth === 'password'
@@ -125,7 +117,7 @@ export async function installRemoteCliForManageHostDefault(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   const { ssh, auth, channel, knownHostsMode, purpose, signal } = params;
-  const knownHosts = resolveKnownHostsConfig(ssh, knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, knownHostsMode);
   await installRemoteCli({
     channel,
     purpose,
@@ -151,7 +143,7 @@ export async function runRemoteDaemonServiceCommandDefault(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const { releaseChannel } = normalizeBootstrapChannel(params.channel);
   const happier = resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli',
@@ -189,7 +181,7 @@ export async function runRemoteRelayRuntimeCommandDefault(params: Readonly<{
   const taskParams: RelayRuntimeTaskParams = {
     target: {
       kind: 'ssh',
-      ssh,
+      ssh: { ...ssh, knownHostsPath: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode).path },
     },
     channel: params.channel,
     mode: params.mode,
@@ -244,7 +236,7 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<SystemTaskJsonObject> {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const auth: OpenSshAuth = ssh.auth === 'keyfile'
     ? { mode: 'keyFile', privateKeyPath: String(ssh.identityFile ?? '') }
     : ssh.auth === 'password'
@@ -312,7 +304,7 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
   ): Promise<void>;
 }>): PersonalHomeRelocationDestinationOwner {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
-  const knownHosts = resolveKnownHostsConfig(ssh, params.knownHostsMode);
+  const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const auth = resolveOpenSshAuth(ssh);
   return createRemoteSshPersonalHomeRelocationDestination({
     ...params,
