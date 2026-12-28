@@ -43,6 +43,7 @@ export function buildCodexNativeAcpRuntimeOptions(
     exec,
     isolationEnv: request.launchEnvironment?.values,
     unset: request.launchEnvironment?.unset,
+    inheritPathWithOverlay: true,
   }) ?? {};
   if (resolveCodexConnectedServiceRefreshSelectionFromEnv(env)) {
     throw new PluginError({
@@ -78,7 +79,6 @@ export function buildCodexNativeAcpRuntimeOptions(
       args: Object.freeze(spawn.args),
       env: Object.freeze(buildCodexAcpEnvOverrides({
         baseEnv: env,
-        inheritedPath: exec?.readEnvironment?.(['PATH']).PATH,
         projectDir: request.cwd,
       })),
       timeouts: Object.freeze({ initializeMs: timeouts.initMs }),

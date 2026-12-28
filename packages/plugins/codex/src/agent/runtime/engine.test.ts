@@ -114,7 +114,7 @@ describe('createCodexAgentRuntime', () => {
     });
   });
 
-  it('opens ACP with the exact host-prepared launch environment and does not recustody Connected Account credentials', async () => {
+  it('keeps host-prepared Codex credentials and their unsets when opening ACP', async () => {
     const open = vi.fn(async () => createSession());
     const connectedAccounts = createConnectedAccountsBoundary();
     const runtime = await createCodexAgentRuntime({} as AgentRuntimeFactoryContext);
@@ -153,7 +153,12 @@ describe('createCodexAgentRuntime', () => {
     });
 
     expect(open).toHaveBeenCalledWith(
-      request,
+      expect.objectContaining({
+        launchEnvironment: expect.objectContaining({
+          values: expect.objectContaining(request.launchEnvironment.values),
+          unset: expect.arrayContaining(request.launchEnvironment.unset),
+        }),
+      }),
       expect.objectContaining({
         transport: expect.objectContaining({
           executable: { kind: 'managedDependency', id: 'codex-acp' },
@@ -357,9 +362,15 @@ describe('createCodexAgentRuntime', () => {
         async call() { return { ok: true }; } }],
     };
     const session = await runtime.sessions?.open(request, context);
-    expect(open).toHaveBeenCalledWith(request, expect.objectContaining({ transport: expect.objectContaining({
-      args: expect.arrayContaining(['model_reasoning_summary="none"']),
-    }) }));
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeDescriptorV1: request.runtimeDescriptorV1,
+        providerSessionId: request.providerSessionId,
+      }),
+      expect.objectContaining({ transport: expect.objectContaining({
+        args: expect.arrayContaining(['model_reasoning_summary="none"']),
+      }) }),
+    );
     expect(session?.functionToolsDelivered).not.toBe(true);
   });
 });

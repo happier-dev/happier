@@ -15,13 +15,12 @@ export const CODEX_ACP_UNSET_ENV_KEYS = [
 export function buildCodexAcpEnvOverrides(params?: Readonly<{
   baseEnv?: Readonly<Record<string, string | undefined>>;
   projectDir?: string;
-  inheritedPath?: string;
 }>): Record<string, string> {
   const projectDir = params?.projectDir ?? process.cwd();
   const shimsDir = resolve(projectDir, 'scripts', 'shims');
   // Windows reads `PATH` and `Path` as one variable, and a launch there usually spells it `Path`.
   const isPath = (key: string) => (process.platform === 'win32' ? key.toUpperCase() : key) === 'PATH';
-  let basePath = params?.baseEnv === undefined ? process.env.PATH : params.inheritedPath;
+  let basePath = params?.baseEnv === undefined ? process.env.PATH : undefined;
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(params?.baseEnv ?? {})) {
     if (typeof value !== 'string') continue;
