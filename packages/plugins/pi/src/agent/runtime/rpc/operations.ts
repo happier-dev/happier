@@ -50,7 +50,7 @@ import {
 
 import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../auth/services/requestAuth/index.js';
 import { describeOpenedPiTranscriptSource } from '../../externalSessions/source.js';
-import { PI_THINKING_LEVEL_ENV, resolvePiThinkingLevelFromEnv } from '../../../protocol/thinking.js';
+import { normalizePiThinkingLevel, PI_THINKING_LEVEL_ENV, resolvePiThinkingLevelFromEnv } from '../../../protocol/thinking.js';
 import { buildPiRpcLaunch, readPiConnectedServiceIdFromEnv, readPiSessionStoreEnvironment, resolvePiRpcSessionDirectory, supportsPiRegularTuiMode } from './args.js';
 import {
   createPiJsonStreamRpcClient,
@@ -1464,7 +1464,7 @@ function createRuntimeOperations(params: Readonly<{
         changed.push('model');
       }
       const reasoning = update.options.reasoning_effort ?? update.options.piThinkingLevel;
-      const level = readString(reasoning?.value);
+      const level = normalizePiThinkingLevel(reasoning?.value);
       if (level) {
         await params.rpc.send({ type: 'set_thinking_level', level }, 30_000);
         changed.push('options');

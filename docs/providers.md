@@ -916,7 +916,12 @@ for compatible agents. The API accepts the same scoped bearer as Chat
 Completions and requires clients to send the conversation history on each turn.
 The Responses reasoning control offers **Off** alongside the model’s enabled
 effort levels. Codex carries the saved Session choice as `reasoning.effort`
-with value `none`. [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)
+with value `none`. DeepSeek also exposes thinking controls on Chat Completions
+and Anthropic Messages. On Chat Completions, Pi sends the selected thinking mode
+and carries the returned `reasoning_content` into the next request when a tool
+runs. Anthropic Messages uses `thinking.type` and signed thinking blocks.
+[DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) ·
+[DeepSeek Anthropic API](https://api-docs.deepseek.com/guides/anthropic_api/)
 
 DeepSeek contributes `/user/balance` through the same admitted GET and
 plugin-parser path. Each `balance_infos` entry produces a separate balance
@@ -1108,6 +1113,12 @@ as a selectable model using that identifier and the instance's configured contex
 window when reported. Each Agent determines which effort values its transport can
 apply. [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list) ·
 [Custom instance identifiers](https://lmstudio.ai/docs/cli/local-models/load)
+
+LM Studio’s Mac app offers a reasoning-token budget for supported Splash
+models. Its Agent-facing HTTP APIs document reasoning effort or total output
+limits. Happier exposes the effort tiers supplied by the catalog.
+[LM Studio changelog](https://lmstudio.ai/changelog/lmstudio) ·
+[OpenAI Responses API](https://lmstudio.ai/docs/developer/openai-compat/responses)
 
 The Machine-scoped Models inventory (`providers.models.list`) reports
 `unloadInstanceId` for each exact loaded instance when local model management

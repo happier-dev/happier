@@ -2533,16 +2533,16 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
-  it('applies canonical reasoning_effort runtime config updates to Pi thinking level', async () => {
+  it.each([['high', 'high'], ['none', 'off']])('applies the canonical effort %s as Pi thinking level %s', async (effort, level) => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
 
-    const update = runtime.updateConfiguration!(configuration({ reasoning_effort: 'high' }));
+    const update = runtime.updateConfiguration!(configuration({ reasoning_effort: effort }));
     await waitForWrittenCount(capture, 1);
 
     expect(capture.written.at(-1)).toEqual(expect.objectContaining({
       type: 'set_thinking_level',
-      level: 'high',
+      level,
     }));
 
     await ackLastCommand(capture);

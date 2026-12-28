@@ -228,7 +228,10 @@ function applyRuntimeReasoningEffort(
   const optionIndex = options?.findIndex(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID) ?? -1;
   const option = options?.[optionIndex];
   if (!model || !options || !option) return state;
-  const observedModel = { ...model, modelOptions: options.with(optionIndex, { ...option, currentValue: effort.value }) };
+  // Native Agents can report their disabled level as "off"; use the bound model's option value.
+  const currentValue = effort.value === 'off' && option.options?.some(choice => choice.value === 'none')
+    && !option.options.some(choice => choice.value === 'off') ? 'none' : effort.value;
+  const observedModel = { ...model, modelOptions: options.with(optionIndex, { ...option, currentValue }) };
   return {
     ...state,
     ...(state.currentModel || modelIndex === -1
