@@ -75,6 +75,12 @@ describe('HashiCorp Vault secret source', () => {
         expect(values).toEqual({ 'secret: app/db / password': 'private-one', 'secret: app/db / port': '5432',
             'secret: app/My key #é / value': 'private-two', 'team/kv: ci / token': 'private-three', 'old: legacy/api / key': 'private-four' });
 
+        server.requests.length = 0;
+        expect(await host.listFields(contribution, { account, vaultsOnly: true })).toEqual({
+            ok: true, vaults: listed.vaults, fields: [],
+        });
+        expect(server.requests.map(request => request.path)).toEqual(['/v1/sys/internal/ui/mounts']);
+
         // A changed value is read at the next use, not remembered.
         secrets['secret/app/db'] = { password: 'private-rotated' };
         expect(await host.acquire({ contribution, account, reference: 'secret/app/db#password' })).toEqual({ ok: true, value: 'private-rotated' });

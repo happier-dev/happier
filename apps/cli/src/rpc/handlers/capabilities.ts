@@ -675,11 +675,8 @@ export function registerCapabilitiesHandlers(
         // Their own vault sign-in can't be reached from here, and this Account's must not stand in for it.
         if (foreign) return { ok: false, code: 'source_unavailable', repair: 'configure' };
         if (input.operation === 'list') {
-            return sources.listFields(input.source.contribution, {
-                account: input.source.account,
-                ...(input.source.vaultId ? { vaultId: input.source.vaultId } : {}),
-                ...(input.source.itemId ? { itemId: input.source.itemId } : {}),
-            }, options);
+            const { contribution, ...source } = input.source;
+            return sources.listFields(contribution, source, options);
         }
         return sources.store(input.target.contribution, {
             account: input.target.account, vaultId: input.target.vaultId,

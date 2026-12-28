@@ -69,6 +69,12 @@ describe('Infisical secret source', () => {
         secrets['p1/dev/DB_PASSWORD'] = 'private-rotated';
         expect(await host.acquire({ contribution, account, reference: 'p1/dev/DB_PASSWORD' })).toEqual({ ok: true, value: 'private-rotated' });
 
+        server.requests.length = 0;
+        expect(await host.listFields(contribution, { account, vaultsOnly: true })).toEqual({
+            ok: true, vaults: listed.vaults, fields: [],
+        });
+        expect(server.requests.map(request => request.path)).toEqual(['/api/v1/auth/universal-auth/login', '/api/v1/projects']);
+
         for (const title of ['DB_PASSWORD', 'New: key/one']) {
             const stored = await host.store(contribution, { account, vaultId: 'p1/dev', title, value: 'private-new' });
             if (!stored.ok) throw new Error(stored.code);

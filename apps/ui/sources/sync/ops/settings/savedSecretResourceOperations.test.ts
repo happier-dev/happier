@@ -1583,11 +1583,15 @@ describe('Saved Secret operations through their real Account and Action owners',
         let refresh: ReturnType<typeof createDeferred<unknown>> | undefined;
         vaultRpc = async (event, raw) => {
             if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
-            const { params } = raw as { params: { operation: 'list'; source: { account: string } } | { operation: 'store' } };
+            const { params } = raw as { params: { operation: 'list'; source: { account: string; vaultsOnly?: true } } | { operation: 'store' } };
             if (params.operation === 'store') return { ok: true, result: { ok: true,
                 account: 'work', reference: 'op://private/moved/password' } };
             const vaultAccount = params.source.account;
             if (refresh) return refresh.promise;
+            if (surface === 'move') expect(params.source.vaultsOnly).toBe(true);
+            if (params.source.vaultsOnly) {
+                return { ok: true, result: { ok: true, vaults: [{ id: 'private', name: vaultAccount }], fields: [] } };
+            }
             return { ok: true, result: { ok: true, fields: ['first', 'second'].map(id => ({
                 account: vaultAccount, reference: `op://private/${id}/password`, vault: { id: 'private', name: vaultAccount },
                 item: { id, title: `${vaultAccount} ${id}` }, field: { id: 'password', title: 'Password', kind: 'password' },
@@ -1642,6 +1646,12 @@ describe('Saved Secret operations through their real Account and Action owners',
             await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
         };
         await showAccount('work');
+        if (operation === 'link') {
+            await screen.pressByTestIdAsync('saved-secret-create-vault-mode:new');
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-vault-only`)).toBeTruthy());
+            await screen.pressByTestIdAsync('saved-secret-create-vault-mode:existing');
+            await vi.waitFor(() => expect(screen.findByTestId(firstItem)).toBeTruthy());
+        }
         if (surface === 'link') {
             await screen.pressByTestIdAsync(firstItem);
             expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(false);

@@ -107,13 +107,14 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     const browseable = Boolean(storage === 'personal' && listable && props.onLinkVault);
     const storable = storage === 'personal' && listable && linkedSource?.capabilities?.store === true;
     const [chosenVaultMode, setVaultMode] = React.useState<VaultMode>('existing');
-    const vaultChoice = useSavedSecretVaultChoice({ scope: props.scope, source: listable ? linkedSource : null,
+    const storing = storable && chosenVaultMode === 'new';
+    const vaultChoice = useSavedSecretVaultChoice({ scope: props.scope, source: listable ? linkedSource : null, vaultsOnly: storing,
         onApprovalPending: props.requestApproval });
     const vault = vaultChoice.state.status === 'ready' ? vaultChoice.vault : null;
     const manualReference = vaultChoice.state.status === 'unavailable' || vaultChoice.state.status === 'empty'
         || (vaultChoice.state.status === 'ready' && vaultChoice.fields.length === 0);
     const vaultMode: VaultMode | null = !listable ? null
-        : storable && chosenVaultMode === 'new' ? 'new'
+        : storing ? 'new'
         : !browseable || manualReference ? 'field' : 'existing';
     const target = vaultChoice.target;
     const selectionKey = props.scope && linkedSource && target

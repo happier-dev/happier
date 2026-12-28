@@ -137,6 +137,8 @@ export function listInfisicalSecrets(input: PluginSecretSourceListRequestV1, con
                 const [projectId, slug] = [text(project.id), text(environment.slug)];
                 return { projectId, environment: slug, vault: { id: formatSegments([projectId, slug]), name: `${text(project.name)} / ${text(environment.name)}` } };
             })).filter(({ vault }) => !input.vaultId || vault.id === input.vaultId);
+        const vaults = environments.map(({ vault }) => vault);
+        if (input.vaultsOnly) return { ok: true, vaults, fields: [] };
         const denied: Refusal[] = [];
         const fields = (await mapWithConcurrency(environments, LIST_CONCURRENCY, async (environment): Promise<PluginSecretSourceFieldV1[]> => {
             let secrets: readonly Record<string, unknown>[];
@@ -156,7 +158,7 @@ export function listInfisicalSecrets(input: PluginSecretSourceListRequestV1, con
         }, { signal: infisical.signal })).flat();
         // Nothing readable at all is missing access, not an empty vault.
         if (fields.length === 0 && denied[0]) throw denied[0];
-        return { ok: true, vaults: environments.map(({ vault }) => vault), fields };
+        return { ok: true, vaults, fields };
     });
 }
 

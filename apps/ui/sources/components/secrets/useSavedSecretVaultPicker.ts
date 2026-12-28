@@ -35,10 +35,12 @@ export function useSavedSecretVaultPicker(input: Readonly<{
     const machineId = source?.machineId;
     const vaultId = source?.vaultId;
     const itemId = source?.itemId;
+    const vaultsOnly = source?.vaultsOnly;
     const query = useMemo(() => pluginId && localId && account ? {
         contribution: { pluginId, localId }, account,
         ...(machineId ? { machineId } : {}), ...(vaultId ? { vaultId } : {}), ...(itemId ? { itemId } : {}),
-    } : null, [pluginId, localId, account, machineId, vaultId, itemId]);
+        ...(vaultsOnly ? { vaultsOnly } : {}),
+    } : null, [pluginId, localId, account, machineId, vaultId, itemId, vaultsOnly]);
     const key = JSON.stringify([serverId, accountId, query]);
     const [refresh, setRefresh] = useState(0);
     const [record, setRecord] = useState<Readonly<{ key: string; state: SavedSecretVaultPickerState; approval?: ActionApprovalRegistration }>>({ key: '', state: idle });

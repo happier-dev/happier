@@ -295,9 +295,8 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             refusal(failure.code, { sourceFailure: { code: failure.code, ...(repair ? { repair } : {}) } });
         };
         const browse = async (query: SavedSecretVaultQueryV1) => {
-            const result = await (await nativeSources(query)).listFields(query.contribution, {
-                account: query.account, ...(query.vaultId ? { vaultId: query.vaultId } : {}), ...(query.itemId ? { itemId: query.itemId } : {}),
-            }, sourceOptions);
+            const { contribution, machineId: _machineId, ...source } = query;
+            const result = await (await nativeSources(query)).listFields(contribution, source, sourceOptions);
             if (!result.ok) return nativeFailure(result);
             await assertCurrent();
             return { fields: result.fields, ...(result.vaults ? { vaults: result.vaults } : {}) };

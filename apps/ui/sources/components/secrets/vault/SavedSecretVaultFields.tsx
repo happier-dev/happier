@@ -94,6 +94,7 @@ export function useSavedSecretVaultChoice(
     source: SavedSecretSourceOption | null;
     /** An explicit MachineAdministrationTargetSelector selection, when this source has several installations. */
     machineId?: string | null;
+    vaultsOnly?: boolean;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
   }>,
 ) {
@@ -111,10 +112,13 @@ export function useSavedSecretVaultChoice(
   }
   const contribution = input.source?.contribution;
   const { machineId, machineChoice, needsMachine } = useSavedSecretVaultMachineChoice(input.scope, input.source?.machineIds, input.machineId);
+  const vaultsOnly = input.vaultsOnly === true;
   const query = React.useMemo(
-    () =>
-      contribution && committed && !needsMachine ? { contribution, account: committed, ...(machineId ? { machineId } : {}) } : null,
-    [contribution, committed, machineId, needsMachine],
+    () => contribution && committed && !needsMachine ? {
+      contribution, account: committed, ...(machineId ? { machineId } : {}),
+      ...(vaultsOnly ? { vaultsOnly: true as const } : {}),
+    } : null,
+    [contribution, committed, machineId, needsMachine, vaultsOnly],
   );
   const picker = useSavedSecretVaultPicker({
     scope: input.scope,

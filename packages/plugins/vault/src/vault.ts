@@ -162,6 +162,8 @@ export function listVaultFields(input: PluginSecretSourceListRequestV1, context:
         const mounts = Object.entries(record((await vault.send('GET', 'sys/internal/ui/mounts')).secret))
             .map(([path, details]) => ({ path, details: record(details) })).filter(({ details }) => details.type === 'kv')
             .map(({ path, details }) => toMount(path, details)).filter(mount => !input.vaultId || mount.path === input.vaultId);
+        const vaults = mounts.map(mount => ({ id: mount.path, name: mount.path }));
+        if (input.vaultsOnly) return { ok: true, vaults, fields: [] };
         const fields: PluginSecretSourceFieldV1[] = [];
         const denied: Refusal[] = [];
         for (const mount of mounts) {
@@ -174,7 +176,7 @@ export function listVaultFields(input: PluginSecretSourceListRequestV1, context:
         }
         // Nothing readable at all is missing access, not an empty vault.
         if (fields.length === 0 && denied[0]) throw denied[0];
-        return { ok: true, vaults: mounts.map(mount => ({ id: mount.path, name: mount.path })), fields };
+        return { ok: true, vaults, fields };
     });
 }
 

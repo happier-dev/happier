@@ -14168,14 +14168,15 @@ completed final-launch journey.
 `definePlugin` / `activate(api)` registration ABI. Its cold declaration contains
 the local id, title, and optional capabilities derived from runtime methods.
 Its runtime exposes asynchronous `acquire({ account, reference }, context)` and
-optional `list({ account, vaultId?, itemId? }, context)` and
+optional `list({ account, vaultId?, itemId?, vaultsOnly? }, context)` and
 `store({ account, vaultId, title, value }, context)`. The executable registry
 keeps `secretSources.list()` as cold declaration discovery and dispatches native
 enumeration with `listFields(...)` through the same exact-demand registrations. Listing returns
 only vault/item/field names, identities and kinds. Its successful result is
 `{ ok: true, fields, vaults? }`: the independent `vaults` metadata array includes
-empty destinations for Store-in and export. Field-only plugins remain supported;
-the picker derives their destinations from fields at its existing read owner.
+empty destinations for Store-in and export. When the request has `vaultsOnly: true`,
+plugins that can list vaults independently return them with `fields: []`. The
+picker derives destinations from fields when a plugin returns field metadata alone.
 The 1Password source uses `op vault list` independently of item enumeration.
 Vault and Infisical list their mounts and their project environments the same way.
 A Vault KV version 1 mount can't refuse a name already taken, so a new secret there always gets
