@@ -229,6 +229,7 @@ export type InventoryActionResultById = {
                     }>[] | undefined;
                     overridesWhenOn?: ActionDtoShape_700f6f37f9656dbe;
                 }>[] | undefined;
+                preflightOnly?: true | undefined;
                 capabilities?: ActionDtoShape_c1cbb98febae6eac;
                 costTier?: 'low' | 'premium' | 'standard' | undefined;
                 upstreamRef?: ActionDtoShape_81f35dc2fddd004e;
