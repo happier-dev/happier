@@ -291,8 +291,10 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                 if (typeof input === 'object' && input !== null && 'asCopy' in input && input.asCopy === true) {
                     return { status: 'unavailable' };
                 }
+                const submittedRevision = history.getRevision();
                 const outcome = await save(caller, { signal, operationProgress: caller?.operationProgress });
-                if (outcome.status === 'applied' || outcome.status === 'unchanged') onRequestClose?.();
+                if ((outcome.status === 'applied' || outcome.status === 'unchanged')
+                    && submittedRevision === history.getRevision()) onRequestClose?.();
                 return outcome;
             }
             if (actionId === WORKFLOW_AUTHORING_ACTION_ID.draftDiscard) {

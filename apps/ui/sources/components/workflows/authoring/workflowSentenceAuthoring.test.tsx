@@ -82,6 +82,32 @@ it.each([false, true])('uses Action policy enabled=%s for a native sentence Save
     expect(hook.getCurrent().failed === null).toBe(enabled);
 });
 
+it('keeps the sentence open if a newer name is typed while Save is creating the definition', async () => {
+    const home = await sourceHome();
+    const close = vi.fn();
+    const { hook } = await mountAgentSentence(home, close);
+    const pending = createDeferred<Response | undefined>();
+    home.interceptCreate(() => pending.promise);
+    let saving!: Promise<void>;
+    await act(async () => {
+        saving = hook.getCurrent().saveFromUi();
+        await vi.waitFor(() => expect(home.creates).toHaveLength(1));
+    });
+    await act(async () => hook.getCurrent().onChange({ ...hook.getCurrent().draftStore.get(), name: 'Notify the team' }));
+    await act(async () => { pending.resolve(undefined); await saving; });
+
+    expect(close).not.toHaveBeenCalled();
+    const definitionId = hook.getCurrent().saved!.definitionId;
+    const readSaved = () => getWorkflowDefinition({ definitionId, accountLifetime: home.lifetime });
+    expect((await readSaved()).metadata.title).not.toBe('Notify the team');
+    expect(hook.getCurrent().draftStore.get().name).toBe('Notify the team');
+
+    await act(async () => { await hook.getCurrent().saveFromUi(); });
+    expect((await readSaved()).metadata.title).toBe('Notify the team');
+    expect(home.creates).toHaveLength(1);
+    expect(close).toHaveBeenCalledTimes(1);
+});
+
 it.each([true, false])('saves an Environment sentence schedule with manage=%s', async canManage => {
     const home = await sourceHome();
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
