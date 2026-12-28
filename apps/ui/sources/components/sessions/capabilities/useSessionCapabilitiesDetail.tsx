@@ -39,7 +39,7 @@ import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/works
 import type { SessionCapabilitiesLastKnown, SessionCapabilitiesModelInput } from './sessionCapabilitiesModel';
 import type { NewSessionCapabilitiesDraft } from './useSessionCapabilitiesPopover';
 
-export type Detail = Pick<SessionCapabilitiesModelInput, 'rules' | 'mcpProjectScope' | 'mcpStatus' | 'skillStatus' | 'names' | 'context' | 'nativeSkills' | 'cost'>;
+export type Detail = Pick<SessionCapabilitiesModelInput, 'rules' | 'mcpProjectScope' | 'mcpStatus' | 'pendingMcpSignIn' | 'skillStatus' | 'names' | 'context' | 'nativeSkills' | 'cost'>;
 export type SheetTarget = Readonly<{ sessionId?: string; metadata?: unknown; draft?: Pick<NewSessionCapabilitiesDraft, 'machineId' | 'directory' | 'agentId' | 'projectKey'> }>;
 export type ModelInput = Pick<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'applyState' | 'bulk'>;
 const EMPTY_NOTICES: readonly SessionCapabilityNoticeV1[] = Object.freeze([]);
@@ -405,6 +405,9 @@ export function useSessionCapabilitiesDetail(
         return skillStatus(item ?? null, undefined, { skillId, plan: modelInput.view?.skills.plan ?? null, notices, machineName,
           onFix: destination.available ? () => router.push(skillHref(skillId) as never) : undefined });
       },
+      pendingMcpSignIn: signInRequest && signIn.view?.state === 'signing'
+        ? { serverId: signInRequest.id, authorizationUrl: signIn.view.authorizationUrl, cancel: signIn.cancel }
+        : undefined,
       mcpStatus: (serverId) => {
         const entry = servers.get(serverId);
         if (!entry) return NO_STATUSES;
@@ -434,7 +437,7 @@ export function useSessionCapabilitiesDetail(
         });
       },
     }),
-    [context, nativeSkills, freshCost, lastKnownCosts, notices, machineName, modelInput.view?.skills.plan, signInRequest, signIn.fact,
+    [context, nativeSkills, freshCost, lastKnownCosts, notices, machineName, modelInput.view?.skills.plan, signInRequest, signIn.fact, signIn.view, signIn.cancel,
       signInMachines, diagnostics, rules, pluginAvailability, names, skills, servers, savedSecretCatalog, grants, machineOnline, destination.available, router],
   );
   const renderMark = React.useCallback(

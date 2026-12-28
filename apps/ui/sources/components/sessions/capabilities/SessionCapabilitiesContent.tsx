@@ -6,6 +6,7 @@ import { HAPPIER_MENU_ROW_TEXT, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/
 
 import { CapabilityRow, type CapabilityRowProps } from '@/components/capabilities/row/CapabilityRow';
 import { presentCapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
+import { McpPendingSignInActions } from '@/components/settings/mcpServers/signIn/McpPendingSignInActions';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -507,7 +508,9 @@ const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
           testID={`${props.testID}:turn-on`}
         />
       ) : null}
-      {fix?.fix && fixLabel ? (
+      {row.pendingSignIn ? (
+        <McpPendingSignInActions testID={`${props.testID}:signing`} {...row.pendingSignIn} />
+      ) : fix?.fix && fixLabel ? (
         <TextLinkButton
           tone="strong"
           label={fixLabel}

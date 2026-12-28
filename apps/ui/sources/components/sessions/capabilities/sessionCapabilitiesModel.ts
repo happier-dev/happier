@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { sessionCapabilityApplyNotice, type SessionCapabilityApplyNotice, type SessionCapabilityApplyChange } from './sessionCapabilityApplyNotice';
 
 export type SessionCapabilitiesViewInput = Extract<SpawnCapabilitiesPreviewOutputV1 | SessionCapabilitiesGetOutputV1, { ok: true }>;
+type PendingMcpSignIn = Readonly<{ authorizationUrl: string; cancel: () => Promise<void> }>;
 export type SessionCapabilityRowModel = Readonly<{
     key: string; id: string; kind: 'skill' | 'mcp_server' | 'native_skill'; title: string;
     mark: 'none' | Readonly<{ mcpServerId: string }>;
@@ -22,6 +23,7 @@ export type SessionCapabilityRowModel = Readonly<{
     scope: string;
     action: Readonly<{ kind: 'fix'; status: CapabilityStatus }> | Readonly<{ kind: 'turn_on'; state: 'inherit' | 'on' }>
         | Readonly<{ kind: 'remove' | 'none' }>;
+    pendingSignIn?: PendingMcpSignIn;
     mixedLabel?: string;
     removalState?: 'off';
     dimmed: boolean; readOnlyReason: 'viewer' | 'new_sessions_only' | 'masked' | 'native_disable_unsupported' | null;
@@ -57,6 +59,7 @@ export type SessionCapabilitiesModelInput = Readonly<{
     }>;
     skillPlan?: SessionSkillPlanV1 | null;
     mcpStatus(serverId: string): readonly CapabilityStatus[];
+    pendingMcpSignIn?: PendingMcpSignIn & Readonly<{ serverId: string }>;
     skillStatus(skillId: string): readonly CapabilityStatus[];
     /** Null means the catalog has no known value yet, rather than a known empty rules list. */
     rules(kind: 'skill' | 'mcp_server', id: string): ReachRulesV1 | null;
@@ -308,6 +311,8 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
                     // Clear a removal only when the Machine's deciding rule gives ON.
                     // An OFF/no-rule baseline needs a Session include to actually turn on.
                     state: !input.bulk && (decidingRule?.enabled ?? item.reason === 'rule_on') ? 'inherit' : 'on' },
+            ...(item.kind === 'mcp_server' && readOnlyReason !== 'viewer' && input.pendingMcpSignIn?.serverId === item.id
+                ? { pendingSignIn: input.pendingMcpSignIn } : {}),
             ...(mixed && input.bulk ? { mixedLabel: t('session.participants.bulk.onInSessions', { count: onIn ?? 0, total: input.bulk.selections.length }) } : {}),
             ...(input.bulk && (mixed || selected) ? { removalState: 'off' as const } : {}),
             dimmed: !mixed && !selected, readOnlyReason };
