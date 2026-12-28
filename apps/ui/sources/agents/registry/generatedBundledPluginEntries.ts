@@ -49,6 +49,7 @@ const CLAUDE_CORE: AgentCoreConfig = {
         staticOptions: [
             { id: 'default', nameKey: 'agentInput.mode.build', descriptionKey: 'agentInput.mode.buildDescription' },
             { id: 'plan', nameKey: 'agentInput.mode.plan', descriptionKey: 'agentInput.mode.planDescription' },
+            { id: 'ask-first', nameKey: 'settingsActions.modes.askFirst', descriptionKey: 'agentInput.mode.askFirstDescription' },
         ],
     },
     model: getAgentModelConfig('claude'),
