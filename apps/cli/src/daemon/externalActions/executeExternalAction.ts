@@ -21,7 +21,7 @@ import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountMode
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { admitOwnAccountAction, assertRequesterActionPolicy, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ExecutionRunLaunchOriginSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunLaunchOriginSchema, isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isOwnHomeMcpSessionSendV1 } from '@/session/services/sessionInputAdmissionIdentity';
@@ -1734,7 +1734,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && context.surface === 'ui' && !context.actionRequestAttributionV1
     && isHomeAdmittedPresentUserHostInvocation(context, actionId.data)) {
     const origin = ExecutionRunLaunchOriginSchema.safeParse(readRecord(decodedInput).launchOrigin);
-    if (origin.success && origin.data.kind === 'session' && origin.data.sessionId === target.sessionId && origin.data.draftCorrelationId) {
+    if (origin.success && isExecutionRunDraftLaunchOriginV1(origin.data, target.sessionId)) {
       context = { ...context, executionRunLaunchOrigin: origin.data };
     }
   }

@@ -794,18 +794,23 @@ describe('createExecutionRunRpcActionExecutor', () => {
     retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
   });
   const ownerDraft = { kind: 'session' as const, sessionId: 'sess_1', draftCorrelationId: 'owner-draft' };
+  const discussionDraft = { kind: 'discussion' as const, serverId: 'server-1', discussionId: 'discussion-1',
+    messageIds: ['message-1'], draftCorrelationId: 'discussion-draft' };
   const ownerCall = {
     surface: 'rpc' as const, authority: 'present_user' as const, defaultSessionId: 'sess_1',
     rpcSessionAuthorization: { kind: 'session.write' as const, authority: 'sessionOwner' as const, sessionId: 'sess_1' },
   };
 
-  it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('keeps the Session owner’s draft link through %s', async actionId => {
+  it.each([
+    ['execution.run.start', 'Session', ownerDraft], ['execution.run.ensure_or_start', 'Session', ownerDraft],
+    ['execution.run.start', 'Discussion', discussionDraft], ['execution.run.ensure_or_start', 'Discussion', discussionDraft],
+  ] as const)('keeps the Session owner’s draft link through %s from a %s', async (actionId, _from, draft) => {
     const start = vi.fn(async () => ({ runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1' }));
-    const { sessionId, ...request } = draftStart(ownerDraft);
+    const { sessionId, ...request } = draftStart(draft);
     const result = await createAgentExecutionRunStartExecutor(start).execute(actionId,
       actionId === 'execution.run.start' ? { sessionId, ...request } : { sessionId, runId: null, resume: false, start: request }, ownerCall);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin: ownerDraft }), undefined);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin: draft }), undefined);
   });
 
   it.each([
@@ -891,6 +896,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } }, undefined],
     ['an owner receipt for another Session', ownerDraft,
       { ...ownerCall, rpcSessionAuthorization: { ...ownerCall.rpcSessionAuthorization, sessionId: 'sess_2' } }, undefined],
+    ['a person the Session is shared with, from a Discussion', discussionDraft,
+      { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } }, undefined],
     ['a draft from another Session', { ...ownerDraft, sessionId: 'sess_2' }, ownerCall, undefined],
     ['an automation on the owner’s Account', ownerDraft, { ...ownerCall, authority: 'account_automation' as const }, undefined],
     ['an agent carried over the owner’s receipt', ownerDraft, { ...ownerCall, sessionActionOrigin: {
@@ -902,6 +909,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     await expect(createAgentExecutionRunStartExecutor(start, attached).execute('execution.run.ensure_or_start',
       { sessionId, runId: null, resume: false, start: request }, context)).resolves.toMatchObject({
       ok: false, error: expect.stringContaining('require non-empty instructions'),
+      details: { executionRunStart: { runCreation: 'noRunCreated' } },
     });
     expect(start).not.toHaveBeenCalled();
   });

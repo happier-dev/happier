@@ -154,11 +154,13 @@ it.each(['accepted', 'refused'] as const)('presents %s Side Question promotion t
     }
 });
 
-it('carries the mounted conversation draft through the signed Account front door', async () => {
+it.each([
+    { kind: 'session' as const, sessionId: 'guest-session', draftCorrelationId: 'my-conversation' },
+    { kind: 'discussion' as const, serverId: 'srv_conversation_admission', discussionId: 'discussion', messageIds: ['message'], draftCorrelationId: 'my-conversation' },
+])('carries the mounted $kind conversation draft through the signed Account front door', async launchOrigin => {
     const serverId = await homes.addHome({ name: 'Conversation admission', serverUrl: 'https://conversation-admission.test',
         serverIdentityId: 'srv_conversation_admission', accountId: 'requester', currentAccount: true });
     const sessionId = 'guest-session';
-    const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'my-conversation' };
     const boundary = await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'machine', actionId: 'execution.run.start', tokenEpoch: 0,
         execute(input) {

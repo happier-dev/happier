@@ -1,3 +1,4 @@
+import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -275,7 +276,7 @@ export function createUiExecutionRunActionDeps(
                 || await bringsAccount(sessionId, request, opts)) {
                 const { launchOrigin, ...input } = request;
                 return await requesterRunAction('execution.run.start', { ...input, sessionId,
-                    ...(launchOrigin?.kind === 'session' && launchOrigin.sessionId === sessionId && launchOrigin.draftCorrelationId
+                    ...(sessionId !== null && isExecutionRunDraftLaunchOriginV1(launchOrigin, sessionId)
                         ? { launchOrigin } : {}),
                 }, opts);
             }

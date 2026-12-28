@@ -26,7 +26,7 @@ import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, isExecutionRunActive, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, isExecutionRunDraftLaunchOriginV1, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -1260,7 +1260,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      const parsed = ExecutionRunEnsureOrStartRequestSchema.parse(request);
+      const admitted = ExecutionRunEnsureOrStartRequestSchema.safeParse(request);
+      if (!admitted.success) return { ...invalidParams(), error: admitted.error.message,
+        details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+      const parsed = admitted.data;
       const runId = typeof parsed.runId === 'string' ? parsed.runId.trim() : '';
       if (runId) {
         const admittedRun = await params.manager.getForRequest(runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
@@ -1933,8 +1936,7 @@ export function createExecutionRunRpcActionExecutor(
           context = {
             ...context,
             ...(accountId ? { [personRunStarterAccountId]: accountId } : {}),
-            ...(!context.executionRunLaunchOrigin && origin.success && origin.data.kind === 'session'
-              && origin.data.sessionId === sessionId && origin.data.draftCorrelationId
+            ...(!context.executionRunLaunchOrigin && origin.success && isExecutionRunDraftLaunchOriginV1(origin.data, sessionId)
               ? { executionRunLaunchOrigin: origin.data } : {}),
           };
         }

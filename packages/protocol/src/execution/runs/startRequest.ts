@@ -294,6 +294,12 @@ export const ExecutionRunLaunchOriginSchema = lazyZodSchema(() => z.discriminate
 ]));
 export type ExecutionRunLaunchOrigin = z.infer<typeof ExecutionRunLaunchOriginSchema>;
 
+/** Whether this is a conversation draft for the Session, from it or a Discussion. Its Run starts before its first message. */
+export function isExecutionRunDraftLaunchOriginV1(origin: ExecutionRunLaunchOrigin | undefined, sessionId?: unknown): boolean {
+  return (origin?.kind === 'discussion' || (origin?.kind === 'session' && (sessionId === undefined || sessionId === origin.sessionId)))
+    && origin.draftCorrelationId !== undefined;
+}
+
 export const ExecutionRunSideQuestionReplayRequestSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('side_question.v1'),
   /** The Session a detached question is about. An attached question is about its own Session. */
@@ -631,7 +637,6 @@ export function refineExecutionRunStartRequest(
     });
   }
   refuseUnjoinedProvider(value, ctx);
-  const origin = value.launchOrigin;
   // A Session Run draft starts its recipient before Pending admits the first turn.
   const awaitsComposerInput = value.intent === 'delegate'
     && value.instructions === undefined
@@ -639,9 +644,7 @@ export function refineExecutionRunStartRequest(
     && value.runClass === 'long_lived'
     && value.retentionPolicy === 'resumable'
     && value.ioMode === 'streaming'
-    && ((origin?.kind === 'session' && origin.draftCorrelationId !== undefined
-        && (value.sessionId === undefined || value.sessionId === origin.sessionId))
-      || (origin?.kind === 'discussion' && origin.draftCorrelationId !== undefined));
+    && isExecutionRunDraftLaunchOriginV1(value.launchOrigin, value.sessionId);
   if ((value.intent === 'delegate' || value.intent === 'plan') && !value.instructions?.trim() && !awaitsComposerInput) {
     ctx.addIssue({
       code: 'custom',
