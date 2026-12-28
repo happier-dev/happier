@@ -1079,10 +1079,14 @@ it.each([
   const rule = { ruleId: 'new-rule', version: 0, receiver, inception: { accountChangeCursor: 5, createdAt: 100 },
     content: material ? sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: 'new-rule', receiver, definition, mode: 'e2ee', material })
       : { t: 'plain' as const, v: definition } };
+  const retainedProgress = rangeFailure === 'transport' ? [{
+    sourceSessionId, delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: 1 },
+  }] : undefined;
   const otherRuleId = 'unrelated-subtree-rule';
   const privateRules = material ? [rule, { ...rule, ruleId: otherRuleId,
     content: sealSessionFollowRuleContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ruleId: otherRuleId, receiver, mode: 'e2ee', material,
-      definition: { ...definition, filter: { ...definition.filter, underSessionId: unrelatedRoot } } }) }] : [rule];
+      definition: { ...definition, filter: { ...definition.filter, underSessionId: unrelatedRoot } } }) }]
+    : [{ ...rule, ...(retainedProgress ? { sources: retainedProgress } : {}) }];
   const sourceTurn = { id: 'child-native-turn', status: 'completed' as const };
   const metadata = { path: '/work', host: 'host', machineId: 'source-machine' };
   const source = { ...createSessionNotificationContextFixture(sourceSessionId), encryptionMode: encrypted ? 'e2ee' : 'plain',
@@ -1195,24 +1199,22 @@ it.each([
       const readRange = () => dispatcher.dispatchReceiverRange({ destinationSessionId, sourceSessionId, observations: [] });
       readable = true;
       await wake(sourceSessionId);
-      const readFailedRange = async () => {
-        if (rangeFailure === 'transport') await expect(readRange()).rejects.toThrow('Connection interrupted');
-        else await readRange();
-      };
-      await Promise.all([readFailedRange(), readFailedRange()]);
+      await Promise.all([readRange(), readRange()]);
       expect(pending).toEqual([]);
       expect(rangeReads).toBe(1);
 
       source.seq = 2;
       await wake(underSessionId);
-      await readFailedRange();
-      expect(pending).toEqual([]);
+      await readRange();
+      const deliveredOriginal = expect.objectContaining({ localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId,
+        original: { sourceSessionId, sourceMessage: { localId: authoredLocalId, seq: 2 } } }) });
+      expect(pending).toEqual(retainedProgress ? [deliveredOriginal] : []);
+      expect(afterSequences).toEqual(retainedProgress ? [1] : []);
       expect(rangeReads).toBe(1);
 
       await wake(sourceSessionId);
       await Promise.all([readRange(), readRange()]);
-      expect(pending).toEqual([expect.objectContaining({ localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId,
-        original: { sourceSessionId, sourceMessage: { localId: authoredLocalId, seq: 2 } } }) })]);
+      expect(pending).toEqual([deliveredOriginal]);
       await wake(sourceSessionId);
       await readRange();
       expect(rangeReads).toBe(2);

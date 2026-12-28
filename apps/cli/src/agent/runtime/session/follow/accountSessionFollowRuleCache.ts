@@ -291,7 +291,8 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
           const response = await axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_RULES_ROUTE_V1}`, {
             headers: { Authorization: `Bearer ${input.credentials.token}` }, signal: input.signal,
             params: receiver, validateStatus: () => true,
-          });
+          }).catch(() => null);
+          if (!response) return { status: 'unavailable', reason: 'source-ranges-unavailable' };
           const parsed = response.status === 200 ? ListSessionFollowRulesResponseV1Schema.safeParse(response.data) : null;
           // Keep only progress identities/frontiers, never another copy of the
           // private definition corpus. Failed reads stay held until real change.
@@ -301,12 +302,12 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
               ...(sources ? { sources } : {}) })),
             ...(parsed.data.sourceRanges ? { sourceRanges: parsed.data.sourceRanges } : {}),
           } } : { status: 'unavailable', reason: 'source-ranges-unavailable', httpStatus: response.status };
-        })();
-        entry = { read };
-        const pendingEntry = entry;
-        void read.then(result => { pendingEntry.result = result; }, () => {
-          pendingEntry.result = { status: 'unavailable', reason: 'source-ranges-unavailable' };
+        })().then(result => {
+          pendingEntry.result = result;
+          return result;
         });
+        const pendingEntry: RangeRead = { read };
+        entry = pendingEntry;
         receiverRanges.set(key, entry);
       }
       const result = await entry.read;
