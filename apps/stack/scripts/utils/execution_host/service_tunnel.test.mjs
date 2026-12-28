@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 
@@ -241,6 +242,30 @@ test('runtime projection reads only the selected guest Stack declaration and map
   assert.match(executor.calls[0].args[7], /HAPPIER_STACK_REPO_DIR/);
   assert.doesNotMatch(executor.calls[0].args[7], /\bnode\b/);
   assert.equal(executor.calls[0].args.at(-1), 'repo-dev-1234567890');
+});
+
+test('a Stack asked for by name is found without reading the declarations of the others', async (t) => {
+  const fixture = await createTempFixture(t);
+  const workspace = '/home/guest/.happier-stack/workspace/0.3';
+  const declare = async (name, repo) => {
+    await mkdir(fixture.path(`home/.happier/stacks/${name}`), { recursive: true });
+    await writeFile(fixture.path(`home/.happier/stacks/${name}/env`), `HAPPIER_STACK_REPO_DIR=${repo}\nHAPPIER_STACK_SERVER_PORT=52753\n`);
+  };
+  await declare('repo-dev-1234567890', workspace);
+  for (const name of ['another', 'elsewhere', 'third']) await declare(name, `${workspace}-${name}`);
+  await mkdir(fixture.path('bin'));
+  await writeFile(fixture.path('bin/sed'), `#!/bin/sh\nfor last; do :; done; echo "$last" >>${fixture.path('read')}\nPATH=/usr/bin:/bin exec sed "$@"\n`, { mode: 0o755 });
+  // The script really runs, in a shell of its own.
+  const executor = { capture: async (_command, args) => {
+    const { status, stdout, stderr } = spawnSync('sh', ['-c', ...args.slice(args.indexOf('-lc') + 1)],
+      { encoding: 'utf8', env: { HOME: fixture.path('home'), PATH: `${fixture.path('bin')}:/usr/bin:/bin` } });
+    return { exitCode: status, out: stdout, err: stderr };
+  } };
+  const inspect = stackName => inspectExecutionHostStackRuntime({ profile: profile(fixture.path('lima')), workspaceId: '0.3', stackName, executor });
+  assert.equal((await inspect('repo-dev-1234567890')).stackName, 'repo-dev-1234567890');
+  assert.deepEqual([...new Set((await readFile(fixture.path('read'), 'utf8')).trim().split('\n'))], [fixture.path('home/.happier/stacks/repo-dev-1234567890/env')]);
+  assert.equal((await inspect('')).stackName, 'repo-dev-1234567890');
+  assert.notEqual((await inspect('another'))?.stackName, 'another', 'it belongs to another folder');
 });
 
 test('backend rotation leaves the public service tunnel unchanged', async t => {
