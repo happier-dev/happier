@@ -565,7 +565,7 @@ export async function mountDesignPage(context: RenderContext) {
 
     async function openRepoLocation(ref: DesignRepoRef, backLocation: string, locationSignal = signal) {
         const subPath = designStudioRepoWorkPath(ref);
-        if (surfaceMount.kind === 'destination') {
+        if (surfaceMount.kind === 'destination' && surfaceMount.container !== 'appPage') {
             const project = projectForRepo(ref);
             return openDesignStudio(hostApi, subPath, project ? { project } : undefined, locationSignal);
         }

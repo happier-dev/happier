@@ -278,10 +278,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
   let surface = createSurfaceContextFixture({
     mount: scenario.fileViewer ? {
       kind: 'destination',
-      destination: { localId: scenario.fileViewer.owner === 'project'
+      destination: { pluginId: DESIGN_PLUGIN_ID, localId: scenario.fileViewer.owner === 'project'
         ? DESIGN_PROJECT_REPO_FILE_VIEWER_ID : DESIGN_SESSION_REPO_FILE_VIEWER_ID },
       container: 'detailsTab',
-    } : { kind: 'page' },
+    } : { kind: 'destination', destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID }, container: 'appPage' },
     target: scenario.fileViewer?.owner === 'session'
       ? { kind: 'session', sessionId: 'session' }
       : { kind: scenario.fileViewer?.owner ?? 'app' },
