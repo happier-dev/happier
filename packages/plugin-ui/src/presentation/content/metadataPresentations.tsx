@@ -267,7 +267,6 @@ export function HappierMetadataCompare(
           {nowLabel}
         </HappierText>
         <HappierText
-          numberOfLines={1}
           style={{
             ...headerText,
             color: colors.mutedText,
