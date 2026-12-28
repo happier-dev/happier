@@ -515,8 +515,6 @@ export type HostAgentIsolationLaunchSnapshot = Readonly<{
         accountSettingsApplication?: import('./agentLaunchFrame').AgentLaunchAccountSettingsApplication;
         /** Live Session lease output; never Machine metadata or general env. */
         sessionMcpContext?: SessionMcpLocalContext;
-        /** Marks that a single-command operation launch retired its ephemeral runtimeHome on clean exit. */
-        onOperationRuntimeSelfRetired?: () => void;
     }>;
 }>;
 

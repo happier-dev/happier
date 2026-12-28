@@ -42,7 +42,6 @@ import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocatio
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveTerminalShell } from './shells';
 import { createTerminalNativeLaunch } from './nativeLaunch';
-import { withAgentLaunchOperationSelfRetirement } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { readAgentLaunchTerminalExecFailure } from '@/daemon/agentIsolation/agentLaunchDiagnostics';
 import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { createTerminalUrlDetector, type DetectedTerminalUrl } from './urlDetection';
@@ -360,8 +359,6 @@ type PtySession = {
   ownerCapture?: Promise<OwnerRemainderCapture | undefined>;
   ownerRetirement?: Promise<void>;
   nativeLaunch?: ReturnType<typeof createTerminalNativeLaunch>;
-  selfRetiredRuntimeHome?: boolean;
-  onOperationRuntimeSelfRetired?: () => void;
   nativeExecutionIdentity?: AgentIsolationMemberNativeIdentity;
   personShell?: EnsureOk['personShell'];
   agentLoginLaunchId?: AgentSignInLaunchId;
@@ -644,7 +641,6 @@ export function createTerminalPtySessionManager(params: Readonly<{
   const removeSession = (session: PtySession): void => {
     session.nativeLaunch?.finish();
     session.nativeLaunch = undefined;
-    session.onOperationRuntimeSelfRetired = undefined;
     session.agent = undefined;
     for (const observer of session.exitObservers) observer({ kind: 'unavailable' });
     session.exitObservers.clear();
@@ -865,28 +861,13 @@ export function createTerminalPtySessionManager(params: Readonly<{
       seenLimit: config.urlDedupeLimit,
     });
     // An adopted held Agent consumed its launch preamble when the previous runner started it.
-    const rawStdinPreamble = authorizedProjectLaunch?.stdinPreamble ?? (held?.adopted ? undefined : input.agent?.stdinPreamble);
-    const selfRetiringPreamble = input.holdUntilExit && authorizedProjectLaunch?.onOperationRuntimeSelfRetired && rawStdinPreamble?.byteLength
-      ? withAgentLaunchOperationSelfRetirement(rawStdinPreamble)
-      : null;
-    const stdinPreamble = selfRetiringPreamble ?? rawStdinPreamble;
-    const onSelfRetired = selfRetiringPreamble ? authorizedProjectLaunch?.onOperationRuntimeSelfRetired : undefined;
+    const stdinPreamble = authorizedProjectLaunch?.stdinPreamble ?? (held?.adopted ? undefined : input.agent?.stdinPreamble);
     const nativeLaunch = stdinPreamble?.byteLength
-      ? createTerminalNativeLaunch(
-        stdinPreamble,
-        data => pty.write(data),
-        onSelfRetired ? {
-          onOperationRuntimeRetired: () => {
-            session.selfRetiredRuntimeHome = true;
-            onSelfRetired();
-          },
-        } : undefined,
-      )
+      ? createTerminalNativeLaunch(stdinPreamble, data => pty.write(data))
       : undefined;
     const session: PtySession = {
       ...(recordedRestart ? { recordedRestart } : {}),
       ...(nativeLaunch ? { nativeLaunch } : {}),
-      ...(onSelfRetired ? { onOperationRuntimeSelfRetired: onSelfRetired } : {}),
       ...(input.nativeExecutionIdentity ? { nativeExecutionIdentity: input.nativeExecutionIdentity } : {}),
       ...(input.personShell ? { personShell: input.personShell } : {}),
       ...(input.agentLoginLaunchId !== undefined ? { agentLoginLaunchId: input.agentLoginLaunchId } : {}),
@@ -1009,7 +990,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
     session.disposables.push(
       pty.onExit((e) => {
-        nativeLaunch?.finish(publishOutput);
+        nativeLaunch?.finish();
         if (outputSanitizer) consumePayloadBytes(Buffer.from(outputSanitizer.flushBytes()));
         session.lastActivityAtMs = now();
         const finalByteOffset = session.byteRing.bounds().totalBytesWritten;
@@ -1019,7 +1000,6 @@ export function createTerminalPtySessionManager(params: Readonly<{
         session.decoder = undefined;
         session.urlDetector = undefined;
         session.nativeLaunch = undefined;
-        session.onOperationRuntimeSelfRetired = undefined;
         session.processOutputObservers.clear();
         session.viewerSizes.clear();
         session.ended = true;

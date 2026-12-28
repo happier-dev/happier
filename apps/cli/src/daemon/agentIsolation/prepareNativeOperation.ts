@@ -131,11 +131,6 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   let workingDirectory: string;
   let target: AgentLaunchMaterialization | undefined;
   let agentIsolation: HostAgentIsolationLaunchContext;
-  let selfRetiredRuntimeHome = false;
-  const operationRetirementHooks = {
-    onPrepareLaunch: () => { selfRetiredRuntimeHome = false; },
-    onOperationRuntimeSelfRetired: () => { selfRetiredRuntimeHome = true; },
-  };
   if (placement === 'member') {
     if (!input.preparedIdentity && !machine.readMember) throw unavailable();
     const memberInput = { requesterIdentity, rpcContext: input.ingress, signal: input.signal };
@@ -147,7 +142,7 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
     if (!input.preparedIdentity) assertHostRequesterExecutionAdmissionForHost({ identity: selected, snapshot: memberSnapshot, agentLaunchKind: 'exec' });
     memberIdentity = native.identity;
     workingDirectory = native.identity.workspaceRoot;
-    agentIsolation = createAgentIsolationOperationContext({ ...operation, ...operationRetirementHooks,
+    agentIsolation = createAgentIsolationOperationContext({ ...operation,
       readMaterial: () => input.readMaterial(native.identity),
       machine: { ...machine, read: () => memberSnapshot }, memberIdentity,
       rpcContext: input.ingress, daemonObservation: native.daemonObservation });
@@ -159,7 +154,7 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
     if (!material) throw unavailable();
     target = projectAgentIsolationOperationMaterial(nativeIdentity, material);
     workingDirectory = nativeIdentity.home;
-    agentIsolation = createAgentIsolationOperationContext({ ...operation, ...operationRetirementHooks, nativeIdentity,
+    agentIsolation = createAgentIsolationOperationContext({ ...operation, nativeIdentity,
       readMaterial: () => input.readMaterial(nativeIdentity), readTarget: () => target });
   }
   const launch = agentIsolation.read()?.launch;
@@ -182,13 +177,6 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
         prepareConnectedAccountOperationSelection: material.prepareConnectedAccountOperationSelection } : {}),
       async dispose() {
         target = undefined;
-        // If the single finite child already retired its ephemeral operation
-        // runtimeHome cleanly inside `agent-launch`, skip spawning a second
-        // `retire_operation` process. Abnormal aborts/SIGKILL still fall back.
-        if (selfRetiredRuntimeHome) {
-          await material?.dispose();
-          return;
-        }
         // The caller's native process custody has settled before this lease releases.
         // Its cancellation may already be aborted; cleanup is still awaited.
         try {

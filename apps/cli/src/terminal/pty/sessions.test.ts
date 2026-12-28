@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
 import { createRequire } from 'node:module';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 
@@ -26,7 +30,8 @@ import { terminateProcessCustodyByJob, waitForProcessCustodyHandshake } from '@/
 import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { Disposable, PtyExitEvent, PtyProcess, PtyProvider, PtySpawnParams } from './provider';
 import { executeHostFiniteTerminalProcess } from './finiteProcess';
-import { encodeAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { encodeAgentLaunchFrame, readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { executeAgentLaunchPayload } from '@/daemon/agentIsolation/agentLaunchShim';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { createPythonPtyRelayProvider, resolvePythonPtyRelayExecutable } from './pythonRelay';
 import { readDaemonTerminalPtyConfig } from './config';
@@ -2551,77 +2556,41 @@ describe('native requester PTY transport', () => {
       expect(manager.list()).toHaveLength(0);
     } finally { manager.dispose(); }
   });
-  it('marks operation runtime self-retired only on explicit stripped marker and falls back on SIGKILL/137 or unmarked exit', async () => {
-    const AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED = '\x1b]777;happier-agent-launch-operation-runtime-retired\x07';
+  it.skipIf(process.platform === 'win32')('keeps XDG files between successive finite PTYs sharing an operation home', async () => {
     const provider = new FakeByteHookProvider();
-    const manager = createTerminalPtySessionManager({
-      ptyProvider: provider,
-      platform: 'linux',
-      env: BASH_ENV,
-      config: defaultConfig(),
-      probeProcessGroup: () => 'absent',
-    });
+    const manager = createTerminalPtySessionManager({ ptyProvider: provider, platform: 'linux', env: BASH_ENV,
+      config: defaultConfig(), probeProcessGroup: () => 'absent', stopProcessTree: async () => {} });
+    const root = await mkdtemp(join(tmpdir(), 'shared-project-operation-'));
+    const runtimeHome = join(root, 'runtime/operations/0123456789abcdef01234567');
+    const scripts = [
+      "const fs=require('node:fs');const dir=process.env.XDG_CONFIG_HOME;fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(dir+'/setup','ready')",
+      "const fs=require('node:fs');if(fs.readFileSync(process.env.XDG_CONFIG_HOME+'/setup','utf8')!=='ready')process.exit(7)",
+    ];
+    const streams = () => ({ agentHome: root, input: Readable.from([]), stdout: new PassThrough(), stderr: new PassThrough() });
     try {
-      // (a) Clean in-process retirement emits marker (even fragmented + synchronous exit), stripped from output.
-      let selfRetiredCount = 0;
-      const cleanLaunch = {
-        ...nativeLaunch(),
-        onOperationRuntimeSelfRetired: () => { selfRetiredCount += 1; },
-      };
-      const cleanPending = manager.ensure({
-        terminalKey: 'self-retire-clean',
-        cwd: '/fixture',
-        sessionId: 'member-session',
-        custody,
-        holdUntilExit: true,
-        nativeExecutionIdentity: member,
-        authorizedNativeLaunch: cleanLaunch,
-        launchProcess: { file: '/bin/sh', args: [] },
-      });
-      await Promise.resolve();
-      const cleanPty = provider.spawned[0]!.pty;
-      cleanPty.ownedProcessGroupId = 4242;
-      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY));
-      // Coalesced accepted + user bytes + fragmented retired marker + synchronous exit in same tick!
-      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_ACCEPTED + 'hello' + AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED.slice(0, 12)));
-      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED.slice(12)));
-      cleanPty.emitExit({ exitCode: 0, signal: 0 });
-      const cleanOpened = await cleanPending;
-      if (!cleanOpened.ok) throw new Error(cleanOpened.errorCode);
-      expect(selfRetiredCount).toBe(1);
-      const cleanBytes = manager.readBytes({ terminalId: cleanOpened.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 });
-      if (!cleanBytes.ok || cleanBytes.mode !== 'bytes') throw new Error('Expected bytes');
-      expect(Buffer.concat(cleanBytes.chunks.map(c => c.bytes)).toString('utf8')).toBe('hello');
-
-      // (b) sudo SIGKILL/OOM (exitCode=137, signal=0) or cleanup throw (exitCode=1, signal=null) without marker MUST NOT self-retire.
-      for (const [label, exit] of [
-        ['sigkill-137', { exitCode: 137, signal: 0 }],
-        ['cleanup-throw', { exitCode: 1, signal: null }],
-      ] as const) {
-        let unmarkedSelfRetired = 0;
-        const unmarkedLaunch = {
-          ...nativeLaunch(),
-          onOperationRuntimeSelfRetired: () => { unmarkedSelfRetired += 1; },
+      for (const [index, script] of scripts.entries()) {
+        // The PTY boundary delivers the production frame to the real RunAs shim.
+        const authorizedNativeLaunch = { ...nativeLaunch(), cwd: root,
+          stdinPreamble: encodeAgentLaunchFrame({ v: 1, executable: process.execPath, args: ['-e', script], cwd: root,
+            runtimeHome, environment: {}, selectedMaterials: [] }),
+          onOperationRuntimeSelfRetired() {},
         };
-        const pending = manager.ensure({
-          terminalKey: `self-retire-${label}`,
-          cwd: '/fixture',
-          sessionId: 'member-session',
-          custody,
-          holdUntilExit: true,
-          nativeExecutionIdentity: member,
-          authorizedNativeLaunch: unmarkedLaunch,
-          launchProcess: { file: '/bin/sh', args: [] },
-        });
+        const pending = manager.ensure({ terminalKey: `setup-${index}`, cwd: root, holdUntilExit: true,
+          authorizedNativeLaunch, launchProcess: { file: process.execPath, args: [] } });
         await Promise.resolve();
-        const pty = provider.spawned.at(-1)!.pty;
-        pty.ownedProcessGroupId = 4243;
-        pty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY + AGENT_LAUNCH_TERMINAL_ACCEPTED + 'partial'));
+        const pty = provider.spawned[index]!.pty;
+        pty.ownedProcessGroupId = 4242 + index;
+        pty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY + AGENT_LAUNCH_TERMINAL_ACCEPTED));
         const opened = await pending;
         if (!opened.ok) throw new Error(opened.errorCode);
-        pty.emitExit({ exitCode: exit.exitCode, ...(exit.signal !== null ? { signal: exit.signal } : {}) });
-        expect(unmarkedSelfRetired).toBe(0);
+        const frame = await readAgentLaunchFrame(Readable.from([Buffer.from(pty.writes[0]!, 'base64')], { objectMode: false }));
+        const exit = await executeAgentLaunchPayload(frame, streams());
+        pty.emitExit({ exitCode: exit.code ?? 1 });
+        expect(await manager.waitForExit({ terminalId: opened.terminalId }),
+          `Setup step ${index + 1} must exit successfully`).toMatchObject({ kind: 'exited', exit: { exitCode: 0 } });
       }
-    } finally { manager.dispose(); }
+      await executeAgentLaunchPayload({ v: 1, action: 'retire_operation', runtimeHome }, streams());
+      await expect(stat(runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { manager.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 });

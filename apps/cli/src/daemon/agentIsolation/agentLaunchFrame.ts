@@ -504,14 +504,6 @@ export function transformAgentLaunchFrameEnvironment(
   return encodeAgentLaunchFrame({ ...payload, environment: transform(payload.environment) });
 }
 
-/** Marks a single-command operation launch frame to retire its ephemeral operation
- * runtimeHome in the same `agent-launch` process right after child exit. */
-export function withAgentLaunchOperationSelfRetirement(preamble: Uint8Array): Buffer | null {
-  const payload = decodeLaunchPayloadFromPreamble(preamble);
-  if (!payload) return null;
-  return encodeAgentLaunchFrame({ ...payload, retireOperationRuntime: true });
-}
-
 async function readExactly(input: Readable, length: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let remaining = length;

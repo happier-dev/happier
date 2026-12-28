@@ -299,26 +299,17 @@ describe.skipIf(process.platform !== 'linux')('finite native operation runtime',
     }
   });
 
-  it('skips the separate retire_operation spawn in dispose() after the launch shim self-retires, while keeping fallback when unretired', async () => {
+  it('retires the operation home when the shared lease is disposed after both commands', async () => {
     const agentHome = await home();
-    const selfRetiredLease = await operation(agentHome, 'self-retired-op');
-    const input = { ...launch(agentHome, 'self-retired-op', ''), retireOperationRuntime: true as const };
-    expect(await executeAgentLaunchPayload(input, io(agentHome))).toEqual({ code: 0, signal: null });
-    await expect(stat(input.runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
-
+    const lease = await operation(agentHome, 'shared-retire-op');
+    const input = launch(agentHome, 'shared-retire-op', '');
+    for (const command of [input, { ...input, args: ['-e', 'process.exitCode = 0'] }]) {
+      expect(await executeAgentLaunchPayload(command, io(agentHome))).toEqual({ code: 0, signal: null });
+      expect(await stat(input.runtimeHome)).toBeDefined();
+    }
     const retireCountBefore = boundary.retireCalls;
-    selfRetiredLease.agentIsolation.read()?.launch?.onOperationRuntimeSelfRetired?.();
-    // Should skip spawning sudo agent-launch retire_operation cleanly.
-    await selfRetiredLease.dispose();
-    expect(boundary.retireCalls).toBe(retireCountBefore);
-
-    // Without self-retirement notification, dispose() still retires the operation runtime via fallback.
-    const fallbackLease = await operation(agentHome, 'fallback-retire-op');
-    const fallbackInput = launch(agentHome, 'fallback-retire-op', '');
-    expect(await executeAgentLaunchPayload(fallbackInput, io(agentHome))).toEqual({ code: 0, signal: null });
-    expect(await stat(fallbackInput.runtimeHome)).toBeDefined();
-    await fallbackLease.dispose();
+    await lease.dispose();
     expect(boundary.retireCalls).toBe(retireCountBefore + 1);
-    await expect(stat(fallbackInput.runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(input.runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
