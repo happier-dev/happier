@@ -27,6 +27,28 @@ const initialPublish = publish('Initial');
 const local = createWorkflowEditorDraft({ draftId: 'local', name: 'Release notes', blocks: [review, initialPublish] });
 
 describe('listWorkflowDraftDifferences', () => {
+    it('shows added and removed descriptions only when document details are compared', () => {
+        expect(listWorkflowDraftDifferences(local, local, { local: undefined, current: 'Notes' }).description)
+            .toEqual({ local: '', current: 'Notes' });
+        expect(listWorkflowDraftDifferences(local, local, { local: 'Notes', current: undefined }).description)
+            .toEqual({ local: 'Notes', current: '' });
+        expect(listWorkflowDraftDifferences(local, local).description).toBeUndefined();
+    });
+
+    it('shows an authored result field reorder only on the affected step', () => {
+        const issues = { type: 'string' } as const;
+        const commits = { type: 'number' } as const;
+        const draft = (properties: Record<string, typeof issues | typeof commits>) => createWorkflowEditorDraft({
+            draftId: 'draft', blocks: [{ kind: 'group', id: 'group', body: [{
+                ...review, result: { kind: 'json', schema: { type: 'object', properties } },
+            }] }],
+        });
+        const before = draft({ issues, commits });
+        const after = draft({ commits, issues });
+        expect(listWorkflowDraftDifferences(after, before).blocks).toMatchObject([{ blockId: 'review', kind: 'changed' }]);
+        expect(listWorkflowDraftDifferences(before, before).blocks).toEqual([]);
+    });
+
     it('shows prompt text and workflow-reference changes as before and after values', () => {
         const current = { ...local, blocks: [{ ...review,
             document: { ...review.document, text: 'Check the release', references: [] } }, initialPublish] };

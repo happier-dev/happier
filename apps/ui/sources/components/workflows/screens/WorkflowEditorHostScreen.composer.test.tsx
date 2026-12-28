@@ -1219,7 +1219,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it.each(['reveals its typed source location', 'keeps unchanged invalid Steps local', 'enables Run after direct Save', 'refuses a real disk change before Save', 'preserves metadata through Steps and YAML'] as const)('repairs the initial malformed repository source: %s', async scenario => {
+    it.each(['reveals its typed source location', 'keeps unchanged invalid Steps local', 'enables Run after direct Save', 'refuses a real disk change before Save', 'preserves metadata through Steps and YAML', 'removes title and description through Steps Save'] as const)('edits repository source: %s', async scenario => {
         const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { join } = await import('node:path');
@@ -1342,6 +1342,38 @@ describe('editor workflow composer', () => {
             const editor = () => screen.root.findByType(CodeEditor);
             const body = () => screen.root.findByType(WorkflowEditorBody);
             await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe('Known good control'));
+            if (scenario === 'removes title and description through Steps Save') {
+                const control = await readFile(join(rootPath, controlPath), 'utf8');
+                const yamlAction = body().props.menuActions?.find(action => action.id === 'yaml');
+                if (!yamlAction) throw new Error('Expected the YAML editor action');
+                await act(async () => yamlAction.onSelect());
+                await waitForHomeGovernance(() => expect(editor().props.value).toBe(control));
+                const removed = control.replace(/^title:.*\n|^description:.*\n/gm, '');
+                await act(async () => {
+                    yamlWebView.draft = removed;
+                    for (const [type, payload] of [['ready', {}], ['docChanged', { doc: removed }]] as const) {
+                        invokeTestInstanceHandler(screen.root.findByType(WebView), 'onMessage', {
+                            nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) },
+                        });
+                    }
+                });
+                await screen.pressByTestIdAsync('workflow-repository-editor:steps');
+                await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).not.toBe('Known good control'));
+                const draft = body().props.draftStore.get();
+                await act(async () => body().props.onChange({ ...draft, blocks: [{ ...draft.blocks[0]!, id: 'revised' }] }));
+                await act(async () => body().props.onSave());
+                await waitForHomeGovernance(() => expect(body().props.saveStatus.kind).toBe('saved'));
+                const persisted = await readFile(join(rootPath, controlPath), 'utf8');
+                expect(persisted).toContain('id: revised');
+                expect(persisted).not.toMatch(/^(title|description):/m);
+                expect(writes).toEqual([{ workflow: controlWorkflow, expectedHash: createHash('sha256').update(control).digest('hex'), yaml: persisted }]);
+                await screen.update(<></>);
+                await screen.update(render(controlWorkflow));
+                await waitForHomeGovernance(() => expect(body().props.draftStore.get().blocks[0]?.id).toBe('revised'));
+                expect(body().props.draftStore.get().name).not.toBe('Known good control');
+                expect(body().props.description).toBeUndefined();
+                return;
+            }
             await screen.update(<></>);
             await screen.update(render());
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(CodeEditor).map(node => node.props.value)).toEqual([broken]));

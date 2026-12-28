@@ -164,9 +164,12 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             const authoredDocument = definition !== undefined && selectedDocument ? { ...selectedDocument, definition } : undefined;
             const authoredYaml = authoredDocument === undefined ? undefined : await serializeWorkflowDocumentYamlV1(authoredDocument);
             if (!isCurrent()) return false;
+            // Steps opened from edited YAML carry the whole document, including deliberate metadata removals.
+            const content = visualSeed === undefined && definition && authoredDocument
+                ? { ...readWorkflowDocumentAuthoredDetailsV1(authoredDocument), definition }
+                : { yaml: authoredYaml ?? value };
             const result = await saveRepositoryWorkflowEditorDefinition({ ...seed, accountLifetime: lifetime,
-                expectedHash: baseline.digest,
-                content: definition && authoredDocument ? { ...readWorkflowDocumentAuthoredDetailsV1(authoredDocument), definition } : { yaml: value },
+                expectedHash: baseline.digest, content,
                 changed: definition !== undefined || value !== baseline.yaml });
             if (!result || !isCurrent()) return false;
             // The Machine accepted the write; reuse the document owner to advance the local saved projection.

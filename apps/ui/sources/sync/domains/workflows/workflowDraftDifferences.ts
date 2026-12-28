@@ -1,4 +1,5 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { sameWorkflowResultFieldOrderV1 } from '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1';
 import { getWorkflowBlockList, getWorkflowDraftBlockIndex, type WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowChildLists, type WorkflowActionFieldBindingV1, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowStoreVersionResultV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
@@ -206,8 +207,13 @@ export function listWorkflowDraftDifferences(
         label: workflowBlockReferenceLabel(block),
         kind: 'onlyLocal',
       });
-    else if (moved || !pluginJsonValuesEqual(ownFields(block), ownFields(other))) {
-      const field = moved ? undefined : nameDifference(block, other);
+    else {
+      const ownFieldsEqual = pluginJsonValuesEqual(ownFields(block), ownFields(other));
+      // Compare only the leaf's own result. Its failure handler and other child blocks are compared by id.
+      const orderChanged = ownFieldsEqual && ('result' in block || block.kind === 'code')
+        && !sameWorkflowResultFieldOrderV1([{ ...block, onFailure: undefined }], [{ ...other, onFailure: undefined }]);
+      if (!moved && ownFieldsEqual && !orderChanged) continue;
+      const field = moved || orderChanged ? undefined : nameDifference(block, other);
       const fields = contentDifferences(block, other);
       blocks.push({
         blockId: block.id,
@@ -226,10 +232,12 @@ export function listWorkflowDraftDifferences(
         kind: 'onlyCurrent',
       });
   }
+  const localDescription = descriptions?.local ?? '';
+  const currentDescription = descriptions?.current ?? '';
   return {
     name: local.name !== current.name,
-    ...(descriptions?.local !== undefined && descriptions.current !== undefined && descriptions.local !== descriptions.current
-      ? { description: { local: descriptions.local, current: descriptions.current } } : {}),
+    ...(localDescription !== currentDescription
+      ? { description: { local: localDescription, current: currentDescription } } : {}),
     settings: !pluginJsonValuesEqual(settingsOf(local), settingsOf(current)),
     blocks,
     ...(bundle ? { automations: automationDifferences(bundle.automations.local, bundle.automations.current),
