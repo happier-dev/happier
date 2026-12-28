@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import type { PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
 import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
@@ -311,8 +311,11 @@ export type TriageEntrySessionStartControllerV1 = Readonly<{
     configuredResult: TriageRunConfiguredActionResultV1 | null;
     /** The canonical custody's prompt, immutable while this orchestration can only resume. */
     pendingOrchestrationPrompt: string | null;
-    /** A linked selected-PR Session whose Review the reader has not started yet; it outlives a closed form. */
+    /** A linked selected-PR Session whose Review preparation or recovery outlives a closed form. */
     review: TriagePendingPullRequestReviewV1 | null;
+    reviewChooserPhase: TriageReviewChooserPhaseV1;
+    setReviewChooserPhase: (pending: TriagePendingPullRequestReviewV1, phase: TriageReviewChooserPhaseV1) => void;
+    finishReview: (pending: TriagePendingPullRequestReviewV1) => void;
     /** Counts the asks for that Review's start form: one when its Session is ready, one per later Review press. */
     reviewFormRequest: number;
     /** Another Review press on the Session that is already made. */
@@ -338,7 +341,24 @@ export type TriagePendingPullRequestReviewV1 = Readonly<{
     comparisonSource?: ScmComparisonSource;
 }>;
 
-const IDLE: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'idle' });
+export type TriageReviewControlFailureV1 = Readonly<{
+    code: string; message?: string; details?: ProtocolJsonValue; diagnostics?: readonly string[];
+    requestId?: string; phase?: string; effectAttempted?: boolean;
+}>;
+
+export type TriageReviewChooserPhaseV1 =
+    | Readonly<{ kind: 'idle' | 'choosing' | 'starting' | 'settled' }>
+    | Readonly<{ kind: 'failed'; failure: 'reviewRefused' | 'reviewUnknown' | 'open'; hostFailure?: TriageReviewControlFailureV1 }>;
+
+export function isTriageReviewChooserBusyV1(phase: TriageReviewChooserPhaseV1): boolean {
+    return phase.kind === 'choosing' || phase.kind === 'starting' || phase.kind === 'settled';
+}
+
+export function isTriageReviewChooserOpenOnlyV1(phase: TriageReviewChooserPhaseV1): boolean {
+    return phase.kind === 'failed' && (phase.failure === 'reviewUnknown' || phase.failure === 'open');
+}
+
+const IDLE = Object.freeze({ kind: 'idle' as const });
 const WAITING_FOR_APPROVAL: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'waitingForApproval' });
 const RESOLVING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'resolving' });
 const CHOOSING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'choosing' });
@@ -577,16 +597,28 @@ export function createTriageEntrySessionStartController(
     };
     const setPhase = (value: TriageEntrySessionStartPhaseV1) => { phase = value; notify(); };
     let review: TriagePendingPullRequestReviewV1 | null = null;
+    let reviewChooserPhase: TriageReviewChooserPhaseV1 = IDLE;
     let reviewFormRequest = 0;
     let reviewFormTaken = 0;
-    const setReview = (value: TriagePendingPullRequestReviewV1 | null) => {
+    const replaceReview = (value: TriagePendingPullRequestReviewV1 | null) => {
         review = value;
+        reviewChooserPhase = IDLE;
         if (value !== null) reviewFormRequest += 1;
+    };
+    const setReview = (value: TriagePendingPullRequestReviewV1 | null) => {
+        replaceReview(value);
         notify();
     };
-    const requestReviewForm = () => { if (review !== null) { reviewFormRequest += 1; notify(); } };
+    const setReviewChooserPhase: TriageEntrySessionStartControllerV1['setReviewChooserPhase'] = (pending, value) => {
+        if (review !== pending) return;
+        reviewChooserPhase = value;
+        notify();
+    };
+    const canChooseReview = () => review !== null
+        && !isTriageReviewChooserBusyV1(reviewChooserPhase) && !isTriageReviewChooserOpenOnlyV1(reviewChooserPhase);
+    const requestReviewForm = () => { if (canChooseReview()) { reviewFormRequest += 1; notify(); } };
     const takeReviewFormRequest = () => {
-        if (review === null || reviewFormTaken === reviewFormRequest) return false;
+        if (!canChooseReview() || reviewFormTaken === reviewFormRequest) return false;
         reviewFormTaken = reviewFormRequest;
         return true;
     };
@@ -600,8 +632,8 @@ export function createTriageEntrySessionStartController(
     // fact here: a Session the user navigates back to is reached through its
     // link, not through a remembered start.
     const custody = ({ current: null } as { current: TriageEntrySessionStartCustodyV1 | null });
-    const hasPendingWork = () => configuredOutcomeUnknown
-        || (admittedReview && (inFlight.current || custody.current !== null || review !== null));
+    const hasPendingWork = () => configuredOutcomeUnknown || review !== null
+        || (admittedReview && (inFlight.current || custody.current !== null));
     // Absent options resolve to the one module-level default, so the ordinary
     // caller keeps a referentially stable `start`.
     const mintCreationKey = options?.mintCreationKey ?? mintRandomCreationKey;
@@ -1263,8 +1295,11 @@ export function createTriageEntrySessionStartController(
         clearConfiguredStart();
         admittedReview = false;
         authoringResult = undefined;
-        review = null;
+        replaceReview(null);
         setPhase(IDLE);
+    };
+    const finishReview: TriageEntrySessionStartControllerV1['finishReview'] = pending => {
+        if (review === pending) reset();
     };
 
     const waitForSettled = () => inFlight.current ? new Promise<TriageEntrySessionStartControllerV1>((resolve) => {
@@ -1382,16 +1417,17 @@ export function createTriageEntrySessionStartController(
             || (recovery?.kind === 'handoff' && recovery.uncertainPhase !== undefined);
         if (result.status === 'seeded' || result.status === 'cancelled') authoringResult = result.status;
         if (result.status === 'awaitingReview' && result.result?.type === 'linked' && result.result.review && result.reviewInstructions && preparedAction) {
-            review = { actionId: preparedAction.handoff.configuredActionId, sessionId: result.result.sessionId,
+            replaceReview({ actionId: preparedAction.handoff.configuredActionId, sessionId: result.result.sessionId,
                 review: result.result.review, instructions: result.reviewInstructions,
-                ...(preparedComparison === undefined ? {} : { comparisonSource: preparedComparison }) };
-            reviewFormRequest += 1;
+                ...(preparedComparison === undefined ? {} : { comparisonSource: preparedComparison }) });
         }
         setPhase({ kind: 'handoffSettled', result });
     };
 
     const readSnapshot = (): TriageEntrySessionStartControllerV1 => Object.freeze({
-        phase, review, reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, prepareAction, settleAction, configuredResult, reset, ...(authoringResult === undefined ? {} : { authoringResult }),
+        phase, review, reviewChooserPhase, setReviewChooserPhase, finishReview,
+        reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, prepareAction, settleAction, configuredResult, reset,
+        ...(authoringResult === undefined ? {} : { authoringResult }),
         pendingOrchestrationPrompt: preparedAction?.singleIntent?.kind === 'orchestrate' && (configuredResult?.recovery !== undefined || configuredOutcomeUnknown)
             ? preparedAction.singleIntent.prompt : custody.current?.input.orchestrate === true
                 ? custody.current.input.delivery?.text ?? null : null,

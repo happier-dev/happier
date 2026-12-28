@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, TriagePreparePullRequestReviewResultV1Schema, TriageStartPullRequestReviewInputV1Schema } from '../../actions/entrySessionProtocol.js';
 import { createTriageStartPullRequestReviewActionHandler } from '../../actions/entrySession.js';
-import type { TriagePendingPullRequestReviewV1 } from './useEntrySessionStart.js';
+import type { TriagePendingPullRequestReviewV1, TriageReviewChooserPhaseV1 } from './useEntrySessionStart.js';
 import { TriagePullRequestReviewChooser } from './PullRequestReviewChooser.js';
 import { readTriageActionsForSurface } from '../../actions/actionsCatalog.js';
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../settings/actions.js';
@@ -119,12 +119,14 @@ openResource: (reference: unknown) => Promise<void> = async () => { throw new Er
     const invokingAction = usePluginUiFocusTarget();
     const [formRequest, setFormRequest] = React.useState(0);
     const taken = React.useRef(0);
+    const [phase, setPhase] = React.useState<TriageReviewChooserPhaseV1>({ kind: 'idle' });
+    const ask = () => setFormRequest(count => count + 1);
     return (
       <>
         <Button
           title="Run code review"
           focusTarget={invokingAction}
-          onPress={() => { setFormRequest(count => count + 1); }}
+          onPress={ask}
         />
         {formRequest > 0 ? (
           <TriagePullRequestReviewChooser
@@ -135,8 +137,10 @@ openResource: (reference: unknown) => Promise<void> = async () => { throw new Er
               taken.current = formRequest;
               return true;
             }}
-            onBusyChange={() => {}}
-            onFinished={() => { setFormRequest(0); }}
+            phase={phase}
+            requestForm={ask}
+            onPhaseChange={(_pending, next) => setPhase(next)}
+            onFinished={() => { taken.current = 0; setPhase({ kind: 'idle' }); setFormRequest(0); }}
           />
         ) : null}
       </>

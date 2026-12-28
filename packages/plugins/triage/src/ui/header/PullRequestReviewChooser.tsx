@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
   Button,
@@ -18,16 +18,14 @@ import { prepareTriagePullRequestReviewContinuationV1, settleTriagePullRequestRe
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
-import type { TriagePendingPullRequestReviewV1 } from './useEntrySessionStart.js';
-
-type ReviewControlFailureV1 = Readonly<{
-  code: string; message?: string; details?: ProtocolJsonValue; diagnostics?: readonly string[];
-  requestId?: string; phase?: string; effectAttempted?: boolean;
-}>;
-
-type ReviewChooserPhaseV1 =
-  | Readonly<{ kind: 'idle' | 'choosing' | 'starting' | 'settled' }>
-  | Readonly<{ kind: 'failed'; failure: 'reviewRefused' | 'reviewUnknown' | 'open'; hostFailure?: ReviewControlFailureV1 }>;
+import {
+  isTriageReviewChooserBusyV1,
+  isTriageReviewChooserOpenOnlyV1,
+  type TriageEntrySessionStartControllerV1,
+  type TriagePendingPullRequestReviewV1,
+  type TriageReviewChooserPhaseV1,
+  type TriageReviewControlFailureV1,
+} from '../../sessions/entrySessionStartController.js';
 
 export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
   pending: TriagePendingPullRequestReviewV1;
@@ -35,10 +33,10 @@ export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
   formRequest: number;
   /** The entry's controller hands out each ask once. */
   takeFormRequest: () => boolean;
-  /** Whether the form or the start it submitted is under way, for the Review button above. */
-  onBusyChange: (busy: boolean) => void;
-  /** Retires the chooser after the Review or its Session opened. */
-  onFinished: () => void;
+  requestForm: () => void;
+  phase: TriageReviewChooserPhaseV1;
+  onPhaseChange: TriageEntrySessionStartControllerV1['setReviewChooserPhase'];
+  onFinished: TriageEntrySessionStartControllerV1['finishReview'];
 }>;
 
 /**
@@ -49,39 +47,33 @@ export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
 export function TriagePullRequestReviewChooser(
   props: TriagePullRequestReviewChooserPropsV1,
 ): React.ReactElement | null {
-  const { pending, formRequest, takeFormRequest, onBusyChange } = props;
+  const { pending, phase, formRequest, takeFormRequest } = props;
+  const setPhase = (value: TriageReviewChooserPhaseV1) => props.onPhaseChange(pending, value);
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const linkedSession = useLinkedSessionOpen();
   const startReview = useExecutePluginAction(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
   const recoveryFocus = usePluginUiFocusTarget();
-  const [phase, setPhase] = React.useState<ReviewChooserPhaseV1>({ kind: 'idle' });
+
   const compositionDraft = React.useRef<ReviewStartInput | undefined>(undefined);
   const lifetime = React.useRef<AbortController | null>(null);
-  const running = React.useRef(false);
   React.useEffect(() => {
     const current = new AbortController();
     lifetime.current = current;
-    return () => { current.abort(); running.current = false; };
+    return () => { current.abort(); };
   }, []);
   const failed = phase.kind === 'failed' ? phase : null;
-  const mustOnlyOpen = failed?.failure === 'reviewUnknown' || failed?.failure === 'open';
-  const busy = phase.kind === 'choosing' || phase.kind === 'starting' || phase.kind === 'settled';
-  React.useEffect(() => {
-    onBusyChange(busy);
-    return () => { onBusyChange(false); };
-  }, [busy, onBusyChange]);
+  const mustOnlyOpen = isTriageReviewChooserOpenOnlyV1(phase);
+  const busy = isTriageReviewChooserBusyV1(phase);
   React.useEffect(() => {
     if (mustOnlyOpen) recoveryFocus.focus();
   }, [mustOnlyOpen, recoveryFocus]);
 
   const openSession = async (): Promise<void> => {
-    const signal = lifetime.current?.signal;
     setPhase({ kind: 'settled' });
-    const result = await linkedSession.open(pending.sessionId);
-    if (signal?.aborted !== false) return;
+    const result = await linkedSession.open(pending.sessionId, pending.review.workspace.serverId);
     if (result?.status === 'opened') {
-      props.onFinished();
+      props.onFinished(pending);
       return;
     }
     setPhase({ kind: 'failed', failure: 'open' });
@@ -95,12 +87,13 @@ export function TriagePullRequestReviewChooser(
       await host.openResource({ kind: 'artifact', artifactId: reviewId });
     } catch {
       if (signal?.aborted === false) await openSession();
+      else setPhase({ kind: 'failed', failure: 'open' });
       return;
     }
-    if (signal?.aborted === false) props.onFinished();
+    props.onFinished(pending);
   };
 
-  const settleReview = async (continuation: TriagePullRequestReviewContinuationOutcomeV1, hostFailure?: ReviewControlFailureV1): Promise<void> => {
+  const settleReview = async (continuation: TriagePullRequestReviewContinuationOutcomeV1, hostFailure?: TriageReviewControlFailureV1): Promise<void> => {
     if (continuation.kind === 'cancelled') { setPhase({ kind: 'idle' }); return; }
     const failure = continuation.kind === 'settled' ? continuation.result.failure : continuation.failure;
     if (continuation.kind === 'settled' && continuation.result.status === 'refused') {
@@ -119,40 +112,40 @@ export function TriagePullRequestReviewChooser(
     if (continuation.kind !== 'settled') {
       setPhase({ kind: 'failed', failure: 'reviewRefused', hostFailure }); return;
     }
+    if (lifetime.current?.signal.aborted !== false) {
+      setPhase({ kind: 'failed', failure: 'open' });
+      return;
+    }
     const reviewId = continuation.result.status === 'accepted' ? continuation.result.review?.reviewId : undefined;
     await (reviewId === undefined ? openSession() : openReview(reviewId));
   };
 
   const runForm = async (): Promise<void> => {
     const signal = lifetime.current?.signal;
-    if (signal === undefined || signal.aborted || running.current) return;
-    running.current = true;
-    try {
-      setPhase({ kind: 'choosing' });
-      const prepared = await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined,
-        { signal, draft: compositionDraft.current });
-      if (signal.aborted) return;
-      if (prepared.draft !== undefined) compositionDraft.current = prepared.draft;
-      if (prepared.kind !== 'ready') { await settleReview(prepared); return; }
-      setPhase({ kind: 'starting' });
-      // The form's button was the person's press, and the host counts a call from this page as that press. Leaving
-      // the page doesn't take a submitted Review back, so the start isn't tied to this mount.
-      const execution = await startReview.execute(prepared.input);
-      if (signal.aborted) return;
-      if (execution.status === 'success') {
-        await settleReview(settleTriagePullRequestReviewContinuationV1(execution.result));
-        return;
-      }
-      if (isPluginActionConfirmationDeclined(execution)) { await settleReview({ kind: 'cancelled' }); return; }
-      const hostFailure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? {
-        code: execution.code, message: execution.message, requestId: execution.requestId,
-        phase: execution.failureCause?.phase, effectAttempted: execution.effectAttempted,
-        details: projectNativeJsonValueForTransport({ details: execution.details,
-          failureCause: execution.failureCause, remediation: execution.remediation }),
-      } : undefined;
-      const mayHaveStarted = execution.status === 'outcomeUnknown' || hostFailure?.effectAttempted === true;
-      await settleReview({ kind: mayHaveStarted ? 'unknown' : 'unavailable' }, hostFailure);
-    } finally { running.current = false; }
+    if (signal === undefined || signal.aborted) return;
+    setPhase({ kind: 'choosing' });
+    const prepared = await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined,
+      { signal, draft: compositionDraft.current });
+    if (signal.aborted) { setPhase({ kind: 'idle' }); return; }
+    if (prepared.draft !== undefined) compositionDraft.current = prepared.draft;
+    if (prepared.kind !== 'ready') { await settleReview(prepared); return; }
+    setPhase({ kind: 'starting' });
+    // The form's button was the person's press, and the host counts a call from this page as that press. Leaving
+    // the page doesn't take a submitted Review back, so the start isn't tied to this mount.
+    const execution = await startReview.execute(prepared.input);
+    if (execution.status === 'success') {
+      await settleReview(settleTriagePullRequestReviewContinuationV1(execution.result));
+      return;
+    }
+    if (isPluginActionConfirmationDeclined(execution)) { await settleReview({ kind: 'cancelled' }); return; }
+    const hostFailure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? {
+      code: execution.code, message: execution.message, requestId: execution.requestId,
+      phase: execution.failureCause?.phase, effectAttempted: execution.effectAttempted,
+      details: projectNativeJsonValueForTransport({ details: execution.details,
+        failureCause: execution.failureCause, remediation: execution.remediation }),
+    } : undefined;
+    const mayHaveStarted = execution.status === 'outcomeUnknown' || hostFailure?.effectAttempted === true;
+    await settleReview({ kind: mayHaveStarted ? 'unknown' : 'unavailable' }, hostFailure);
   };
   const latestRunForm = React.useRef(runForm);
   latestRunForm.current = runForm;
@@ -191,7 +184,7 @@ export function TriagePullRequestReviewChooser(
       <Row gap="small" align="center" wrap>
         {mustOnlyOpen ? null : (
           <Button titleKey="plugins.triage.surface.loadMore.retry" title="Try again" variant="primary"
-            onPress={() => { void runForm(); }} />
+            onPress={props.requestForm} />
         )}
         <Button titleKey="plugins.triage.surface.reviewChooser.open" title="Open session"
           variant={mustOnlyOpen ? 'primary' : 'secondary'}

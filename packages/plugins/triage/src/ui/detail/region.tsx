@@ -96,6 +96,7 @@ import {
 } from '../header/entryActionControls.js';
 import { describeTriageEntrySessionPhaseV1, readTriageEntrySessionNoticeSessionV1, type TriageEntrySessionNoticeV1 } from '../header/sessionStartOutcome.js';
 import {
+  isTriageReviewChooserBusyV1,
   useTriageEntrySessionStart,
   type TriageEntrySessionStartRequestV1,
 } from '../header/useEntrySessionStart.js';
@@ -598,20 +599,20 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     };
     return { kind: 'ready' as const, request: startRequest };
   }, [props, readComparison]);
-  const [reviewBusy, setReviewBusy] = React.useState(false);
+  const reviewBusy = isTriageReviewChooserBusyV1(controller.reviewChooserPhase);
   const pendingReview = controller.review;
   const onAction = React.useCallback(async (request: TriageEntryActionRequestV1) => {
     // The Session for this Review is already made: only its form is asked for. New commits need new code.
     if (request.action.target.kind === 'reviewStart' && pendingReview?.actionId === request.action.actionId
       && (props.snapshot?.reviewRevision?.headSha ?? pendingReview.review.observed.headSha) === pendingReview.review.observed.headSha) {
-      if (!reviewBusy) controller.requestReviewForm();
+      controller.requestReviewForm();
       return null;
     }
     const resolved = await resolveStartRequest(request);
     if (resolved?.kind !== 'ready') return resolved;
     controller.start(resolved.request);
     return null;
-  }, [controller, pendingReview, props.snapshot, resolveStartRequest, reviewBusy]);
+  }, [controller, pendingReview, props.snapshot, resolveStartRequest]);
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
     // The displayed action narrows the chooser. Resolve the executable action only once a person picks.
     const selected = await selectTriageSendRecipientV1(host, { action: request.action, repository: props.repository }, options)
@@ -664,9 +665,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       }
     })();
   }, [props, readComparison]);
-  const retireReviewChooser = React.useCallback(() => {
-    controller.reset();
-  }, [controller]);
+
   const startedSessionId = controller.phase.kind === 'settled'
     && (controller.phase.result.type === 'linked' || controller.phase.result.type === 'opened')
     ? controller.phase.result.sessionId : null;
@@ -799,8 +798,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           pending={controller.review}
           formRequest={controller.reviewFormRequest}
           takeFormRequest={controller.takeReviewFormRequest}
-          onBusyChange={setReviewBusy}
-          onFinished={retireReviewChooser}
+          phase={controller.reviewChooserPhase}
+          requestForm={controller.requestReviewForm}
+          onPhaseChange={controller.setReviewChooserPhase}
+          onFinished={controller.finishReview}
         />
       )}
       {/* The Review form is what comes next; an unopened Session is not a problem while it waits. */}
