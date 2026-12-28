@@ -27,7 +27,7 @@ import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/session
 import { SessionQuestionContextV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
     AccountSignInsRevokeInputSchema, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
-import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, type ManagedMachineSignInOccurrenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, type ManagedMachineSignInOccurrenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { createDeferred, createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -177,6 +177,7 @@ const pendingCensusListReads: string[] = [];
 let managedMachineReads = 0;
 let exactManagedMachineReads: unknown[] = [];
 let managedSignInOccurrences: ManagedMachineSignInOccurrenceV1[] = [];
+let readManagedSignInOccurrences: (() => Promise<Response>) | undefined;
 let pendingSignInMachine: ManagedMachineV1 | null = null;
 const readExecutor = createActionExecutor(createActionExecutorBoundaryFixture({ appShellAction: invokeMountedWorkRead }));
 function readInbox(accountId = 'account-a') {
@@ -448,10 +449,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await screen.update(view(false));
             await screen.update(view(true));
             expect(hookErrors).toEqual([]);
-        } finally { await screen.unmount(); errorSpy.mockRestore(); }
+        } finally { await screen.unmount(); errorSpy.mockRestore(); actionOperationStore.reset(); }
     });
 
-    it('reads the addressed sign-in Machine even when it is outside the deletion inventory', async () => {
+    it('waits for Machine sign-ins and recovers the addressed Machine after a failed read', async () => {
         listRuns.mockResolvedValue(page([]));
         pendingSignInMachine = ManagedMachineV1Schema.parse({ id: 'guest-box', homeId: 'srv_inbox_home',
             custodianAccountId: 'other-account', enrollmentAccountId: 'account-a',
@@ -463,11 +464,67 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         managedSignInOccurrences = [{ homeId: pendingSignInMachine.homeId, managedId: pendingSignInMachine.id,
             requesterAccountId: 'account-a', operationId: 'guest-operation', taskId: 'guest-task',
             promptKind: 'auth.approveRemoteProvisioning', state: 'pending' }];
-        await renderModel();
-        await vi.waitFor(() => expect(model!.items.find(item => item.source.kind === 'managed_machine_sign_in'))
-            .toMatchObject({ sourceLabel: 'Guest box' }));
-        expect(exactManagedMachineReads).toEqual([{ homeId: 'srv_inbox_home', managedId: 'guest-box' }]);
-        expect(managedMachineReads).toBe(1); // The deletion reminder still owns its inventory demand.
+        const pending = createDeferred<void>();
+        const occurrenceRead = vi.fn(async () => {
+            await pending.promise;
+            return Response.json({ error: 'unavailable' }, { status: 503 });
+        });
+        const wake = () => publishHomeAccountChange(appliedSnapshot().serverId,
+            [MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 + 'guest-operation'], { source: 'socket', changeKinds: ['account'] });
+        readManagedSignInOccurrences = occurrenceRead;
+        const screen = await renderModel(<MountedInboxContent />);
+        try {
+            await vi.waitFor(() => expect(occurrenceRead).toHaveBeenCalled());
+            expect(managedMachineReads).toBe(1); // The deletion reminder still owns its inventory demand.
+            expect.soft(model!.isLoading).toBe(true);
+            expect.soft(screen.findByTestId('inbox.empty')).toBeNull();
+            expect.soft(screen.findByTestId('inbox.artifacts_unavailable')).toBeNull();
+            await act(async () => pending.resolve());
+            await vi.waitFor(() => expect(model!.isLoading).toBe(false));
+            expect.soft(screen.findByTestId('inbox.empty')).toBeNull();
+            expect(screen.findByTestId('inbox.artifacts_unavailable')).not.toBeNull();
+
+            const retry = createDeferred<void>();
+            const retryRead = vi.fn(async () => {
+                await retry.promise;
+                return Response.json({ occurrences: managedSignInOccurrences });
+            });
+            readManagedSignInOccurrences = retryRead;
+            await screen.pressByTestIdAsync('inbox.artifacts_retry');
+            await vi.waitFor(() => expect(retryRead).toHaveBeenCalledTimes(1));
+            expect(model!.isLoading).toBe(true);
+            expect(screen.findByTestId('inbox.artifacts_unavailable')).toBeNull();
+
+            await act(async () => retry.resolve());
+            await vi.waitFor(() => {
+                const item = model!.items.find(item => item.source.kind === 'managed_machine_sign_in');
+                expect(item).toMatchObject({ sourceLabel: 'Guest box' });
+                expect(screen.findByTestId('inbox.machine-sign-in.guest-box')).not.toBeNull();
+            });
+            expect(retryRead).toHaveBeenCalledTimes(1);
+            expect(exactManagedMachineReads).toEqual([{ homeId: 'srv_inbox_home', managedId: 'guest-box' }]);
+
+            const legacyRead = vi.fn(async () => Response.json({ error: 'not_found' }, { status: 404 }));
+            readManagedSignInOccurrences = legacyRead;
+            await act(async () => wake());
+            await vi.waitFor(() => expect(legacyRead).toHaveBeenCalled());
+            await vi.waitFor(() => expect(model!.showCaughtUp).toBe(true));
+            expect(screen.findByTestId('inbox.empty')).not.toBeNull();
+
+            const refresh = createDeferred<void>();
+            const readAfterLegacy = vi.fn(async () => {
+                await refresh.promise;
+                return Response.json({ occurrences: managedSignInOccurrences });
+            });
+            readManagedSignInOccurrences = readAfterLegacy;
+            await act(async () => wake());
+            await vi.waitFor(() => expect(readAfterLegacy).toHaveBeenCalled());
+            expect.soft(model!.isLoading).toBe(true);
+            expect.soft(screen.findByTestId('inbox.empty')).toBeNull();
+            await act(async () => refresh.resolve());
+            await vi.waitFor(() => expect(model!.items.find(item => item.source.kind === 'managed_machine_sign_in'))
+                .toMatchObject({ sourceLabel: 'Guest box' }));
+        } finally { await screen.unmount(); }
     });
 
     it('renders a due provider deletion reminder from the pushed managed inventory and removes a withdrawn deadline', async () => {
@@ -1345,6 +1402,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         managedMachineReads = 0;
         exactManagedMachineReads = [];
         managedSignInOccurrences = [];
+        readManagedSignInOccurrences = undefined;
         pendingSignInMachine = null;
         clearPluginAccountAvailabilityProjection();
         const runtime = await import('@/sync/domains/server/serverRuntime');
@@ -1444,7 +1502,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 return Response.json({ status: 'signed_out' });
             }
             if (path === MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1) {
-                return Response.json({ occurrences: managedSignInOccurrences });
+                return readManagedSignInOccurrences?.() ?? Response.json({ occurrences: managedSignInOccurrences });
             }
             if (path === '/v1/machines/managed/actions/get') {
                 exactManagedMachineReads.push(JSON.parse(String(init?.body)));

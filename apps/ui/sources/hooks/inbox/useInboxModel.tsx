@@ -69,7 +69,7 @@ import { useInboxMachineReachability, type InboxMachineReachabilityEntry } from 
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { projectExpectedHealthNotice } from '@/sync/domains/artifacts/projectExpectedHealthNotice';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from './useInboxMachineSignInItems';
+import { openInboxMachineSignInTarget, useInboxMachineSignInRead } from './useInboxMachineSignInItems';
 import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isActionApprovalRequiredForAccount } from '@/sync/domains/settings/actionsSettings';
@@ -125,6 +125,7 @@ export type InboxModel = Readonly<{
     discussionAttention: ReturnType<typeof useInboxDiscussionSource>;
     executionRunAttention: Pick<ReturnType<typeof useInboxExecutionRunSource>, 'loading' | 'failed' | 'retry'>;
     retrySessionList?: () => Promise<unknown>;
+    retryMachineSignIns?: () => void;
     sessionListHasMore: boolean;
     markItemOpened: (item: InboxItem) => Promise<void>;
     friendRequests: ReturnType<typeof useInboxFriendRequests>['requests'];
@@ -374,7 +375,8 @@ function useCreateInboxModel(
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
     const machineDeletionEntries = useManagedMachineDeletionAttention(profileScope?.serverId ?? null);
     const signInLifetime = useActiveServerAccountScopeLifetime();
-    const machineSignIns = useInboxMachineSignInRows(useInboxMachineSignInItems(signInLifetime), signInLifetime);
+    const signInOccurrences = useInboxMachineSignInRead(signInLifetime);
+    const machineSignIns = useInboxMachineSignInRows(signInOccurrences.items, signInLifetime);
     const confirmMachineSignIn = React.useCallback(async (target: InboxMachineSignInTarget): Promise<ActionExecuteResult> => signInLifetime
         ? openInboxMachineSignInTarget({ target, binding: signInLifetime })
         : { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }, [signInLifetime]);
@@ -461,6 +463,7 @@ function useCreateInboxModel(
         (friends.visible && !friendsLoaded)
         || artifactSource.phase === 'loading'
         || signInsLoading
+        || signInOccurrences.phase === 'reading'
         || (discussionAttention.loading && !discussionAttention.hasMore)
         || executionRuns.loading
         || sessionListLoading
@@ -484,6 +487,7 @@ function useCreateInboxModel(
     const isComplete = !isLoading
         && projection.membership.isComplete
         && !signInNoticesPending
+        && signInOccurrences.phase === 'current'
         && (!discussionAttention.available || discussionAttention.coverage === 'complete');
     const showCaughtUp = isComplete && !hasPrimaryAttention;
     const { pendingReadKeys, readUnavailableReasonBySessionAddress, markAllReadUnavailableReason, markAllPending, markRead } =
@@ -656,6 +660,7 @@ function useCreateInboxModel(
         workflowAttention,
         executionRunAttention: executionRuns,
         retrySessionList,
+        retryMachineSignIns: signInOccurrences.retry,
         sessionListHasMore,
         automationAttention,
         automationAttentionItems,
@@ -674,6 +679,7 @@ function useCreateInboxModel(
         hasPrimaryAttention,
         isComplete,
         retrySessionList,
+        signInOccurrences.retry,
         sessionListHasMore,
         isLoading,
         markAllPending,

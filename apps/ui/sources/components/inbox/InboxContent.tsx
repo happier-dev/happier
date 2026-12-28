@@ -480,15 +480,18 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     // Keep the view incomplete while a source still needs a successful read.
     const artifactsIncomplete = model.artifactSource.phase === 'failed' || model.artifactSource.phase === 'partial';
     const retrySignInNotices = view === 'updates' ? model.accountSignIns?.retryNoticeClassification : undefined;
+    const retryMachineSignIns = view === 'needs_you' ? model.retryMachineSignIns : undefined;
     const retryArtifacts = model.artifactSource.retry;
     const retryRuns = model.executionRunAttention.retry;
     const runsFailed = model.executionRunAttention.failed;
-    const sourcesIncomplete = artifactsIncomplete || runsFailed || Boolean(retrySignInNotices || model.retrySessionList);
+    const sourcesIncomplete = artifactsIncomplete || runsFailed
+        || Boolean(retrySignInNotices || retryMachineSignIns || model.retrySessionList);
     const sourcesRetry = sourcesIncomplete ? { label: t('common.retry'), testID: 'inbox.artifacts_retry', onPress: () => {
         if (artifactsIncomplete) retryArtifacts();
         if (runsFailed) retryRuns();
         fireAndForget(model.retrySessionList?.(), { tag: 'Inbox.retrySessionList' });
         void retrySignInNotices?.();
+        retryMachineSignIns?.();
     } } : undefined;
     const sessionUpdatesIncomplete = view === 'updates' && model.sessionListHasMore;
     const otherHomeFailures = view === 'needs_you' ? model.artifactSource.otherHomeApprovalFailures : undefined;
@@ -742,7 +745,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     {model.showCaughtUp && !automationUnavailable && needsYouEmpty && page
                         // Nothing anywhere: the page's calm caught-up state.
                         ? renderEmpty(t('inbox.emptyTitle'), t('inbox.emptyDescription'), 'inboxZero')
-                        : sourcesComplete && !model.isLoading && !workflowUnavailable && !automationUnavailable && needsYouEmpty && (page || updatesCount === 0)
+                        : model.isComplete && sourcesComplete && !workflowUnavailable && !automationUnavailable && needsYouEmpty && (page || updatesCount === 0)
                             ? renderEmpty(t('inbox.work.empty.title'), t('inbox.work.empty.description'), 'inboxZero')
                             : null}
                 </>
