@@ -16,7 +16,7 @@ import { SimulatorPreviewPane } from './SimulatorPreviewPane';
 vi.mock('@/components/stream/renderers/AvccWebCodecsRenderer', () => import('@/components/stream/renderers/AvccWebCodecsRenderer.web'));
 vi.mock('react-native', async () => {
     const { createMeasuredImageMock, createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 390, height: 844 }) });
+    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 1440, height: 720 }) });
 });
 
 vi.mock('@/text', async () => {
@@ -466,6 +466,47 @@ describe('SimulatorPreviewPane', () => {
             vi.unstubAllGlobals();
         }
     });
+    it('fits the displayed picture and its touch area when a held landscape frame gives way to portrait', async () => {
+        const landscape = selectedViewModel();
+        const screen = await renderPane(landscape);
+        const box = (id: string) => {
+            const { left, top, width, height } = StyleSheet.flatten(screen.findByTestId(id)!.props.style);
+            return { left, top, width, height };
+        };
+        const expectPictureAndTouchBoxes = (expected: ReturnType<typeof box>) => {
+            expect(box('simulator-preview-stream-picture')).toEqual(expected);
+            expect(box('simulator-preview-input-picture')).toEqual(expected);
+        };
+        const displayFrame = async (width: number, height: number) => {
+            await act(async () => {
+                screen.findHostByTestId('simulator-preview-stream-player-frame')!.props.onLoad?.({
+                    nativeEvent: { source: { width, height } },
+                });
+            });
+        };
+        const update = (stream: SimulatorPreviewViewModel['stream']) => screen.update(
+            <SimulatorPreviewPane viewModel={selectedViewModel({ stream })} actions={{}} testID="simulator-preview" />,
+        );
+        try {
+            await act(async () => {
+                screen.findByTestId('simulator-preview-stage')!.props.onLayout({
+                    nativeEvent: { layout: { x: 0, y: 0, width: 600, height: 500 } },
+                });
+            });
+            await displayFrame(1440, 720);
+            const landscapeBox = { left: 0, top: 100, width: 600, height: 300 };
+            expectPictureAndTouchBoxes(landscapeBox);
+            await update({ ...landscape.stream, phase: 'reconnecting' });
+            expect(screen.findByTestId('simulator-preview-stream-held')).toBeTruthy();
+            expectPictureAndTouchBoxes(landscapeBox);
+            await update({ ...landscape.stream, lastFrameUrl: 'data:image/jpeg;base64,BAUG' });
+            await displayFrame(720, 1440);
+            expectPictureAndTouchBoxes({ left: 175, top: 0, width: 250, height: 500 });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('says once, on the stage, when this browser cannot play the device video, with no retry that cannot help', async () => {
         vi.stubGlobal('VideoDecoder', undefined);
         try {

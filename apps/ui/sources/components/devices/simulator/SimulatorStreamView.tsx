@@ -87,6 +87,7 @@ export function SimulatorStreamView(props: Readonly<{
     pictureStyle?: StyleProp<ViewStyle>;
     /** The device picture's own size, from the video as it is decoded. */
     onPictureSize?: (size: Readonly<{ width: number; height: number }>) => void;
+    onImageSize?: (width: number, height: number) => void;
     testID: string;
 }>): React.ReactElement {
     const { onPictureSize } = props;
@@ -183,6 +184,7 @@ export function SimulatorStreamView(props: Readonly<{
                         ? { chunks: props.playerState.avccChunks, onDecoded: props.playerState.onFrameDecoded, onConsumed: props.playerState.onAvccConsumed, onRecoveryRequired: props.playerState.onDecoderRecoveryRequired, onFailure: props.playerState.onDecoderFailure, onReconfigured }
                         : undefined}
                     state={props.playerState}
+                    onImageSize={props.onImageSize}
                     statusOwnedByHost
                     testID={`${props.testID}-player`}
                 />

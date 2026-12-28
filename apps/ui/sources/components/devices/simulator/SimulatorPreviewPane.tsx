@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
-import { containRect, useFirstFrameSize } from '@/components/browser/adapters/BrowserStreamedTarget';
+import { containRect } from '@/components/browser/adapters/BrowserStreamedTarget';
+import { useDisplayedFrameSize } from '@/components/stream/LiveStreamPlayer';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
@@ -32,7 +33,7 @@ function useSimulatorPictureBox(viewModel: SimulatorPreviewViewModel) {
     const simulatorId = viewModel.selectedSimulatorId;
     const [stage, setStage] = React.useState<Size | null>(null);
     const [decoded, setDecoded] = React.useState<Readonly<{ simulatorId: string | null; size: Size }> | null>(null);
-    const imageSize = useFirstFrameSize(viewModel.stream.lastFrameUrl, viewModel.stream.phase);
+    const { frameSize: imageSize, onImageSize } = useDisplayedFrameSize();
     const onStageLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { width, height } = event.nativeEvent.layout;
         setStage((current) => (current?.width === width && current.height === height ? current : { width, height }));
@@ -44,7 +45,7 @@ function useSimulatorPictureBox(viewModel: SimulatorPreviewViewModel) {
         const { x, y, width, height } = containRect(stage, picture);
         return { position: 'absolute' as const, left: x, top: y, width, height };
     }, [picture, stage]);
-    return { style, onStageLayout, onPictureSize };
+    return { style, onStageLayout, onPictureSize, onImageSize };
 }
 
 /**
@@ -189,6 +190,7 @@ export function SimulatorPreviewPane(props: Readonly<{
                                     starting={operations.pending === `boot:${selectedDevice?.simulatorId}`}
                                     pictureStyle={pictureBox.style}
                                     onPictureSize={pictureBox.onPictureSize}
+                                    onImageSize={pictureBox.onImageSize}
                                     testID={`${props.testID}-stream`}
                                 />
                                 {viewModel.controls.canControl ? (
