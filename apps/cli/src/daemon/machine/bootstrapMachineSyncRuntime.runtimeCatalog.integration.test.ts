@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import fastify from 'fastify';
 import { logger } from '@/ui/logger';
 import {
@@ -1194,7 +1195,8 @@ describe('bootstrapMachineSyncRuntime', () => {
         const home = fastify();
         home.get('/v1/features', async request => {
             featureRequests.push(request.url);
-            return createPeerMediationServerFeatures({ rpcDirectPeerEnabled: false, tunnelServerRoutedEnabled: true });
+            const peerFeatures = createPeerMediationServerFeatures({ rpcDirectPeerEnabled: false, tunnelServerRoutedEnabled: true });
+            return { ...peerFeatures, features: { ...peerFeatures.features, providers: createProviderServerFeatures(true).features.providers } };
         });
         const runtimeOrigin = await home.listen({ port: 0, host: '127.0.0.1' });
         onTestFinished(() => home.close());
@@ -1207,6 +1209,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             return nativeFetch(input, init);
         }) satisfies typeof fetch);
         onTestFinished(() => { vi.unstubAllGlobals(); });
+        const featureStore = createServerUrlServerFeaturesSnapshotStore({ serverUrl: runtimeOrigin });
+        expect(await featureStore.refresh()).toMatchObject({ status: 'ready' });
         const token = [
             Buffer.from('{}').toString('base64url'),
             Buffer.from(JSON.stringify({ sub: 'account-token-only' })).toString('base64url'),
@@ -1289,10 +1293,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             connectedServiceQuotasLoopHandle: null,
             daemonServerWorkScheduler: {} as never,
             startVoiceInferenceWorkerForMachine,
-            getServerFeaturesSnapshot: () => ({
-                status: 'ready',
-                features: createProviderServerFeatures(true),
-            }),
+            getServerFeaturesSnapshot: featureStore.getSnapshot,
+            subscribeServerFeaturesSnapshot: featureStore.subscribe,
             peerMediationMachineRpc: {
                 accountId: 'account-token-only',
                 nowMs: () => 1_000,
@@ -1301,7 +1303,8 @@ describe('bootstrapMachineSyncRuntime', () => {
 
         expect(result.apiMachine).toBe(connectedApiMachine);
         onTestFinished(() => retireMachineSyncRuntimeAttempt(result));
-        expect(featureRequests).toContain('/v1/features');
+        expect(featureRequests).toEqual(['/v1/features']);
+        expect(fakeConnectedApiMachine.onPeerTcpTunnelRelayEnvelope).toHaveBeenCalledOnce();
         expect(fakeConnectedApiMachine.connect).toHaveBeenCalledOnce();
         expect(startAutomationWorkerForMachine).toHaveBeenCalledWith(machine.id);
         expect(startMemoryWorkerForMachine).toHaveBeenCalledWith(machine.id);

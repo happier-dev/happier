@@ -116,10 +116,8 @@ import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSetti
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { resetAccountSettingsRefreshBackoff } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createProviderAccountSettingsController } from '@/daemon/lifecycle/providerAccountSettings';
-import {
-  fetchServerFeaturesSnapshot,
-  type CliServerFeaturesSnapshot,
-} from '@/features/serverFeaturesClient';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { createRuntimeProviderModelManagementServices, createProviderAccountOperationScope, type RuntimeProviderAccountModelProjectionContext } from '@/providers/modelManagement/runtimeServices';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
@@ -305,29 +303,9 @@ type PeerMediationMachineRpcBootstrapConfig = Readonly<{
   >['resolveRunnerBrokerReadinessApplicationTarget'];
 }>;
 
-type PeerTcpTunnelRelayBootstrapContext = Readonly<{
-  accountId: string;
-  serverFeatures: FeaturesResponse;
-}>;
-
-const PEER_MEDIATION_MACHINE_RPC_FEATURES_TIMEOUT_MS = 1_500;
-
 function normalizeNonEmptyString(value: string | null | undefined): string | null {
   const normalized = value?.trim() ?? '';
   return normalized ? normalized : null;
-}
-
-async function resolvePeerMediationMachineRpcServerFeatures(
-  config: PeerMediationMachineRpcBootstrapConfig | undefined,
-): Promise<FeaturesResponse | null> {
-  if (config?.serverFeatures !== undefined) {
-    return config.serverFeatures;
-  }
-  const snapshot = await fetchServerFeaturesSnapshot({
-    serverUrl: resolveServerHttpBaseUrl(),
-    timeoutMs: PEER_MEDIATION_MACHINE_RPC_FEATURES_TIMEOUT_MS,
-  });
-  return snapshot.status === 'ready' ? snapshot.features : null;
 }
 
 function mergePeerMediationLoopbackEndpoint(
@@ -398,11 +376,10 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
   acquireLocalServicePreviewApplication?: BootstrapMachineSyncRuntimeParams['acquireLocalServicePreviewApplication'];
   resolveServiceExport?: BootstrapMachineSyncRuntimeParams['resolveServiceExport'];
   onServiceExportTunnelsReady?: BootstrapMachineSyncRuntimeParams['onServiceExportTunnelsReady'];
-  getServerFeaturesSnapshot?: BootstrapMachineSyncRuntimeParams['getServerFeaturesSnapshot'];
   resolvePeerMediationTrustRoots?: BootstrapMachineSyncRuntimeParams['resolvePeerMediationTrustRoots'];
   resolveCurrentMachineExecutionOriginContext?: BootstrapMachineSyncRuntimeParams['resolveCurrentMachineExecutionOriginContext'];
 }>): Promise<StartedPeerMediationLoopback | null> {
-  const serverFeatures = await resolvePeerMediationMachineRpcServerFeatures(params.config);
+  const serverFeatures = params.config?.serverFeatures;
   if (!serverFeatures) return null;
   const accountId = normalizeNonEmptyString(params.config?.accountId)
     ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
@@ -495,18 +472,6 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
       await started.stop();
     },
   };
-}
-
-async function resolvePeerTcpTunnelRelayBootstrapContext(params: Readonly<{
-  config: PeerMediationMachineRpcBootstrapConfig | undefined;
-  credentials: StoredCredentials | undefined;
-}>): Promise<PeerTcpTunnelRelayBootstrapContext | null> {
-  const serverFeatures = await resolvePeerMediationMachineRpcServerFeatures(params.config);
-  if (!serverFeatures) return null;
-  const accountId = normalizeNonEmptyString(params.config?.accountId)
-    ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
-  if (!accountId) return null;
-  return { accountId, serverFeatures };
 }
 
 export type BootstrapMachineSyncRuntimeResult = Readonly<{
@@ -722,6 +687,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   startSharedInferenceWorkerForMachine?: (machineId: string, accountId: string | null) => VoiceInferenceWorkerHandle;
   startVoiceInferenceWorkerForMachine: (machineId: string, accountId: string | null) => Promise<VoiceInferenceWorkerHandle | null>;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
+  subscribeServerFeaturesSnapshot?: ServerFeaturesSnapshotStore['subscribe'];
   resolvePeerMediationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
   peerMediationMachineRpc?: PeerMediationMachineRpcBootstrapConfig;
   inactiveUsageLimitRecoveryStore?: DurableBackoffRecoveryStore<UsageLimitRecoveryIntent>;
@@ -813,8 +779,26 @@ export async function bootstrapMachineSyncRuntime(
   };
   let peerMediationLoopback: StartedPeerMediationLoopback | null = null;
   let activeMachineIrohRuntime: DaemonMachineIrohRuntime | undefined;
-  let stopPeerMediationLoopbackServer: () => Promise<void> = async () => {};
-  let stopMachineIrohAcceptor: () => Promise<void> = async () => {};
+  let closePeerMediationLoopback: () => Promise<void> = async () => {};
+  let closeLiveStreamRelay: () => Promise<void> = async () => {};
+  let closeMachineIrohAcceptor: () => Promise<void> = async () => {};
+  let stopWaitingForPeerMediationFeatures: (() => void) | undefined;
+  let peerMediationStartup: Promise<void> | undefined;
+  let peerMediationRetired = false;
+  const retirePeerMediationStartup = () => {
+    peerMediationRetired = true;
+    stopWaitingForPeerMediationFeatures?.();
+  };
+  const stopPeerMediationLoopbackServer = async () => {
+    retirePeerMediationStartup();
+    await peerMediationStartup;
+    await Promise.all([closePeerMediationLoopback(), closeLiveStreamRelay()]);
+  };
+  const stopMachineIrohAcceptor = async () => {
+    retirePeerMediationStartup();
+    await peerMediationStartup;
+    await closeMachineIrohAcceptor();
+  };
   let cleanupMachineLiveStreamRelay: (() => void) | null = null;
   let cleanupPeerTcpTunnelRelay: (() => void) | null = null;
   let resumeMachineConnectionPublications = async (): Promise<void> => {};
@@ -1627,138 +1611,134 @@ export async function bootstrapMachineSyncRuntime(
     // store. Narrow callers without that shared runtime do not collect into an unread fallback.
     const peerMediationObservabilityEmitter = params.peerMediationMachineRpc?.observability;
 
-    peerMediationLoopback = await timeWebLatencyPhase('machine.bootstrap.peerLoopback', () => maybeStartPeerMediationLoopback({
-      config: params.peerMediationMachineRpc,
-      observability: peerMediationObservabilityEmitter,
-      connectedApiMachine,
-      credentials: params.credentials,
-      machine: params.machine,
-      machineId: params.machineId,
-      ...(params.machineIrohRuntime ? { machineIrohRuntime: params.machineIrohRuntime } : {}),
-      directPeerServerLifecycle: params.directPeerServerLifecycle,
-      ...(params.acquireLocalServicePreviewApplication ? { acquireLocalServicePreviewApplication: params.acquireLocalServicePreviewApplication } : {}),
-      ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
-      ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
-      ...(params.acquireWorkspaceSyncMachineIngress
-        ? { acquireWorkspaceSyncMachineIngress: params.acquireWorkspaceSyncMachineIngress }
-        : {}),
-      ...(params.getServerFeaturesSnapshot
-        ? { getServerFeaturesSnapshot: params.getServerFeaturesSnapshot }
-        : {}),
-      ...(params.resolvePeerMediationTrustRoots
-        ? { resolvePeerMediationTrustRoots: params.resolvePeerMediationTrustRoots }
-        : {}),
-      ...(params.resolveCurrentMachineExecutionOriginContext
-        ? { resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }
-        : {}),
-      ...(voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer } : {}),
-      ...(voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer } : {}),
-    })).catch((error) => {
-      logger.warn('[DAEMON RUN] Failed to start peer mediation loopback route', error);
-      return null;
-    });
-    if (peerMediationLoopback) {
-      const startedPeerMediationLoopback = peerMediationLoopback;
-      const unsubscribeEndpointChanges = startedPeerMediationLoopback.subscribeEndpointChanges(() => {
-        void refreshPeerMediationEndpointPublication();
+    const startPeerMediation = async (serverFeatures: FeaturesResponse): Promise<void> => {
+      const accountId = normalizeNonEmptyString(params.peerMediationMachineRpc?.accountId)
+        ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
+      if (!accountId || peerMediationRetired || params.isShuttingDown()) return;
+      peerMediationLoopback = await timeWebLatencyPhase('machine.bootstrap.peerLoopback', () => maybeStartPeerMediationLoopback({
+        config: { ...params.peerMediationMachineRpc, accountId, serverFeatures },
+        observability: peerMediationObservabilityEmitter,
+        connectedApiMachine,
+        credentials: params.credentials,
+        machine: params.machine,
+        machineId: params.machineId,
+        ...(params.machineIrohRuntime ? { machineIrohRuntime: params.machineIrohRuntime } : {}),
+        directPeerServerLifecycle: params.directPeerServerLifecycle,
+        ...(params.acquireLocalServicePreviewApplication ? { acquireLocalServicePreviewApplication: params.acquireLocalServicePreviewApplication } : {}),
+        ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
+        ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
+        ...(params.acquireWorkspaceSyncMachineIngress
+          ? { acquireWorkspaceSyncMachineIngress: params.acquireWorkspaceSyncMachineIngress }
+          : {}),
+        ...(params.resolvePeerMediationTrustRoots
+          ? { resolvePeerMediationTrustRoots: params.resolvePeerMediationTrustRoots }
+          : {}),
+        ...(params.resolveCurrentMachineExecutionOriginContext
+          ? { resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }
+          : {}),
+        ...(voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer } : {}),
+        ...(voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer } : {}),
+      })).catch((error) => {
+        logger.warn('[DAEMON RUN] Failed to start peer mediation loopback route', error);
+        return null;
       });
-      const hasNativePreviewApplication = Boolean(
-        params.acquireLocalServicePreviewApplication && peerMediationLoopback.activeFlows.tcp_tunnel,
-      );
-      stopPeerMediationLoopbackServer = async () => {
-        if (peerMediationLoopback !== startedPeerMediationLoopback) return;
-        peerMediationLoopback = null;
-        unsubscribeEndpointChanges();
-        if (hasNativePreviewApplication) {
-          await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
-            logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
-          });
-        }
-        try {
-          await startedPeerMediationLoopback.stop();
-        } finally {
-          // The Machine drain orders this withdrawal after any older write;
-          // pending live-owner reducers already see the retired listener.
-          await connectedApiMachine.updateDaemonState(removePeerMediationLoopbackEndpoint, {
-            allowWhileQuiescing: true,
-          }).catch((error) => {
-            logger.warn('[DAEMON RUN] Failed to withdraw peer mediation loopback endpoint', error);
-          });
-        }
-      };
-      if (params.machineIrohRuntime) {
-        const admissionPort = Number(new URL(peerMediationLoopback.endpoint.url).port);
-        try {
-          await timeWebLatencyPhase('machine.bootstrap.irohAcceptor',
-            () => params.machineIrohRuntime!.startAttemptAcceptor({ admissionPort }));
-          activeMachineIrohRuntime = params.machineIrohRuntime;
-          let stopped = false;
-          stopMachineIrohAcceptor = async () => {
-            if (stopped) return;
-            stopped = true;
-            activeMachineIrohRuntime = undefined;
-            if (hasNativePreviewApplication) {
-              await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
-                logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
-              });
-            }
-            await params.machineIrohRuntime!.stopActiveTunnels().catch((error) => {
-              logger.warn('[DAEMON RUN] Failed to close active Iroh machine tunnels', error);
+      if (peerMediationLoopback) {
+        const startedPeerMediationLoopback = peerMediationLoopback;
+        const unsubscribeEndpointChanges = startedPeerMediationLoopback.subscribeEndpointChanges(() => {
+          void refreshPeerMediationEndpointPublication();
+        });
+        const hasNativePreviewApplication = Boolean(
+          params.acquireLocalServicePreviewApplication && peerMediationLoopback.activeFlows.tcp_tunnel,
+        );
+        closePeerMediationLoopback = async () => {
+          if (peerMediationLoopback !== startedPeerMediationLoopback) return;
+          peerMediationLoopback = null;
+          unsubscribeEndpointChanges();
+          if (hasNativePreviewApplication) {
+            await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
+              logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
             });
-            await params.machineIrohRuntime!.stopAttemptAcceptor().catch((error) => {
-              logger.warn('[DAEMON RUN] Failed to stop Iroh machine acceptor', error);
-            });
-            await connectedApiMachine.updateDaemonState(removeMachineIrohEndpoint, {
+          }
+          try {
+            await startedPeerMediationLoopback.stop();
+          } finally {
+            // The Machine drain orders this withdrawal after any older write;
+            // pending live-owner reducers already see the retired listener.
+            await connectedApiMachine.updateDaemonState(removePeerMediationLoopbackEndpoint, {
               allowWhileQuiescing: true,
             }).catch((error) => {
-              logger.warn('[DAEMON RUN] Failed to remove retired Iroh machine endpoint publication', error);
+              logger.warn('[DAEMON RUN] Failed to withdraw peer mediation loopback endpoint', error);
             });
-          };
-        } catch (error) {
-          logger.warn('[DAEMON RUN] Failed to start Iroh machine acceptor', error);
-        }
-        if (activeMachineIrohRuntime && hasNativePreviewApplication) {
-          await timeWebLatencyPhase('machine.bootstrap.nativePreview',
-            () => connectedApiMachine.setLocalServicePreviewNativeAccessLive(true)).catch((error) => {
-            logger.warn('[DAEMON RUN] Failed to publish native preview capability', error);
-          });
+          }
+        };
+        if (params.machineIrohRuntime && !peerMediationRetired && !params.isShuttingDown()) {
+          const admissionPort = Number(new URL(peerMediationLoopback.endpoint.url).port);
+          try {
+            await timeWebLatencyPhase('machine.bootstrap.irohAcceptor',
+              () => params.machineIrohRuntime!.startAttemptAcceptor({ admissionPort }));
+            if (!peerMediationRetired && !params.isShuttingDown()) {
+              activeMachineIrohRuntime = params.machineIrohRuntime;
+            }
+            let stopped = false;
+            closeMachineIrohAcceptor = async () => {
+              if (stopped) return;
+              stopped = true;
+              activeMachineIrohRuntime = undefined;
+              if (hasNativePreviewApplication) {
+                await connectedApiMachine.setLocalServicePreviewNativeAccessLive(false).catch((error) => {
+                  logger.warn('[DAEMON RUN] Failed to withdraw native preview capability', error);
+                });
+              }
+              await params.machineIrohRuntime!.stopActiveTunnels().catch((error) => {
+                logger.warn('[DAEMON RUN] Failed to close active Iroh machine tunnels', error);
+              });
+              await params.machineIrohRuntime!.stopAttemptAcceptor().catch((error) => {
+                logger.warn('[DAEMON RUN] Failed to stop Iroh machine acceptor', error);
+              });
+              await connectedApiMachine.updateDaemonState(removeMachineIrohEndpoint, {
+                allowWhileQuiescing: true,
+              }).catch((error) => {
+                logger.warn('[DAEMON RUN] Failed to remove retired Iroh machine endpoint publication', error);
+              });
+            };
+          } catch (error) {
+            logger.warn('[DAEMON RUN] Failed to start Iroh machine acceptor', error);
+          }
+          if (activeMachineIrohRuntime && hasNativePreviewApplication && !peerMediationRetired && !params.isShuttingDown()) {
+            void timeWebLatencyPhase('machine.bootstrap.nativePreview',
+              () => connectedApiMachine.setLocalServicePreviewNativeAccessLive(true)).catch((error) => {
+              logger.warn('[DAEMON RUN] Failed to publish native preview capability', error);
+            });
+          }
         }
       }
-    }
 
-    const peerTcpTunnelRelayContext = await timeWebLatencyPhase('machine.bootstrap.peerRelay', () => resolvePeerTcpTunnelRelayBootstrapContext({
-      config: params.peerMediationMachineRpc,
-      credentials: params.credentials,
-    })).catch((error) => {
-      logger.warn('[DAEMON RUN] Failed to resolve peer TCP tunnel relay context', error);
-      return null;
-    });
-    if (peerTcpTunnelRelayContext) {
+      if (peerMediationRetired || params.isShuttingDown()) return;
       const nowMs = params.peerMediationMachineRpc?.nowMs ?? (() => Date.now());
       const relayRuntime = registerMachinePeerTcpTunnelRelayRuntime({
-          accountId: peerTcpTunnelRelayContext.accountId,
-          machineId: params.machineId,
-          serverFeatures: peerTcpTunnelRelayContext.serverFeatures,
-          resolveRelayAuthorizationTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
-          resolvePreviewApplication: params.resolveLocalServicePreviewApplication,
-          nowMs,
-          eventPort: {
-            subscribe: (listener) => connectedApiMachine.onPeerTcpTunnelRelayEnvelope(listener),
-            emit: (payload) => connectedApiMachine.sendPeerTcpTunnelRelayEnvelope(payload),
-          },
-          observability: peerMediationObservabilityEmitter,
-          // The role runtime always supplies stable voice consumers; they refuse typed while voice is off.
-          voiceBinaryAppendConsumer, voiceBinaryTerminalConsumer,
-          ...(params.peerMediationMachineRpc?.resolveExternalProviderBrokerApplicationTarget
-            ? {
-                resolveProviderBrokerApplicationTarget:
-                  params.peerMediationMachineRpc.resolveExternalProviderBrokerApplicationTarget,
-              }
-            : {}),
-          onHandlerError: (error) => {
-            logger.warn('[DAEMON RUN] Peer TCP tunnel relay handler failed', error);
-          },
-        });
+        accountId,
+        machineId: params.machineId,
+        serverFeatures,
+        resolveRelayAuthorizationTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
+        resolvePreviewApplication: params.resolveLocalServicePreviewApplication,
+        nowMs,
+        eventPort: {
+          subscribe: (listener) => connectedApiMachine.onPeerTcpTunnelRelayEnvelope(listener),
+          emit: (payload) => connectedApiMachine.sendPeerTcpTunnelRelayEnvelope(payload),
+        },
+        observability: peerMediationObservabilityEmitter,
+        // The role runtime always supplies stable voice consumers; they refuse typed while voice is off.
+        voiceBinaryAppendConsumer, voiceBinaryTerminalConsumer,
+        ...(params.peerMediationMachineRpc?.resolveExternalProviderBrokerApplicationTarget
+          ? {
+              resolveProviderBrokerApplicationTarget:
+                params.peerMediationMachineRpc.resolveExternalProviderBrokerApplicationTarget,
+            }
+          : {}),
+        onHandlerError: (error) => {
+          logger.warn('[DAEMON RUN] Peer TCP tunnel relay handler failed', error);
+        },
+      });
       if (relayRuntime) {
         cleanupPeerTcpTunnelRelay = () => {
           cleanupPeerTcpTunnelRelay = null;
@@ -1767,6 +1747,28 @@ export async function bootstrapMachineSyncRuntime(
           });
         };
       }
+    };
+
+    const configuredPeerFeatures = params.peerMediationMachineRpc?.serverFeatures;
+    const homeFeatures = params.getServerFeaturesSnapshot?.();
+    const availablePeerFeatures = configuredPeerFeatures === undefined
+      ? (homeFeatures?.status === 'ready' ? homeFeatures.features : undefined)
+      : configuredPeerFeatures;
+    if (availablePeerFeatures) {
+      await startPeerMediation(availablePeerFeatures);
+    } else if (availablePeerFeatures === undefined) {
+      // The Home owner already refreshes on startup and reconnect. A cold read must
+      // leave Machine readiness independent of the optional listeners.
+      stopWaitingForPeerMediationFeatures = params.subscribeServerFeaturesSnapshot?.((snapshot) => {
+        if (snapshot?.status !== 'ready' || peerMediationStartup || peerMediationRetired || params.isShuttingDown()) return;
+        peerMediationStartup = startPeerMediation(snapshot.features).then(() => {
+          if (!peerMediationRetired && !params.isShuttingDown() && peerMediationLoopback) {
+            void refreshPeerMediationEndpointPublication();
+          }
+        }).catch((error) => {
+          logger.warn('[DAEMON RUN] Failed to start peer mediation after Home features became available', error);
+        }).finally(() => stopWaitingForPeerMediationFeatures?.());
+      });
     }
 
     const liveStreamOptions = params.peerMediationMachineRpc?.stream;
@@ -1787,13 +1789,7 @@ export async function bootstrapMachineSyncRuntime(
           ? { readActiveControlLease: liveStreamOptions.readActiveControlLease }
           : {}),
       });
-      const stopPriorPeerMediationRuntime = stopPeerMediationLoopbackServer;
-      stopPeerMediationLoopbackServer = async () => {
-        await Promise.all([
-          stopPriorPeerMediationRuntime(),
-          liveStreamRelayTerminator.dispose(),
-        ]);
-      };
+      closeLiveStreamRelay = () => liveStreamRelayTerminator.dispose();
       // SIM-P0-1: the viewer cannot start a server-relayed stream on its own socket, so the UI
       // delivers the server-minted, signed startRequest over machine RPC; the terminator starts
       // capture and echoes the start on this machine-scoped socket for server-side verification.
@@ -2644,6 +2640,7 @@ export async function bootstrapMachineSyncRuntime(
         return;
       }
       didCleanupMachineConnectionState = true;
+      retirePeerMediationStartup();
       cleanupManagedSessionDirectoryRemoval?.();
       stopWatchingCliUpdateRecord?.();
       stopWatchingCliUpdateRecord = null;

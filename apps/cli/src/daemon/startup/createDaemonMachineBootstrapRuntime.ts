@@ -304,6 +304,7 @@ export function createDaemonMachineBootstrapRuntime(
     ownerRemainder?: ApiMachineClientLifecycleDependencies['ownerRemainder'];
     agentIsolation?: ApiMachineClientLifecycleDependencies['agentIsolation'];
     getServerFeaturesSnapshot?: BootstrapRuntime['getServerFeaturesSnapshot'];
+    subscribeServerFeaturesSnapshot?: BootstrapRuntime['subscribeServerFeaturesSnapshot'];
     resolvePeerMediationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
     refreshServerFeaturesSnapshot?: ApiMachineClientLifecycleDependencies['resolveServerFeaturesSnapshot'];
     onHomeGovernanceChanged?: ApiMachineClientLifecycleDependencies['onHomeGovernanceChanged'];
@@ -585,6 +586,9 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     ...(params.getServerFeaturesSnapshot
       ? { getServerFeaturesSnapshot: params.getServerFeaturesSnapshot }
+      : {}),
+    ...(params.subscribeServerFeaturesSnapshot
+      ? { subscribeServerFeaturesSnapshot: params.subscribeServerFeaturesSnapshot }
       : {}),
     ...(params.resolvePeerMediationTrustRoots
       ? { resolvePeerMediationTrustRoots: params.resolvePeerMediationTrustRoots }
