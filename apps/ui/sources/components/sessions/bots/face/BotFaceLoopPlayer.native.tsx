@@ -81,21 +81,23 @@ const BotFaceLoopSurface = React.memo(function BotFaceLoopSurface(props: Readonl
   );
   return (
     <View style={boxStyle}>
-      <Canvas
-        pointerEvents="none"
-        accessible={false}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={canvasStyle}
-      >
-        {drawings.map((drawing, index) => {
-          const image = images?.[index];
-          return image ? (
-            <BotFaceLoopImage key={index} image={image} step={step} shown={shown} drawing={index}
-              at={stage - drawing.pad} side={size + 2 * drawing.pad} smooth={drawing.image.smooth === true} />
-          ) : null;
-        })}
-      </Canvas>
+      {images ? (
+        <Canvas
+          pointerEvents="none"
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={canvasStyle}
+        >
+          {drawings.map((drawing, index) => {
+            const image = images[index];
+            return image ? (
+              <BotFaceLoopImage key={index} image={image} step={step} shown={shown} drawing={index}
+                at={stage - drawing.pad} side={size + 2 * drawing.pad} smooth={drawing.image.smooth === true} />
+            ) : null;
+          })}
+        </Canvas>
+      ) : null}
     </View>
   );
 });

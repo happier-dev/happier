@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import {
   AlphaType,
   Canvas,
@@ -62,6 +63,8 @@ export const BotFaceRasterView = React.memo(function BotFaceRasterView(
     };
   }, [image]);
   const skImage = loaded?.source === image ? loaded.handle : null;
+  if (!skImage) return <View style={canvasStyle} pointerEvents="none" />;
+
   return (
     <Canvas
       pointerEvents="none"
@@ -71,17 +74,15 @@ export const BotFaceRasterView = React.memo(function BotFaceRasterView(
       testID={props.testID}
       style={canvasStyle}
     >
-      {skImage ? (
-        <Image
-          image={skImage}
-          x={0}
-          y={0}
-          width={size}
-          height={size}
-          fit="fill"
-          sampling={botFaceSampling(image.smooth)}
-        />
-      ) : null}
+      <Image
+        image={skImage}
+        x={0}
+        y={0}
+        width={size}
+        height={size}
+        fit="fill"
+        sampling={botFaceSampling(image.smooth)}
+      />
     </Canvas>
   );
 });
