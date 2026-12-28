@@ -1104,6 +1104,59 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({ actionInput: { reviewers } });
     });
 
+    it('retains the Review runner choices on reselection and clears them for a different runner', async () => {
+        const engineId = 'roborev';
+        const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const nextRunner = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const codexKey = canonicalTargetKey('codex');
+        const claudeKey = canonicalTargetKey('claude');
+        backends[engineId] = { available: true, intents: ['review'] };
+        reviewRunners = { [engineId]: { runnerSelection: 'perMember', runnerAgents: [
+            { agentTarget: runnerAgentTarget, providerProtocols: ['openai-responses'] },
+            { agentTarget: nextRunner, providerProtocols: ['anthropic'] },
+        ] } };
+        const configured = {
+            kind: 'engine', engineId, runnerAgentTarget,
+            modelSelection: { agentTargetKey: codexKey, providerConnectionId: null, modelId: 'gpt-6.1-luna' },
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
+            } },
+            sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'high', updatedAt: 1 } } },
+        };
+        const scope = { serverId, accountId: 'account_1' };
+        const address = { kind: 'session', sessionId: 'session_1' } as const;
+        writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { executionRunLauncher: { key: 'review', patch: {
+            selection: { identity: { correlationId: 'runner-draft', inputLocalId: 'runner-input' }, actionInput: { reviewers: [configured] } },
+        } } } });
+        await mount({ intent: 'review' });
+        const engine = agentRows().find(option => option.testID === `contextual-start-agent:${engineId}`);
+        if (!engine) throw new Error('Expected the selected panel reviewer');
+        await screen.pressByTestIdAsync(`contextual-start-change:${engine.id}`);
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected the retained Review draft');
+        const readReviewer = () => {
+            const field = getSessionDraftDocumentField(getSessionDraftSnapshot(scope, address)?.document ?? null,
+                executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value;
+            const reviewers = record(record(field).actionInput).reviewers;
+            return record(Array.isArray(reviewers) ? reviewers[0] : null);
+        };
+        const chooseRunner = async (targetKey: string) => {
+            const runnerMenu = screen.findAllByType(DropdownMenu).find(node =>
+                node.props.items.some((item: { testID?: string }) => item.testID === `review-runner:${targetKey}`));
+            if (!runnerMenu) throw new Error('Expected the runner picker');
+            await act(async () => runnerMenu.props.onSelect(targetKey));
+        };
+        await waitFor(() => expect(readReviewer()).toMatchObject(configured));
+        await chooseRunner(codexKey);
+        expect(readReviewer()).toMatchObject(configured);
+        await chooseRunner(claudeKey);
+        await waitFor(() => expect(readReviewer()).toMatchObject({ kind: 'engine', engineId, runnerAgentTarget: nextRunner }));
+        const switched = readReviewer();
+        expect(switched.modelSelection ?? null).toBeNull();
+        expect(switched.connectedServices ?? null).toBeNull();
+        expect(switched.sessionConfigOptionOverrides).toBeUndefined();
+    });
+
     it('adds an independently configured panel member through the shared runner model picker', async () => {
         backends.roborev = { available: true, intents: ['review'] };
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
