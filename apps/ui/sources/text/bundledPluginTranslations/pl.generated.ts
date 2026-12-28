@@ -11359,6 +11359,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.window.loaded": "Wczytano: {count}",
   "plugins.triage.surface.window.more": "Może być więcej w {names}",
   "plugins.triage.surface.window.reading": "Odczytywanie źródeł…",
+  "plugins.triage.surface.window.sortFallback": "Wpisy z {names} są wyświetlane w zwykłej kolejności, ponieważ sortowanie według daty jest niedostępne.",
   "plugins.triage.tasks.activity": "Aktywność",
   "plugins.triage.tasks.agents": "Agenci",
   "plugins.triage.tasks.assignees.afterCreate": "Przypisz osoby po utworzeniu zadania",

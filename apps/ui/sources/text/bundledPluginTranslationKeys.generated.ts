@@ -11357,6 +11357,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.window.loaded'
     | 'plugins.triage.surface.window.more'
     | 'plugins.triage.surface.window.reading'
+    | 'plugins.triage.surface.window.sortFallback'
     | 'plugins.triage.tasks.activity'
     | 'plugins.triage.tasks.agents'
     | 'plugins.triage.tasks.assignees.afterCreate'
@@ -23148,6 +23149,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.window.loaded",
   "plugins.triage.surface.window.more",
   "plugins.triage.surface.window.reading",
+  "plugins.triage.surface.window.sortFallback",
   "plugins.triage.tasks.activity",
   "plugins.triage.tasks.agents",
   "plugins.triage.tasks.assignees.afterCreate",

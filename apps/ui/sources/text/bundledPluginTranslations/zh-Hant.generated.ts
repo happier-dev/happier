@@ -11359,6 +11359,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.window.loaded": "已載入 {count} 項",
   "plugins.triage.surface.window.more": "{names} 可能還有更多",
   "plugins.triage.surface.window.reading": "正在讀取你的來源…",
+  "plugins.triage.surface.window.sortFallback": "由於無法按日期排序，來自 {names} 的項目會依一般順序顯示。",
   "plugins.triage.tasks.activity": "動態",
   "plugins.triage.tasks.agents": "代理",
   "plugins.triage.tasks.assignees.afterCreate": "建立任務後再指派人員",
