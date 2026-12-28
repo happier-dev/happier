@@ -22,7 +22,7 @@ export function deriveEventsUrl(scriptSrc: string): string | undefined {
 /**
  * Auto-initializes the canonical browser analytics client from `<script defer src=".../script.js" data-key="pub_...">`.
  * Captures initial `$pageview` (with UTM attribution and referrer host), tracks SPA `pushState`/`replaceState`/`popstate`
- * navigations with `navigationType: 'spa'` (suppressing repeated document.referrer), and reports final Web Vitals RUM.
+ * navigations and Back/Forward cache restores without repeating entry attribution, and reports final Web Vitals RUM.
  */
 export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): AnalyticsClient | undefined {
   try {
@@ -39,11 +39,11 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
     let lastPath = typeof location !== 'undefined' ? `${location.pathname}${location.search}` : undefined;
     client.pageview();
 
-    const onRouteChange = () => {
+    const onRouteChange = (restored = false) => {
       try {
         if (typeof location === 'undefined') return;
         const nextPath = `${location.pathname}${location.search}`;
-        if (nextPath === lastPath) return;
+        if (!restored && nextPath === lastPath) return;
         lastPath = nextPath;
         client.pageview();
       } catch {
@@ -65,7 +65,10 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
       wrapHistory('replaceState');
     }
     if (typeof globalThis.addEventListener === 'function') {
-      globalThis.addEventListener('popstate', onRouteChange);
+      globalThis.addEventListener('popstate', () => onRouteChange());
+      globalThis.addEventListener('pageshow', (event) => {
+        if (event.persisted) onRouteChange(true);
+      });
     }
     return client;
   } catch {
