@@ -330,7 +330,12 @@ async function assessAuthenticationPolicyChangeInTx(
             : new Set<string>();
         if (policy.enabledMethodIds.some((id) => !knownIds.has(id) && !storedIds.has(id))) return { valid: false };
     }
-    if (!effective.decisions.some((decision) => decision.allowedProvisionModes.length > 0)) return { valid: false };
+    const hasProvisionModes = (decisions: readonly EffectiveAuthMethodDecision[]) =>
+        decisions.some((decision) => decision.allowedProvisionModes.length > 0);
+    // A Home that already has no provisioning modes can still save a policy that preserves sign-in.
+    if (!hasProvisionModes(effective.decisions) && (current.status !== "ready" || hasProvisionModes(current.decisions))) {
+        return { valid: false };
+    }
     if (policy?.recommendedProvisioningMode
         && !effective.decisions.some((decision) =>
             decision.allowedProvisionModes.includes(policy.recommendedProvisioningMode!))) return { valid: false };
