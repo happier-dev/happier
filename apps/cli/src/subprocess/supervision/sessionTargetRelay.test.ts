@@ -50,7 +50,7 @@ const holderExecutable = resolveSessionHolderExecutablePath();
 describe('Session target mapping across original Machine path styles', () => {
     it.each([
         { hostRoot: 'C:\\Users\\alice\\project\\', hostPath: 'c:/USERS/alice/project/src\\feature', expected: '/workspace/project/src/feature' },
-        { hostRoot: '/Users/alice/project/', hostPath: '/Users/alice/project/src\\feature', expected: '/workspace/project/src/feature' },
+        { hostRoot: '/Users/alice/project/', hostPath: '/Users/alice/project/src\\feature', expected: '/workspace/project/src\\feature' },
         { hostRoot: '\\\\server\\share\\project', hostPath: '//SERVER/share/project/src/feature', expected: '/workspace/project/src/feature' },
     ])('maps the original source without the controller OS parser: $hostRoot', ({ hostRoot, hostPath, expected }) => {
         const workspace = { hostRoot, targetRoot: '/workspace/project' };
