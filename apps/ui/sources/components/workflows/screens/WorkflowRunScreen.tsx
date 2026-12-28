@@ -2644,16 +2644,23 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     // While Run again is unsettled its review is the request it re-sends, including any Agent swap.
     const runAgainRetained = runNow.retainedRequest;
     const retainedReplay = runAgainRetained?.input.source.kind === 'inline' ? runAgainRetained.input.source.replay : undefined;
-    const runAgainOverrideShown = runAgainRetained === null ? runAgainAgentOverride
-        : retainedReplay?.agentOverride === undefined ? null : (({ sourceKey, blockId, ...engine }) => ({
-            sourceKey, blockId, engine,
-            step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedReplay.agentOverride!),
-        }))(retainedReplay.agentOverride);
+    const retainedAgentOverride = retainedReplay?.agentOverride;
+    const runAgainOverrideShown = React.useMemo(() => {
+        if (runAgainRetained === null) return runAgainAgentOverride;
+        if (retainedAgentOverride === undefined) return null;
+        const { sourceKey, blockId, ...engine } = retainedAgentOverride;
+        return { sourceKey, blockId, engine,
+            step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedAgentOverride) };
+    }, [retainedAgentOverride, runAgainAgentOverride, runAgainRetained, visibleAcceptedContext, visibleDefinition]);
     const runAgainTarget = runAgainRetained?.project ?? visibleAcceptedContext?.workspaceTarget?.project ?? null;
     const runAgainModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(
         () => visibleDefinition === null || visibleAcceptedContext?.workspaceTarget == null ? null : ({
             definition: visibleDefinition,
             materializedLeaves: visibleAcceptedContext?.materializedLeaves,
+            frozenChildren: visibleAcceptedContext?.frozenChildren,
+            agentOverride: runAgainOverrideShown?.engine === undefined ? undefined : {
+                sourceKey: runAgainOverrideShown.sourceKey, blockId: runAgainOverrideShown.blockId, ...runAgainOverrideShown.engine,
+            },
             roleOverrides: visibleAcceptedContext?.roleOverrides,
             inputs: visibleDefinition.inputs,
             ...(sourceRef ? { optionsConsumer: { kind: 'workflow' as const, workflow: sourceRef } } : {}),

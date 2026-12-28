@@ -14,7 +14,9 @@ import type {
 import type {
   WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
 import type {
+  WorkflowAcceptedSnapshotV1,
   WorkflowMaterializedLeafV1,
+  WorkflowReplayAgentOverrideV1,
 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
   workflowDefinitionInvocationBlocksV1,
@@ -256,6 +258,8 @@ export type WorkflowRunComposerProps = Readonly<{
   privateTestStep?: boolean;
   /** Accepted repeat facts: their presence makes targets and Roles read-only. */
   materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
+  frozenChildren?: WorkflowAcceptedSnapshotV1['frozenChildren'];
+  agentOverride?: WorkflowReplayAgentOverrideV1;
   roleOverrides?: readonly RoleOverrideV1[];
   onChangeRoleOverrides?: (overrides: readonly RoleOverrideV1[]) => void;
   visibleTeamId?: string;
@@ -422,6 +426,8 @@ export function WorkflowRunComposer(
   const agentReadinessCause = useWorkflowRunAgentReadiness({
     definition: definitionIssue === null ? reviewedDefinition : undefined,
     materializedLeaves: props.materializedLeaves,
+    frozenChildren: props.frozenChildren,
+    agentOverride: props.agentOverride,
     machineId: reviewedMachineId,
     serverId: props.serverId,
     enabled: retained === null,

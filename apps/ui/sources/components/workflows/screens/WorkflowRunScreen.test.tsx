@@ -55,6 +55,8 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
+import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentInventoryStore';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -2573,7 +2575,7 @@ describe('WorkflowRunScreen', () => {
         { code: 'agent_signed_out', placement: 'main' },
         { code: 'target_unavailable', placement: 'failure handler' },
         { code: 'target_unavailable', placement: 'child in Always at the end' },
-    ])('R67B1 reviews a new Run with one explicit engine replacement ($code, $placement)', async ({ code, placement }) => {
+    ])('starts a new Run with one explicit engine replacement ($code, $placement)', async ({ code, placement }) => {
         const handler = placement === 'failure handler';
         const nested = placement === 'child in Always at the end';
         const workflowRef = 'builtin:child-review';
@@ -2603,7 +2605,26 @@ describe('WorkflowRunScreen', () => {
                 blockKind: 'step', reason: code === 'target_unavailable' ? { code }
                     : { code: 'spawn_failed', failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null } } }) };
         detailActions.getInvocation.mockResolvedValue({ invocation });
-        const originalAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
+        const signedOut = code === 'agent_signed_out';
+        const originalAgent = signedOut
+            ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const
+            : { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
+        const scope = requireDefined(getStorage().getState().profileScope ?? undefined, 'Expected Account scope');
+        const inventoryKey = serverAccountScopedResourceKey(scope, 'machine-agents', ACCEPTED_CONTEXT.machineId);
+        const publishAgentReadiness = () => {
+            if (!signedOut) return;
+            machineAgentInventoryStore.publish(inventoryKey, { status: 'ready', lastCheckedAt: Date.now(), items: [{
+                agentId: 'claude', title: 'Claude', installed: true, version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'status_only' },
+                platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+            }, {
+                agentId: 'codex', title: 'Codex', installed: true, version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'status_only' },
+                platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+            }] });
+        };
+        if (signedOut) onTestFinished(() => { machineAgentInventoryStore.publish(inventoryKey, { status: 'idle', descriptors: [], items: [] }); });
+        publishAgentReadiness();
         const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
             ingressContext: { agentTarget: originalAgent }, effects: { resolveTargetAvailability: async () => true,
                 readWorkflowDefinition: async () => ({ definition: called, sourceKey: workflowRef, version: 1 }) },
@@ -2621,6 +2642,10 @@ describe('WorkflowRunScreen', () => {
         await screen.pressByTestIdAsync('workflow-run-run-another-agent');
         expect(runStartCalls()).toHaveLength(0);
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        if (signedOut) {
+            expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children)
+                .toBe('session.collaboration.readiness.cause.agentSignIn');
+        }
         await screen.pressByTestIdAsync('workflow-run-another-agent-chip');
         const modelSelection = SessionModelSelectionV1Schema.parse({ v: 1,
             ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6.1-sol' }, updatedAt: 1 });
@@ -2629,6 +2654,8 @@ describe('WorkflowRunScreen', () => {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             modelSelection,
         }));
+        // The picker refreshes the inventory when opened. Settle the Machine's observation after it closes.
+        await act(async () => publishAgentReadiness());
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
         const admission = createDeferred<WorkflowRunStartResultV1>();
         startResponse.mockImplementationOnce(async () => admission.promise);
