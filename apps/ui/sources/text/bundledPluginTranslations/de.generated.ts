@@ -10069,7 +10069,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric": "App-Messwert",
   "plugins.telemetry.widgets.metric.beforeDeploy": "vor dem letzten Deployment: {value}",
   "plugins.telemetry.widgets.metric.description": "App-Leistung und Produktanalysen",
-  "plugins.telemetry.widgets.metric.funnelNoTrend": "Die Konversionsrate des Funnels ist als Zahlenwert verfügbar.",
   "plugins.telemetry.widgets.moreRoutes": "+{count} weitere",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Anfragen",

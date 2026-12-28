@@ -10067,7 +10067,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.widgets.metric'
     | 'plugins.telemetry.widgets.metric.beforeDeploy'
     | 'plugins.telemetry.widgets.metric.description'
-    | 'plugins.telemetry.widgets.metric.funnelNoTrend'
     | 'plugins.telemetry.widgets.moreRoutes'
     | 'plugins.telemetry.widgets.p95'
     | 'plugins.telemetry.widgets.requests'
@@ -21892,7 +21891,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.widgets.metric",
   "plugins.telemetry.widgets.metric.beforeDeploy",
   "plugins.telemetry.widgets.metric.description",
-  "plugins.telemetry.widgets.metric.funnelNoTrend",
   "plugins.telemetry.widgets.moreRoutes",
   "plugins.telemetry.widgets.p95",
   "plugins.telemetry.widgets.requests",
