@@ -4,6 +4,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { Alert, StyleSheet, View } from 'react-native';
+import type { WebViewMessageEvent } from 'react-native-webview';
 import { invokeTestInstanceHandler, renderScreen as renderTestScreen } from '@/dev/testkit/render/renderScreen';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -1124,7 +1125,7 @@ describe('editor workflow composer', () => {
             const input = () => screen.root.findByType(AgentInput);
             await openPrompt();
             const submittedText = 'Review the tracked changes in this checkout.';
-            await act(async () => input().props.onChangeText(submittedText));
+            await act(async () => invokeTestInstanceHandler(input(), 'onChangeText', submittedText));
             const replyChoice = 'review';
             const script = 'return 2;';
             const result = { kind: 'json', schema: { properties: { summary: { type: 'string' } } } };
@@ -1151,12 +1152,14 @@ describe('editor workflow composer', () => {
                 const { WebView } = await import('react-native-webview');
                 await act(async () => {
                     yamlWebView.draft = script;
-                    screen.root.findByType(WebView).props.onMessage({ nativeEvent: {
-                        data: JSON.stringify({ v: 1, type: 'ready', payload: {} }),
-                    } });
-                    screen.root.findByType(WebView).props.onMessage({ nativeEvent: {
-                        data: JSON.stringify({ v: 1, type: 'editor.ready', payload: {} }),
-                    } });
+                    const webView = screen.root.findByType(WebView);
+                    for (const type of ['ready', 'editor.ready']) {
+                        const event = { nativeEvent: {
+                            url: 'about:blank', loading: false, title: '', canGoBack: false, canGoForward: false, lockIdentifier: 0,
+                            data: JSON.stringify({ v: 1, type, payload: {} }),
+                        } } satisfies Pick<WebViewMessageEvent, 'nativeEvent'>;
+                        invokeTestInstanceHandler(webView, 'onMessage', event);
+                    }
                 });
             }
             const localDraft = body().props.draftStore.get();
@@ -1206,7 +1209,7 @@ describe('editor workflow composer', () => {
             await openPrompt();
             expect(input().props.value).toBe(submittedText);
             expect(input().props.disabled).not.toBe(true);
-            await act(async () => input().props.onChangeText('Add a short summary.'));
+            await act(async () => invokeTestInstanceHandler(input(), 'onChangeText', 'Add a short summary.'));
             expect(body().props.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Add a short summary.' } });
         } finally {
             releaseWrite.resolve();

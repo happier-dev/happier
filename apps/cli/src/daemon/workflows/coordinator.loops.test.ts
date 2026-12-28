@@ -6,6 +6,7 @@ import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.te
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { projectWorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { materializeWorkflowStepInput, WorkflowInputResolutionError } from './input';
@@ -123,7 +124,7 @@ describe('workflow loop outcomes', () => {
       const id = targetId ?? `${params.step.id}-${index}`;
       const localInputId = `${params.step.id}-input-${index}`;
       await params.onInputAccepted(target === 'detached_run'
-        ? { kind: 'detached_run', runId: id, localInputId }
+        ? { kind: 'detached_run', runId: id, localInputId, runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution) }
         : { kind: 'session', sessionId: id, localInputId });
       return { kind: 'completed', result: 'worked' };
     };

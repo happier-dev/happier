@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentStaticModels } from '@happier-dev/agents';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import {
     createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import {
@@ -452,10 +453,10 @@ describe('SlimProfileAgentDefaultsFields per-agent defaults', () => {
         const { LegacyProfileDefaultsSections } = await import('./legacy/LegacyProfileDefaultsSections');
         const entry = getResolvedBackendCatalogEntries({
             enabledAgentIds: [],
-            acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [{
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
                 id: 'custom-backend', name: 'custom-backend', title: 'Custom Backend',
                 launch: { kind: 'command', command: 'custom-acp', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
-            }] } },
+            }] }) },
         }).find((candidate) => candidate.kind === 'configuredBackend')!;
         const key = resolveProfileBackendTargetKeyForEntry(entry);
         const save = vi.fn();
@@ -470,7 +471,7 @@ describe('SlimProfileAgentDefaultsFields per-agent defaults', () => {
                 && typeof node.props.onPress === 'function').at(0);
             expect(section).toBeDefined();
             await act(async () => { section?.props.onPress(); });
-            const menu = screen.findByType(DropdownMenu);
+            const menu = screen.findByType<typeof DropdownMenu>(DropdownMenu);
             expect(menu.props.items?.map((item) => item.id)).toEqual(['__account__', 'read-only']);
             await act(async () => { menu.props.onSelect?.('read-only'); });
         } else {
@@ -484,7 +485,7 @@ describe('SlimProfileAgentDefaultsFields per-agent defaults', () => {
                 getPermissionIconName={() => 'shield'} setDefaultPermissionMode={(targetKey, mode) => save({ [targetKey]: mode })}
                 setDefaultTranscriptStorageMode={vi.fn()}
             />);
-            const menu = screen.findByType(DropdownMenu);
+            const menu = screen.findByType<typeof DropdownMenu>(DropdownMenu);
             expect(menu.props.items?.map((item) => item.id)).toContain('read-only');
             await act(async () => { menu.props.onSelect?.('read-only'); });
         }

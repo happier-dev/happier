@@ -9,7 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions';
 import { buildCrewArtifactHeaderV1, CrewRowV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ActionApprovalFieldsCard } from '@/components/approvals/ActionApprovalFieldsCard';
+import { ActionApprovalFieldsCard, type ApprovalFieldsRequest } from '@/components/approvals/ActionApprovalFieldsCard';
 import { describeApprovalActionFields } from '@/components/approvals/approvalFieldValues';
 import { SessionAgentsLaunchMenu } from '@/components/sessions/agents/launch/SessionAgentsLaunchMenu';
 import { useStartCrewMember } from '@/components/sessions/agents/launch/useStartCrewMember';
@@ -200,8 +200,8 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
 
         const source = roles.crew?.source;
         if (source?.kind !== 'session_edit' || !source.crew) throw new Error('Expected Session edits to a Crew');
-        const request = { actionId: CREW_UPDATE_ACTION_ID_V1, actionArgs: { crewId: 'release', expectedRevision: { headerVersion: 2, bodyVersion: 2 },
-            crew: { ...crew, members: [builder, partner, { ...authoredScout, job: 'Read overnight CI failures' }] } }, preview: undefined };
+        const request = { actionId: CREW_UPDATE_ACTION_ID_V1, status: 'open', actionArgs: { crewId: 'release', expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+            crew: { ...crew, members: [builder, partner, { ...authoredScout, job: 'Read overnight CI failures' }] } }, preview: undefined } satisfies ApprovalFieldsRequest;
         const reviewed = surface === 'update summary'
             ? await renderScreen(<SessionCrewUpdateSheet sessionId="lead-session" scope={{ serverId, accountId: 'account' }}
                 roster={roles.crew!} source={source.crew} onUpdated={() => {}} onCopy={() => {}} onClose={() => {}} />)

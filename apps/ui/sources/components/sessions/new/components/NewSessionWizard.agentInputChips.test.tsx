@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 
@@ -73,10 +74,10 @@ describe('NewSessionWizard real AgentInput composition', () => {
         const props = buildProps();
         const entry = getResolvedBackendCatalogEntries({
             enabledAgentIds: [],
-            acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [{
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
                 id: 'custom-backend', name: 'custom-backend', title: 'Custom Backend',
                 launch: { kind: 'command', command: 'custom-acp', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
-            }] } },
+            }] }) },
         }).find((candidate) => candidate.kind === 'configuredBackend')!;
         props.sectionPresentation = { permissions: 'list' };
         const handlePermissionModeChange = vi.fn();
