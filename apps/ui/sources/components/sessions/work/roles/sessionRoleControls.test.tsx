@@ -233,7 +233,36 @@ describe('Session Role and notes controls', () => {
         }]));
     });
 
-    it('lets the user relax hands-off from the Role popover through the override Action', async () => {
+    it('relaxes hands-off without overwriting a concurrent Role engine or second opinion edit', async () => {
+        const actionId = 'session.roles.override.set';
+        const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+        await act(async () => {
+            setMetadata({ work: { sessionRolesV1: {
+                roleId: 'orchestrator', sessionRoles: {}, notes: '',
+                overrides: { orchestrator: {
+                    roleId: 'orchestrator', workspaceWrites: 'deny', secondOpinion: 'off',
+                    engine: { agentTargetKey, modelId: 'old-model' },
+                } },
+            } } });
+        });
+        const write = shared.rpc.getMockImplementation()!;
+        const latest = {
+            sessionId: 'lead', roleId: 'orchestrator', secondOpinion: 'encouraged',
+            engine: { agentTargetKey, modelId: 'current-model' },
+        } as const;
+        shared.rpc.mockImplementationOnce(async (request: Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')['sessionRpcWithServerScope']>[0]) => {
+            const result = await write(request);
+            const input = RoleActionInputSchemasV1[actionId].parse(request.payload);
+            const session = storage.getState().sessions[input.sessionId];
+            if (!session?.ownerMetadataView) throw new Error('Expected the addressed owner metadata');
+            const current = applySessionRoleEditToMetadata(session.ownerMetadataView, { actionId, input: latest });
+            storage.getState().applySessions([{
+                ...session,
+                metadataVersion: session.metadataVersion + 1,
+                ownerMetadataView: applySessionRoleEditToMetadata(current, { actionId, input }),
+            }]);
+            return result;
+        });
         const screen = await renderScreen(<SessionHandsOffRow sessionId="lead" roleId="orchestrator" />);
         const toggle = screen.findByTestId('session-role.handsOff')!
             .findAll((node: any) => typeof node.props?.onValueChange === 'function')[0]!;
@@ -243,6 +272,10 @@ describe('Session Role and notes controls', () => {
             actionId: 'session.roles.override.set',
             input: { sessionId: 'lead', roleId: 'orchestrator', workspaceWrites: 'allow' },
         }]);
+        const saved = readSessionRolesV1(storage.getState().sessions.lead?.ownerMetadataView)?.overrides.orchestrator;
+        expect(saved).toMatchObject({
+            engine: latest.engine, secondOpinion: latest.secondOpinion, workspaceWrites: 'allow',
+        });
     });
 
     it('clamps the notes to three lines and offers More only when they overflow', async () => {

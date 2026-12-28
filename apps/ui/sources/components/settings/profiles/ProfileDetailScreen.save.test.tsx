@@ -332,19 +332,26 @@ describe('Profile editor acknowledged save', () => {
         expect(save.writtenRecord()).toBeNull();
     });
 
-    it('chooses a replacement Machine for a removed Preset pin and saves it', async () => {
+    it.each([
+        { selected: 'old-machine', keepsDirectory: true },
+        { selected: 'new-machine', keepsDirectory: false },
+    ])('saves the Preset pin after choosing $selected', async ({ selected, keepsDirectory }) => {
         const profile = { ...createEmptyCustomProfile(), name: 'Release prep' };
         const save = await setupAcknowledgedSave({ initialRecord: () => ({
             v: 1, id: profile.id, definition: { kind: 'inline', profile: {
                 ...profile, placement: { fixed: { serverId: 'srv_profile_save_inventory_test', machineId: 'old-machine' }, directory: '/work/release' },
             } },
             enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
-        }) });
+        }), machines: keepsDirectory ? [
+            createPlainMachineRowFixture({ id: 'old-machine', accountId: 'alice' }),
+        ] : [] });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: profile.id }} />);
         vi.mocked(Modal.show).mockClear();
         const start = () => screen.findHostByTestId('settings.profiles.detail.start');
-        await vi.waitFor(() => expect(start()?.props.accessibilityHint ?? start()?.props['aria-description'])
-            .toBe(t('machine.removedMachine')));
+        if (!keepsDirectory) {
+            await vi.waitFor(() => expect(start()?.props.accessibilityHint ?? start()?.props['aria-description'])
+                .toBe(t('machine.removedMachine')));
+        }
         await screen.pressByTestIdAsync('profile-slim-placement');
         await vi.waitFor(() => expect(screen.findHostByTestId('profile-slim-placement:choose-machine')).not.toBeNull());
         await screen.pressByTestIdAsync('profile-slim-placement:choose-machine');
@@ -360,13 +367,20 @@ describe('Profile editor acknowledged save', () => {
         expect(save.writtenRecord()).toBeNull();
 
         // The picker answers with the Machine's name beside its identity.
-        const target = { serverId: save.scope.serverId, machineId: 'new-machine' };
-        await act(async () => { opened.props!.onSelect({ ...target, machineDisplayName: 'New Mac' }); });
+        const target = { serverId: save.scope.serverId, machineId: selected };
+        await act(async () => { opened.props!.onSelect({ ...target, machineDisplayName: 'Selected Mac' }); });
+        expect(screen.findByTestId('profile-slim-placement-directory')?.props.value ?? '').toBe(
+            keepsDirectory ? '/work/release' : '',
+        );
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release preparation'); });
         await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
         await vi.waitFor(() => expect(save.writtenRecord()).not.toBeNull());
         expect(alerts).not.toHaveBeenCalled();
         const written = save.writtenRecord()?.definition;
-        expect(written?.kind === 'inline' ? written.profile : null).toMatchObject({ placement: { fixed: target } });
+        const placement = written?.kind === 'inline' ? written.profile.placement : null;
+        expect(placement).toEqual(keepsDirectory
+            ? { fixed: { serverId: 'srv_profile_save_inventory_test', machineId: selected }, directory: '/work/release' }
+            : { fixed: target });
     });
 
     it('disables Start when the Preset pin is absent from the settled Home inventory', async () => {

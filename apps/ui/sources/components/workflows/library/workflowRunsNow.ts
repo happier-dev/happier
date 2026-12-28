@@ -28,9 +28,9 @@ export type WorkflowRunsNow = Readonly<{
 
 /**
  * The Runs "Now" projection over the one Run collection's rows: who needs the person, and how the fleet's working runs
- * sit on their Machines. It reads only the Work status each row already carries (`isWorkStatusNeedsYou`, the `working`
- * bucket); it never classifies a Run itself. A run waiting on the person released its Machine's automation slot (the
- * daemon's parked-slot release), so it is counted apart from working runs. `previous` is returned when nothing it shows
+ * sit on their Machines. It uses each row's Work status and excludes queued Runs from slot occupancy until they
+ * are claimed. A run waiting on the person released its Machine's automation slot (the daemon's parked-slot release),
+ * so it is counted apart from working runs. `previous` is returned when nothing it shows
  * changed, so the strip and hero do not re-render for a settled row arriving. `paging.complete` is the collection's
  * own paging fact (no further page to load).
  */
@@ -55,7 +55,7 @@ export function projectWorkflowRunsNow(
       }
       continue;
     }
-    if (status.bucket !== 'working') continue;
+    if (status.bucket !== 'working' || row.run.summary?.state === 'queued') continue;
     workingCount += 1;
     if (!machineId) continue;
     const slot = byMachine.get(machineId) ?? { working: 0, parked: 0 };

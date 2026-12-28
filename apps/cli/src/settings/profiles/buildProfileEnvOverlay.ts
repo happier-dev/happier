@@ -152,6 +152,7 @@ export function expandProfileEnvOverlay(params: Readonly<{
   envOverlayRaw: Readonly<Record<string, string>>;
   processEnv: NodeJS.ProcessEnv;
   resolvedEnvironment: Readonly<Record<string, string>>;
+  foregroundSatisfiedSecretRequirementNames?: readonly string[];
   /** Names this start leaves out on purpose, such as a key that the picked Provider replaces. */
   leftOutNames?: readonly string[];
 }>): Record<string, string> {
@@ -159,11 +160,12 @@ export function expandProfileEnvOverlay(params: Readonly<{
     ...params.processEnv,
     ...params.resolvedEnvironment,
   };
-  const envOverlayExpanded = expandEnvironmentVariables(
-    params.envOverlayRaw,
-    sourceEnv,
-    { warnOnUndefined: false },
-  );
+  const unresolvedDestinations = new Set<string>();
+  const envOverlayExpanded = expandEnvironmentVariables(params.envOverlayRaw, sourceEnv, {
+    warnOnUndefined: false,
+    literalNames: new Set(params.foregroundSatisfiedSecretRequirementNames),
+    onUnresolvedDestination: (key) => unresolvedDestinations.add(key),
+  });
   const requiredEnvNames = new Set<string>(
     (params.profile.envVarRequirements ?? [])
       .filter((requirement) => requirement.required === true)
@@ -198,13 +200,7 @@ export function expandProfileEnvOverlay(params: Readonly<{
     }
   }
 
-  const unresolvedKeys: string[] = [];
-  for (const key of keysDependingOnRequired) {
-    const value = envOverlayExpanded[key];
-    if (typeof value === 'string' && value.includes('${')) {
-      unresolvedKeys.push(key);
-    }
-  }
+  const unresolvedKeys = [...keysDependingOnRequired].filter((key) => unresolvedDestinations.has(key));
 
   if (unresolvedKeys.length > 0) {
     throw new Error(

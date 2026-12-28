@@ -236,7 +236,7 @@ export function EnvironmentVariablesList({
         }
 
         onAddVariable({
-            variable: { ...newVariable, name: normalizedName, value: newVariable.value.trim() },
+            variable: { ...newVariable, name: normalizedName },
             requirement: draftRequirement ? {
                 ...draftRequirement,
                 name: newRequirementName,

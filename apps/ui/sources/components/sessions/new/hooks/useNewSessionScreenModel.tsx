@@ -5173,7 +5173,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
         selectedProfileId,
         profileMap,
-        recentMachinePaths,
         requireConnectedAccountDefaultsReady,
         onHomeCloudAccountRequired: cloudAccountMissing ? openCloudAccountPicker : undefined,
         onHomeCloudConsentRequired: showHomeCloudConsent,

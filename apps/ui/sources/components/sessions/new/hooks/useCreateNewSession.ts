@@ -532,7 +532,6 @@ export function useCreateNewSession(params: Readonly<{
     selectedProfileId: string | null;
     profileMap: Map<string, AIBackendProfile>;
 
-    recentMachinePaths: Array<{ machineId: string; path: string }>;
 
     /** Runtime/catalog identity. This can be a projected external Agent id. */
     agentType: string;
@@ -2197,13 +2196,9 @@ export function useCreateNewSession(params: Readonly<{
                 storage.getState().settingsScope?.serverId,
                 resolvedTargetServerId,
             )) {
-                const recentMachinePaths = [
-                    { machineId: selectedMachineId, path: effectiveSelectedPath },
-                    ...current.recentMachinePaths.filter((rp) => (
-                        rp.machineId !== selectedMachineId || rp.path !== effectiveSelectedPath
-                    )),
-                ].slice(0, 10);
-                fireAndForget(applyAuthoringMemory({ recentMachinePaths }), { tag: 'useCreateNewSession.recentPaths' });
+                fireAndForget(applyAuthoringMemory({
+                    recentMachinePath: { machineId: selectedMachineId, path: effectiveSelectedPath },
+                }), { tag: 'useCreateNewSession.recentPaths' });
             }
             if (current.backendTarget) {
                 rememberLastUsedBackendSelection(expectedSettingsScope, buildLastUsedBackendTargetSettings({

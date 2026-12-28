@@ -151,7 +151,6 @@ describe('New Session Send on a Temporary computer with an unresolvable Profile'
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: 'work',
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'default',
                 modelMode: 'default',

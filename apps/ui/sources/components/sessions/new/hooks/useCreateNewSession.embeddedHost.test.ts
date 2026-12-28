@@ -173,7 +173,6 @@ function createRetryParams(settings: Settings, overrides: Partial<CreateSessionP
     setIsResumeSupportChecking: vi.fn(),
     selectedProfileId: null,
     profileMap: new Map(),
-    recentMachinePaths: [],
     agentType: 'codex',
     permissionMode: 'default',
     modelMode: 'default',

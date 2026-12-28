@@ -1725,6 +1725,25 @@ describe('navigation placement Settings Actions', () => {
         expect(await executor.execute('settings.get', { anchor, key: 'sibling' }, agent)).toMatchObject({ ok: false });
         expect(Object.hasOwn(owner.account().peerMediationPreferencesV1.byMachineId, 'machine')).toBe(false);
     });
+    it.each([
+        { anchor: 'machines.terminal.host', value: { host: 'tmux' } },
+        { anchor: 'machines.computerUse.providers', value: { enabledProviders: ['cua'], defaultProvider: 'cua' } },
+        { anchor: 'machines.installables.policy', value: { installableKey: 'tool', patch: { autoInstallWhenNeeded: true } } },
+        { anchor: 'notifications.machineOffline', value: true },
+    ])('refuses unsupported conditional operations for $anchor without changing Account settings', async ({ anchor, value }) => {
+        const owner = createOwner(undefined, true, true);
+        const initial = owner.account();
+        const key = 'machine';
+        const refused = { ok: false, errorCode: 'setting_conditional_mutation_unsupported' };
+        const results = [];
+        for (const condition of [{ expectedSettingsVersion: 7 }, { expectedSettingsVersion: 0 }, { reversal: { kind: 'capture' } }]) {
+            results.push(await owner.action({ actionId: 'settings.set', input: { anchor, key, value, ...condition } }));
+        }
+        results.push(await owner.action({ actionId: 'settings.get', input: { anchor, key, includeVersion: true } }));
+        expect(results).toMatchObject([refused, refused, refused, refused]);
+        expect(owner.account()).toEqual(initial);
+    });
+
     it('changes one machine terminal host and tmux option through the keyed Account setting', async () => {
         const owner = createOwner(undefined, true, true, settingsParse({ ...settingsDefaults,
             sessionTerminalHost: 'herdr',

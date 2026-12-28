@@ -323,6 +323,9 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             );
         }
         const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
+        const versionedKeyedRead = 'includeVersion' in parsed && parsed.includeVersion === true;
+        const conditionalKeyedWrite = 'expectedSettingsVersion' in parsed && parsed.expectedSettingsVersion !== undefined
+            || 'reversal' in parsed && parsed.reversal !== undefined;
         if (parsed.anchor === 'machines.administrationTarget') {
             if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
             if (!currentOwner() || !owner.accountScope) return refuse('setting_not_bound');
@@ -330,12 +333,12 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineAdministrationSelectionKeyV1Schema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
-                if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const selected = readMachineAdministrationTargetSelection(owner.accountScope, key.data);
                 return selected.available ? { anchor: parsed.anchor, value: selected.target } : refuse('setting_not_bound');
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const target = z.nullable(MachineAdministrationTargetV1Schema).safeParse(requested.value);
             if (!target.success) return refuse('invalid_setting_value');
             throwIfAborted(context?.signal);
@@ -349,13 +352,13 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineStorageViewSettingKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
-                if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 return { anchor: parsed.anchor, value: readMachineStorageViewSetting(key.data) };
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
             const change = MachineStorageViewSettingChangeSchema.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             throwIfAborted(context?.signal);
             if (!currentOwner()) return refuse('setting_not_bound');
             writeMachineStorageViewSetting(key.data, change.data);
@@ -368,6 +371,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineOfflineAlertSettingKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 if (!currentOwner()) return refuse('setting_not_bound');
                 return { anchor: parsed.anchor, value: readMachineOfflineAlertSetting(settings, key.data) };
@@ -375,7 +379,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
             const change = MachineOfflineAlertSettingChangeSchema.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             try {
                 await owner.mutateAccountSettings(raw => {
                     throwIfAborted(context?.signal);
@@ -397,13 +401,13 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = machineDirectConnectionStorage.key.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
-                if ('includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 if (!currentOwner()) return refuse('setting_not_bound');
                 return { anchor: parsed.anchor, value: machineDirectConnectionStorage.read(settings, key.data) };
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
-            if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const change = machineDirectConnectionStorage.value.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {
@@ -425,10 +429,12 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = MachineTerminalHostSettingKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 return { anchor: parsed.anchor, value: readMachineTerminalHostSetting(settings, key.data) };
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const change = MachineTerminalHostSettingChangeSchema.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {
@@ -453,6 +459,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const key = machinePreference.key.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
+                if (versionedKeyedRead) return refuse('setting_conditional_mutation_unsupported');
                 const settings = await owner.readAccountSettings();
                 const output = SettingsDeclarationActionOutputSchemasV1['settings.get'].safeParse({
                     anchor: parsed.anchor, value: machinePreference.read(settings, key.data),
@@ -460,6 +467,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 return output.success ? output.data : refuse('invalid_action_output');
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+            if (conditionalKeyedWrite) return refuse('setting_conditional_mutation_unsupported');
             const change = machinePreference.value.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {

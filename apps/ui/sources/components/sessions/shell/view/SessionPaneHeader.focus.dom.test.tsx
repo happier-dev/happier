@@ -105,7 +105,11 @@ describe('SessionPaneHeader inline title (DOM keyboard)', () => {
         expect(document.activeElement).toBe(trigger());
     });
 
-    it('retains the draft until the Home acknowledges a changed title, then returns focus to the title', async () => {
+    it.each([
+        { typeAgain: false, accepted: true },
+        { typeAgain: true, accepted: true },
+        { typeAgain: false, accepted: false },
+    ])('settles a title save (newer typing: $typeAgain, accepted: $accepted)', async ({ typeAgain, accepted }) => {
         // The Home already has a current display projection, so opening the Session
         // does not issue a background metadata backfill while we hold its rename.
         const boundary = createSessionMetadataHttpBoundary(() => ({}));
@@ -122,6 +126,10 @@ describe('SessionPaneHeader inline title (DOM keyboard)', () => {
                 if (renameWrite) {
                     writeIssued = true;
                     await writeAcknowledgement;
+                    if (!accepted) {
+                        acknowledgementStatus = 403;
+                        return Response.json({ error: 'rename_refused' }, { status: 403 });
+                    }
                 }
                 const response = boundary.handle(request.url, { method: request.method, body: JSON.stringify(request.body) })
                     ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined);
@@ -150,14 +158,37 @@ describe('SessionPaneHeader inline title (DOM keyboard)', () => {
         await vi.waitFor(() => expect(writeIssued, byTestId('session-header-title-reason')?.textContent ?? undefined).toBe(true));
         expect(input()?.value).toBe('Renamed session');
         expect(boundary.writes).toEqual([]);
+        if (typeAgain) {
+            await act(async () => {
+                const field = input()!;
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'My corrected title');
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(input()?.value).toBe('My corrected title');
+        }
         await act(async () => { releaseHeldWrite!(); });
         await vi.waitFor(async () => {
             await act(async () => {});
-            expect(acknowledgementStatus).toBe(200);
+            expect(acknowledgementStatus).toBe(accepted ? 200 : 403);
             const reason = byTestId('session-header-title-reason')?.textContent;
-            expect(input(), reason ?? undefined).toBeNull();
+            if (!accepted) {
+                expect(reason).toBeTruthy();
+                expect(input()?.value).toBe('Renamed session');
+            } else if (typeAgain) {
+                expect(input()?.value, reason ?? undefined).toBe('My corrected title');
+                expect(byTestId('session-header-title-save')?.getAttribute('aria-busy')).not.toBe('true');
+            } else {
+                expect(input(), reason ?? undefined).toBeNull();
+            }
         });
-        expect(boundary.writes).toEqual([session.id]);
-        expect(document.activeElement).toBe(trigger());
+        expect(boundary.writes).toEqual(accepted ? [session.id] : []);
+        if (typeAgain) {
+            const nextSave = byTestId('session-header-title-save');
+            if (!nextSave) throw new Error('missing save for the corrected draft');
+            await act(async () => { nextSave.click(); });
+            await vi.waitFor(() => expect(input()).toBeNull());
+            expect(boundary.writes).toEqual([session.id, session.id]);
+        }
+        if (accepted) expect(document.activeElement).toBe(trigger());
     });
 });

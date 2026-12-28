@@ -153,7 +153,7 @@ describe('EnvironmentVariablesList', () => {
 
             await act(async () => {
                 nameInput.props.onChangeText?.('FOO');
-                valueInput.props.onChangeText?.('bar');
+                valueInput.props.onChangeText?.('  prefix ');
                 await flushHookEffects({ cycles: 1, turns: 1 });
             });
 
@@ -165,7 +165,7 @@ describe('EnvironmentVariablesList', () => {
             });
 
             expect(onChange).toHaveBeenCalledTimes(1);
-            expect(onChange.mock.calls[0]?.[0]).toEqual([{ name: 'FOO', value: 'bar' }]);
+            expect(onChange.mock.calls[0]?.[0]).toEqual([{ name: 'FOO', value: '  prefix ' }]);
         });
     });
 

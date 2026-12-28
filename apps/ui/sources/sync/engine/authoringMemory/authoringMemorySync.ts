@@ -27,7 +27,8 @@ export type AuthoringMemoryTransport = Readonly<{
     >;
 }>;
 type MemoryDelta = Partial<Pick<AuthoringMemory, 'recentMachinePaths' | 'lastUsedProfile' | 'lastEngineSelectionsByScopeV1' | 'workflowProjectTargetsByDefinitionId'>>;
-export type AuthoringMemoryDelta = Partial<Pick<AuthoringMemory, 'recentMachinePaths' | 'lastUsedProfile'>> & Readonly<{
+export type AuthoringMemoryDelta = Partial<Pick<AuthoringMemory, 'lastUsedProfile'>> & Readonly<{
+    recentMachinePath?: AuthoringMemory['recentMachinePaths'][number];
     workflowProjectTargetsByDefinitionId?: Readonly<Record<string, WorkflowTriggerProjectV1 | null>>;
     lastUsedProfileReplacement?: Readonly<{ base: string | null; proposed: string | null }>;
     rememberedEngineSelectionReplacement?: Readonly<{
@@ -176,7 +177,13 @@ export function createAuthoringMemorySync(options: Readonly<{
         assertCurrent();
         const task = writes.then(async () => {
             await bootstrap();
-            if (delta.recentMachinePaths !== undefined) await write('recentMachinePaths', () => assertAuthoringMemoryValueForKeyV1('recentMachinePaths', delta.recentMachinePaths));
+            const selectedPath = delta.recentMachinePath;
+            if (selectedPath) await write('recentMachinePaths', (winner) => {
+                const paths = RecentMachinePathsSchema.parse(winner ?? []);
+                return [selectedPath, ...paths.filter(({ machineId, path }) => (
+                    machineId !== selectedPath.machineId || path !== selectedPath.path
+                ))].slice(0, 10);
+            });
             if (delta.lastUsedProfile !== undefined) await write('lastUsedProfile', () => delta.lastUsedProfile!);
             for (const [id, project] of Object.entries(delta.workflowProjectTargetsByDefinitionId ?? {})) {
                 const key = buildWorkflowProjectMemoryKeyV1(id);

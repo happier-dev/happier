@@ -10,6 +10,7 @@ import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachin
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
@@ -104,8 +105,9 @@ export function useSetupPlacementMenu(props: Readonly<{
     const chooseMachine = async (homeId: string, selection?: DropdownMenuSelection) => {
         const { presentSessionServerStartDraftMachineSelection } = await import('@/components/sessions/new/serverStartDraftMachineSelection');
         const target = await presentSessionServerStartDraftMachineSelection(homeId, selection?.anchor).result;
-        // The picker also returns the Machine's name; a Setup keeps only which Machine it is.
-        if (target) onChange({ fixed: { serverId: target.serverId, machineId: target.machineId } });
+        if (!target || (fixed?.machineId === target.machineId
+            && areServerProfileIdentifiersEquivalent(fixed.serverId, target.serverId))) return;
+        onChange({ fixed: { serverId: target.serverId, machineId: target.machineId } });
     };
     return {
         items, selectedId, missing,

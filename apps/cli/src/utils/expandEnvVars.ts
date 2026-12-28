@@ -42,11 +42,14 @@ export function expandEnvironmentVariables(
         literalNames?: ReadonlySet<string>;
         /** Captures values actually substituted, without inspecting unused environment entries. */
         onResolvedValue?: (value: string) => void;
+        /** Reports destinations with unexpanded references from their templates. */
+        onUnresolvedDestination?: (key: string) => void;
     }
 ): Record<string, string> {
-    const expanded: Record<string, string> = {};
+    type ExpandedValue = { value: string; unresolved: boolean };
+    const expanded = new Map<string, ExpandedValue>();
     const undefinedVars: string[] = [];
-    const assignedEnv: Record<string, string> = {};
+    const assignedEnv: Record<string, ExpandedValue> = {};
     const maxDepth = 5;
     const windows = process.platform === 'win32';
     const envKey = (name: string) => windows ? name.toUpperCase() : name;
@@ -55,20 +58,19 @@ export function expandEnvironmentVariables(
 
     const expanding = new Set<string>();
 
-    function expandEntry(key: string): string {
-        if (!Object.hasOwn(expanded, key)) {
-            if (options?.literalNames?.has(key)) {
-                expanded[key] = envVars[key];
-                return expanded[key];
-            }
-            expanding.add(key);
-            expanded[key] = expandValue(envVars[key], 0, key);
-            expanding.delete(key);
-        }
-        return expanded[key];
+    function expandEntry(key: string): ExpandedValue {
+        const existing = expanded.get(key);
+        if (existing) return existing;
+        expanding.add(key);
+        const result = options?.literalNames?.has(key)
+            ? { value: envVars[key], unresolved: false }
+            : expandValue(envVars[key], 0, key);
+        expanding.delete(key);
+        expanded.set(key, result);
+        return result;
     }
 
-    function readEnv(varName: string, key: string): string | undefined {
+    function readEnv(varName: string, key: string): ExpandedValue | undefined {
         const identity = envKey(varName);
         if (Object.hasOwn(assignedEnv, identity)) {
             return assignedEnv[identity];
@@ -77,10 +79,12 @@ export function expandEnvironmentVariables(
         if (identity !== envKey(key) && Object.hasOwn(envVars, sibling)) {
             return expanding.has(sibling) ? undefined : expandEntry(sibling);
         }
-        if (!windows) return sourceEnv[varName];
-        // Spread copies of process.env lose Windows' case-insensitive lookup.
-        sourceKeys ??= new Map(Object.keys(sourceEnv).map(name => [envKey(name), name]));
-        return sourceEnv[sourceKeys.get(identity) ?? varName];
+        if (windows) {
+            // Spread copies of process.env lose Windows' case-insensitive lookup.
+            sourceKeys ??= new Map(Object.keys(sourceEnv).map(name => [envKey(name), name]));
+        }
+        const value = sourceEnv[sourceKeys?.get(identity) ?? varName];
+        return value === undefined ? undefined : { value, unresolved: false };
     }
 
     function findClosingBrace(value: string, startAfterOpeningBrace: number): number | null {
@@ -125,11 +129,12 @@ export function expandEnvironmentVariables(
         return { varName: expr, operator: null };
     }
 
-    function expandValue(value: string, depth: number, key: string): string {
-        if (depth > maxDepth) return value;
+    function expandValue(value: string, depth: number, key: string): ExpandedValue {
+        if (depth > maxDepth) return { value, unresolved: value.includes('${') };
 
         let cursor = 0;
         let out = '';
+        let unresolved = false;
 
         while (cursor < value.length) {
             const start = value.indexOf('${', cursor);
@@ -142,6 +147,7 @@ export function expandEnvironmentVariables(
 
             const end = findClosingBrace(value, start + 2);
             if (end === null) {
+                unresolved = true;
                 out += value.substring(start);
                 break;
             }
@@ -149,7 +155,8 @@ export function expandEnvironmentVariables(
             const expr = value.substring(start + 2, end);
             const { varName, operator, defaultValue } = splitTopLevelOperator(expr);
 
-            const resolvedValue = readEnv(varName, key);
+            const resolved = readEnv(varName, key);
+            const resolvedValue = resolved?.value;
             const shouldTreatEmptyAsMissing = defaultValue !== undefined;
             const isMissing = resolvedValue === undefined || (shouldTreatEmptyAsMissing && resolvedValue === '');
 
@@ -163,6 +170,7 @@ export function expandEnvironmentVariables(
                     logger.warn('[EXPAND ENV] Referenced daemon environment value is empty');
                 }
 
+                unresolved ||= resolved?.unresolved === true;
                 out += resolvedValue;
             } else if (defaultValue !== undefined) {
                 if (process.env.DEBUG) {
@@ -173,8 +181,10 @@ export function expandEnvironmentVariables(
                 if (operator === ':=') {
                     assignedEnv[envKey(varName)] = expandedDefault;
                 }
-                out += expandedDefault;
+                unresolved ||= expandedDefault.unresolved;
+                out += expandedDefault.value;
             } else {
+                unresolved = true;
                 undefinedVars.push(varName);
                 out += value.substring(start, end + 1);
             }
@@ -182,11 +192,11 @@ export function expandEnvironmentVariables(
             cursor = end + 1;
         }
 
-        return out;
+        return { value: out, unresolved };
     }
 
     for (const key of Object.keys(envVars)) {
-        expandEntry(key);
+        if (expandEntry(key).unresolved) options?.onUnresolvedDestination?.(key);
     }
 
     // Log warning if any variables couldn't be resolved
@@ -198,5 +208,5 @@ export function expandEnvironmentVariables(
         );
     }
 
-    return expanded;
+    return Object.fromEntries([...expanded].map(([key, result]) => [key, result.value]));
 }
