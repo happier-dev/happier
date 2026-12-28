@@ -1,4 +1,15 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
+
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ resolveState: () => ({ contentLength: 286, scrollLength: 286 }) });
+});
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -337,6 +348,77 @@ describe('sync sidechain paging', () => {
         expect(requestMock.mock.calls.slice(1).map(([path]) => new URL(path, 'https://paging.example.test').searchParams.get('afterSeq')))
             .toEqual(['3', '4']);
         expect(storage.getState().sessionMessages.s1?.isLoaded ?? false).toBe(false);
+    });
+
+    it('automatically pages a folded sidechain measured before the opening read publishes its cursor', async () => {
+        const sessionId = 's1';
+        const sidechainId = 'tool_task_1';
+        const { sync } = await import('./sync');
+        const { ChainTranscriptList } = await import('@/components/sessions/transcript/ChainTranscriptList');
+        const { createAppSidechainHistoryLoader } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { makeToolCall } = await import('@/dev/testkit');
+        const firstPage = createDeferred<Response>();
+        const paths: string[] = [];
+        requestMock.mockImplementation((path: string) => {
+            paths.push(path);
+            if (paths.length === 1) return firstPage.promise;
+            return Response.json({
+                messages: [{
+                    id: 'older-answer', seq: 10, localId: null, sidechainId,
+                    content: plainChildContent(), createdAt: 1, updatedAt: 1,
+                }],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+        });
+        const opening = sync.ensureSidechainMessagesLoaded(sessionId, sidechainId);
+        await vi.waitFor(() => expect(paths).toHaveLength(1));
+
+        const loadOlder = vi.fn(createAppSidechainHistoryLoader(sessionId, sidechainId));
+        const source = createTestSessionTranscriptSource({ sessionId, history: { loadOlder } });
+        const screen = await renderScreen(wrapWithSessionTranscriptSource(
+            React.createElement(ChainTranscriptList, {
+                sessionId, datasetKey: sidechainId, metadata: null, loadOlder,
+                interaction: { canSendMessages: false, canApprovePermissions: false },
+                messages: Array.from({ length: 50 }, (_, index) => ({
+                    kind: 'tool-call' as const, id: 'tool-' + index, localId: null, createdAt: index + 20,
+                    tool: makeToolCall({ name: 'Other', createdAt: index + 20 }), children: [],
+                })),
+            }),
+            source,
+        ));
+        try {
+            const list = screen.findByType('LegendList');
+            expect(list.props.data.length).toBeLessThan(50);
+            let host = list.parent;
+            while (host && host.type !== 'View') host = host.parent;
+            expect(host?.props.onLayout).toBeTypeOf('function');
+            await act(async () => {
+                host!.props.onLayout({ nativeEvent: { layout: { height: 286 } } });
+                list.props.onLoad({ elapsedTimeInMs: 0 });
+            });
+            expect(loadOlder).toHaveBeenCalledTimes(1);
+            expect(paths).toHaveLength(1);
+
+            await act(async () => {
+                firstPage.resolve(Response.json({
+                    messages: [{
+                        id: 'latest', seq: 107, localId: null, sidechainId,
+                        content: plainChildContent(), createdAt: 2, updatedAt: 2,
+                    }],
+                    hasMore: true, nextBeforeSeq: 107, nextAfterSeq: null,
+                }));
+                expect(await opening).toBe('loaded');
+                expect(await loadOlder.mock.results[0]?.value).toEqual({ loaded: 1, hasMore: false, status: 'no_more' });
+            });
+
+            expect(paths.map(path => new URL(path, 'https://paging.example.test').searchParams.get('beforeSeq')))
+                .toEqual([null, '107']);
+            expect(readSidechainRowCount(sessionId, sidechainId)).toBe(2);
+        } finally {
+            firstPage.resolve(Response.json({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
+            await opening;
+            await screen.unmount();
+        }
     });
 
     it('uses nextBeforeSeq from the latest sidechain page as the cursor for older paging', async () => {

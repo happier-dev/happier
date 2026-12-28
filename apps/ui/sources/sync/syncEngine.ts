@@ -14959,10 +14959,12 @@ class Sync {
               && !this.sessionMessagesHasMoreOlderByKey.has(pagingKey)
               && !this.sessionMessagesPaginationSupportedByKey.has(pagingKey)
           ) {
-              const init = await this.ensureSidechainMessagesLoaded(normalizedSessionId, normalizedSidechainId);
-              if (init === 'in_flight') {
-                  return { loaded: 0, hasMore: true, status: 'in_flight' };
-              }
+              // The opening read can publish rows before its cursor. Keep this older
+              // request pending until that read settles, since a folded list may not lay out again.
+              const openingRead = this.sessionMessagesFetchLatestInFlightByKey.get(pagingKey);
+              const init = openingRead
+                  ? await openingRead.catch(() => 'not_ready' as const)
+                  : await this.ensureSidechainMessagesLoaded(normalizedSessionId, normalizedSidechainId);
               if (init !== 'loaded') {
                   return { loaded: 0, hasMore: true, status: 'not_ready' };
               }
