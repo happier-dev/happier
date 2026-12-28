@@ -10,7 +10,7 @@ import { buildQualifiedPluginContributionKey } from '../identity.js';
 import { isRecord } from '../sessions/fileStores/records.js';
 import type { AgentSessionInputFilesService, AgentSessionRuntimeContext } from './context.js';
 import { publishAgentSessionInputCustody } from './projections.js';
-import { buildAgentProviderLimitDiagnostic } from './providerFailureDiagnostic.js';
+import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic } from './providerFailureDiagnostic.js';
 import type {
   AgentSessionConfigurationResult,
   AgentSessionConfigurationSnapshot,
@@ -96,6 +96,25 @@ function readCloudVendorFailure(error: unknown, taskMayBePending: boolean | unde
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
   return { reason: 'server_error', ...(retryAfterMs === null ? {} : { retryAfterMs }) } as const;
+}
+
+/** A refusal from a different pool member establishes only that member's access. */
+function describeCloudTaskAccountMismatch(error: unknown, input: Readonly<{
+  account: ConnectedAccountRef | undefined;
+  reachedBy: string | null;
+  vendor: string;
+  task: string;
+  answerPending: boolean;
+}>): PluginDiagnosticData | undefined {
+  if (!input.account || input.account.accountId === input.reachedBy || !isPluginError(error)) return undefined;
+  const { status } = readCloudHttpDetails(error);
+  if (status !== 403 && status !== 404) return undefined;
+  return buildAgentResumeStateMissingDiagnostic({
+    providerErrorCode: error.code,
+    message: `The pool's current account can't open this ${input.task}, because ${input.vendor} keeps it with the account that started it. `
+      + (input.answerPending ? `The answer to your last message is in ${input.vendor}. ` : '')
+      + 'Start a new Session to go on.',
+  });
 }
 
 export function createCloudTurnRuntime(
@@ -303,5 +322,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, describeCloudTaskAccountMismatch, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
 }

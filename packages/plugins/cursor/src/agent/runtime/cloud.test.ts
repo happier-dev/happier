@@ -1,5 +1,6 @@
 import { CURSOR_CLOUD_UI } from '../../ui/cloud.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createCloudTranscriptObservation } from '../../../../../agent-session-host/src/cloudTranscriptObservation.js';
 import type { AgentSessionModesSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -42,6 +43,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const accountRefusals: string[] = [];
     const requestKeys: (string | undefined)[] = [];
     let currentAccount: ConnectedAccountRef = { service: CURSOR_CLOUD_ACCOUNT_SERVICE, accountId: 'first' };
+    const movePool = () => { currentAccount = { service: CURSOR_CLOUD_ACCOUNT_SERVICE, accountId: 'second' }; };
     const cursors: (string | null)[] = [];
     let releaseFirstStream = () => {};
     const firstChunkObserved = new Promise<void>(resolve => { releaseFirstStream = resolve; });
@@ -52,7 +54,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const streamWaiting = Promise.withResolvers<void>();
     const cancelPath = '/v1/agents/' + agentId + '/runs/run-one/cancel';
     /** What Cursor answers about the run whose stream ended early. */
-    const vendorRun: { status: string; result?: string; cancelConflict?: boolean; refusal?: { status: number; headers: Record<string, string>; code?: string } } = { status: 'RUNNING' };
+    const vendorRun: { status: string; result?: string; cancelConflict?: boolean; otherAccountStatus?: 403 | 404; refusal?: { status: number; headers: Record<string, string>; code?: string } } = { status: 'RUNNING' };
     const http = {
       async request(request) {
         const path = request.url.slice(origin.length);
@@ -69,6 +71,11 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         if (pool && outcome === 'success' && (request.headers?.authorization ?? currentAccount.accountId) === 'first') {
           return { status: 401, finalUrl: request.url, headers: {},
             body: json({ error: { code: 'invalid_api_key', message: 'Invalid API key provided.' } }) };
+        }
+        if (vendorRun.otherAccountStatus && path.startsWith('/v1/agents/' + agentId + '/')
+          && (request.headers?.authorization ?? currentAccount.accountId) === 'second') {
+          return { status: vendorRun.otherAccountStatus, finalUrl: request.url, headers: {},
+            body: json({ error: { code: 'agent_not_found', message: 'Agent not found' } }) };
         }
         if (path === '/v1/models') {
           return { status: modelCatalogStatus, finalUrl: request.url, headers: {},
@@ -200,7 +207,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         async refreshRuntimeAuth({ classification }: { classification: { profileId: string; kind: string } }) {
           refusedAccounts.push(classification.profileId);
           accountRefusals.push(classification.kind);
-          currentAccount = { service: CURSOR_CLOUD_ACCOUNT_SERVICE, accountId: 'second' };
+          movePool();
         },
       } } } : {}) } },
     } as AgentSessionRuntimeContext);
@@ -216,7 +223,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const send = (turnId: string, text: string, structuredInput?: AgentSessionSendRequest['input']['structuredInput']) => session.send({
       inputIds: [turnId], input: { text, ...(structuredInput === undefined ? {} : { structuredInput }) }, delivery: { kind: 'newTurn', turnId },
     });
-    return { session, reopen: () => open(true), calls, submissions, acceptedPrompts, refusedAccounts, accountRefusals, requestKeys, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, cancelPath, observedModes, vendorRun };
+    return { session, reopen: () => open(true), calls, submissions, acceptedPrompts, refusedAccounts, accountRefusals, requestKeys, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, cancelPath, observedModes, vendorRun, movePool };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -247,8 +254,8 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   it.each([
-    [401, 'invalid_api_key', 'auth_expired', 'credential_unavailable'],
-    [429, 'insufficient_quota', 'usage_limit', 'provider_usage_limit'],
+    [401, 'invalid_api_key', 'auth_expired', 'connected_account_refused'],
+    [429, 'insufficient_quota', 'usage_limit', 'connected_account_refused'],
   ] as const)('reports HTTP %s when reading a running turn with the current pool member', async (status, code, reason, diagnosticCode) => {
     const { session, send, signal, vendorRun, refusedAccounts, accountRefusals } = await openFixture('unfinished', { pool: true });
     try {
@@ -262,6 +269,113 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       vendorRun.refusal = undefined;
       vendorRun.status = 'FINISHED';
       await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'replay' });
+    } finally { await session.dispose(); }
+  });
+
+  it.each([
+    [403, 'cloud_task_not_allowed'],
+    [404, 'cloud_task_gone'],
+  ] as const)('reports HTTP %s from the account that reached the running task', async (status, code) => {
+    const { session, send, signal, vendorRun, events } = await openFixture('unfinished', { pool: true });
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      vendorRun.refusal = { status, headers: {} };
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({
+        status: 'unavailable', diagnostic: { code },
+      });
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-failed', turnId: 'first', diagnostic: { code } });
+    } finally { await session.dispose(); }
+  });
+
+  it.each([403, 404] as const)('explains HTTP %s after the pool moves away from the task account', async status => {
+    const { session, send, signal, vendorRun, events, movePool, calls, cancelPath } = await openFixture('unfinished', { pool: true });
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      vendorRun.otherAccountStatus = status;
+      movePool();
+
+      const diagnostic = {
+        code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+        message: expect.stringMatching(/pool's current account.*account that started it.*answer.*Cursor.*Start a new Session/),
+      };
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({
+        status: 'unavailable', diagnostic,
+      });
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-failed', turnId: 'first', diagnostic });
+      await expect(session.cancel!({ turnId: 'first', reason: 'user' })).resolves.toMatchObject({ status: 'unavailable', diagnostic });
+      expect(calls.some(([method, path]) => method === 'POST' && path === cancelPath)).toBe(false);
+      await expect(send('second', 'Continue here')).resolves.toMatchObject({ status: 'rejected', diagnostic });
+      expect(vendorRun.status).toBe('RUNNING');
+    } finally { await session.dispose(); }
+  });
+
+  it('keeps following a running task after the pool leaves a refused key', async () => {
+    const { session, send, events, vendorRun, refusedAccounts, requestKeys } = await openFixture('unfinished', { pool: true });
+    const lifetime = new AbortController();
+    const reportFailure = vi.fn();
+    const observation = createCloudTranscriptObservation({
+      lifetime: lifetime.signal,
+      committedLocalIds: new Set(),
+      projectReplayEvent: async () => true,
+      observeTerminalTurn: () => {},
+      readCloudTranscript: params => session.readCloudTranscript!(params),
+    });
+    let following: Promise<void> | undefined;
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      vendorRun.refusal = { status: 401, headers: {} };
+      const interval = session.cloudTranscriptReadingIntervalMs!;
+      vi.useFakeTimers();
+      following = observation.followTurn(interval, lifetime.signal, reportFailure);
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(refusedAccounts).toEqual(['first']);
+
+      delete vendorRun.refusal;
+      vendorRun.status = 'FINISHED';
+      vendorRun.result = 'Reply found by the next reading';
+      await vi.advanceTimersByTimeAsync(2 * interval);
+      expect(requestKeys.at(-1)).toBe('second');
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'transcript-message-committed', text: vendorRun.result,
+      }));
+      expect(reportFailure).not.toHaveBeenCalled();
+    } finally {
+      lifetime.abort();
+      await following;
+      vi.useRealTimers();
+      await session.dispose();
+    }
+  });
+
+  it('leaves a refused key when recovering a retained reply', async () => {
+    const { session, signal, refusedAccounts, requestKeys } = await openFixture('success', { pool: true, resume: true });
+    const demand = { after: null, signal, retainedTurn: { turnId: 'earlier', agentTurnId: 'run-two' } };
+    try {
+      await expect(session.readCloudTranscript!(demand)).resolves.toMatchObject({
+        status: 'unavailable', diagnostic: { code: 'connected_account_refused' },
+      });
+      expect(refusedAccounts).toEqual(['first']);
+      await expect(session.readCloudTranscript!(demand)).resolves.toMatchObject({
+        status: 'replay', events: [{ kind: 'transcript-message-committed', text: 'Recovered final reply' }],
+      });
+      expect(requestKeys).toEqual(['first', 'second']);
+    } finally { await session.dispose(); }
+  });
+
+  it('leaves a refused key when checking a model update', async () => {
+    const { session, refusedAccounts } = await openFixture('success', { pool: true });
+    const update = {
+      model: { value: 'another-hosted-model', updatedAtMs: 2, selectionSource: 'explicit' as const },
+      mode: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 },
+      options: {},
+    };
+    try {
+      await expect(session.updateConfiguration!(update)).resolves.toMatchObject({
+        status: 'unavailable', diagnostic: { code: 'provider_endpoint_auth_required' },
+      });
+      expect(refusedAccounts).toEqual(['first']);
+      await expect(session.updateConfiguration!(update)).resolves.toMatchObject({ status: 'applied', changed: ['model'] });
     } finally { await session.dispose(); }
   });
 

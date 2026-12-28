@@ -26,7 +26,7 @@ import { readCursorCloudFrames } from './cloudStream.js';
 type CloudHttp = ReturnType<typeof createCursorCloudHttp>;
 type PoolCredential = Readonly<{ account: ConnectedAccountRef; client: CloudHttp }>;
 type TerminalRun = Readonly<{ status: string; text?: string; git?: unknown }>;
-type Run = { path: string; id: string; turnId: string; agentId: string; text: string; ended: boolean; streamFailure?: string };
+type Run = { path: string; id: string; turnId: string; agentId: string; text: string; ended: boolean | PluginDiagnosticData; streamFailure?: string };
 
 const agentId = AGENT_DEFINITION.id;
 const terminalStatuses = new Set(['FINISHED', 'ERROR', 'CANCELLED', 'EXPIRED']);
@@ -128,6 +128,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   let running: { stream: AbortController; lastReadTextLength: number } | undefined;
   /** The newest run of this process. It stays open until Cursor itself says that it ended. */
   let latestRun: Run | undefined;
+  let reachedBy: string | null = null;
   const initialModel = readExplicitModel(request.configuration);
   const initialParams = readModelParameters(request.configuration);
   let modelSelection = { id: initialModel, params: initialParams, admitted: initialModel === null && initialParams.length === 0 };
@@ -157,7 +158,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   }
 
   async function leaveRefusedKey(credential: PoolCredential | undefined, details: unknown, signal: AbortSignal, whileReading?: true) {
-    if (!credential || !isRecord(details)) return;
+    if (!credential || !isRecord(details)) return false;
     const limit = details.usageLimit;
     const refusal = details.httpStatus === 401 ? { kind: 'auth_expired' } as const
       : isRecord(limit) && limit.limitCategory === 'usage_limit' && limit.quotaScope === 'account' ? {
@@ -165,7 +166,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         resetAtMs: typeof limit.resetAtMs === 'number' ? limit.resetAtMs : null,
         retryAfterMs: typeof limit.retryAfterMs === 'number' ? limit.retryAfterMs : null,
       } : undefined;
-    if (refusal) await turn.leaveRefusedAccount(context,
+    return refusal !== undefined && await turn.leaveRefusedAccount(context,
       { purpose, account: credential.account, refusal, ...(whileReading ? { whileReading } : {}) }, signal);
   }
 
@@ -184,6 +185,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const historyUnavailable = problem('cursor_cloud_observation_gap',
     'Some Cursor Cloud updates are unavailable. Open the Agent in Cursor for its full history.');
 
+  function describeAccountMismatch(error: unknown, credential: PoolCredential | undefined, answerPending: boolean) {
+    return turn.describeCloudTaskAccountMismatch(error, {
+      account: credential?.account, reachedBy, vendor: 'Cursor', task: 'Cursor Cloud task', answerPending,
+    });
+  }
+
   function openRun(id: string, turnId: string, runAgentId: string): Run {
     return { id, turnId, agentId: runAgentId, path: cursorCloudAgentPath(runAgentId) + '/runs/' + encodeURIComponent(id), text: '', ended: false };
   }
@@ -192,11 +199,15 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   async function readRunEnd(run: Run, signal: AbortSignal, credential?: PoolCredential): Promise<TerminalRun | null> {
     const client = credential?.client ?? cloudHttp;
     const response = await client.json('GET', run.path, signal).catch(async (error: unknown) => {
-      if (isPluginError(error)) await leaveRefusedKey(credential, error.details, signal, true);
+      if (isPluginError(error) && await leaveRefusedKey(credential, error.details, signal, true)) {
+        throw new PluginError({ code: 'connected_account_refused',
+          message: 'Cursor declined this account. The next reading uses the current account of the pool.' });
+      }
       throw error;
     });
     const current = readCursorCloudRun(response, run.agentId);
     if (current?.id !== run.id) throw new PluginError({ code: historyUnavailable.code, message: historyUnavailable.message });
+    if (credential) reachedBy = credential.account.accountId;
     return readTerminalRun(current.status, current.result, current.git);
   }
 
@@ -257,10 +268,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const changed = [...(modelChanged ? ['model'] : []), ...(optionsChanged ? ['options'] : []), ...(mode !== nextMode ? ['mode'] : [])];
       if (changed.length === 0) return { status: 'applied', changed };
       const signal = turn.signalFor();
+      let credential: PoolCredential | undefined;
       try {
         signal.throwIfAborted();
         if (modelChanged || optionsChanged) {
-          const issue = await checkModel(id, params, signal);
+          if (id !== null) credential = await acquirePoolCredential(signal);
+          const issue = await checkModel(id, params, signal, credential?.client);
           if (issue) return { status: 'rejected', diagnostic: issue };
         }
         signal.throwIfAborted();
@@ -268,14 +281,18 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         mode = nextMode;
         return { status: running ? 'deferred' : 'applied', changed };
       } catch (error) {
-        return { status: 'unavailable', diagnostic: diagnostic(error, unreadableCatalog) };
+        const failure = diagnostic(error, unreadableCatalog);
+        await leaveRefusedKey(credential, failure.details, signal);
+        return { status: 'unavailable', diagnostic: failure };
       }
     },
     async cancel({ turnId, reason }, options) {
       if (reason !== 'user') return { status: 'unsupported' };
       const run = latestRun;
       const signal = turn.signalFor(options?.signal);
-      if (!run || run.ended || run.turnId !== turnId || signal.aborted) return { status: 'notRunning' };
+      if (!run || run.turnId !== turnId || signal.aborted) return { status: 'notRunning' };
+      if (typeof run.ended === 'object') return { status: 'unavailable', diagnostic: run.ended };
+      if (run.ended) return { status: 'notRunning' };
       const unconfirmed = problem('cursor_cloud_cancel_unconfirmed', 'Cursor Cloud did not confirm the Stop request. Check the run in Cursor.');
       try {
         const response = await requestJson('POST', run.path + '/cancel', signal);
@@ -303,43 +320,52 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const nothingNew = { status: 'replay', events: [], nextCursor: after } as const;
       const signal = turn.signalFor(demand);
       const run = latestRun;
-      if (run) {
-        if (run.ended) return nothingNew;
-        const sending = running;
-        if (sending && sending.lastReadTextLength !== run.text.length) {
-          // A stream still delivering text does not need a separate status request.
-          sending.lastReadTextLength = run.text.length;
-          return nothingNew;
-        }
-        try {
-          const credential = await acquirePoolCredential(signal);
-          const end = await readRunEnd(run, signal, credential);
-          turn.readingAnswered();
+      if (run?.ended) return nothingNew;
+      const sending = running;
+      if (run && sending && sending.lastReadTextLength !== run.text.length) {
+        // A stream still delivering text does not need a separate status request.
+        sending.lastReadTextLength = run.text.length;
+        return nothingNew;
+      }
+      // A turn that an earlier process ended without its answer: an exact GET recovers the final reply.
+      const target = run ?? (retainedTurn && providerId ? openRun(retainedTurn.agentTurnId, retainedTurn.turnId, providerId) : undefined);
+      if (!target) return nothingNew;
+      let credential: PoolCredential | undefined;
+      try {
+        credential = await acquirePoolCredential(signal);
+        const end = await readRunEnd(target, signal, credential);
+        turn.readingAnswered();
+        if (run) {
           if (end) await finishRun(run, end, credential);
           return nothingNew;
-        } catch (error) {
-          const failure = diagnostic(error, historyUnavailable);
-          return turn.readingFailed(error, failure.code === 'provider_endpoint_auth_required'
-            ? { ...failure, code: 'credential_unavailable' } : failure, run === latestRun && !run.ended ? {
-              turnId: run.turnId,
-              agentTurnId: run.id,
-              finish: () => { run.ended = true; },
-            } : undefined, signal);
-        } finally {
-          if (run.ended) sending?.stream.abort();
         }
-      }
-      if (!retainedTurn || !providerId) return nothingNew;
-      // A turn that an earlier process ended without its answer: an exact GET recovers the final reply.
-      const retained = openRun(retainedTurn.agentTurnId, retainedTurn.turnId, providerId);
-      try {
-        const end = await readRunEnd(retained, signal);
         if (!end?.text) return { status: 'unavailable', diagnostic: historyUnavailable };
         // Leave the record repeatable for the host's durable, message-ID keyed replay.
         return { status: 'replay', events: [stamp({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: retained.id, text: end.text } as const)], nextCursor: after };
+          messageId: target.id, text: end.text } as const)], nextCursor: after };
       } catch (error) {
-        return { status: 'unavailable', diagnostic: diagnostic(error, historyUnavailable) };
+        const failure = diagnostic(error, historyUnavailable);
+        if (failure.code === 'connected_account_refused') return { status: 'unavailable', diagnostic: failure };
+
+        const active = run && run === latestRun && !run.ended ? run : undefined;
+        const mismatch = signal.aborted ? undefined : describeAccountMismatch(error, credential, true);
+        if (mismatch) {
+          if (active) {
+            active.ended = mismatch;
+            emit({ kind: 'turn-failed', turnId: active.turnId, agentTurnId: active.id, diagnostic: mismatch });
+          }
+          return { status: 'unavailable', diagnostic: mismatch };
+        }
+        const readFailure = failure.code === 'provider_endpoint_auth_required'
+          ? { ...failure, code: 'credential_unavailable' } : failure;
+        if (!run) return { status: 'unavailable', diagnostic: readFailure };
+        return turn.readingFailed(error, readFailure, active ? {
+          turnId: active.turnId,
+          agentTurnId: active.id,
+          finish: () => { active.ended = true; },
+        } : undefined, signal);
+      } finally {
+        if (run?.ended) sending?.stream.abort();
       }
     },
     async send(input, options) {
@@ -404,6 +430,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           emit({ kind: 'provider-session-id', providerSessionId: providerId });
         }
         const scope = { turnId, agentTurnId: run.id };
+        reachedBy = credential?.account.accountId ?? null;
         const observed = openRun(run.id, turnId, retainedId);
         latestRun = observed;
         accepted = true;
@@ -475,10 +502,14 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         if (accepted) {
           if (latestRun) latestRun.ended = true;
           emit({ kind: 'turn-failed', turnId, diagnostic: failure });
+          return { status: 'admitted' };
         }
-        else if (unsent) return reject(unsent);
+        if (unsent) return reject(unsent);
+        const mismatch = submitted && providerId
+          ? describeAccountMismatch(error, credential, typeof latestRun?.ended === 'object') : undefined;
+        if (mismatch) return reject(mismatch);
         // The host reports a lost answer as 'outcome_unknown'; an unavailable credential was never sent or was refused.
-        else if (!submitted || (isPluginError(error)
+        if (!submitted || (isPluginError(error)
           && (error.data.effectAttempted === false || error.code === 'credential_unavailable'))) {
           await leaveRefusedKey(credential, failure.details, signal);
           return reject(failure);

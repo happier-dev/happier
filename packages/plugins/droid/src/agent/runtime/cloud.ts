@@ -3,7 +3,6 @@ import {
   AGENT_STARTUP_FAILURE_PREVIEWS,
   buildAgentProviderAuthDiagnostic,
   buildAgentProviderLimitDiagnostic,
-  buildAgentResumeStateMissingDiagnostic,
   createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   describeCloudInputCustodyUnknown,
@@ -64,12 +63,6 @@ function readAccountRefusal(error: unknown) {
   if (error.code === 'factory_cloud_http_401') return { kind: 'auth_expired' } as const;
   const { spentUsage } = (error.data.details ?? {}) as { spentUsage?: NonNullable<ReturnType<typeof readSpentUsage>> };
   return spentUsage ? { kind: 'usage_limit', ...spentUsage } as const : null;
-}
-
-function describeSessionOfAnotherAccount(providerErrorCode: string, turnIsRunning: boolean): PluginDiagnosticData {
-  return buildAgentResumeStateMissingDiagnostic({ providerErrorCode,
-    message: "The pool's current account can't open this Factory Session, because Factory keeps a Session with the account that started it. "
-      + `${turnIsRunning ? 'The answer to your last message is in Factory. ' : ''}Start a new Session to go on.` });
 }
 
 function readMessages(value: unknown) {
@@ -147,10 +140,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   /** The account that last reached the Factory Session here. */
   let reachedBy: string | null = null;
 
-  /** A pool may have moved to an account that Factory doesn't let into this Session. */
-  function isSessionOfAnotherAccount(error: unknown, account: ConnectedAccountRef | undefined): error is PluginError {
-    return !named && account !== undefined && sessionId !== null && account.accountId !== reachedBy
-      && isPluginError(error) && /^factory_cloud_http_(403|404)$/u.test(error.code);
+  function describeAccountMismatch(error: unknown, account: ConnectedAccountRef | undefined, answerPending: boolean) {
+    if (named || sessionId === null) return undefined;
+    return cloudTurn.describeCloudTaskAccountMismatch(error, {
+      account, reachedBy, vendor: 'Factory', task: 'Factory Session', answerPending,
+    });
   }
 
   async function leaveRefusedAccount(error: unknown, account: ConnectedAccountRef | undefined, signal: AbortSignal, whileReading?: true) {
@@ -222,7 +216,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           if (refusal?.kind === 'auth_expired') return reject(buildAgentProviderAuthDiagnostic('Factory declined the selected key.'));
           if (refusal) return reject(buildAgentProviderLimitDiagnostic({ ...refusal, limitCategory: 'usage_limit', quotaScope: 'account',
             message: 'Factory declined the turn because this account has used up its allowance.' }));
-          if (isSessionOfAnotherAccount(error, account)) return reject(describeSessionOfAnotherAccount(code, false));
+          const mismatch = describeAccountMismatch(error, account, false);
+          if (mismatch) return reject(mismatch);
           return reject(code.endsWith('_404') && target.kind !== 'session'
             ? issue('cloud_target_not_found', AGENT_STARTUP_FAILURE_PREVIEWS.cloud_target_not_found)
             : issue(code, 'Factory declined the turn.'));
@@ -363,8 +358,9 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         }
         return { status: 'replay', events, nextCursor, ...(turn === active && turn?.terminalTurn ? { terminalTurn: turn.terminalTurn } : {}) };
       } catch (error) {
-        if (isSessionOfAnotherAccount(error, account) && turn && turn === active && !turn.terminalTurn) {
-          turn.terminalTurn = stamp({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: describeSessionOfAnotherAccount(error.code, true) } as const);
+        const mismatch = describeAccountMismatch(error, account, true);
+        if (mismatch && turn && turn === active && !turn.terminalTurn) {
+          turn.terminalTurn = stamp({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: mismatch } as const);
           return { status: 'replay', events: [], nextCursor: after, terminalTurn: turn.terminalTurn };
         }
         const { left } = await leaveRefusedAccount(error, account, signal, true);
