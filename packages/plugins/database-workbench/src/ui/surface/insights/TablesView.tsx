@@ -18,10 +18,9 @@ import {
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { useDatabaseRelations, useDatabaseInsights, useDatabaseTableStats, useWorkbenchInstance } from '../../hooks.js';
+import { useDatabaseRelations, useDatabaseSchemaStats, useWorkbenchInstance } from '../../hooks.js';
 import { isDatabaseIndexUnused } from '../../../insights/presentation.js';
 import { CataloguePagination } from '../CataloguePagination.js';
-import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
 import { approxRowsLabel } from '../sizes.js';
 import { formatAgo, formatPercent, ratio } from './format.js';
 import { InsightsSetup } from './InsightsSetup.js';
@@ -240,12 +239,12 @@ function TablesCollection(
 }
 
 /** Indexes the database never used for a read since its statistics started: evidence, not a verdict. */
-function UnusedIndexes(props: Readonly<{ rows: readonly IndexRow[] }>) {
+function UnusedIndexes(props: Readonly<{ rows: readonly IndexRow[]; paged: boolean }>) {
   const translate = usePluginTranslation();
   const unused = props.rows.filter(
     isDatabaseIndexUnused,
   );
-  if (unused.length === 0) return null;
+  if (unused.length === 0 && !props.paged) return null;
   return (
     <ItemGroup
       title={translate(
@@ -257,6 +256,7 @@ function UnusedIndexes(props: Readonly<{ rows: readonly IndexRow[] }>) {
         'No read has used these since statistics started. Each one still costs every write; check replicas and rare jobs before removing one.',
       )}
     >
+      {unused.length === 0 && <Text tone="secondary" value={translate('plugins.database.insights.nothingFoundOnPage', 'Nothing found on this page')} />}
       {unused.map((row) => (
         <Item
           key={`${row.relation.name}.${row.name}`}
@@ -320,23 +320,11 @@ export function InsightsSchemaSelection(props: Readonly<{
   );
 }
 
-export function insightsSchemaStatsSelection(schema: string) {
-  return { schema, page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS, offset: 0 } };
-}
-
 function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpenTable?: (relation: DatabaseRelationV1) => void }>) {
   const translate = usePluginTranslation();
-  const selection = React.useMemo(
-    () => insightsSchemaStatsSelection(props.schema),
-    [props.schema],
-  );
   const vacuums = useWorkbenchInstance().target(props.targetKey).engine === 'postgresql';
-  const tables = useDatabaseTableStats(props.targetKey, props.schema, WORKBENCH_DISPLAY_PAGE_ROWS);
-  const indexes = useDatabaseInsights(props.targetKey, {
-    kind: 'stats.read',
-    group: 'indexes',
-    selection,
-  });
+  const tables = useDatabaseSchemaStats(props.targetKey, props.schema, 'tables');
+  const indexes = useDatabaseSchemaStats(props.targetKey, props.schema, 'indexes');
   const tableObservation = tables.observation;
   const tableRows =
     tableObservation?.status === 'available' &&
@@ -359,7 +347,9 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
         </> : <TablesCollection rows={tableRows} vacuums={vacuums} loading={tables.status === 'loading'}
           footer={<CataloguePagination kind="tables" previousPage={tables.previousPage} nextPage={tables.nextPage} />}
           {...(props.onOpenTable ? { onOpenTable: props.onOpenTable } : {})} />}
-      {tableObservation?.status !== 'unavailable' && tables.status !== 'unavailable' ? <UnusedIndexes rows={indexRows} /> : null}
+      {indexes.status === 'unavailable' ? <CatalogueReadFailure error={indexes.error} refresh={indexes.refresh} />
+        : <UnusedIndexes rows={indexRows} paged={indexObservation?.status === 'available' && Boolean(indexes.previousPage || indexes.nextPage)} />}
+      <CataloguePagination kind="indexes" previousPage={indexes.previousPage} nextPage={indexes.nextPage} />
     </Stack>
   );
 }

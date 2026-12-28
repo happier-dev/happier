@@ -21,7 +21,7 @@ import { Action, Button, CodeBlock, ContentInset, ErrorState, Icon, IconButton, 
 import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 import { databaseMeanTimeMs, type DatabaseFindingReason } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
-import { useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
+import { statsContinuationOffset, useSchemaStatsPage, useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
 import { databaseFailureDetails } from '../../operationError.js';
 import { createResource } from '../../resource.js';
 import { useResource } from '../../resourceHooks.js';
@@ -33,7 +33,8 @@ import { MountedNativeFindingBrief, type FindingBriefMenuEntry } from './Finding
 import { formatCount, formatDuration, formatMoment, formatPercent, ratio } from './format.js';
 import { useCopyText } from './CopyText.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './statements.js';
-import { InsightsSchemaSelection, insightsSchemaStatsSelection } from './TablesView.js';
+import { InsightsSchemaSelection } from './TablesView.js';
+import { CataloguePagination } from '../CataloguePagination.js';
 
 const listAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
 const readAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
@@ -107,10 +108,8 @@ type FindingsView = Readonly<{
 function SchemaFindings({ group, schema, ...view }: FindingsView & Readonly<{
   group: 'tables' | 'indexes'; schema: string;
 }>) {
-  const request = React.useMemo<DatabaseStatsReadV1>(() => ({
-    kind: 'stats.read', group, selection: insightsSchemaStatsSelection(schema),
-  }), [group, schema]);
-  return <FindingsGroup {...view} request={request} />;
+  const { request, next, previousPage } = useSchemaStatsPage(workbenchTargetKey(view.target), schema, group);
+  return <FindingsGroup {...view} request={request} page={{ kind: group, next, previousPage }} />;
 }
 
 /** The figures behind a finding and any advice they support. */
@@ -166,8 +165,9 @@ function FindingsLead({ choice, asOfMs, refresh }: Readonly<{ choice: React.Reac
   </ContentInset>;
 }
 
-function FindingsGroup({ target, request, choice, onOpenConsole, onDetailIsPageChange }: FindingsView & Readonly<{
+function FindingsGroup({ target, request, choice, onOpenConsole, onDetailIsPageChange, page }: FindingsView & Readonly<{
   request: DatabaseStatsReadV1;
+  page?: Readonly<{ kind: 'tables' | 'indexes'; next: (offset: number) => void; previousPage?: () => void }>;
 }>) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
@@ -228,6 +228,7 @@ function FindingsGroup({ target, request, choice, onOpenConsole, onDetailIsPageC
       ] satisfies CollectionField<Finding>[]],
     };
   }, [request.group, listReason, t]);
+  const offset = statsContinuationOffset(listed?.completeness);
   const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs} refresh={refresh} />;
   const failure = demandError ? <Failure details={demandError.details} retry={refresh} />
     : execution.status === 'idle' || execution.status === 'pending' || listed ? null
@@ -246,7 +247,9 @@ function FindingsGroup({ target, request, choice, onOpenConsole, onDetailIsPageC
       detailOpenIntent="explicit"
       collapsedGroups={EMPTY_SET}
       loading={listed === null}
-      empty={<ContentInset><Text tone="secondary" value={t('plugins.database.insights.nothingFound', 'Nothing found')} /></ContentInset>}
+      empty={listed ? <ContentInset><Text tone="secondary" value={page && (!listed.completeness.complete || page.previousPage)
+        ? t('plugins.database.insights.nothingFoundOnPage', 'Nothing found on this page')
+        : t('plugins.database.insights.nothingFound', 'Nothing found')} /></ContentInset> : null}
       minListWidth={420}
       minDetailWidth={340}
       preferredListRatio={0.62}
@@ -272,6 +275,8 @@ function FindingsGroup({ target, request, choice, onOpenConsole, onDetailIsPageC
         </WorkbenchProvider>;
       }}
     />}
+    {page && !detailIsPage && (page.previousPage || offset !== undefined) ? <ContentInset><CataloguePagination kind={page.kind} previousPage={page.previousPage}
+      nextPage={offset === undefined ? undefined : () => page.next(offset)} /></ContentInset> : null}
   </Stack>;
 }
 

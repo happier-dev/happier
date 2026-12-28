@@ -74,6 +74,7 @@ import { FindingBrief } from './FindingBrief.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { createDatabaseActions } from '../../../actions.js';
+import { createMemoryDaemonStorageFixture } from '../../../daemonStorage.testkit.js';
 import { createDatabaseRuntime } from '../../../runtime.js';
 import { createDatabaseInsightProducers } from '../../../insights/findings.js';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID, databaseFindingEventSetupAction } from '../../../insights/events.js';
@@ -1325,6 +1326,98 @@ describe('Database Insights surfaces', () => {
     } finally { await kit.dispose(); }
   });
 
+  it.each([false, true])('finds an unused index on page two in both Insights lists (dismissed page one: %s)', async dismissed => {
+    const statsId = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
+    const sourceScope = { serverId: descriptor.placement.serverId, machineId: descriptor.placement.machineId };
+    const invocation = { chosenMachine: { machineId: sourceScope.machineId, installationId: descriptor.placement.installationId },
+      requesterAccount: { accountId: 'fixture-account' } };
+    const index = (name: string, scans: string) => ({ relation: { schema: 'public', name: 'invoices' }, name, scans });
+    const indexRead = (offset: number) => ({
+      ...statements(), group: 'indexes' as const,
+      completeness: offset === 0
+        ? { complete: false as const, reason: 'page' as const, continuation: { kind: 'stats' as const, offset: WORKBENCH_DISPLAY_PAGE_ROWS } }
+        : { complete: true as const },
+      data: offset === 0 ? Array.from({ length: WORKBENCH_DISPLAY_PAGE_ROWS }, (_, i) =>
+        index(`first_page_index_${i}`, dismissed && i === 0 ? '0' : '1'))
+        : [index('unused_on_page_two', '0')],
+    });
+    const resources: NonNullable<PluginTestServicesFixture['resources']> = {
+      ...createTestResourceInvocationContext(invocation).resources,
+      async invokeDemand({ input }) {
+        const operation = DatabaseOperationInputV1Schema.parse(input);
+        if (operation.operation !== 'stats.read') throw new Error('Expected database statistics');
+        const { group, selection } = operation.request;
+        const observation = group === 'statements' ? { ...statements(), data: [] }
+          : group === 'indexes' && 'page' in selection ? indexRead(selection.page.offset ?? 0) : undefined;
+        if (!observation) throw new Error('Expected statement or schema index statistics');
+        return projectNativeJsonValueForTransport({ sourceScope, result: { ok: true, operation: 'stats.read', observation } });
+      },
+    };
+    const admit = async () => ({ access: { canRead: true, canWrite: false } });
+    const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
+    const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
+      actions: createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
+    });
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+      logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+      resources, storage: createMemoryDaemonStorageFixture().storage,
+    } });
+    try {
+      if (dismissed) {
+        const input = { target: descriptor.target, subscriptionId: 'fixture',
+          request: { kind: 'stats.read', group: 'indexes', selection: { schema: 'public', page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS, offset: 0 } } } };
+        const before = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(listId, projectNativeJsonValueForTransport(input), invocation));
+        if (!before.ok) throw new Error(before.code);
+        await kit.invokeAction(dismissId, projectNativeJsonValueForTransport({ target: descriptor.target, dismissalKey: before.findings[0]?.dismissalKey }), invocation);
+      }
+      const fallback = daemon(statements);
+      const page = await createPluginUiTestkit({
+        identity: { instanceId: 'insights-index-pages', mountNonce: 'insights-index-pages' },
+        authorPlugin: plugin.manifest, surface: renderPage, subPath: 'insights', surfaceContext: pageContext(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+        handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+          executeAction: async call => {
+            const request = (call.input as { request?: { group: string; selection: { page?: { offset?: number } } } } | undefined)?.request;
+            if (call.action === listId) return projectNativeJsonValueForTransport(await kit.invokeAction(listId, call.input ?? null, invocation));
+            if (call.action === statsId && request?.group === 'indexes') {
+              return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read',
+                observation: indexRead(request.selection.page?.offset ?? 0) });
+            }
+            if (call.action === statsId && request?.group === 'tables') {
+              return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read',
+                observation: { ...statements(), group: 'tables', data: [] } });
+            }
+            return fallback(call);
+          },
+        },
+      });
+      try {
+        await page.press(await page.getByRole('tab', { name: 'Findings' }));
+        expect.soft(await page.queryByText('Nothing found')).toBeDefined();
+        await page.press(await page.getByRole('radio', { name: 'Indexes' }));
+        expect.soft(await page.queryByText('Nothing found')).toBeUndefined();
+        expect.soft(await page.queryByText('Nothing found on this page')).toBeDefined();
+        await page.press(await page.getByRole('button', { name: 'Next indexes' }));
+        expect(await page.getByText('unused_on_page_two')).toBeTruthy();
+        await page.press(await page.getByRole('button', { name: 'Previous indexes' }));
+        expect(await page.queryByText('unused_on_page_two')).toBeUndefined();
+        if (!dismissed) {
+          await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
+          await settle();
+          expect.soft(await page.queryByText('Nothing found on this page')).toBeDefined();
+          expect(await page.queryByText('unused_on_page_two')).toBeUndefined();
+          await page.press(await page.getByRole('button', { name: 'Next indexes' }));
+          expect(await page.getByText('unused_on_page_two')).toBeTruthy();
+          await page.press(await page.getByRole('button', { name: 'Previous indexes' }));
+          expect(await page.queryByText('unused_on_page_two')).toBeUndefined();
+        }
+      } finally { await page.dispose(); }
+    } finally { await kit.dispose(); }
+  });
+
   it.each(['workbench', 'session'] as const)('loads native findings and composes only the selected detail from %s', async entry => {
     const nativeRead = daemon(statements);
     const sample = statements();
@@ -1349,7 +1442,7 @@ describe('Database Insights surfaces', () => {
       demandVersion = installedVersion;
       return resources.watchResource();
     });
-    const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, findings: [
+    const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, completeness: { complete: true }, findings: [
       { recordKey: 'q-slow', reason: 'slow', normalizedShape: SLOW, summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: demandVersion === '1.10' ? 758904 : 761904 } },
       { recordKey: 'q-lines', reason: 'slow', normalizedShape: LINES, dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
     ] }));
@@ -1556,7 +1649,7 @@ describe('Database Insights surfaces', () => {
         if (call.action !== listId) return nativeRead(call);
         const { request } = DatabaseFindingsListInputV1Schema.parse(call.input);
         if (request.group !== 'tables') return { ok: false };
-        return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: [
+        return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, completeness: { complete: true }, findings: [
           { recordKey: 'invoice-lines', object: table, reason: 'full_scans', summary: { records: 1, size: { bytes: '4000' } } },
           { recordKey: 'qa-invoice', object: unmeasured, reason: 'dead_rows', summary: { records: 1 } },
         ] }));

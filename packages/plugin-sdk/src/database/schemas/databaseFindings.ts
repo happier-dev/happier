@@ -7,6 +7,7 @@ import { AutomationEventSourceOrOccurrenceIdV1Schema } from '@happier-dev/protoc
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { asProtocolZod, projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { DatabaseEngineIdV1Schema, DatabaseTargetV1Schema, DatabaseWorktreeTargetV1Schema } from './databaseTargets.js';
+import { DatabaseCompletenessV1Schema } from './databaseContinuations.js';
 import { DatabaseFailureV1Schema } from './databaseOperations.js';
 import { ProjectRepositoryObservationV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { SessionInputForgeEvidenceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
@@ -213,7 +214,7 @@ export const DatabaseFindingsListResultV1Schema = z.union([
     z.strictObject({ ok: z.literal(false), status: z.literal('unavailable'), code: z.literal('database_stats_unavailable'),
         reason: DatabaseStatsReasonV1Schema, observation: DatabaseStatsUnavailableObservationV1Schema }),
     z.strictObject({ ok: z.literal(true), observation: DatabaseFindingObservationV1Schema,
-        findings: z.array(DatabaseFindingListEntryV1Schema) }),
+        findings: z.array(DatabaseFindingListEntryV1Schema), completeness: DatabaseCompletenessV1Schema }),
 ]);
 export type DatabaseFindingsListResultV1 = z.infer<typeof DatabaseFindingsListResultV1Schema>;
 export const DatabaseFindingReadResultV1Schema = z.union([

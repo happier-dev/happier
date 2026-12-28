@@ -368,7 +368,7 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             summary: { records: findingCount, calls: '300', totalTimeMs: 1500, rows: '300' },
         };
         const findingsResponse = projectNativeJsonValueForTransport(
-            DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: rawFindings }),
+            DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: rawFindings, completeness: { complete: true } }),
         );
         const detailResponse = (recordKey: string) => projectNativeJsonValueForTransport({
             ok: true as const,

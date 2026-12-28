@@ -272,9 +272,8 @@ export function createDatabaseInsightProducers(options: Readonly<{
                 recordKey, summary, reason, ...(object === undefined ? {} : { object }),
                 ...(result.stats.group === 'statements' && normalizedShape !== undefined ? { normalizedShape } : {}),
             });
-            if (!accountId || rows.length === 0) {
-                return { ok: true, observation: result.observation, findings: rows.map(entry) };
-            }
+            const page = { ok: true as const, observation: result.observation, completeness: result.stats.completeness };
+            if (!accountId || rows.length === 0) return { ...page, findings: rows.map(entry) };
             const targetKey = workbenchTargetKey(input.target);
             const projected = rows.map(row => {
                 // A person dismisses one problem of one object. Its counters move on every look, so they are not part of it;
@@ -287,7 +286,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
             });
             const keys = projected.map(({ dismissalKey }) => dismissalStorageKey(accountId, targetKey, dismissalKey));
             const dismissed = await context.services.storage.daemon.getMany(keys, { signal: context.signal });
-            return { ok: true, observation: result.observation, findings: projected.filter((_, index) => dismissed[index] !== true) };
+            return { ...page, findings: projected.filter((_, index) => dismissed[index] !== true) };
         },
         async readFinding(input, context) {
             if (!isProductionFindingOperand(input)) return readFinding(input, context);

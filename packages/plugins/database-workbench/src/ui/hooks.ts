@@ -15,6 +15,7 @@ import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import type { ConsoleExecution } from './console.js';
 import { savedQueryBadge } from './savedQueries.js';
+import { WORKBENCH_DISPLAY_PAGE_ROWS } from './surface/pageSize.js';
 
 const paneState = createWorkbenchPaneState();
 
@@ -536,19 +537,26 @@ export function useReadOnOpen(targetKey: string, request: Exclude<DatabaseStatsR
     return earlier;
 }
 
-export function useDatabaseTableStats(targetKey: string, schema: string, rows: number) {
-    const identity = useMemo(() => ({ targetKey, schema, rows }), [targetKey, schema, rows]);
-    const cursor = usePageCursor(identity, 0);
-    const tableStats = useDatabaseInsights(targetKey, {
-        kind: 'stats.read', group: 'tables', selection: { schema, page: { rows, offset: cursor.after ?? 0 } },
-    });
-    const observation = tableStats.observation;
-    const continuation = observation?.status === 'available' && !observation.completeness.complete
-        ? observation.completeness.continuation : undefined;
-    const offset = continuation?.kind === 'stats' ? continuation.offset : undefined;
-    return useMemo(() => ({ ...tableStats, previousPage: cursor.previousPage,
-        nextPage: offset === undefined ? undefined : () => cursor.next(offset) }),
-    [tableStats, cursor.previousPage, cursor.next, offset]);
+export function statsContinuationOffset(completeness: DatabaseCompletenessV1 | undefined) {
+    const continuation = completeness?.complete === false ? completeness.continuation : undefined;
+    return continuation?.kind === 'stats' ? continuation.offset : undefined;
+}
+
+export function useSchemaStatsPage(targetKey: string, schema: string, group: 'tables' | 'indexes') {
+    const identity = useMemo(() => ({ targetKey, schema, group }), [targetKey, schema, group]);
+    const { after, next, previousPage } = usePageCursor(identity, 0);
+    const request = useMemo<Extract<DatabaseStatsReadV1, { group: 'tables' | 'indexes' }>>(() => ({
+        kind: 'stats.read', group, selection: { schema, page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS, offset: after ?? 0 } },
+    }), [after, group, schema]);
+    return { request, next, previousPage };
+}
+
+export function useDatabaseSchemaStats(targetKey: string, schema: string, group: 'tables' | 'indexes') {
+    const { request, next, previousPage } = useSchemaStatsPage(targetKey, schema, group);
+    const stats = useDatabaseInsights(targetKey, request);
+    const offset = statsContinuationOffset(stats.observation?.status === 'available' ? stats.observation.completeness : undefined);
+    return useMemo(() => ({ ...stats, previousPage, nextPage: offset === undefined ? undefined : () => next(offset) }),
+        [stats, previousPage, next, offset]);
 }
 
 /**

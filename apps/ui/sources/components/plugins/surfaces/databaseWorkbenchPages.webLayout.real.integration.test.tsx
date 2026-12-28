@@ -50,7 +50,7 @@ async function answer({ action }: PluginUiTestkitExecuteActionInput) {
         indexes: names('index', 8).map(name => ({ name, unique: false, primary: false, columns: [{ kind: 'column', column: 'column_2' }] })) } });
     if (is(DATABASE_ROWS_READ_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: { columns,
         rows: names('row', 60).map(row => ({ cells: columns.map(column => ({ type: 'text', value: `${row} ${column.name}` })) })), estimate: '60', completeness: complete } });
-    if (is(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true,
+    if (is(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, completeness: complete,
         observation: { v: 1, sourceRef: { pluginId: 'happier.database', localId: action },
             sourceScope: { machineId: workspace.machineId, serverId: workspace.serverId }, evidenceIdentity: 'observation-a', kind: 'statements',
             observedWindow: { fromMs: 1_797_000_000_000, toMs: 1_797_000_000_000 }, coverage: { status: 'complete' }, summary: { records: 24 } },
