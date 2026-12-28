@@ -69,6 +69,7 @@ export type LocalServicesSurfaceHostProps = Readonly<{
     sessionId?: string;
     /** Session-less project scoping by repo root (raw; canonicalized at the daemon boundary). */
     workspaceRoot?: string | null;
+    /** Standalone Project hosts supply their accepted ref here when there is no catalogue. */
     workspaceRefId?: string | null;
     /** The Project catalogue's context, including its resolved checkout when available. */
     projectContext?: ProjectWidgetAreaContextV1;
@@ -103,6 +104,8 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     const sessionId = props.sessionId;
     const sessionWorkspace = useSessionWorkspaceTarget(sessionId, serverId);
     const workspaceRoot = props.workspaceRoot ?? sessionWorkspace?.rootPath ?? null;
+    const selectedCheckout = props.projectContext?.target?.checkout;
+    const workspaceRefId = props.projectContext ? selectedCheckout?.id ?? null : props.workspaceRefId ?? null;
     const [scope, setScope] = React.useState<'workspace' | 'machine'>(props.scope ?? 'workspace');
     // The header line and the offline state name the machine and read its presence: one summary,
     // primitives only, so presence heartbeats that change nothing re-render nothing.
@@ -117,7 +120,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
         serverId,
         sessionId,
         workspaceRoot,
-        workspaceRefId: props.workspaceRefId,
+        workspaceRefId,
         scope,
         inventoryState: props.inventoryState,
         launcherState: props.launcherState,
@@ -159,10 +162,10 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
 
     // The checkout's own ports, when its project gives each checkout its own (the ports owner's selected-root result).
     const worktreePorts = launcherState?.worktreePorts ?? null;
-    const workspaceRefId = props.workspaceRefId ?? null;
-    const portsWorkspace = React.useMemo(() => serverId && machineId && workspaceRefId && workspaceRoot
-        ? { serverId, machineId, workspaceId: workspaceRefId, rootPath: workspaceRoot } : null,
-    [machineId, serverId, workspaceRefId, workspaceRoot]);
+    const portsRoot = props.projectContext ? selectedCheckout?.rootPath : workspaceRoot;
+    const portsWorkspace = React.useMemo(() => serverId && machineId && workspaceRefId && portsRoot
+        ? { serverId, machineId, workspaceId: workspaceRefId, rootPath: portsRoot } : null,
+    [machineId, serverId, workspaceRefId, portsRoot]);
     const scopeNote = worktreePorts ? (
         <WorktreePortsLine
             result={worktreePorts.result}
