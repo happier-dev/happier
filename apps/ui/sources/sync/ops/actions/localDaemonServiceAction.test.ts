@@ -17,6 +17,7 @@ import { createDeferred, renderHook } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { t } from '@/text';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -285,7 +286,7 @@ describe('local daemon service Actions through the native task owner', () => {
             expect(manual.bridge.cancel).not.toHaveBeenCalledWith(taskId);
             manual.emitEvent(taskId!, { type: 'progress', message: 'Preparing computer' });
             vi.mocked(Modal.alertAsync).mockImplementationOnce(async (_title, _message, buttons) => {
-                buttons?.at(-1)?.onPress?.();
+                buttons?.find(button => button.text === t('machine.thisComputer.cliChoice.manage'))?.onPress?.();
             });
             manual.emitEvent(taskId!, { type: 'prompt', message: 'Choose command line', data: {
                 kind: 'setup.cliChoice', command: '/usr/local/bin/happier', version: '0.3.1', origin: 'npm',
