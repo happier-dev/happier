@@ -112,11 +112,7 @@ export function projectConnectedAccountActionFormOptions(input: Readonly<{
     const source = resource.sourcePresentation;
     if (source?.kind !== 'connected_service'
       || !input.serviceRefs.some(service => service.pluginId === source.service.pluginId && service.localId === source.service.localId)) continue;
-    const selections = [...resource.connectedServiceSelections];
-    if (resource.mayBroker && !selections.some(selection => selection.deliveryMode === 'brokered')) {
-      selections.push({ source: 'team_resource', resourceId: resource.id, deliveryMode: 'brokered' });
-    }
-    for (const selection of selections) {
+    for (const selection of resource.connectedServiceSelections) {
       if (readTeamCredentialDeliveryReadinessV1(resource.readiness, selection.deliveryMode).kind !== 'available') continue;
       options.push(Object.freeze({
         value: Object.freeze({ teamId: resource.teamId, selection }),
