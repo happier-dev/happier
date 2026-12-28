@@ -258,6 +258,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             return { options: parsed.data.installations.map(installation => ({ id: `app-installation:${installation.id}`,
                 label: `${installation.githubOrganizationLogin} · ${installation.owner.kind === 'home' ? t('common.home') : t('tools.agentTeamView.team')}`,
                 openStep: { id: `app-installation:${installation.id}`, title: installation.githubOrganizationLogin,
+                    inputPlaceholder: t('common.search'),
                     sections: [appRepositoriesSection(installation)] } })) };
         },
     };
@@ -314,7 +315,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         projectStep: projectAccountStep,
     });
     const rootStep = React.useMemo((): SelectionListStep => addressChoice && projectAccountStep(addressChoice) || ({
-        id: 'cloud-code', title: t('projects.sources.repositoryTitle'), sections: [
+        id: 'cloud-code', inputPlaceholder: t('common.search'), title: t('projects.sources.repositoryTitle'), sections: [
             staticSections[0]!,
             ...(scope && !props.profileMatchesTarget && props.onSelectFolder ? [backgroundHomeFoldersSection] : []),
             ...(scope && !props.profileMatchesTarget && backgroundAccounts.status !== 'ready' ? [{

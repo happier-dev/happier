@@ -159,6 +159,33 @@ it('recovers the background Home Project repository through the child Retry', as
     } finally { restoreFetch(); await homes.dispose(); }
 });
 
+it('finds a private App repository by typing its full name from the installation', async () => {
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://app-search-home.test', accountId: 'person' }],
+        route: request => request.path === '/v1/identity/github-apps/clone-sources/list'
+            ? Response.json(JSON.stringify(request.body).includes('installations')
+                ? { kind: 'installations', installations: [{ id: 'acme', owner: { kind: 'home' }, githubOrganizationLogin: 'Acme', githubAppSlug: 'acme' }] }
+                : { kind: 'repositories', nextPage: null, repositories: JSON.stringify(request.body).includes('Acme/secret')
+                    ? [{ id: 17, nameWithOwner: 'Acme/secret', defaultBranch: 'main', private: true }] : [] })
+            : undefined });
+    try {
+        const scope = { serverId: homes.homes.home!.id, accountId: 'person' };
+        const selected = vi.fn();
+        const screen = await renderScreen(<CloudCodeSelectionContent scope={scope} projects={[]} selected={null}
+            onSelectRepository={selected} onChangeBranch={() => {}} maxHeight={480} onRequestClose={() => {}} />);
+        const installationId = 'cloud-code-picker:cloud-code:option:app-installation:acme';
+        await vi.waitFor(() => expect(screen.findByTestId(installationId)).not.toBeNull());
+        await screen.pressByTestIdAsync(installationId);
+        const field = screen.findByTestId('cloud-code-picker:header:input');
+        expect(field).not.toBeNull();
+        await act(async () => { field!.props.onChangeText('Acme/secret'); });
+        const repositoryId = 'cloud-code-picker:app-installation:acme:option:app:acme:17';
+        await vi.waitFor(() => expect(screen.findByTestId(repositoryId)).not.toBeNull());
+        await screen.pressByTestIdAsync(repositoryId);
+        expect(selected).toHaveBeenCalledWith(expect.objectContaining({ gitHubApp: { installationId: 'acme', repositoryId: 17 } }));
+        await screen.unmount();
+    } finally { await homes.dispose(); }
+});
+
 it('says how to reach a private repository of a GitHub App when the Home lists none', async () => {
     const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://app-home.test', accountId: 'person' }],
         route: request => request.path === '/v1/identity/github-apps/clone-sources/list'
