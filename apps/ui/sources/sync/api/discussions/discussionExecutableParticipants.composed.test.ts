@@ -870,7 +870,7 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
     }
     expect(stopRequests[0], JSON.stringify({ outcome, effects })).toMatchObject({ method: `machine-a:${RPC_METHODS.STOP_SESSION}` });
     if (confirmation === 'archive_conflict' || confirmation === 'archive_unavailable') {
-        const code = confirmation === 'archive_conflict' ? 'session_active' : 'unknown_error';
+        const code = confirmation === 'archive_conflict' ? 'session_active' : 'service_unavailable';
         expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed', errorCode: code });
         expect(effects).toEqual(['remove', 'stop', 'archive']);
         expect(archivedAt).toBeNull();
