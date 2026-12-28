@@ -1,4 +1,4 @@
-import { ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
@@ -21,7 +21,13 @@ export function readBackendExecutionRunTurnInFlight(controller: ExecutionRunBack
 }
 
 export function hasRestingExecutionRunInputTurn(inputTurns: ExecutionRunState['inputTurns']): boolean {
-  return !inputTurns?.current && (inputTurns?.last?.state === 'completed' || inputTurns?.last?.state === 'cancelled');
+  const last = inputTurns?.last;
+  if (inputTurns?.current || !last) return false;
+  if (last.state === 'failed') {
+    // These failures settle the answer while leaving the conversation open.
+    return last.error?.code === EXECUTION_RUN_TOOL_REFUSED || last.error?.code === 'agent_context_window_exceeded';
+  }
+  return last.state === 'completed' || last.state === 'cancelled';
 }
 
 export function readExecutionRunTurnInFlight(

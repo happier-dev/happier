@@ -160,6 +160,31 @@ it('fails a Pi Run that loses its program during an answer', async () => {
   });
 }, 40_000);
 
+it('reopens a kept Codex Run when its program exits after a refused read-only tool settles the turn', async () => {
+  await withCodexEngine(async engine => {
+    const run = await startRun(engine, 'First message', { permissionMode: 'read_only' });
+    try {
+      await prompt(engine.vendor, 1);
+      expect(await engine.vendor.askForTool({ name: 'Bash', input: { command: 'touch refused.txt' } })).toBe('refused');
+      await engine.vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining('read-only') });
+      const resting = { status: 'running', turnInFlight: false,
+        inputTurns: { last: { state: 'failed', error: { code: 'execution_run_tool_refused' } } } };
+      expect(run.readRun()).toMatchObject(resting);
+
+      engine.vendor.endConnection();
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject({ ...resting, lifecycle: { state: 'recoverable' } }));
+      expect(await run.sendAppRun('Next message')).toMatchObject({ ok: true });
+      await prompt(engine.vendor, 2);
+      expect(engine.vendor.prompts[1]).toMatchObject({ text: expect.stringContaining('Next message'),
+        conversation: engine.vendor.prompts[0]?.conversation });
+      await reply(engine.vendor, 'Next answer.');
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      expect(run.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'Next answer.' });
+    } finally { await run.dispose(); }
+  });
+}, 40_000);
+
 it('reopens a stopped Codex Run from its Session queue and answers both queued messages in order', async () => {
   await withCodexEngine(async engine => {
     await withAdmittedSessionRun({
