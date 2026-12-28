@@ -281,7 +281,8 @@ import {
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { resolveNewSessionFileSuggestionScope } from '@/components/sessions/new/modules/resolveNewSessionFileSuggestionScope';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
+import { readNewSessionLaunchAttemptDestination, type NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
+import { useNewSessionLaunchWaitingStatus } from '@/components/sessions/new/components/useNewSessionBackgroundLaunchStatus';
 import {
     projectAiLaunchProfileForLegacyUi,
 } from '@/sync/domains/profiles/aiLaunchProfileCollection';
@@ -5546,7 +5547,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const changeManagedMachine = React.useCallback(() => {
         setComposerPickerRequest({ kind: 'machine', key: randomUUID() });
     }, []);
+    const committedLaunch = isCreating && docked ? readNewSessionLaunchAttemptDestination(pendingLaunchAttempt) : null;
+    const launchWaitingStatus = useNewSessionLaunchWaitingStatus(
+        committedLaunch?.serverId, committedLaunch?.sessionId ?? '', committedLaunch?.href ?? null,
+        embeddedHost?.onOpenStartedSession,
+    );
     const composerConnectionStatus = React.useMemo(() => {
+        if (launchWaitingStatus) return launchWaitingStatus;
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
             text: t('newSession.cloudWhere.accountRequired'), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
@@ -5575,7 +5582,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
     }, [agentLaunchRefusal, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
-        launchStatus.line, openCloudAccountPicker, requestComposerPicker, selectedPoolOverfull, theme, translateCloud]);
+        launchStatus.line, launchWaitingStatus, openCloudAccountPicker, requestComposerPicker, selectedPoolOverfull, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? (startRole ? roleDisplayName(startRole) : undefined);
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {

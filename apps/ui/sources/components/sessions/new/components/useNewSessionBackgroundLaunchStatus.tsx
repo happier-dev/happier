@@ -6,14 +6,48 @@ import { newSessionBackgroundLaunches, readRouteSessionId, useNewSessionBackgrou
 import { isRetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { createSessionListPresentationSource, readSessionListPresentationPendingFlags } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import { useActiveServerAccountScope, useSession, useSessionOpenApproval } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSession, useSessionListRowSelector, useSessionOpenApproval } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 const EMPTY_PENDING: readonly PendingMessage[] = [];
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
+function readListRowWaiting(row: SessionListRenderableSession | null): boolean {
+    if (!row) return false;
+    const pending = readSessionListPresentationPendingFlags(createSessionListPresentationSource(row));
+    return pending.hasPendingPermissionRequests || pending.hasPendingUserActionRequests;
+}
+
+export function useNewSessionLaunchWaitingStatus(
+    serverId: string | null | undefined,
+    sessionId: string,
+    href: string | null,
+    openSession: ((href: string) => void) | undefined,
+): SessionInstrumentStripConnectionStatus | undefined {
+    const { theme } = useUnistyles();
+    const listRowWaiting = useSessionListRowSelector(serverId, sessionId, readListRowWaiting);
+    const openApproval = useSessionOpenApproval(serverId, sessionId);
+    const waiting = listRowWaiting || openApproval !== null;
+    return React.useMemo(() => {
+        if (!waiting || !href || !openSession) return undefined;
+        return {
+            text: t('approvals.waitingForYou'),
+            color: theme.colors.text.primary,
+            dotColor: theme.colors.state.attention.foreground,
+            transitionKey: `waiting:${href}`,
+            action: {
+                label: t('common.open'),
+                onPress: () => openSession(href),
+                testID: 'new-session-docked-open',
+            },
+        };
+    }, [href, openSession, theme, waiting]);
+}
 
 /**
  * The composer's line about launches that left it behind: starting, one that waits for its person, the
@@ -33,7 +67,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
     const launchServerId = receiptServerId ?? serverId;
     const sessionId = (href && readRouteSessionId(href)) || '';
     const session = useSession(sessionId, launchServerId);
-    const waitsForPerson = useSessionOpenApproval(launchServerId, sessionId) !== null;
+    const waitingStatus = useNewSessionLaunchWaitingStatus(launchServerId, sessionId, href, actions.openSession);
     const title = session ? readSessionDisplayTitleField(session).value : null;
     // The launch settles its first message failed with the typed reason: then the Session did not start,
     // and the row says why instead of a success it never had (R75), with the way back to its kept draft.
@@ -77,19 +111,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
                 } } : {}),
             };
         }
-        if (waitsForPerson && latest?.kind === 'started') {
-            return {
-                text: t('approvals.waitingForYou'),
-                color: theme.colors.text.primary,
-                dotColor: theme.colors.state.attention.foreground,
-                transitionKey: `waiting:${latest.href}`,
-                action: {
-                    label: t('common.open'),
-                    onPress: () => openSession(latest.href),
-                    testID: 'new-session-docked-open',
-                },
-            };
-        }
+        if (waitingStatus) return waitingStatus;
         if (starting > 0) {
             return {
                 text: t('sessionDrafts.startingInBackground'),
@@ -117,5 +139,5 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
             };
         }
         return undefined;
-    }, [failureText, latest, launchFailure, openDraft, openSession, startFailure, starting, theme, title, unsettledFirstTurn, waitsForPerson]);
+    }, [failureText, latest, launchFailure, openDraft, openSession, startFailure, starting, theme, title, unsettledFirstTurn, waitingStatus]);
 }

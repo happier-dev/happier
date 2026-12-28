@@ -172,6 +172,7 @@ import {
     markNewSessionLaunchAttemptCreated,
     markNewSessionLaunchAttemptFailed,
     markNewSessionLaunchAttemptSpawning,
+    readNewSessionLaunchAttemptDestination,
     shouldSpawnForNewSessionLaunchAttempt,
     type NewSessionLaunchAttempt,
 } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
@@ -736,6 +737,8 @@ export function useCreateNewSession(params: Readonly<{
         if (!backgroundableLaunchInFlightRef.current || launchOutlivesSurfaceRef.current) return;
         launchOutlivesSurfaceRef.current = true;
         newSessionBackgroundLaunches.begin();
+        const destination = readNewSessionLaunchAttemptDestination(launchAttemptRef.current);
+        if (destination) newSessionBackgroundLaunches.presented(destination.href);
     }, []);
     const managedAcquisitionRef = React.useRef(params.managedMachineAcquisition ?? null);
     /** The replacement selection waiting on its release (`releaseFailedCreationThen`). */
@@ -2578,6 +2581,10 @@ export function useCreateNewSession(params: Readonly<{
                         if (launchOutlivesSurfaceRef.current && isLaunchScopeStillActive()) newSessionBackgroundLaunches.presented(
                             buildScopedSessionRouteHref({ sessionId: receipt.sessionId, serverId: resolvedTargetServerId }));
                         return;
+                    }
+                    if (opensDestination) {
+                        launchAttempt = markNewSessionLaunchAttemptCreated(launchAttempt, { createdSessionId: receipt.sessionId });
+                        submittedLaunch.attempt(launchAttempt);
                     }
                     // Creation now belongs to the committed Session. Route unmount
                     // retires the launcher, while its Account still owns settlement.

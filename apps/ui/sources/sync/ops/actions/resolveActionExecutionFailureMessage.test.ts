@@ -615,6 +615,11 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ...failure, errorCode: 'action_forbidden' }, 'fallback'))
             .toBe(t('errors.permissionDenied'));
     });
+    it('presents a generic aborted Action request with localized failure copy', () => {
+        const error = new DOMException('signal is aborted without reason', 'AbortError');
+        const result = { ok: false as const, ...normalizeActionExecutorThrownError(error) };
+        expect(resolveActionExecutionErrorMessage(result, 'Fallback')).toBe(t('common.requestFailed'));
+    });
     it('explains how to retry a question answer when the Home could not be reached', () => {
         const options = { retryIntent: 'send-question-answer' } as const;
         const offline = new HappyError('server_unreachable', true, { code: 'server_unreachable', kind: 'network' });

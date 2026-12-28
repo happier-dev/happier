@@ -708,6 +708,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         if (fetchMessage !== null && isFetchTransportFailure(fetchMessage, true)) return t('errors.networkError');
         const httpStatus = cause?.httpStatus ?? record.status;
         if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504) return t('server.homes.unavailableDescription');
+        if (cause?.errorClass === 'AbortError') return t('common.requestFailed');
     }
     if (options?.closedCodesOnly) return null;
     // The refusing computer writes a Provider refusal's standard sentence in English; the person reads its translation.

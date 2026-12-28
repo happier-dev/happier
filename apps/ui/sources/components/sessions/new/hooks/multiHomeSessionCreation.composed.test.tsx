@@ -631,6 +631,9 @@ describe('multi-Home Session creation composition', () => {
         draftId?: string;
         mountTemporaryController?: boolean;
         authoringOriginAtBirth?: boolean;
+        dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
+        launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
+        operationProtocolCapabilities?: import('@/sync/domains/state/storageTypes').Machine['operationProtocolCapabilities'];
         projectContext?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['projectContext'];
         managedInputRuntime?: import('@/sync/domains/state/storageTypes').Machine['managedInputRuntime'];
     }>) {
@@ -643,8 +646,9 @@ describe('multi-Home Session creation composition', () => {
             const machine = createMachineFixture({
                 id: 'machine-b',
                 ...(params.managedInputRuntime ? { managedInputRuntime: params.managedInputRuntime } : {}),
-                ...(params.authoringOriginAtBirth ? { operationProtocolCapabilities: {
-                    sessionSpawnAuthoringOrigin: { protocolVersions: [1] },
+                ...(params.authoringOriginAtBirth || params.operationProtocolCapabilities ? { operationProtocolCapabilities: {
+                    ...(params.authoringOriginAtBirth ? { sessionSpawnAuthoringOrigin: { protocolVersions: [1] } } : {}),
+                    ...params.operationProtocolCapabilities,
                 }, operationProtocolCapabilitiesRevision: 1 } : {}),
                 activeAt: Date.now(),
                 metadata: {
@@ -693,8 +697,11 @@ describe('multi-Home Session creation composition', () => {
         if (!activeProfile) throw new Error('Creation fixture has no active Home profile');
         const credentials = await TokenStorage.getCredentialsForServerUrl(activeProfile.serverUrl, { serverId: params.activeServerId });
         if (!credentials) throw new Error('Creation fixture has no active Home credentials');
+        const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
         return await renderHook(() => {
-            const model = useNewSessionScreenModel({ draftId: params.draftId ?? draftId, projectContext: params.projectContext });
+            const model = useNewSessionScreenModel({
+                draftId: params.draftId ?? draftId, projectContext: params.projectContext, launchHandOffRef: params.launchHandOffRef,
+            });
             // Mount the same controller and imperative handoff as the launch
             // surface; this fixture omits presentation, not preparation logic.
             if (params.mountTemporaryController) {
@@ -704,7 +711,13 @@ describe('multi-Home Session creation composition', () => {
             }
             return model;
         }, {
-            wrapper: ({ children }) => React.createElement(InjectedAuthProvider, { credentials, children }),
+            wrapper: ({ children }) => (
+                <InjectedAuthProvider credentials={credentials}>
+                    {params.dockedHost
+                        ? <NewSessionEmbeddedHostProvider host={params.dockedHost}>{children}</NewSessionEmbeddedHostProvider>
+                        : children}
+                </InjectedAuthProvider>
+            ),
         });
     }
 
@@ -5732,6 +5745,105 @@ describe('multi-Home Session creation composition', () => {
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ input: text, promptStack });
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it.each(['startAnother', 'open'] as const)('opens a waiting %s launch from another Home using only its Session list row', async afterSend => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        await arrangeHomeB();
+        await selectHomeView({
+            version: 1, activeTargetKind: 'group', activeTargetId: 'both',
+            groups: [{ id: 'both', name: 'Both', serverIds: [homeAScopeId, homeBScopeId] }],
+        });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { useNewSessionBackgroundLaunchStatus } = await import('../components/useNewSessionBackgroundLaunchStatus');
+        const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+        const sessionId = `waiting-on-home-b-${afterSend}`;
+        const terminal = createDeferred<Response>();
+        const hydration = createDeferred<Response>();
+        const observingTerminal = vi.fn();
+        const hydratingSession = vi.fn();
+        sessionHttpBoundary = async (url) => {
+            const { origin, pathname } = new URL(url);
+            if (origin === homeB.serverUrl && pathname === '/v1/actions/action.operations.get/execution-authorization') {
+                observingTerminal();
+                return await terminal.promise;
+            }
+            if (origin === homeB.serverUrl && pathname === `/v2/sessions/${sessionId}`) {
+                hydratingSession();
+                return await hydration.promise;
+            }
+            return null;
+        };
+        socketBoundary.result = {
+            type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId,
+            operation: { serverId: homeBScopeId, machineId: 'machine-b', operationId: `${sessionId}-operation` },
+        };
+        const target = { machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeBScopeId };
+        const openSession = vi.fn();
+        const launchHandOffRef = { current: null as (() => void) | null };
+        const createHook = await renderProductionCreateCaller({
+            activeServerId: homeAScopeId, targetServerId: homeBScopeId,
+            operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
+            launchHandOffRef,
+            dockedHost: {
+                kind: 'docked', params: target, demanded: true, createdSessionPresentation: 'inPlace',
+                setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, onOpenStartedSession: openSession,
+            },
+        });
+        const line = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession, openDraft: () => {} }));
+        const readStatus = () => {
+            if (afterSend === 'startAnother') return line.getCurrent();
+            const model = createHook.getCurrent();
+            return (model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).connectionStatus;
+        };
+        let creating: Promise<void> | undefined;
+        function publishListRow(serverId: string, waiting: boolean) {
+            const row = buildSessionListRenderableFromSession(createSessionFixture({
+                id: sessionId, serverId, active: true,
+                agentState: waiting ? { requests: { setup: {
+                    kind: 'permission', tool: 'Bash', arguments: {}, createdAt: 10,
+                } } } : null,
+            }));
+            storage.getState().applyServerScopedSessionListRows(serverId, [row], { source: 'rowOnly', mode: 'append' });
+        }
+        try {
+            await act(async () => {
+                creating = readProductionCreateAction(createHook.getCurrent())({ initialMessage: 'skip', afterSend });
+            });
+            await vi.waitFor(() => expect(afterSend === 'startAnother' ? observingTerminal : hydratingSession).toHaveBeenCalled());
+            expect(storage.getState().profileScope).toEqual({ serverId: homeAScopeId, accountId: 'account-a' });
+            expect(sessionSpawnCalls()).toMatchObject([{ serverUrl: homeB.serverUrl, token: homeBToken }]);
+            await act(async () => { publishListRow(homeAScopeId, true); });
+            expect(readStatus()).toMatchObject({
+                text: afterSend === 'startAnother' ? 'sessionDrafts.startingInBackground' : 'newSession.startingSession',
+            });
+            expect(readStatus()?.action).toBeUndefined();
+
+            await act(async () => { publishListRow(homeBScopeId, true); });
+            expect(storage.getState().sessions[sessionId]).toBeUndefined();
+            expect(readStatus()?.text).toBe('approvals.waitingForYou');
+            act(() => readStatus()?.action?.onPress());
+            const href = new URL(openSession.mock.calls[0]?.[0], 'https://test.invalid');
+            expect(href.pathname).toBe(`/session/${sessionId}`);
+            expect(href.searchParams.get('serverId')).toBe(homeBScopeId);
+
+            if (afterSend === 'open') {
+                await act(async () => { launchHandOffRef.current?.(); });
+                expect(line.getCurrent()?.text).toBe('approvals.waitingForYou');
+                act(() => line.getCurrent()?.action?.onPress());
+                expect(openSession).toHaveBeenLastCalledWith(openSession.mock.calls[0]?.[0]);
+                expect(openSession).toHaveBeenCalledTimes(2);
+            }
+        } finally {
+            hydration.resolve(Response.json({ error: 'forbidden' }, { status: 403 }));
+            terminal.resolve(Response.json({ error: 'action_operation_result_unavailable' }, { status: 403 }));
+            await act(async () => { await creating; });
+            await line.unmount();
+            await createHook.unmount();
+            newSessionBackgroundLaunches.resetForTests();
         }
     });
 
