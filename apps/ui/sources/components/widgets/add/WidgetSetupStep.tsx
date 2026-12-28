@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { AccessibilityInfo, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { WidgetSizePicker, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { WidgetSizePicker, happierPageTextMetrics, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -300,6 +300,7 @@ export function WidgetSetupStep(props: Readonly<{
     });
     // Genuine read failures share one Retry. A dependency names the prerequisite in its own row.
     const optionsFailed = fieldsWithOptions.some(({ state, dependency }) => state.status === 'failed' && dependency === undefined);
+    const [inputsNarrow, setInputsNarrow] = React.useState(false);
     const inputs = (
         <InputTypePickerHostProvider enabled={setup.fields.some(({ field }) => field.inputType !== undefined)}
             {...options.resolveOptions.pickerContext}
@@ -309,6 +310,7 @@ export function WidgetSetupStep(props: Readonly<{
             {optionsFailed ? <WidgetSetupOptionsNotice label={setup.title} onRetry={options.retry} disabled={busy}
                 testID={`${props.testID}.optionsFailed`} /> : null}
             {/* In the Add pane the inputs' sheet shares the title's and the preview's edges and starts at the pane's top (lab A2/A2p). */}
+            <View onLayout={(event) => setInputsNarrow(isHappierPageRowNarrow(event.nativeEvent.layout.width))}>
             <ItemGroup surface={pane ? 'sheet' : 'none'} density="compact" {...(pane ? { header: 'none' as const } : {})}>
                 {fieldsWithOptions.map(({ entry, facts, request, state, dependency }) => {
                     const values = state.options.length === 0 ? NO_OPTIONS : state.options.map((option): WidgetSetupValue => ({
@@ -339,6 +341,7 @@ export function WidgetSetupStep(props: Readonly<{
                             }}
                             plainValue={binding?.kind === 'value' ? binding.value : undefined}
                             phone={props.phone}
+                            narrow={inputsNarrow}
                             autoOpen={props.focusPath === entry.field.path}
                             {...(focusRequest?.path === entry.field.path ? { focusRequest: focusRequest.count } : {})}
                             disabled={busy || facts?.disabled === true}
@@ -348,6 +351,7 @@ export function WidgetSetupStep(props: Readonly<{
                     );
                 })}
             </ItemGroup>
+            </View>
         </ListPresentationProvider>
         </CoreCollectionScope>
         </InputTypePickerHostProvider>
@@ -380,7 +384,7 @@ export function WidgetSetupStep(props: Readonly<{
     const widthFootprint = (width: 'half' | 'full') => ({ columns: 2, columnSpan: width === 'half' ? 1 : 2, rowSpan: 1 });
     const unavailableWidth = widths?.find(choice => choice.unavailableReason);
     const sizePicker = sizes && draft.size ? <WidgetSizeControl
-        testID={`${props.testID}.size`} showLabel={!pane} flush={!pane} surface={sizes.surface} sizes={sizes.sizes}
+        testID={`${props.testID}.size`} showLabel={!pane} flush surface={sizes.surface} sizes={sizes.sizes}
         size={draft.size} disabled={busy} onSet={size => { void commands.invoke('size', size); }} />
         // A saved group offers its width only (lab wgsaved A): the same picker, Half | Full.
         : widths && draft.width ? <View style={styles.widthPicker}>
@@ -487,7 +491,7 @@ export function WidgetSetupStep(props: Readonly<{
                     keyboardShouldPersistTaps="always" testID={`${props.testID}.scroll`}>
                     {setup.fields.length > 0 ? inputs : null}
                     {preview}
-                    {sizePicker ? <View style={props.phone ? undefined : styles.paneSize}>{sizePicker}</View> : null}
+                    {sizePicker}
                 </ScrollView>
             </WidgetFlowPanel>
         );
@@ -514,7 +518,6 @@ const styles = StyleSheet.create((theme) => ({
     previewColumn: { width: POPOVER_PREVIEW_WIDTH_PX, flexShrink: 0, paddingTop: theme.space.s2 },
     paneScroll: { flex: 1, minHeight: 0 },
     paneBody: { flexGrow: 1, gap: theme.space.s12 },
-    paneSize: { alignItems: 'center' },
     widthPicker: { alignItems: 'center', gap: theme.space.s6 },
     // The card's reserved rows while its inputs are still being chosen: what it waits for, quiet.
     waitingBody: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: theme.space.s8, paddingBottom: theme.space.s4 },

@@ -87,6 +87,8 @@ export function WidgetSetupFieldRow(props: Readonly<{
     /** A primitive value currently pinned (text, number, boolean) for the plain controls. */
     plainValue: JsonValue | undefined;
     phone: boolean;
+    /** The inputs' column has no room for a label and its control side by side (a pane beside a Session). */
+    narrow?: boolean;
     /** A repair opened the step at this input: its choices start open. */
     autoOpen?: boolean;
     /**
@@ -347,7 +349,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
                 subtitleLines={0}
                 titleAccessory={titleAccessory}
                 showChevron={false}
-                accessoryLayout={props.phone ? 'stacked' : 'inline'}
+                accessoryLayout={props.phone || props.narrow ? 'stacked' : 'inline'}
                 rightElement={bindingMenu}
             />
         );
