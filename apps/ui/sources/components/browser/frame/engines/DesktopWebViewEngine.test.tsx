@@ -212,12 +212,72 @@ describe('DesktopWebViewEngine', () => {
             await act(async () => opened.resolve({ ok: true, availability: availableDesktopWebView }));
             await flushHookEffects({ runOnlyPendingTimers: true });
             expect(bridge.setBounds).toHaveBeenCalledWith(expect.objectContaining({ visible: true }));
+            expect(bridge.openView).toHaveBeenCalledTimes(1);
+            expect(bridge.navigateView).not.toHaveBeenCalled();
             await act(async () => bridge.emitNativeEvent('pageInfoChanged', { loadingState: 'crashed' }));
             await flushHookEffects({ runOnlyPendingTimers: true });
             expect(bridge.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false }));
         } finally {
             await screen.unmount();
             vi.useRealTimers();
+        }
+    });
+
+    it('opens before dispatching a new address and ignores events of the superseded initial document', async () => {
+        const bridge = createBridge();
+        const opened = createDeferred<DesktopBrowserCommandResult>();
+        const commandResult = { ok: true, availability: availableDesktopWebView } as const;
+        bridge.openView.mockImplementation(() => opened.promise);
+        bridge.navigateView.mockResolvedValue(commandResult);
+
+        const view = createExternalDesktopView();
+        const initialUrl = view.currentUrl!;
+        const nextUrl = 'https://example.com/next';
+        const state = { ...createBrowserControlState(), viewsById: { [view.viewId]: view } };
+        function Guest() {
+            const [control, dispatch] = React.useReducer(applyBrowserControlEvent, state);
+            const current = control.viewsById[view.viewId];
+            return <>
+                <button data-testid="navigate" onClick={() => dispatch({
+                    kind: 'navigationStarted', viewId: view.viewId, browserSessionId: view.browserSessionId,
+                    eventId: 'navigate-next', occurredAt: 1, pendingUrl: nextUrl,
+                })} />
+                <DesktopWebViewEngine view={current} profileId="profile_1" testID="opening-navigation" bridge={bridge}
+                    onLifecycle={(signal) => {
+                        const event = browserViewLifecycleEvent(current, signal);
+                        if (event) dispatch(event);
+                    }}
+                />
+            </>;
+        }
+
+        const screen = await renderScreen(<Guest />);
+        const current = () => screen.findByType(DesktopWebViewEngine).props.view;
+        const initialPage = { requestedUrl: initialUrl, currentUrl: initialUrl, loadingState: 'finished' } as const;
+        try {
+            await flushHookEffects();
+            expect(bridge.openView).toHaveBeenCalledWith(expect.objectContaining({ url: initialUrl }));
+            await act(async () => screen.findByType('button').props.onClick());
+            expect.soft(bridge.navigateView).not.toHaveBeenCalled();
+
+            await act(async () => bridge.emitNativeEvent('pageInfoChanged', initialPage));
+            expect.soft(current().pendingUrl).toBe(nextUrl);
+            await act(async () => opened.resolve(commandResult));
+            await flushHookEffects();
+            expect.soft(bridge.navigateView).toHaveBeenCalledTimes(1);
+            expect.soft(bridge.navigateView).toHaveBeenLastCalledWith(expect.objectContaining({ url: nextUrl }));
+
+            await act(async () => bridge.emitNativeEvent('pageInfoChanged', {
+                requestedUrl: nextUrl, currentUrl: initialUrl, loadingState: 'loading',
+            }, true, 1));
+            expect.soft(current().pendingUrl).toBe(nextUrl);
+            await act(async () => bridge.emitNativeEvent('pageInfoChanged', {
+                requestedUrl: nextUrl, currentUrl: nextUrl, loadingState: 'finished',
+            }, true, 1));
+            expect(current()).toMatchObject({ currentUrl: nextUrl, pendingUrl: null, loadingState: 'ready' });
+            expect(bridge.navigateView).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
         }
     });
 

@@ -345,7 +345,7 @@ export function BrowserShell(props: Readonly<{
     onOpenDevtools?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => void | Promise<ActionExecuteResult>;
     /**
      * B-2 cause-2: a sink the in-app render engines call to feed their page-load lifecycle
-     * (iframe `onLoad`/`onError`, RN `onLoadStart`/`onLoadEnd`/`onError`, desktop `publishPageInfo`)
+     * (iframe `onLoad`/`onError`, RN `onLoadStart`/`onLoad`/`onError`, desktop `publishPageInfo`)
      * back to the control reducer so a URL-bearing open transitions `loading → ready/failed`. The
      * state owner (`BrowserSurfaceHost`) supplies it; when absent, engines simply report nothing.
      */

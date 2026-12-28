@@ -48,6 +48,34 @@ describe('HostedPluginTarget native', () => {
         await screen.unmount();
         expect(nativeFrame.unregisterInlineDocument).toHaveBeenCalledWith(registered?.token);
     });
+    it('reports hosted page success only when the native load succeeds', async () => {
+        const onLoad = vi.fn();
+        const onError = vi.fn();
+        const url = 'https://preview.example.test/plugin';
+        const screen = await renderScreen(
+            <HostedPluginTarget title="Hosted plugin" url={url} testID="hosted-plugin" onLoad={onLoad} onError={onError}
+                sandbox={{ scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false }}
+            />,
+        );
+        const send = (callback: string, value: unknown) =>
+            (lastWebViewProps?.[callback] as ((value: unknown) => void) | undefined)?.(value);
+        try {
+            const failure = { nativeEvent: { url, code: -2, description: 'Load failed' } };
+            send('onError', failure);
+            send('onLoadEnd', failure);
+            expect(onError).toHaveBeenCalledTimes(1);
+            expect.soft(onLoad).not.toHaveBeenCalled();
+
+            const success = { nativeEvent: { url } };
+            send('onLoadStart', success);
+            send('onLoad', success);
+            send('onLoadEnd', success);
+            expect(onLoad).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('blocks insecure non-loopback hosted-plugin URLs before creating a native WebView', async () => {
         lastWebViewProps = null;
 

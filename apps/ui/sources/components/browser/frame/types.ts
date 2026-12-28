@@ -198,6 +198,7 @@ export type NativeWebViewEngineConfig = Readonly<{
     javaScriptEnabled?: boolean;
     mixedContentMode?: 'never' | 'compatibility' | 'always';
     onLoadStart?: () => void;
+    onLoad?: () => void;
     onLoadEnd?: () => void;
     onError?: () => void;
     onNavigationStateChange?: (navigationState: BrowserFrameNavigationState) => void;

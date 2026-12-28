@@ -76,11 +76,12 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
     javaScriptEnabled?: boolean;
     mixedContentMode?: 'never' | 'compatibility' | 'always';
     onLoadStart?: () => void;
+    onLoad?: () => void;
     onLoadEnd?: () => void;
     onError?: () => void;
     /**
      * G4: the ONLY producer of back/forward history truth for this engine. `WebView` reports a full
-     * navigation snapshot on every load start and load end; the adapter turns it into the
+     * navigation snapshot at load start and after a successful load; the adapter turns it into the
      * `navigationStateChanged` lifecycle signal so the toolbar's Back/Forward can enable.
      */
     onNavigationStateChange?: (navigationState: BrowserFrameNavigationState) => void;
@@ -508,6 +509,7 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
             onContentProcessDidTerminate={handleProcessCrash}
             onError={handleLoadError}
             onHttpError={handleLoadError}
+            onLoad={props.onLoad}
             onLoadEnd={handleLoadEnd}
             onLoadStart={handleLoadStart}
             onMessage={injectedJavaScript || props.nativeMessageBridge ? handleWebViewMessage : undefined}

@@ -32,6 +32,66 @@ vi.mock('react-native-webview', () => ({
 }));
 
 describe('NativeWebViewEngine', () => {
+    it.each([
+        ['external URL', 'ios'], ['external URL', 'android'],
+        ['local preview', 'ios'], ['local preview', 'android'],
+    ] as const)('leaves a failed %s failed on %s until a successful retry', async (adapter, platform) => {
+        const [{ ExternalUrlTarget }, { LocalPreviewTarget }, { createBrowserViewState, openBrowserTarget, resolveBrowserViewIdForTarget },
+            { browserViewLifecycleEvent, WEBVIEW_LOAD_FAILED_ERROR_CODE }, { applyBrowserControlEvent }] = await Promise.all([
+            import('../../adapters/ExternalUrlTarget.native'),
+            import('../../adapters/LocalPreviewTarget.native'),
+            import('@/sync/domains/browser/store'),
+            import('@/sync/domains/browser/control/lifecycle'),
+            import('@/sync/domains/browser/control/reducer'),
+        ]);
+        const url = 'http://127.0.0.1:48128/';
+        const target = { kind: 'externalUrl', targetId: 'external_1', url } as const;
+        let state = openBrowserTarget(createBrowserViewState(), target, { platform });
+        const viewId = resolveBrowserViewIdForTarget(target);
+        const view = state.viewsById[viewId];
+        const onLifecycle: NonNullable<React.ComponentProps<typeof ExternalUrlTarget>['onLifecycle']> = (signal) => {
+            const event = browserViewLifecycleEvent(view, signal);
+            if (event) state = applyBrowserControlEvent(state, event);
+        };
+        const onLoadEnd = vi.fn();
+        const screen = await renderScreen(adapter === 'external URL'
+            ? <ExternalUrlTarget view={view} testID="external" onLifecycle={onLifecycle} />
+            : <LocalPreviewTarget title="Preview" url={url} testID="preview" onLifecycle={onLifecycle} onLoadEnd={onLoadEnd} />);
+        const send = (callback: string, value: unknown) =>
+            (lastWebViewProps?.[callback] as ((value: unknown) => void) | undefined)?.(value);
+        const navigation = { url, loading: false, canGoBack: false, canGoForward: false };
+        const event = { nativeEvent: navigation };
+        const finish = () => {
+            send('onLoad', event);
+            send('onLoadEnd', event);
+            send('onNavigationStateChange', navigation);
+        };
+
+        try {
+            await act(async () => {
+                send('onLoadStart', event);
+                if (platform === 'android') finish();
+                const error = { nativeEvent: { ...navigation, code: -2, description: 'Load failed' } };
+                send('onError', error);
+                send('onLoadEnd', error);
+            });
+            expect.soft(state.viewsById[viewId]).toMatchObject({ loadingState: 'failed', lastError: WEBVIEW_LOAD_FAILED_ERROR_CODE });
+            if (adapter === 'local preview') expect(onLoadEnd).toHaveBeenCalledTimes(platform === 'ios' ? 1 : 2);
+            await act(async () => {
+                send('onLoadStart', event);
+                send('onLoad', event);
+            });
+            expect.soft(state.viewsById[viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
+            await act(async () => {
+                send('onLoadEnd', event);
+                send('onNavigationStateChange', navigation);
+            });
+            expect(state.viewsById[viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps a local preview document address when its native load finishes', async () => {
         const { LocalPreviewTarget } = await import('../../adapters/LocalPreviewTarget.native');
         const lifecycle = vi.fn();
@@ -39,9 +99,16 @@ describe('NativeWebViewEngine', () => {
             testID="preview" onLifecycle={lifecycle} />);
         const navigate = lastWebViewProps?.onNavigationStateChange as (state: unknown) => void;
         const loadEnd = lastWebViewProps?.onLoadEnd as (event: unknown) => void;
-        await act(async () => navigate({ url: 'https://preview.example.test/a', loading: false, canGoBack: true, canGoForward: false }));
-        await act(async () => loadEnd({ nativeEvent: { url: 'https://preview.example.test/a' } }));
-        expect(lifecycle).toHaveBeenLastCalledWith({ kind: 'loadFinished' });
+        const load = lastWebViewProps?.onLoad as ((event: unknown) => void) | undefined;
+        const url = 'https://preview.example.test/a';
+        await act(async () => {
+            const event = { nativeEvent: { url } };
+            load?.(event);
+            loadEnd(event);
+            navigate({ url, loading: false, canGoBack: true, canGoForward: false });
+        });
+        expect(lifecycle).toHaveBeenCalledWith({ kind: 'loadFinished' });
+        expect(lifecycle).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'navigationStateChanged', url }));
         await screen.unmount();
     });
     it.each(['unmount', 'source replacement', 'navigation'] as const)('does not inject a pending reply after %s', async (retirement) => {

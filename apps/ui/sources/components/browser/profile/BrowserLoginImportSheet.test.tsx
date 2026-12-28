@@ -107,6 +107,7 @@ async function mountSheet(options: Readonly<{
   setChrome?: (chrome: CustomModalChromeConfig | null) => void;
   passkeyCatalog?: HomeDomainAnswer;
   identity?: string;
+  destinationAccountId?: string;
 }> = {}) {
   await loadSyncSingletonForTests();
   installHomeGovernanceBoundaries(home);
@@ -141,7 +142,7 @@ async function mountSheet(options: Readonly<{
       {...(options.setChrome ? { setChrome: options.setChrome } : {})}
       destination={{
         serverId: scopedServerId,
-        accountId: 'owner',
+        accountId: options.destinationAccountId ?? 'owner',
         machineId: 'machine-a',
         browserSessionId: 'session-a',
         viewId: 'view-a',
@@ -357,6 +358,42 @@ describe('BrowserLoginImportSheet', () => {
     expect(screen.findByTestId('browser-login-import:back')).toBeFalsy();
   });
 
+  it('shows an Action refusal when the destination Account has changed', async () => {
+    machine.answer = async () => sources;
+    const { screen } = await mountSheet({ destinationAccountId: 'previous-owner' });
+    screen.changeTextByTestId('browser-login-import:sites.item.0', 'github.com');
+    await flushHookEffects();
+    await screen.pressByTestIdAsync('browser-login-import:import');
+
+    await vi.waitFor(() => expect(screen.findByTestId('browser-login-import:outcome')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('settings.writeContextChanged'));
+    expect(screen.getTextContent()).not.toContain(t('browserShell.loginImport.codes.import_unknown'));
+    expect(screen.findByTestId('browser-login-import:back')).toBeTruthy();
+    expect(machine.calls.map((call) => call.method)).toEqual([RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES]);
+  });
+
+  it('shows an unknown outcome when the destination gives no readable final outcome', async () => {
+    machine.answer = async (call) => {
+      if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES) return sources;
+      if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ) {
+        return { status: 'ready', cookies: [cookie], skipped: [] };
+      }
+      if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY) {
+        const { cookies } = BrowserCookieApplyV1Schema.parse(call.payload);
+        return cookies.length > 0 ? null : { status: 'completed', records: [] };
+      }
+      throw new Error(`unexpected ${call.method}`);
+    };
+    const { screen } = await mountSheet();
+    screen.changeTextByTestId('browser-login-import:sites.item.0', 'github.com');
+    await flushHookEffects();
+    await screen.pressByTestIdAsync('browser-login-import:import');
+
+    await vi.waitFor(() => expect(screen.findByTestId('browser-login-import:outcome')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('browserShell.loginImport.codes.import_unknown'));
+    expect(screen.findByTestId('browser-login-import:record:0')).toBeFalsy();
+  });
+
   it('cancels an import in flight without claiming success', async () => {
     const held = createDeferred<unknown>();
     machine.answer = async (call) => {
@@ -386,6 +423,7 @@ describe('BrowserLoginImportSheet', () => {
     );
     expect(screen.findByTestId('browser-login-import:outcome')).toBeTruthy();
     expect(screen.findByTestId('browser-login-import:record:0')).toBeFalsy();
+    expect(screen.getTextContent()).toContain(t('browserShell.loginImport.canceledTitle'));
     // Cancel stops the import; it does not close the sheet or read the source.
     expect(onClose).not.toHaveBeenCalled();
     expect(

@@ -58,7 +58,7 @@ export function ExternalUrlTarget(props: Readonly<{
                     originWhitelist: ['*'],
                     // B-2 cause-2: native page-load callbacks drive the control-reducer lifecycle.
                     onLoadStart: () => onLifecycle?.({ kind: 'loadStarted', url: externalUrl }),
-                    onLoadEnd: () => onLifecycle?.({ kind: 'loadFinished', url: externalUrl }),
+                    onLoad: () => onLifecycle?.({ kind: 'loadFinished', url: externalUrl }),
                     onError: () => onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: externalUrl }),
                     // G4: the WebView's own navigation snapshot is the only producer of
                     // back/forward history truth for this engine.

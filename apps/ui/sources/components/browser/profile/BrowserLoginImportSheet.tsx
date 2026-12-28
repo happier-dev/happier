@@ -37,7 +37,7 @@ import {
   useMachineListForServer,
 } from '@/sync/store/hooks';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -65,10 +65,14 @@ type SourceRead = Readonly<
   | { machineId: string; state: 'failed' }
   | { machineId: string; state: 'ready'; sources: Sources }
 >;
+type ImportOutcome =
+  | BrowserProfileLoginsImportResultV1
+  | Readonly<{ status: 'actionFailed'; failure: ReturnType<typeof presentActionExecutionFailure> }>;
+
 type Phase = Readonly<
   | { kind: 'editing' }
   | { kind: 'importing' }
-  | { kind: 'settled'; result: BrowserProfileLoginsImportResultV1 }
+  | { kind: 'settled'; result: ImportOutcome }
 >;
 
 const execute = createFrontDoorActionExecute();
@@ -309,17 +313,22 @@ export function BrowserLoginImportSheet(
     );
     if (importController.current !== controller) return;
     importController.current = null;
-    const parsed = response.ok
-      ? BrowserProfileLoginsImportResultV1Schema.safeParse(response.result)
-      : null;
-    setPhase({
-      kind: 'settled',
-      result: controller.signal.aborted
-        ? { status: 'unavailable', code: 'canceled' }
-        : parsed?.success
-          ? parsed.data
-          : { status: 'unavailable', code: 'import_unknown' },
-    });
+    let result: ImportOutcome;
+    if (controller.signal.aborted) {
+      result = { status: 'unavailable', code: 'canceled' };
+    } else if (!response.ok) {
+      result = {
+        status: 'actionFailed',
+        failure: presentActionExecutionFailure(response, t('common.requestFailed'), {
+          closedCodesOnly: true,
+          outcomeUnknownMessage: t('browserShell.loginImport.codes.import_unknown'),
+        }),
+      };
+    } else {
+      const parsed = BrowserProfileLoginsImportResultV1Schema.safeParse(response.result);
+      result = parsed.success ? parsed.data : { status: 'unavailable', code: 'import_unknown' };
+    }
+    setPhase({ kind: 'settled', result });
   };
   const cancel = () => {
     if (phase.kind === 'importing') {
@@ -343,7 +352,8 @@ export function BrowserLoginImportSheet(
     void runImport();
   });
   const isSettled = settled !== null;
-  const showRetry = Boolean(settled && settled.status === 'unavailable' && settled.code !== 'canceled');
+  const showRetry = settled?.status === 'actionFailed'
+    || (settled?.status === 'unavailable' && settled.code !== 'canceled');
   const importDisabled = !input || busy;
   // The card's footer holds the decision, so it stays in view while the body scrolls (sibling:
   // DeploymentLinkMachineSheet). Without card chrome (an embedding host) it ends the body.
@@ -702,7 +712,7 @@ export function BrowserLoginImportSheet(
 /** What happened, item by item: a completed import can still hold skipped and refused entries. */
 function ResultBody(
   props: Readonly<{
-    result: BrowserProfileLoginsImportResultV1;
+    result: ImportOutcome;
     into: string;
     /** The source's browser ("Chrome"), so a locked source can say which one to close. */
     sourceBrowser: string | null;
@@ -713,6 +723,14 @@ function ResultBody(
   if (result.status !== 'completed') {
     const canceled =
       result.status === 'unavailable' && result.code === 'canceled';
+    const reference = result.status === 'actionFailed'
+      ? result.failure.technicalDetails.find((detail) => detail.key === 'requestId')
+      : undefined;
+    const title = result.status === 'actionFailed'
+      ? result.failure.reason
+      : result.status === 'needs_source'
+        ? t('browserShell.loginImport.sourcesEmpty')
+        : codeLabel(result.code, props.sourceBrowser);
     return (
       <ItemGroup
         title={
@@ -723,11 +741,9 @@ function ResultBody(
       >
         <Item
           testID="browser-login-import:outcome"
-          title={
-            result.status === 'needs_source'
-              ? t('browserShell.loginImport.sourcesEmpty')
-              : codeLabel(result.code, props.sourceBrowser)
-          }
+          title={title}
+          subtitle={reference ? `${reference.label}: ${reference.value}` : undefined}
+          subtitleLines={0}
           icon={
             canceled ? undefined : (
               <Icon

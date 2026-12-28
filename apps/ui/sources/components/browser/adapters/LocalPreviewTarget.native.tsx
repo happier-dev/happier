@@ -27,7 +27,7 @@ export function LocalPreviewTarget(props: Readonly<{
     onBlockedNavigation?: (url: string) => void;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     automation?: BrowserAutomationEngineBridgeConfig;
-    /** B-2 cause-2: maps native `onLoadStart`/`onLoadEnd`/`onError` to control-reducer lifecycle. */
+    /** B-2 cause-2: maps native `onLoadStart`/`onLoad`/`onError` to control-reducer lifecycle. */
     onLifecycle?: BrowserViewLifecycleEmitter;
 }>): React.ReactElement {
     const onLifecycle = props.onLifecycle;
@@ -57,11 +57,9 @@ export function LocalPreviewTarget(props: Readonly<{
                     props.onLoadStart?.();
                     onLifecycle?.({ kind: 'loadStarted', url: props.url });
                 },
-                onLoadEnd: () => {
-                    props.onLoadEnd?.();
-                    // The WebView navigation callback owns the document's current address.
-                    onLifecycle?.({ kind: 'loadFinished' });
-                },
+                // The WebView navigation callback owns the document's current address.
+                onLoad: () => onLifecycle?.({ kind: 'loadFinished' }),
+                onLoadEnd: props.onLoadEnd,
                 onError: () => {
                     props.onError?.();
                     onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: props.url });

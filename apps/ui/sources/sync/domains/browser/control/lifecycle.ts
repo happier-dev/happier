@@ -45,7 +45,7 @@ export type BrowserViewLifecycleTarget = Readonly<{
 /**
  * A normalized page-load lifecycle signal an in-app render engine reports back to the control
  * reducer. Every client-rendered engine (iframe `onLoad`/`onError`, native `onLoadStart`/
- * `onLoadEnd`/`onError`, desktop `publishPageInfo`) maps its native callbacks onto this shape so the
+ * `onLoad`/`onError`, desktop `publishPageInfo`) maps its native callbacks onto this shape so the
  * SAME `applyBrowserControlEvent` path the daemon engines use moves `loadingState` to ready/failed.
  */
 export type BrowserViewLifecycleSignal =

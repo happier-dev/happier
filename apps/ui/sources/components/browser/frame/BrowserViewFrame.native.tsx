@@ -21,6 +21,7 @@ export function BrowserViewFrame(props: Readonly<{
                     javaScriptEnabled={props.engine.javaScriptEnabled}
                     mixedContentMode={props.engine.mixedContentMode}
                     onLoadStart={props.engine.onLoadStart}
+                    onLoad={props.engine.onLoad}
                     onLoadEnd={props.engine.onLoadEnd}
                     onError={props.engine.onError}
                     onNavigationStateChange={props.engine.onNavigationStateChange}

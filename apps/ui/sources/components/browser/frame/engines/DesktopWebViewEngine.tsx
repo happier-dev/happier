@@ -138,8 +138,7 @@ function isPageInfoCrashed(loadingState: string): boolean {
  * to diagnostics ONLY, leaving an in-place-opened view stuck on a permanent spinner; this is what
  * transitions it to `ready`/`failed`. `idle` carries no actionable transition.
  */
-function desktopPageInfoLifecycleSignal(pageInfo: DesktopBrowserPageInfo): BrowserViewLifecycleSignal | null {
-    const url = pageInfo.currentUrl ?? pageInfo.requestedUrl;
+function desktopPageInfoLifecycleSignal(pageInfo: DesktopBrowserPageInfo, url: string): BrowserViewLifecycleSignal | null {
     switch (pageInfo.loadingState) {
         case 'loading':
             return { kind: 'loadStarted', url };
@@ -355,13 +354,16 @@ export function DesktopWebViewEngine(props: Readonly<{
         } else {
             setCrashedUrl(null);
         }
-        const observedUrl = pageInfo.currentUrl ?? pageInfo.requestedUrl;
+        // A provisional load can still report the previous document's current URL.
+        const observedUrl = pageInfo.loadingState === 'loading'
+            ? pageInfo.requestedUrl
+            : pageInfo.currentUrl ?? pageInfo.requestedUrl;
         if (pageInfo.loadingState === 'loading' || pageInfo.loadingState === 'finished') {
             lastObservedUrlRef.current = observedUrl;
         }
         // B-2 cause-2: feed the native load lifecycle back to the control reducer (independent of
         // whether a diagnostics bridge is attached) so the view leaves `loading`.
-        const lifecycleSignal = desktopPageInfoLifecycleSignal(pageInfo);
+        const lifecycleSignal = desktopPageInfoLifecycleSignal(pageInfo, observedUrl);
         if (lifecycleSignal && lifecycleChanged) {
             onLifecycleRef.current?.(lifecycleSignal);
         }
@@ -440,6 +442,11 @@ export function DesktopWebViewEngine(props: Readonly<{
                 if (presentationActiveRef.current) guestKeyboardRef.current.dispatch(event.event);
             }
             else {
+                // A new address can supersede the opening document before native acknowledges it.
+                const supersededOpening = event.navigationGeneration === 0
+                    && desiredUrlRef.current !== openUrl
+                    && desiredUrlRef.current !== lastObservedUrlRef.current;
+                if (supersededOpening) return;
                 publishNativePageInfoRef.current(event.pageInfo, event.lifecycleChanged, event.navigationGeneration);
                 if (event.lifecycleChanged && injectedDiagnosticsRef.current) void syncCollectorPresentation();
                 if (event.lifecycleChanged && event.pageInfo.loadingState === 'finished') {
@@ -491,11 +498,8 @@ export function DesktopWebViewEngine(props: Readonly<{
     }, [bridge, commandTarget, guestKeyboard.signatures, openedViewKey, presentationActive, viewKey]);
 
     React.useEffect(() => {
-        // Harden (§15 Δ2): only skip when the URL is genuinely unchanged. The previous
-        // `lastRequestedUrlRef.current == null` clause silently SWALLOWED a same-viewKey in-place URL
-        // set (the open effect runs FIRST on mount and seeds the ref, so dropping that clause never
-        // double-loads, but it no longer drops a real navigation when the ref was reset/never seeded).
-        if (!desiredUrl || lastRequestedUrlRef.current === desiredUrl) {
+        // The open effect seeds its URL and publishes readiness before later addresses are dispatched.
+        if (openedViewKey !== viewKey || !desiredUrl || lastRequestedUrlRef.current === desiredUrl) {
             return;
         }
         lastRequestedUrlRef.current = desiredUrl;
@@ -515,7 +519,7 @@ export function DesktopWebViewEngine(props: Readonly<{
         }).catch(() => {
             markNativeViewUnavailable('desktop_webview_native_command_unavailable');
         });
-    }, [bridge, commandTarget, desiredUrl, markNativeViewUnavailable]);
+    }, [bridge, commandTarget, desiredUrl, markNativeViewUnavailable, openedViewKey, viewKey]);
 
     React.useEffect(() => {
         if (injectedDiagnosticsRef.current && desiredUrl && !unavailableReason) void syncCollectorPresentation();

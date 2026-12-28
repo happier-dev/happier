@@ -104,7 +104,7 @@ export function HostedPluginTarget(props: Readonly<{
                 diagnostics: props.diagnostics,
                 nativeMessageBridge,
                 onLoadStart: props.onLoadStart,
-                onLoadEnd: props.onLoad,
+                onLoad: props.onLoad,
                 onError: props.onError,
             }}
         />
