@@ -157,6 +157,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     machinePopover?: React.ComponentProps<typeof AgentInput>['machinePopover'];
     onChooseWorkflowMachine?: (machineId: string) => void;
     selectedPath: string;
+    repositoryRootPath?: string | null;
     onChangeDirectory?: (directory: string) => void | Promise<boolean>;
     pathPopover?: React.ComponentProps<typeof AgentInput>['pathPopover'];
     /** The one folder chip's state (folder, no folder, loading, machine unavailable). */

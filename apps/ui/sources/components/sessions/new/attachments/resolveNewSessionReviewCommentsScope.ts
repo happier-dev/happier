@@ -1,4 +1,3 @@
-import { scmRepositoryService } from '@/scm/scmRepositoryService';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { normalizeWorkspaceRootPath, tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
@@ -12,6 +11,7 @@ export function resolveNewSessionReviewCommentsScope(params: Readonly<{
     selectedMachineId?: string | null;
     selectedMachineHomeDir?: string | null;
     selectedPath?: string | null;
+    repositoryRootPath?: string | null;
 }>): WorkspaceScopeBase | null {
     const serverId = normalizeText(params.targetServerId);
     const machineId = normalizeText(params.selectedMachineId);
@@ -22,16 +22,7 @@ export function resolveNewSessionReviewCommentsScope(params: Readonly<{
 
     const homeDir = normalizeText(params.selectedMachineHomeDir);
     const resolvedSelectedPath = resolveAbsolutePath(selectedPath, homeDir || undefined);
-    const cachedSnapshot = scmRepositoryService.readCachedSnapshotForMachinePath({
-        machineId,
-        path: resolvedSelectedPath,
-        // Only the repository root is read here.
-        detail: 'facts',
-    });
-    const preferredRootPath = cachedSnapshot?.repo?.isRepo === true
-        ? cachedSnapshot.repo.rootPath
-        : resolvedSelectedPath;
-    const rootPath = normalizeWorkspaceRootPath(preferredRootPath);
+    const rootPath = normalizeWorkspaceRootPath(params.repositoryRootPath ?? resolvedSelectedPath);
     if (!rootPath) {
         return null;
     }

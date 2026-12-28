@@ -115,6 +115,7 @@ export function NewSessionComposerCard(input: Readonly<{
         isTemporaryComputer: props.isTemporaryComputer,
         selectedMachineHomeDir: props.selectedMachineHomeDir,
         selectedPath: props.selectedPath,
+        repositoryRootPath: props.repositoryRootPath,
         baseActionChips: offersOwnerTools ? [
             ...(props.agentInputExtraActionChips ?? []),
             ...(props.composerDocument?.extraActionChips ?? []),

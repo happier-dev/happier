@@ -129,6 +129,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     isTemporaryComputer?: boolean;
     selectedMachineHomeDir?: string | null;
     selectedPath?: string | null;
+    repositoryRootPath?: string | null;
     baseActionChips?: readonly AgentInputExtraActionChip[];
     /**
      * The removable "continue from this Session" chip, when this draft was
@@ -227,8 +228,9 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             selectedMachineId: params.selectedMachineId,
             selectedMachineHomeDir: params.selectedMachineHomeDir,
             selectedPath: params.selectedPath,
+            repositoryRootPath: params.repositoryRootPath,
         });
-    }, [params.selectedMachineHomeDir, params.selectedMachineId, params.selectedPath, params.targetServerId]);
+    }, [params.repositoryRootPath, params.selectedMachineHomeDir, params.selectedMachineId, params.selectedPath, params.targetServerId]);
     const discoverableReviewCommentDrafts = useWorkspaceReviewCommentsDrafts(discoverableReviewCommentsScope);
     const reviewDraftHandlers = useWorkspaceReviewCommentDraftHandlers(discoverableReviewCommentsScope);
     const hasDiscoverableReviewCommentDrafts = reviewCommentsFeatureEnabled && discoverableReviewCommentDrafts.length > 0;

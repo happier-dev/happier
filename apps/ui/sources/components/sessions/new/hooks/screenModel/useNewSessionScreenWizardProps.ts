@@ -160,6 +160,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'setDraftSelectedPath'
         | 'favoriteMachines'
         | 'selectedPath'
+        | 'repositoryRootPath'
         | 'recentPaths'
         | 'usePathPickerSearch'
         | 'favoriteDirectories'
