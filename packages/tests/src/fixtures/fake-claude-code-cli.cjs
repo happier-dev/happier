@@ -1444,6 +1444,8 @@ if (isSdkStreamJson) {
     });
   };
 
+  // Ask the terminal to mark pastes, as Claude does; tmux sends them unmarked otherwise.
+  process.stdout.write('\x1b[?2004h');
   renderLocalIdleComposer();
 
   function submitLocalComposerBuffer() {
