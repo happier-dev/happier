@@ -58,7 +58,7 @@ export function EmbedBridgeRuntime(): null {
                     }), { tag: 'EmbedBridgeRuntime.initialize' });
                 },
                 onConfigure: (configure) => {
-                    if (configure.style) setHostStyle((current) => mergeEmbedStyles(current, configure.style));
+                    if (configure.style) setHostStyle(configure.style);
                     // The runtime replaces its UI overrides on configure, so a style-only update leaves them alone.
                     if (configure.ui) runtime.configure({ ui: configure.ui });
                 },

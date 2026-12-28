@@ -185,7 +185,8 @@ Style the inside of the frame through theme tokens: colors, font families and
 font-file URLs, text scale, radius, density and part radii. Saved appearance is the
 baseline; host runtime style can override it. Use HTTPS font files (loopback is
 permitted in development); stylesheet URLs are unsupported and a failed font load
-falls back to Happier's family.
+falls back to Happier's family. A new host style replaces the previous host
+style, so omitted values use the saved appearance or Happier defaults.
 
 Raw CSS, selector injection and generated class names are not a styling contract.
 Presentation options can hide attachment or model controls but cannot widen the
