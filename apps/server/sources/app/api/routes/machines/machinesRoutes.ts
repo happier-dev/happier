@@ -132,13 +132,10 @@ function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined
     if (request.externalActionExecutionAuthorized === true
         && binding?.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
         && binding.presetPreparationAdmission) return 'hostFacts';
-    const effect = request.externalActionEffectActionId;
-    if (request.externalActionExecutionAuthorized === true && !request.externalActionDeploymentChildMachineRead
-        && effect && isDeploymentDomainAddActionIdV1(effect)) return 'hostFacts';
     return request.headers.accept === 'application/json;happier-machine-projection=host-facts' ? 'hostFacts' : undefined;
 }
 
-type MachineReadProjection = 'hostFacts' | 'actionBootstrap' | 'preparedBirth';
+type MachineReadProjection = 'hostFacts' | 'hostFactsWithInstallation' | 'actionBootstrap' | 'preparedBirth';
 
 /** Read the activation-signed Session binding of each owned runner in the discovery snapshot. */
 async function readRunnerClaimsInTx(tx: Tx, creatorAccountId: string,
@@ -173,13 +170,13 @@ async function readAccessibleMachineProjectionsInTx(
     // exact snapshots to schedule repair for their own Account's Machines.
     const schedulesAccountRepair = authAuthority === 'present_user' && authTokenKind === 'account';
     const schedulesTerminalRepair = isMachineCliSignIn(input.request) && input.discovery === undefined;
-    const schedulesRecipientRepair = input.projection !== 'hostFacts'
+    const schedulesRecipientRepair = input.projection !== 'hostFacts' && input.projection !== 'hostFactsWithInstallation'
         && externalActionExecutionAuthorized !== true && (schedulesAccountRepair || schedulesTerminalRepair);
     const preparedBirth = input.projection === 'preparedBirth';
     // Whoever may read one computer by its id may send it work, which is sealed to its X-Wing key.
     const namesRecipient = preparedBirth || input.exactRead === true;
     const includePresenceHistory = preparedBirth || input.request.headers.accept === MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
-    if (input.projection === 'hostFacts') {
+    if (input.projection === 'hostFacts' || input.projection === 'hostFactsWithInstallation') {
         const openings = await readAccessibleMachineOpeningsInTx(tx, {
             actorAccountId: input.actorAccountId,
             machineIds: input.machineIds,
@@ -187,11 +184,13 @@ async function readAccessibleMachineProjectionsInTx(
             contentProjection: 'hostFacts',
             ...(input.admission ? { admission: input.admission } : {}),
         });
-        const recipientProtocolVersion = readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion;
-    return input.machineIds.flatMap(machineId => {
+        return input.machineIds.flatMap(machineId => {
             const opening = openings.get(machineId);
             if (!opening) return [];
-            return [{ ...opening, projection: serializeMachineHostFacts(opening.machine, opening.access) }];
+            return [{ ...opening, projection: {
+                ...serializeMachineHostFacts(opening.machine, opening.access),
+                ...(input.projection === 'hostFactsWithInstallation' ? { installationId: opening.machine.installationId } : {}),
+            } }];
         });
     }
     const wantAccessClass = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
@@ -1585,10 +1584,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             return { result: projectMachineDetail({ id: machine.id, activeAt: machine.lastActiveAt.getTime(),
                 metadataVersion: machine.metadataVersion, metadata: metadata.data }) };
         }
-        const projection = request.externalActionHandoffDestinationHostFacts
-            ? 'hostFacts'
-            : readMachineProjection(request)
-                ?? (request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
+        const effect = request.externalActionEffectActionId;
+        const domainHostRead = request.externalActionExecutionAuthorized === true && !request.externalActionDeploymentChildMachineRead
+            && effect && isDeploymentDomainAddActionIdV1(effect);
+        const projection = request.externalActionHandoffDestinationHostFacts ? 'hostFacts'
+            : readMachineProjection(request) ?? (domainHostRead ? 'hostFactsWithInstallation'
+                : request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
         const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);
 
         if (!result) {
