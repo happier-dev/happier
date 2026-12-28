@@ -48,7 +48,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteService';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
-import { enqueuePendingMessage, enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
+import { blockPendingDelivery, enqueuePendingMessage, enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
 import { isRetainedPendingContextForPublisherInTx } from '@/app/session/pending/retainedPendingContext';
 import { reconcileAutonomousExchangeAcceptedTurnInTx } from '@/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx';
 import { updateAccountFollowCreationPreferencesInTx } from '@/app/session/follow/accountFollowCreationPreferences';
@@ -1966,6 +1966,31 @@ describe('First-class Discussions service (SQLite)', () => {
             .toEqual([{ participantSessionId: receiver.id, disposition: 'held', code: 'session_input_target_unavailable' }]);
         expect(await inTx(tx => resolveEffectiveSessionAccess(tx, { accountId: invitee.id, sessionId: source.id, authentication }))).toBeNull();
         expect(JSON.stringify(page.value)).not.toContain('never disclose this source');
+
+        const queueState = () => db.session.findUniqueOrThrow({ where: { id: receiver.id },
+            select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true } });
+        const readPending = (id: string) => db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: receiver.id, localId: id } },
+            select: { status: true, deliveryState: true, deliveryBlockedReason: true },
+        });
+        const held = { status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' };
+        const discussionState = await queueState();
+        const replacement = await publisherSocket(invitee.id, receiver.id);
+        expect(await readPending(localId)).toEqual(held);
+        expect(await queueState()).toEqual(discussionState);
+
+        const ordinaryId = crypto.randomUUID();
+        const ordinaryInput = { actorUserId: invitee.id, sessionId: receiver.id, localId: ordinaryId, authentication };
+        expect(await enqueuePendingMessage({ ...ordinaryInput, targetMachineId: replacement.machine.id,
+            requestedAction: DEFAULT_PENDING_REQUESTED_ACTION_V1, content })).toMatchObject({ ok: true });
+        expect(await blockPendingDelivery({ ...ordinaryInput, reason: 'session_input_target_unavailable' }))
+            .toMatchObject({ ok: true, didUpdate: true });
+        expect(await readPending(ordinaryId)).toEqual(held);
+        const bothHeld = await queueState();
+        await publisherSocket(invitee.id, receiver.id);
+        expect(await readPending(localId)).toEqual(held);
+        expect(await readPending(ordinaryId)).toEqual(held);
+        expect(await queueState()).toEqual(bothHeld);
     });
     it('does not replay a prior cross-Account question after the same Session is reinvited', async () => {
         const { owner, invitee, discussionId } = await fixture();

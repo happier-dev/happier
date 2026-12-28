@@ -1000,8 +1000,8 @@ export function createSessionPublisherPresence(options: Readonly<{
         const retainedLocalIds = await readInheritedUndispatchedPendingInTx(tx, binding.sessionId, retainedContext?.localIds ?? []);
         const inheritedCount = await blockUnprovenPendingClaimsInTx(tx, binding.sessionId, retainedLocalIds,
             "kind" in binding && binding.uncertainInputIssueV1 ? projectSessionRuntimeIssueMetadataV1(binding.uncertainInputIssueV1) : undefined);
-        // Only the retiring host's exact pre-dispatch proof permits reuse of
-        // this input. A frozen claim or historical disposal reason is not proof.
+        // Only exact pre-dispatch proof permits reuse of this input. Release
+        // it before placement changes so a move can also readdress its receipt.
         const undispatched = await tx.sessionPendingMessage.updateMany({
             where: {
                 sessionId: binding.sessionId,

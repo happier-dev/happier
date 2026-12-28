@@ -9,11 +9,13 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage, resolveAcceptedPendingDelivery, sendPendingDeliveryAsNew } from './pendingMessageService';
+import { materializeNextPendingMessage } from './materializeNextPendingMessage';
 import { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
 import { createPlainSessionFixture } from '../../../../../cli/src/testkit/backends/sessionFixtures';
 import { encodeBase64, encrypt } from '../../../../../cli/src/api/encryption';
@@ -35,11 +37,13 @@ afterAll(async () => { await harness?.close(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it.each([
-    { to: 'their own second computer', encryptionMode: 'plain' },
-    { to: 'their own second computer', encryptionMode: 'e2ee' },
-    { to: 'a computer shared with them', encryptionMode: 'plain' },
-    { to: 'a computer shared with them', encryptionMode: 'e2ee' },
-] as const)('hands the waiting messages of the owner and a guest to the Agent after a move to $to ($encryptionMode)', async ({ to, encryptionMode }) => {
+    { to: 'their own second computer', encryptionMode: 'plain', withdrawal: 'none' },
+    { to: 'their own second computer', encryptionMode: 'e2ee', withdrawal: 'none' },
+    { to: 'a computer shared with them', encryptionMode: 'plain', withdrawal: 'none' },
+    { to: 'a computer shared with them', encryptionMode: 'e2ee', withdrawal: 'none' },
+    { to: 'their own second computer', encryptionMode: 'e2ee', withdrawal: 'move' },
+    { to: 'the first computer after access returns', encryptionMode: 'e2ee', withdrawal: 'regrant' },
+] as const)('hands the waiting messages of the owner and a guest to the Agent on $to ($encryptionMode, $withdrawal)', async ({ to, encryptionMode, withdrawal }) => {
     const account = (mode: 'plain' | 'e2ee') => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: mode } });
     const owner = await account(encryptionMode);
     const guest = await account(encryptionMode);
@@ -56,8 +60,9 @@ it.each([
         return machine;
     };
     const mayRun = (machineId: string) => db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId, data: 'opaque' } });
-    const first = await computer(owner.id);
-    const second = await computer(to === 'their own second computer' ? owner.id : (await account('plain')).id);
+    const first = await computer(withdrawal === 'none' ? owner.id : (await account('plain')).id);
+    const second = withdrawal === 'regrant' ? first
+        : await computer(to === 'their own second computer' ? owner.id : (await account('plain')).id);
     const presence = createSessionPublisherPresence();
     const run = async (machineId: string) => {
         const socket = createAuthenticatedFakeSocket({ id: randomUUID(), nsp: { server: createSocketRoomDiscoveryHarness(async () => []) } });
@@ -66,8 +71,8 @@ it.each([
         return { socket, binding, publisher };
     };
     await mayRun(first.id);
-    expect((await run(first.id)).publisher.status).toBe('registered');
-    await db.session.update({ where: { id: session.id }, data: { active: false } });
+    const original = await run(first.id);
+    if (original.publisher.status !== 'registered') throw new Error('Expected the first computer to take the Session');
 
     const encryptionKey = new Uint8Array(32).fill(3);
     const host = buildTrustedHostSessionInputAdmissionV1('ui');
@@ -82,26 +87,50 @@ it.each([
         return localId;
     };
     const row = (localId: string) => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
-    const taken = await send(owner.id, 'Taken on the first computer');
+    const taken = withdrawal === 'none' ? await send(owner.id, 'Taken on the first computer') : null;
     const fromGuest = await send(guest.id, 'From the guest');
-    const fromOwner = await send(owner.id, 'From the owner');
+    if (withdrawal !== 'none') {
+        const grant = { actorAccountId: first.accountId, machineId: first.id,
+            principal: { kind: 'account' as const, accountId: owner.id } };
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: 'removed' });
+        expect(await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+            publisherAuthority: { ...original.binding, committedFence: original.publisher.committedFence } }))
+            .toMatchObject({ ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 1 });
+        expect(await row(fromGuest)).toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'host_retired_before_dispatch',
+            providerAction: null, inputAdmissionReceipt: { admittedTarget: { machineId: first.id } } });
+        expect((await run(first.id)).publisher).toMatchObject({ status: 'rejected', reason: 'unauthorized' });
+        if (withdrawal === 'regrant') {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        }
+    }
+    const fromOwner = withdrawal === 'move' ? null : await send(owner.id, 'From the owner');
+    await db.session.update({ where: { id: session.id }, data: { active: false } });
     // The first computer took this one and stopped before it could say what became of it.
-    await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId: session.id, localId: taken } }, data: { deliveryState: 'delivering' } });
+    if (taken) await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId: session.id, localId: taken } }, data: { deliveryState: 'delivering' } });
 
     // A computer the owner never moved the Session to gets neither the Session nor its messages.
-    expect((await run(second.id)).publisher).toMatchObject({ status: 'rejected', reason: 'unauthorized' });
-    expect((await row(fromOwner)).inputAdmissionReceipt).toMatchObject({ admittedTarget: { machineId: first.id } });
-
-    await mayRun(second.id);
+    if (withdrawal !== 'regrant') {
+        expect((await run(second.id)).publisher).toMatchObject({ status: 'rejected', reason: 'unauthorized' });
+        await mayRun(second.id);
+    }
+    expect((await row(fromGuest)).inputAdmissionReceipt).toMatchObject({ admittedTarget: { machineId: first.id } });
     const moved = await run(second.id);
     if (moved.publisher.status !== 'registered') throw new Error('Expected the second computer to take the Session');
     const target = { homeId, accountId: owner.id, sessionId: session.id, machineId: second.id, installationId: second.installationId };
-    expect(await row(taken)).toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
-        inputAdmissionReceipt: { admittedTarget: { machineId: first.id } } });
-    expect((await row(fromGuest)).inputAdmissionReceipt).toMatchObject({ actorAccountId: guest.id, sessionRelationship: 'sharedEditor', admittedTarget: target });
-    const again = await sendPendingDeliveryAsNew({ actorUserId: owner.id, sessionId: session.id, localId: taken,
-        authentication: createPresentUserSessionAccessAuthentication() });
-    if (!again.ok) throw new Error('Expected the person to send it as new');
+    expect(await row(fromGuest)).toMatchObject({ deliveryState: null, deliveryBlockedReason: null,
+        inputAdmissionReceipt: { actorAccountId: guest.id, sessionRelationship: 'sharedEditor', admittedTarget: target } });
+    expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).pendingBlockedCount).toBe(taken ? 1 : 0);
+    const expected: { localId: string; text: string; author: string }[] = [{ localId: fromGuest, text: 'From the guest', author: guest.id }];
+    if (taken) {
+        expect(await row(taken)).toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
+            inputAdmissionReceipt: { admittedTarget: { machineId: first.id } } });
+        const again = await sendPendingDeliveryAsNew({ actorUserId: owner.id, sessionId: session.id, localId: taken,
+            authentication: createPresentUserSessionAccessAuthentication() });
+        if (!again.ok) throw new Error('Expected the person to send it as new');
+        expected.unshift({ localId: again.newLocalId, text: 'Taken on the first computer', author: owner.id });
+    }
+    if (withdrawal === 'regrant' && fromOwner) expected.push({ localId: fromOwner, text: 'From the owner', author: owner.id });
 
     sessionUpdateHandler(owner.id, moved.socket as unknown as Parameters<typeof sessionUpdateHandler>[1], {
         connectionType: 'session-scoped', socket: moved.socket, userId: owner.id, sessionId: session.id,
@@ -116,7 +145,8 @@ it.each([
         session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
     } })));
     const token = `header.${Buffer.from(JSON.stringify({ sub: owner.id })).toString('base64url')}.signature`;
-    const fixture = createPlainSessionFixture({ id: session.id, pendingCount: 3, pendingVersion: 1, metadata: createTestMetadata({ machineId: second.id }) });
+    const fixture = createPlainSessionFixture({ id: session.id, pendingCount: expected.length + (taken ? 1 : 0),
+        pendingVersion: 1, metadata: createTestMetadata({ machineId: second.id }) });
     const client = new ApiSessionClient(token, encryptionMode === 'plain' ? fixture : {
         ...fixture, encryptionMode: 'e2ee', encryptionKey, encryptionVariant: 'legacy',
     }, {
@@ -134,19 +164,16 @@ it.each([
     const controller = new AbortController();
     try {
         await new Promise<void>(resolve => client.once('session-sync-server-contract', resolve));
-        // The message sent as new keeps its place before the guest's.
-        for (const [localId, text] of [[again.newLocalId, 'Taken on the first computer'], [fromGuest, 'From the guest']] as const) {
+        for (const { localId, text, author } of expected) {
             expect(await client.materializeNextPendingMessageSafely()).toMatchObject({ type: 'materialized', localId });
             expect((await consumer.waitForNextInput({ abortSignal: controller.signal }))?.message.text).toBe(text);
-            if (localId !== fromGuest) expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId,
+            expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId,
                 publisherAuthority: { ...moved.binding, committedFence: moved.publisher.committedFence } })).toMatchObject({ ok: true, didResolve: true });
+            expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
+                .toMatchObject({ inputAdmissionReceipt: { actorAccountId: author, admittedTarget: target } });
         }
-        // Settled by the new computer under the guest's own name and limits.
-        const accepted = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: fromGuest } } });
-        expect(accepted.inputAdmissionReceipt).toMatchObject({ actorAccountId: guest.id, sessionRelationship: 'sharedEditor', admittedTarget: target });
-        expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: again.newLocalId } } }))
-            .toMatchObject({ inputAdmissionReceipt: { actorAccountId: owner.id, admittedTarget: target } });
-        expect((await row(fromOwner)).inputAdmissionReceipt).toMatchObject({ actorAccountId: owner.id, admittedTarget: target });
+        if (taken && fromOwner) expect((await row(fromOwner)).inputAdmissionReceipt).toMatchObject({ actorAccountId: owner.id, admittedTarget: target });
+        else expect(await client.materializeNextPendingMessageSafely()).toMatchObject({ type: 'no_pending' });
     } finally {
         controller.abort(); await client.close();
     }

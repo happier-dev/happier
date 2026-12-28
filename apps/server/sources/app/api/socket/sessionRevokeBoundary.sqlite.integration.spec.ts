@@ -215,7 +215,7 @@ describe('Machine withdrawal at the admitted reply boundary', () => {
             const held = (await guest.rows()).filter(row => row.localId !== 'running');
             expect(held.map(({ localId, status, deliveryState, deliveryBlockedReason }) => ({ localId, status, deliveryState, deliveryBlockedReason })))
                 .toEqual(['queued-1', 'queued-2'].map(localId => ({ localId, status: 'queued', deliveryState: 'blocked',
-                    deliveryBlockedReason: 'session_input_target_unavailable' })));
+                    deliveryBlockedReason: 'host_retired_before_dispatch' })));
             expect(held.map(row => row.content)).toEqual(['queued-1', 'queued-2'].map(localId =>
                 ({ t: 'plain', v: { role: 'user', content: { type: 'text', text: `words of ${localId}` } } })));
             expect(await db.sessionMessage.count({ where: { sessionId: guest.session.id, localId: { in: ['queued-1', 'queued-2'] } } })).toBe(0);
@@ -229,7 +229,7 @@ describe('Machine withdrawal at the admitted reply boundary', () => {
             expect((await guest.rows()).find(row => row.localId === 'queued-1')).toMatchObject({ status: 'queued', deliveryState: null });
             expect(await guest.materialize()).toMatchObject({ ok: true, didMaterialize: false });
             expect((await guest.rows()).find(row => row.localId === 'queued-1')).toMatchObject({ status: 'queued',
-                deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
+                deliveryState: 'blocked', deliveryBlockedReason: 'host_retired_before_dispatch' });
             expect(await db.sessionMessage.count({ where: { sessionId: guest.session.id, localId: 'queued-1' } })).toBe(0);
 
             // The Machine owner's own queued input still starts its turn.

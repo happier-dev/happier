@@ -258,7 +258,10 @@ async function holdWithdrawnPublisherPendingInputInTx(params: {
     const where = { sessionId: params.sessionId, targetExecutionRunId: params.targetExecutionRunId,
         status: "queued", deliveryState: null, providerAction: null, AND: ordinaryPendingMessageWhere() } as const;
     const held = await params.tx.sessionPendingMessage.findMany({ where, select: { localId: true } });
-    const blocked = pendingDeliveryStatusToPersistence({ status: "blocked", reason: "session_input_target_unavailable" });
+    // The main Session's retiring publisher proved these inputs were unclaimed.
+    // Its successor settles that pre-dispatch hold when it registers.
+    const blocked = pendingDeliveryStatusToPersistence({ status: "blocked", reason: params.targetExecutionRunId === null
+        ? "host_retired_before_dispatch" : "session_input_target_unavailable" });
     await params.tx.sessionPendingMessage.updateMany({
         where: { ...where, localId: { in: held.map(row => row.localId) } },
         data: { deliveryState: blocked.deliveryState, deliveryBlockedReason: blocked.deliveryBlockedReason },
