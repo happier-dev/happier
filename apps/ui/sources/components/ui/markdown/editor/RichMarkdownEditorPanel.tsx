@@ -12,6 +12,11 @@ import {
     extractFrontMatter,
     reattachFrontMatter,
 } from '@/components/ui/markdown/editor/core/eligibility/markdownFrontmatter';
+import {
+    evaluateMarkdownRichEligibility,
+    RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+    RICH_MARKDOWN_MAX_BYTES,
+} from '@/components/ui/markdown/editor/core/eligibility/markdownRichEligibility';
 import { useMarkdownLinkBubble } from '@/components/ui/markdown/editor/linkBubble/useMarkdownLinkBubble';
 import { useMarkdownSelectionBubble } from '@/components/ui/markdown/editor/selectionBubble/useMarkdownSelectionBubble';
 import type {
@@ -83,7 +88,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     accessibilityLabel?: string;
     onChange: (next: string, change?: CodeEditorDocumentChange) => void;
     history?: EditorDocumentHistory;
-    onUnavailable?: (latestMarkdown: string) => void;
+    onUnavailable?: (latestMarkdown: string, change?: CodeEditorDocumentChange) => void;
     onReady?: () => void;
     readOnly?: boolean;
     changeDebounceMs?: number;
@@ -122,18 +127,25 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     const { frontmatter: seedFrontmatter, body } = React.useMemo(() => extractFrontMatter(props.value), [props.value]);
     const [frontmatter, setFrontmatter] = React.useState(seedFrontmatter);
 
-    // Hosts may keep a stable seed while live text belongs to an external store.
-    // Adopt a new seed only when it changes; Undo can update frontmatter in between.
     const frontmatterRef = React.useRef<string | null>(frontmatter);
-    const frontmatterSeedRef = React.useRef({ value: props.value, resetKey: props.resetKey });
-    if (frontmatterSeedRef.current.value !== props.value || frontmatterSeedRef.current.resetKey !== props.resetKey) {
-        frontmatterSeedRef.current = { value: props.value, resetKey: props.resetKey };
+    const frontmatterResetKeyRef = React.useRef(props.resetKey);
+    if (frontmatterResetKeyRef.current !== props.resetKey) {
+        frontmatterResetKeyRef.current = props.resetKey;
         frontmatterRef.current = seedFrontmatter;
         setFrontmatter(seedFrontmatter);
     }
     const updateFrontmatter = React.useCallback((next: string | null) => {
         frontmatterRef.current = next;
         setFrontmatter(next);
+    }, []);
+    const acceptSeed = React.useCallback(() => updateFrontmatter(seedFrontmatter), [seedFrontmatter, updateFrontmatter]);
+    const isExternalValueEligible = React.useCallback((next: string, htmlRoundTrip?: (body: string) => string | null) => {
+        return evaluateMarkdownRichEligibility(reattachFrontMatter(frontmatterRef.current, next), {
+            language: 'markdown',
+            maxBytes: RICH_MARKDOWN_MAX_BYTES,
+            htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+            htmlRoundTrip,
+        }).eligible;
     }, []);
     const bodyHistory = React.useMemo<EditorDocumentHistory | undefined>(() => props.history ? {
         getSnapshot: () => props.history!.getSnapshot(),
@@ -201,10 +213,10 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         else props.onChange(reattachFrontMatter(frontmatterRef.current, next));
     }, [props.onChange]);
 
-    // Native fallback: the surface hands its freshest body-only markdown; reattach
-    // so the raw editor is seeded with the FULL doc, not body-only (S1 / R-A17).
-    const handleSurfaceUnavailable = React.useCallback((latest: string) => {
-        props.onUnavailable?.(reattachFrontMatter(frontmatterRef.current, latest));
+    const handleSurfaceUnavailable = React.useCallback((latest: string, change?: CodeEditorDocumentChange) => {
+        const document = reattachFrontMatter(frontmatterRef.current, latest);
+        if (change) props.onUnavailable?.(document, change);
+        else props.onUnavailable?.(document);
     }, [props.onUnavailable]);
 
     // Stable controller for the toolbar that always reads through the live ref,
@@ -313,6 +325,8 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                     accessibilityLabel={props.accessibilityLabel}
                     onChange={handleSurfaceChange}
                     history={bodyHistory}
+                    isExternalValueEligible={props.onUnavailable ? isExternalValueEligible : undefined}
+                    onAcceptSeed={acceptSeed}
                     onUnavailable={handleSurfaceUnavailable}
                     onReady={props.onReady}
                     readOnly={props.readOnly}

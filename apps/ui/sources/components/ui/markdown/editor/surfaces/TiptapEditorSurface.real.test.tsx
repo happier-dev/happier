@@ -87,10 +87,10 @@ describe('real rich Markdown editor', () => {
         const ref = React.createRef<MarkdownEditorSurfaceRef>();
         let changed = value;
         if (evaluateMarkdownRichEligibility(value, {
-    language: 'markdown',
-    maxBytes: RICH_MARKDOWN_MAX_BYTES,
-    htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
-}).eligible) {
+            language: 'markdown',
+            maxBytes: RICH_MARKDOWN_MAX_BYTES,
+            htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+        }).eligible) {
             await renderEditor(<TiptapEditorSurface ref={ref} resetKey="preserve-block" value={value}
                 changeDebounceMs={0} onChange={(next) => { changed = next; }} />);
             await React.act(async () => {

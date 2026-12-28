@@ -223,6 +223,57 @@ describe('rich markdown ready-panel boundary (web)', () => {
         }
     });
 
+
+    it.each(['conditional', 'seed'] as const)('hands an accepted %s document to Raw without losing draft bytes', async (entry) => {
+        engine.ready = true;
+        const originalSettings = storage.getState().settings;
+        storage.setState({ settings: { ...originalSettings, experiments: true, markdownDefaultEditMode: 'rich',
+            featureToggles: { ...originalSettings.featureToggles, 'files.editor': true, 'files.markdownRichEditor': true } } });
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const editorRef = { current: null as TextEditorHandle | null };
+        const initial = '---\ntitle: Draft\n---\nTry apples.';
+        const incoming = '---\ntitle: From outside\n---\nTry apples.\n\n![Pear](fruit.png)\n';
+        const onChange = vi.fn();
+        const render = (value: string) => <KeyboardShortcutProvider handlers={{}}>
+            <MarkdownCodeEditorField value={value} onChange={onChange} resetKey="doc" language="markdown"
+                editorRef={editorRef} changeDebounceMs={500} />
+        </KeyboardShortcutProvider>;
+        try {
+            await act(async () => root.render(render(initial)));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(container.querySelector('.ProseMirror[contenteditable]')).not.toBeNull();
+            await act(async () => { engine.current!.commands.insertContentAt(1, 'Local '); });
+            const draft = initial.replace('Try', 'Local Try');
+            if (entry === 'conditional') {
+                await act(async () => {
+                    expect(await editorRef.current!.replaceDocumentIfCurrent!({ expectedText: initial, replacement: incoming }))
+                        .toEqual({ ok: false, code: 'version_mismatch' });
+                });
+                expect(editorRef.current!.getValue()).toBe(draft);
+                const accepted = incoming.replace('Try', 'Local Try');
+                await act(async () => {
+                    expect(await editorRef.current!.replaceDocumentIfCurrent!({ expectedText: draft, replacement: accepted }))
+                        .toEqual({ ok: true, before: draft, after: accepted });
+                });
+                expect(container.querySelector('textarea')?.value).toBe(accepted);
+                expect(onChange).toHaveBeenLastCalledWith(accepted);
+            } else {
+                await act(async () => root.render(render(incoming)));
+                expect(editorRef.current!.getValue()).toBe(draft);
+                expect(onChange).toHaveBeenLastCalledWith(draft);
+                await act(async () => root.render(render(draft)));
+                const accepted = incoming.replace('Try', 'Local Try');
+                await act(async () => root.render(render(accepted)));
+                expect(container.querySelector('textarea')?.value).toBe(accepted);
+            }
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            storage.setState({ settings: originalSettings });
+        }
+    });
+
     it('opens and searches the rich surface through the shared registered Find composition', async () => {
         engine.ready = true;
         const container = document.createElement('div');

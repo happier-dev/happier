@@ -393,6 +393,8 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const [historySubscribers] = React.useState(() => new Set<(state: CodeEditorHistory) => void>());
         const historySubscribersRef = React.useRef(historySubscribers);
         const onUnavailableRef = React.useRef(props.onUnavailable);
+        const isExternalValueEligibleRef = React.useRef(props.isExternalValueEligible);
+        isExternalValueEligibleRef.current = props.isExternalValueEligible;
         onChangeRef.current = props.onChange;
         onUnavailableRef.current = props.onUnavailable;
 
@@ -523,6 +525,11 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             const replace = (doc: string, history?: 'undo' | 'redo') => {
                 beforeApply?.();
                 lastDocRef.current = doc;
+                if (isExternalValueEligibleRef.current?.(doc) === false) {
+                    if (history) onUnavailableRef.current?.(doc, { history });
+                    else onUnavailableRef.current?.(doc);
+                    return;
+                }
                 if (readyRef.current) postEnvelope({ v: 1, type: 'text.command', payload: { command: { replaceDocument: doc, ...(history ? { history } : {}) } } });
                 if (history) onChangeRef.current(doc, { history });
                 else onChangeRef.current(doc);
@@ -751,15 +758,36 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             };
         }, [clearPendingDocRequests]);
 
-        // External value change while mounted: reseed (after ready) or stage it.
+        // The WebView owns unflushed keystrokes. Read its existing snapshot before
+        // taking an incoming seed out of the usual setDoc conflict path.
         React.useEffect(() => {
-            if (lastDocRef.current === props.value) return;
+            const previous = lastDocRef.current;
+            if (previous === props.value) {
+                props.onAcceptSeed?.();
+                return;
+            }
+            if (isExternalValueEligibleRef.current?.(props.value) === false) {
+                const handoff = () => {
+                    props.onAcceptSeed?.();
+                    onUnavailableRef.current?.(props.value);
+                };
+                if (!readyRef.current) {
+                    handoff();
+                    return;
+                }
+                let cancelled = false;
+                void requestDocumentSnapshot().then(() => {
+                    if (!cancelled && lastDocRef.current === previous) handoff();
+                }).catch(() => {});
+                return () => { cancelled = true; };
+            }
+            props.onAcceptSeed?.();
             pendingInitRef.current = { doc: props.value };
             lastDocRef.current = props.value;
             if (readyRef.current) {
                 postEnvelope({ v: 1, type: 'setDoc', payload: { doc: props.value } });
             }
-        }, [props.value, postEnvelope]);
+        }, [props.onAcceptSeed, props.resetKey, props.value, postEnvelope, requestDocumentSnapshot]);
 
         // Re-send init when readOnly toggles after ready (mirrors CodeMirror).
         React.useEffect(() => {
@@ -817,7 +845,11 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                         if (effect?.ok) pending.beforePublish?.();
                         if (lastDocRef.current !== envelope.payload.doc || (effect?.ok && pending.beforePublish)) {
                             lastDocRef.current = envelope.payload.doc;
-                            onChangeRef.current(envelope.payload.doc);
+                            if (effect?.ok && isExternalValueEligibleRef.current?.(envelope.payload.doc) === false) {
+                                onUnavailableRef.current?.(envelope.payload.doc);
+                            } else {
+                                onChangeRef.current(envelope.payload.doc);
+                            }
                         }
                         pendingDocRequestRef.current.delete(envelope.payload.requestId);
                         clearTimeout(pending.timeoutId);

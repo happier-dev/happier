@@ -95,12 +95,15 @@ export type MarkdownEditorProps = Readonly<{
     changeDebounceMs?: number;
     /** Max chunk size for the native chunked postMessage bridge. */
     bridgeMaxChunkBytes?: number;
-    /**
-     * Native-only escape hatch (R-A17): on bundle/`error` failure the surface
-     * hands the freshest markdown directly to the parent so it can seed raw mode
-     * synchronously (a separate batched `onChange` would be unreliable).
-     */
-    onUnavailable?: (latestMarkdown: string) => void;
+    /** Check an accepted external body against the document's Rich eligibility. */
+    isExternalValueEligible?: (
+        body: string,
+        htmlRoundTrip?: (body: string) => string | null,
+    ) => boolean;
+    /** Commit the frontmatter associated with an accepted host seed. */
+    onAcceptSeed?: () => void;
+    /** Hand the exact document to Raw on engine failure or ineligible replacement. */
+    onUnavailable?: (latestMarkdown: string, change?: import('@/components/ui/code/editor/codeEditorTypes').CodeEditorDocumentChange) => void;
     testID?: string;
 }>;
 

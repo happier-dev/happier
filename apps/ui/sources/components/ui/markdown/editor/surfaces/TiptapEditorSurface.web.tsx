@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { getRichMarkdownRoundTripOutput } from '../core/tiptap/markdownRoundTrip.web';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { EditorContent, useEditor } from '@tiptap/react';
@@ -122,6 +123,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
 
         // --- Latest-prop refs (kept current via effects; read inside callbacks) ---
         const onChangeRef = React.useRef(props.onChange);
+        const externalValueRef = React.useRef(props);
+        externalValueRef.current = props;
         const onReadyRef = React.useRef(props.onReady);
         onReadyRef.current = props.onReady;
         const changeDebounceMsRef = React.useRef<number>(
@@ -205,6 +208,13 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             }
             if (replacement === null) return;
             const next = replacement;
+            beforeApply?.();
+            const { isExternalValueEligible, onUnavailable } = externalValueRef.current;
+            if (isExternalValueEligible?.(next, getRichMarkdownRoundTripOutput) === false) {
+                if (history) onUnavailable?.(next, { history });
+                else onUnavailable?.(next);
+                return;
+            }
             ignoreChangeRef.current = true;
             try {
                 runWithPreservedTiptapViewState(live, () => {
@@ -215,7 +225,6 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 seedDocumentRef.current = live.state.doc;
                 latestValueRef.current = next;
             } finally { ignoreChangeRef.current = false; }
-            beforeApply?.();
             if (history) onChangeRef.current(next, { history });
             else onChangeRef.current(next);
         }, [flushPendingChange]);
@@ -227,8 +236,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             const before = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
             if (documentContext?.isCurrent() === false || before !== edit.expectedText) return { ok: false, code: 'version_mismatch' };
             if (before !== edit.replacement || documentContext?.beforePublish) runTextCommand({ replaceDocument: edit.replacement }, documentContext?.beforePublish);
-            const after = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
-            return { ok: true, before, after };
+            return { ok: true, before, after: edit.replacement };
         }, [flushPendingChange, runTextCommand]);
 
         const scheduleChange = React.useCallback(
@@ -555,12 +563,15 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             }
         }, [editor, readOnly]);
 
+        const appliedSeed = React.useRef({ value: props.value, accept: props.onAcceptSeed });
         // Sync external value changes into the editor without echoing them back as
         // user edits (mirrors Monaco's ignoreChangeRef guard).
         React.useEffect(() => {
             if (!editor || editor.isDestroyed) return;
             const current = editor.getMarkdown();
             if (current === props.value) {
+                props.onAcceptSeed?.();
+                appliedSeed.current = { value: props.value, accept: props.onAcceptSeed };
                 seedRef.current = props.value;
                 seedDocumentRef.current = editor.state.doc;
                 ignoreChangeRef.current = false;
@@ -576,6 +587,15 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 flushPendingChange();
                 return;
             }
+            if (appliedSeed.current.value !== props.value || appliedSeed.current.accept !== props.onAcceptSeed) {
+                props.onAcceptSeed?.();
+                appliedSeed.current = { value: props.value, accept: props.onAcceptSeed };
+                const { isExternalValueEligible, onUnavailable } = externalValueRef.current;
+                if (isExternalValueEligible?.(props.value, getRichMarkdownRoundTripOutput) === false) {
+                    onUnavailable?.(props.value);
+                    return;
+                }
+            }
             seedRef.current = props.value;
             ignoreChangeRef.current = true;
             try {
@@ -589,7 +609,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 seedDocumentRef.current = editor.state.doc;
                 ignoreChangeRef.current = false;
             }
-        }, [cancelPendingChange, editor, flushPendingChange, props.value]);
+        }, [cancelPendingChange, editor, flushPendingChange, props.onAcceptSeed, props.value]);
 
         React.useImperativeHandle(
             ref,

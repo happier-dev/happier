@@ -3,7 +3,7 @@ import * as React from 'react';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSetting } from '@/sync/store/settingsReadHooks';
-import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import type { CodeEditorDocumentChange, TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { useRichEligibility } from '@/components/ui/markdown/editor/core/eligibility/richEligibility';
 import type { MarkdownRichIneligibleReason } from '@/components/ui/markdown/editor/core/eligibility/markdownRichEligibility';
 import type { MarkdownEditMode } from '@/components/ui/markdown/editor/markdownEditorTypes';
@@ -34,8 +34,8 @@ export type MarkdownEditModeState = Readonly<{
     showToggle: boolean;
     /** Flush the outgoing surface, then switch to `next` (R-A6). */
     onToggle: (next: MarkdownEditMode) => Promise<void>;
-    /** Native fallback: seed raw from the freshest markdown and drop to raw mode (R-A17). */
-    onUnavailable: (latest: string) => void;
+    /** Seed Raw from the exact document handed off by Rich. */
+    onUnavailable: (latest: string, change?: CodeEditorDocumentChange) => void;
 }>;
 
 export function useMarkdownEditMode(input: Readonly<{
@@ -48,7 +48,7 @@ export function useMarkdownEditMode(input: Readonly<{
     /** Imperative handle of the active surface (rich or raw); methods optional-chained. */
     editorHandleRef: Readonly<React.MutableRefObject<TextEditorHandle | null>>;
     /** Keeps the host's `value` current (forwarded on the native fallback). */
-    onValueChange: (next: string) => void;
+    onValueChange: (next: string, change?: CodeEditorDocumentChange) => void;
     liveValue?: MarkdownLiveValueStore;
     active?: boolean;
 }>): MarkdownEditModeState {
@@ -121,11 +121,12 @@ export function useMarkdownEditMode(input: Readonly<{
         }
     }, [markdownEditMode]);
 
-    const onUnavailable = React.useCallback((latest: string): void => {
+    const onUnavailable = React.useCallback((latest: string, change?: CodeEditorDocumentChange): void => {
         // Synchronous handoff (R-A17): push the freshest markdown into the host's
         // `value` and drop to raw mode in the same handler.
         const current = inputRef.current;
-        current.onValueChange(latest);
+        if (change) current.onValueChange(latest, change);
+        else current.onValueChange(latest);
         setHandoff({ baseResetKey: current.baseResetKey, hostValue: current.value, text: latest });
         setMarkdownModeResetNonce((nonce) => nonce + 1);
         setMarkdownEditMode('raw');

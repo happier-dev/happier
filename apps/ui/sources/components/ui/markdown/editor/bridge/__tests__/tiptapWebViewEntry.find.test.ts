@@ -43,10 +43,10 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
         const doc = 'Try apples.\n\n' + block;
         const expected = 'Try plums.\n\n' + block;
         if (!evaluateMarkdownRichEligibility(doc, {
-    language: 'markdown',
-    maxBytes: RICH_MARKDOWN_MAX_BYTES,
-    htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
-}).eligible) {
+            language: 'markdown',
+            maxBytes: RICH_MARKDOWN_MAX_BYTES,
+            htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+        }).eligible) {
             const raw = document.createElement('textarea');
             raw.value = doc;
             raw.setRangeText('plums', 4, 10);

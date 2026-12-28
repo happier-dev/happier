@@ -75,6 +75,7 @@ afterEach(async () => { storage.setState(initialStorage, true); await homes.rese
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import type { MarkdownEditorSurfaceRef } from './TiptapWebViewSurface.native';
 import { createEditorDocumentHistory } from '@/components/ui/code/editor/editorDocumentHistory';
+import { evaluateMarkdownRichEligibility, RICH_MARKDOWN_MAX_BYTES, RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES } from '../core/eligibility/markdownRichEligibility';
 import { resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
 
 function emitEnvelope(envelope: any) {
@@ -108,6 +109,38 @@ function readRequestDocRequestId(callStartIndex: number): string {
 }
 
 describe('TiptapWebViewSurface (native)', () => {
+    it('hands off the exact text of an accepted WebView replacement and preserves a newer draft', async () => {
+        const ref = React.createRef<MarkdownEditorSurfaceRef>();
+        const onChange = vi.fn();
+        const onUnavailable = vi.fn();
+        const initial = 'Apples';
+        const draft = 'Pears';
+        const replacement = 'Pears\n\n![Pear](fruit.png)\n';
+        await renderScreen(<TiptapWebViewSurface ref={ref} resetKey="replace-image" value={initial}
+            onChange={onChange} onUnavailable={onUnavailable}
+            isExternalValueEligible={value => evaluateMarkdownRichEligibility(value, {
+                language: 'markdown', maxBytes: RICH_MARKDOWN_MAX_BYTES,
+                htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+            }).eligible} />);
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        const replace = async (expectedText: string, effect: Awaited<ReturnType<NonNullable<MarkdownEditorSurfaceRef['replaceDocumentIfCurrent']>>>) => {
+            const start = postMessageSpy.mock.calls.length;
+            const pending = ref.current!.replaceDocumentIfCurrent!({ expectedText, replacement });
+            await act(async () => { await flushHookEffects(); });
+            const requestId = readRequestDocRequestId(start);
+            await act(async () => {
+                emitEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId, doc: effect.ok ? effect.after : draft, replacement: effect } });
+            });
+            expect(await pending).toEqual(effect);
+        };
+        await replace(initial, { ok: false, code: 'version_mismatch' });
+        expect(onUnavailable).not.toHaveBeenCalled();
+        expect(onChange).toHaveBeenLastCalledWith(draft);
+        await replace(draft, { ok: true, before: draft, after: replacement });
+        expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(replacement);
+        expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
     it('applies HTTP Action policy at the real native bridge while retaining local tel links', async () => {
         const restoreAuth = installSignedOutAuthForTest();
         openURLSpy.mockClear();
