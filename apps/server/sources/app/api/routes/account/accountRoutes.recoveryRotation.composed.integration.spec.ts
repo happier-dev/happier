@@ -10,6 +10,7 @@ import {
     createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2,
     type PasswordWrappedRecoverySecret, type PasswordWrappedRecoverySecretV2,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -76,13 +77,14 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { readSessionDataKeyEnvelopeDuePage } from '@/app/session/encryption/sessionDataKeyEnvelopeService';
 import { listTaskResourcesInTx } from '@/app/todos/taskResourceService';
 import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachineContentKeyInTx';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
-import { createEnrolledE2eeFixtureAccount, registerLegacyFullMachine } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, registerLegacyFullMachine, sealSessionGrantEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -694,6 +696,29 @@ describe('Account recovery key rotation', () => {
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyPublicKey) } } } });
             oldDataKey.fill(0);
 
+            const team = await db.team.create({ data: { name: 'Rotation Session share' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: collaborator.id, role: 'owner' } });
+            const member = await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'member' } });
+            const session = await db.session.create({ data: { accountId: collaborator.id, tag: randomUUID(), metadata: '{}',
+                metadataLayoutVersion: 1, encryptionMode: 'e2ee', currentStorageState: 'hosted' } });
+            await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id,
+                createdByAccountId: collaborator.id, accessLevel: 'view', effectiveAt: new Date(1) } });
+            const sessionKey = randomBytes(32);
+            const envelopes = await Promise.all([collaborator.id, accountId].map(async recipientAccountId => {
+                const sealed = await sealSessionGrantEnvelopeFixture(recipientAccountId, sessionKey);
+                return { sessionId: session.id, recipientAccountId, encryptedDataKey: decodeBase64(sealed.encryptedDataKey),
+                    recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint };
+            }));
+            await db.sessionDataKeyEnvelope.createMany({ data: envelopes });
+            const due = async () => (await readSessionDataKeyEnvelopeDuePage({ actorAccountId: collaborator.id,
+                query: { limit: 10 }, authentication: createPresentUserSessionAccessAuthentication(), includeTeamHistory: true })).teamMembers;
+            const teamWake = () => db.accountChange.findFirst({
+                where: { accountId: collaborator.id, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+                select: { cursor: true },
+            });
+            expect(await due()).toEqual([]);
+            expect(await teamWake()).toBeNull();
+
             const postRotation = (payload: object) => app.inject({ method: 'POST', url: rotationPath, headers, payload });
             const read = await postRotation({ operation: 'read' });
             expect(read.statusCode, read.body).toBe(200);
@@ -753,6 +778,8 @@ describe('Account recovery key rotation', () => {
             const committed = await postRotation(commit);
             expect(committed.statusCode, committed.body).toBe(200);
             expect(committed.json()).toEqual({ status: 'rotated' });
+            expect(await due()).toEqual([{ teamId: team.id, teamMembershipId: member.id, recipientAccountId: accountId }]);
+            await expect.poll(teamWake).toEqual({ cursor: expect.any(Number) });
             if (custody) {
                 expect(await inTx(tx => readTeamArtifactCustodyLossInTx(tx, { accountId, fence: 'read' }))).toEqual([custody]);
             }

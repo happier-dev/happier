@@ -26,6 +26,7 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { readAccountRecoveryHistoryInTx, readCurrentAccountPqBindingInTx, readRotatedAccountPqBindingProofInTx } from './accountContentKeyAdmission';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from './accountSessionOwnerMetadataFence';
 import { completeAccountContentRootUpgradeInTx } from './completeAccountContentRootUpgrade';
+import { publishSessionRecipientReadinessAfterTx } from './accountEncryptionCurrentness';
 
 export class AccountRecoveryRotationRevisionConflict extends Error {}
 
@@ -175,5 +176,6 @@ async function applyAccountRecoveryRotationInTx(
     if (!await completeAccountContentRootUpgradeInTx(tx, accountId, undefined, 'recovery_rotation')) {
         throw new AccountRecoveryRotationRevisionConflict();
     }
+    publishSessionRecipientReadinessAfterTx(tx, accountId);
     return { status: 'rotated' };
 }

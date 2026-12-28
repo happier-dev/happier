@@ -43,7 +43,7 @@ import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGua
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Tx } from "@/storage/inTx";
 import { LRUTtlMap } from "@/utils/collections/lru";
-import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
+import { publishAccountEncryptionCurrentnessAfterTx, publishSessionRecipientReadinessAfterTx } from './accountEncryptionCurrentness';
 import {
     acquireAccountSessionOwnerMetadataFenceInTx,
     AccountSessionOwnerMetadataFenceAccountNotFoundError,
@@ -641,6 +641,7 @@ export async function admitAccountPqEnrollmentInTx(
     }, expected);
     if (!enrollment) return { status: "conflict" };
     await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
+    publishSessionRecipientReadinessAfterTx(tx, accountId);
     const cursor = await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
     const completed = await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
     if (!completed) await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);

@@ -2,9 +2,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import tweetnacl from "tweetnacl";
+import { eventRouter } from "@/app/events/eventRouter";
+import { addTeamMemberForActorInTx } from "@/app/teams/memberships/memberAdministration";
 import { decodeBase64 } from "privacy-kit";
 import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
-import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
 import { applyMembershipSessionDataKeyEnvelopes, readMembershipSessionDataKeyEnvelopePage } from "./membershipSessionDataKeyEnvelopeService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
@@ -12,7 +16,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { writeSessionDataKeyEnvelopeInTx } from "./sessionDataKeyEnvelopePersistence";
-import { readSessionDataKeyEnvelopeDuePage } from "./sessionDataKeyEnvelopeService";
+import { publishSessionRecipientReadinessWake, readSessionDataKeyEnvelopeDuePage } from "./sessionDataKeyEnvelopeService";
 
 describe("Session envelope due storage", () => {
     let sqlite: LightSqliteHarness | undefined;
@@ -102,6 +106,86 @@ describe("Session envelope due storage", () => {
         expect(new Uint8Array(row.encryptedDataKey)).toEqual(new Uint8Array(decodeBase64(sealed.encryptedDataKey)));
         expect(await lateMember.openDataKey(new Uint8Array(row.encryptedDataKey), "session")).toEqual(new Uint8Array(dataKey));
         expect((await readDue(sharer.accountId)).teamMembers).not.toContainEqual(expect.objectContaining({ teamMembershipId }));
+    });
+
+    it("wakes the open App of a regular Team sharer when an admitted recipient enrolls", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        const sharer = await createRotatedE2eeAccount();
+        const owner = await createRotatedE2eeAccount();
+        const recoverySecret = randomBytes(32);
+        const { id: recipientAccountId } = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)),
+            encryptionMode: "e2ee",
+        } });
+        const team = await db.team.create({ data: { name: randomUUID() } });
+        await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: owner.accountId, role: "owner", historyAccess: "all_existing",
+        }));
+        await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: sharer.accountId, role: "member", historyAccess: "all_existing",
+        }));
+        const sessions = await Promise.all([0, 1].map(async () => {
+            const dataKey = randomBytes(32);
+            const session = await createOwnedSession(sharer, dataKey);
+            await db.sessionGrant.create({ data: {
+                principalKind: "team", sessionId: session.id, teamId: team.id, createdByAccountId: sharer.accountId,
+                accessLevel: "view", effectiveAt: new Date(1),
+            } });
+            return { sessionId: session.id, dataKey };
+        }));
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const due = () => readSessionDataKeyEnvelopeDuePage({
+            actorAccountId: sharer.accountId, query: { limit: 10 }, authentication, includeTeamHistory: true,
+        });
+        const teamCursor = async () => (await db.accountChange.findFirstOrThrow({
+            where: { accountId: sharer.accountId, kind: "account", entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+            select: { cursor: true },
+        })).cursor;
+        const added = await inTx(tx => addTeamMemberForActorInTx(tx, {
+            teamId: team.id, actorAccountId: owner.accountId, accountId: recipientAccountId,
+            role: "member", historyAccess: "all_existing",
+        }));
+        expect(added).toMatchObject({ ok: true, value: { id: expect.any(String) } });
+        if (!added.ok || !("value" in added)) throw new Error("member was not admitted");
+        const teamMembershipId = added.value.id;
+        const joinCursor = await teamCursor();
+        expect((await due()).teamMembers).not.toContainEqual(expect.objectContaining({ teamMembershipId }));
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        const sharerWakes = () => emitUpdate.mock.calls.flatMap(([update]) => {
+            const body = update.payload.body;
+            return update.userId === sharer.accountId && body.t === "account-change"
+                && (body.changeKinds?.includes("share") || body.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1))
+                ? [body] : [];
+        });
+        try {
+            await enrollE2eeFixtureAccount(recipientAccountId, recoverySecret);
+            await expect.poll(() => sharerWakes().some(body => body.changeKinds?.includes("share")),
+                { timeout: 10_000 }).toBe(true);
+            expect((await due()).teamMembers).toContainEqual({ teamId: team.id, teamMembershipId, recipientAccountId });
+            expect(sharerWakes()).toEqual([expect.objectContaining({
+                changeKinds: expect.arrayContaining(["account", "share"]),
+                entityIds: expect.arrayContaining([TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]),
+            })]);
+            const enrollmentCursor = await teamCursor();
+            expect(enrollmentCursor).toBeGreaterThan(joinCursor);
+
+            const entries = await Promise.all(sessions.map(async ({ sessionId, dataKey }) => {
+                const { v: _version, ...sealed } = await sealSessionGrantEnvelopeFixture(recipientAccountId, dataKey);
+                return { sessionId, ...sealed };
+            }));
+            expect(await applyMembershipSessionDataKeyEnvelopes({
+                actorAccountId: sharer.accountId, subject: { kind: "team", teamId: team.id, teamMembershipId },
+                authentication, request: { recipientAccountId, entries },
+            })).toEqual({ ok: true, appliedCount: 2 });
+            expect((await due()).teamMembers).not.toContainEqual(expect.objectContaining({ teamMembershipId }));
+            await publishSessionRecipientReadinessWake(recipientAccountId);
+            expect(await teamCursor()).toBe(enrollmentCursor);
+            expect(sharerWakes()).toHaveLength(1);
+        } finally {
+            emitUpdate.mockRestore();
+        }
     });
 
     it("stores an Embed envelope with or without a key and removes it with its parent key or Session", async () => {

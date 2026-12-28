@@ -17,7 +17,7 @@ import {
     type AccountAdmissionIntent,
 } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Tx } from "@/storage/inTx";
-import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
+import { publishAccountEncryptionCurrentnessAfterTx, publishSessionRecipientReadinessAfterTx } from './accountEncryptionCurrentness';
 import { withdrawAccountTeamArtifactRecipientsInTx } from '@/app/artifacts/artifactTeamCustody';
 import { clearTeamUsageNamesOfAccountInTx } from '@/app/teams/usageSharing';
 
@@ -291,6 +291,9 @@ export async function applyAccountEncryptionTransitionInTx(
         );
     }
     await publishAccountEncryptionCurrentnessAfterTx(tx, params.accountId);
+    if (sourceMode.mode === "plain" && mode.mode === "e2ee") {
+        publishSessionRecipientReadinessAfterTx(tx, params.accountId);
+    }
     return {
         mode: mode.mode,
         version: updated.seq,
