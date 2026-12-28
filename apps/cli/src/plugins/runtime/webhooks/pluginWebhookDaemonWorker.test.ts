@@ -131,7 +131,7 @@ describe('plugin webhook daemon HTTP transport', () => {
     const release = vi.fn(async () => undefined);
     mocks.acquireRuntimeLease.mockResolvedValue({
       registry: {},
-      resolveCurrentPluginMaterializationRef: () => ({
+      resolveAdmittedPluginMaterializationRef: () => ({
         ...target.materialization,
         materializationId: 'materialization-reloaded',
       }),
@@ -151,7 +151,7 @@ describe('plugin webhook daemon HTTP transport', () => {
     const release = vi.fn(async () => undefined);
     mocks.acquireRuntimeLease.mockResolvedValue({
       registry: {},
-      resolveCurrentPluginMaterializationRef: () => target.materialization,
+      resolveAdmittedPluginMaterializationRef: () => target.materialization,
       release,
     });
     mocks.executeContributedAction.mockResolvedValue({
@@ -166,6 +166,29 @@ describe('plugin webhook daemon HTTP transport', () => {
     )).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
     expect(mocks.executeContributedAction).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('delivers to a plugin that nothing has activated since the daemon started', async () => {
+    let activated = false;
+    mocks.acquireRuntimeLease.mockResolvedValue({
+      registry: {},
+      resolveAdmittedPluginMaterializationRef: () => target.materialization,
+      // An installed plugin has no active materialization before its first demand.
+      resolveCurrentPluginMaterializationRef: () => activated ? target.materialization : null,
+      release: async () => undefined,
+    });
+    mocks.executeContributedAction.mockImplementation(async (params: Readonly<{
+      context: Readonly<{ beforeHandlerInvocation?: () => Promise<void> }>;
+    }>) => {
+      activated = true;
+      await params.context.beforeHandlerInvocation?.();
+      return { matched: true, result: { ok: true, result: { kind: 'settled', disposition: 'accepted' } } };
+    });
+
+    await expect(executeWebhookHandlerV1('acme.github/handle-webhook', actionInput, {
+      target,
+      beforeHandlerInvocation: async () => undefined,
+    })).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
   });
 
   it('binds every daemon request to the canonical signed machine-installation proof', async () => {

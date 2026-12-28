@@ -90,7 +90,9 @@ export async function executeWebhookHandlerV1(
 ): Promise<PluginWebhookActionResultV1> {
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   try {
-    const currentTarget = lease.resolveCurrentPluginMaterializationRef?.(
+    // The Action owner activates an installed plugin on demand, so only its admitted
+    // materialization exists here. The active one is checked right before the handler.
+    const currentTarget = lease.resolveAdmittedPluginMaterializationRef?.(
       options.target.materialization.pluginId,
     ) ?? null;
     if (
