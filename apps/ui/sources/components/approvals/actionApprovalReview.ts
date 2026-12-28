@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isWorkspaceSyncConflictResolveActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isProjectSetupTrustRequestV1, PROJECT_ACTION_INPUT_SCHEMAS_V1, readProjectSetupTrustRequestOperationV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isSessionStartApprovalAfterPersonMessage, readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -168,6 +168,8 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         || isProjectSetupTrustRequestV1(request.actionId, request.actionArgs)
         // A deploy's reviewed effect (Machine, services, risks, rollout) is read on the page before deciding.
         || readDeploymentReviewApproval(request) !== null
+        // The comparison shows the reviewed versions and where Keep Both writes the alternatives.
+        || isWorkspaceSyncConflictResolveActionIdV1(request.actionId)
         // A device sign-out is decided where the device is named from the person's own list, never by a one-tap row.
         || readActionApprovalSubject(request)?.kind === 'accountSignIn';
     // Where a request is decided never changes while its subject is being read, so a row's button can't turn into another.

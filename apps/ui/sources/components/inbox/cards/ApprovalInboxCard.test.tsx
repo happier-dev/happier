@@ -425,6 +425,30 @@ describe('ApprovalInboxCard', () => {
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.allow_once`)).toBeFalsy();
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.review`)).toBeTruthy();
   });
+  it('opens the comparison before deciding a Keep Both Sync request', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const onPress = vi.fn();
+    const source = { workspaceRefId: 'ref-studio', expected: { kind: 'file', digest: 'a'.repeat(40), executable: true, size: 12 } };
+    const target = { workspaceRefId: 'ref-laptop', expected: { kind: 'file', digest: 'b'.repeat(40), executable: false, size: 29 } };
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'workspace.sync.conflict.resolve', summary: 'Keep both versions',
+      actionArgs: { strategy: 'keep_both', controllerMachineId: 'machine-secondary', hubWorkspaceRefId: source.workspaceRefId,
+        path: 'docs/note.txt', source, targets: [target], relationshipIds: ['link-1'],
+        alternatives: [{ source: target, destination: { workspaceRefId: source.workspaceRefId,
+          path: 'docs/note.happier-conflict.b.txt', expected: { kind: 'missing' } },
+          consequence: { propagatingToWorkspaceRefIds: [target.workspaceRefId] } }] },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+        serverId: serverIdB, machineId: 'machine-secondary', actionId: 'workspace.sync.conflict.resolve', requestId: 'keep-both' } });
+    const artifact = { ...createApprovalArtifact(), header: buildApprovalRequestArtifactHeaderV1(request),
+      body: JSON.stringify(request) } satisfies DecryptedArtifact;
+    const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={onPress} />);
+    const prefix = `inbox.approval.${artifact.id}`;
+    expect(screen.findHostByTestId(`${prefix}.allow_once`)).toBeFalsy();
+    expect(screen.findHostByTestId(`${prefix}.deny`)).toBeFalsy();
+    await screen.pressByTestIdAsync(`${prefix}.review`);
+    expect(onPress).toHaveBeenCalledOnce();
+  });
+
   it('opens Browser steps for review so the person can choose Session consent', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const onPress = vi.fn();

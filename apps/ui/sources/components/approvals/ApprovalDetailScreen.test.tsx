@@ -4550,13 +4550,14 @@ describe('ApprovalDetailScreen', () => {
     ).toHaveLength(0);
   });
 
-  it('shows a completed conflict Action’s per-endpoint and preserved recovery outcomes in the approved comparison', async () => {
+  it.each(['open', 'executed'] as const)('shows both reviewed versions and the alternative for a %s Keep Both conflict', async (status) => {
     currentArtifact = await createBuiltInApprovalArtifact({
       actionId: 'workspace.sync.conflict.resolve',
       summary: 'Resolve src/tool',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-target' },
       actionArgs: {
         strategy: 'keep_both',
-        controllerMachineId: 'machine-exact',
+        controllerMachineId: 'machine-target',
         hubWorkspaceRefId: 'workspace-a',
         path: 'src/tool',
         source: {
@@ -4575,7 +4576,7 @@ describe('ApprovalDetailScreen', () => {
               kind: 'file',
               digest: 'b'.repeat(40),
               executable: false,
-              size: 12,
+              size: 29,
             },
           },
         ],
@@ -4588,7 +4589,7 @@ describe('ApprovalDetailScreen', () => {
                 kind: 'file',
                 digest: 'b'.repeat(40),
                 executable: false,
-                size: 12,
+                size: 29,
               },
             },
             destination: {
@@ -4600,7 +4601,7 @@ describe('ApprovalDetailScreen', () => {
           },
         ],
       },
-      executedResult: {
+      executedResult: status === 'open' ? undefined : {
         endpoints: [
           { workspaceRefId: 'workspace-a', status: 'applied_paused' },
           {
@@ -4622,6 +4623,20 @@ describe('ApprovalDetailScreen', () => {
         ],
       },
     });
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(
+      <ApprovalDetailScreen artifactId="artifact-1" />,
+    );
+    if (status === 'open') {
+      const review = screen.findByTestId('workspace-sync-approved-review');
+      const comparison = screen.getTextContent(review);
+      expect(comparison).toContain('12 B');
+      expect(comparison).toContain('29 B');
+      expect(comparison).toContain(t('workspaceSync.review.preserveAt', { path: 'src/tool.happier-conflict.b' }));
+      expect(screen.findAllByType(RoundButton).filter(node => node.props.testID === 'approvals.approve')).toHaveLength(1);
+      expect(decisionButton(screen, 'approvals.approve')?.props.disabled).toBeFalsy();
+      return;
+    }
     expect(
       WorkspaceSyncConflictResolutionResultV1Schema.safeParse(
         JSON.parse(currentArtifact.body).execution.result,
@@ -4635,10 +4650,6 @@ describe('ApprovalDetailScreen', () => {
     expect(
       matched?.family === 'built_in' && matched.request.execution,
     ).toMatchObject({ ok: true, result: { endpoints: expect.any(Array) } });
-    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
-    const screen = await renderScreen(
-      <ApprovalDetailScreen artifactId="artifact-1" />,
-    );
     expect(
       screen.find((node) => node.props?.reportedOutcome !== undefined).props
         .reportedOutcome.endpoints,
