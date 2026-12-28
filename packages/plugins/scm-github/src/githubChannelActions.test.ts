@@ -436,6 +436,7 @@ describe('GitHub Channel Actions', () => {
     ['unavailable', 403, 'write', 123, null],
     ['unknown role', 200, 'unexpected', 123, null],
     ['reused login', 200, 'write', 456, null],
+    ['rate limited', 429, 'write', 123, null],
   ] as const)('carries authenticated PR commenter write access: %s', async (_label, status, permission, userId, expected) => {
     const connectedAccounts = {
       materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const,
@@ -452,24 +453,32 @@ describe('GitHub Channel Actions', () => {
       if (path === '/repositories/77/issues/1') return jsonResponse({ id: 5, number: 1, pull_request: {} });
       if (path === '/repositories/77/collaborators/octocat/permission') {
         permissionRequests.push(request);
-        return jsonResponse({ permission, user: { id: userId, login: 'octocat' } }, status);
+        return jsonResponse({ permission, user: { id: userId, login: 'octocat' } }, status,
+          status === 429 ? { 'retry-after': '60' } : {});
       }
       throw new Error(`Unexpected GitHub request ${request.url}`);
     }) };
-    const result = await pollGithubChannelObservations({
-      ...githubChannelConnectionInput(), limit: 10, waitMs: 0,
-      checkpoint: { v: 1, updatedAtIso: '2026-08-10T12:00:00Z', commentIdAtUpdatedAt: '0', etag: null },
-    }, coreContext({ connectedAccounts, http }));
-    expect(result.kind).toBe('batch');
-    if (result.kind !== 'batch') throw new Error('Expected authenticated observations');
-    expect(result.observations.map(({ observation }) => observation.kind === 'fullText'
-      ? observation.observation.actor : null)).toEqual([
-      expect.objectContaining({ principalId: '123', repositoryWriteAccess: expected }),
-      expect.objectContaining({ principalId: '123', repositoryWriteAccess: expected }),
-    ]);
-    // Two comments from the same identity share a single read within this poll.
-    expect(permissionRequests).toHaveLength(1);
-    expect(permissionRequests[0]?.headers).toMatchObject({ Authorization: 'Bearer exact-account-token' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const result = await pollGithubChannelObservations({
+        ...githubChannelConnectionInput(), limit: 10, waitMs: 0,
+        checkpoint: { v: 1, updatedAtIso: '2026-08-10T12:00:00Z', commentIdAtUpdatedAt: '0', etag: null },
+      }, coreContext({ connectedAccounts, http }));
+      if (status === 429) {
+        expect(result).toMatchObject({ kind: 'notReady', reason: 'rateLimited', retryAfterMs: 60_000 });
+        return;
+      }
+      expect(result.kind).toBe('batch');
+      if (result.kind !== 'batch') throw new Error('Expected authenticated observations');
+      expect(result.observations.map(({ observation }) => observation.kind === 'fullText'
+        ? observation.observation.actor : null)).toEqual([
+        expect.objectContaining({ principalId: '123', repositoryWriteAccess: expected }),
+        expect.objectContaining({ principalId: '123', repositoryWriteAccess: expected }),
+      ]);
+      // Two comments from the same identity share a single read within this poll.
+      expect(permissionRequests).toHaveLength(1);
+      expect(permissionRequests[0]?.headers).toMatchObject({ Authorization: 'Bearer exact-account-token' });
+    } finally { vi.useRealTimers(); }
   });
 
   it('returns typed selected-transport unavailability before materializing a GitHub account', async () => {

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { startPackedChannelProviderLoopback } from '../../../tests/src/plugin-platform/packedChannelProviderLoopback.mjs';
-import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { arePluginMachineExecutionOriginsEqual, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1, type PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
 import type { SessionSendRequest, SessionSpawnNewInputV2, SessionSummary, SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
@@ -10,6 +10,21 @@ import { getActionSpec, parsePluginHostActionInvocation, type PluginActionResult
 import { AutomationConversationAdmitInputV1Schema } from '@happier-dev/plugin-sdk/automations';
 import { createScmCapabilities } from '@happier-dev/plugin-sdk/scm';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
+import { pollGithubChannelObservations } from '../../scm-github/src/githubChannelActions.js';
+import { GITHUB_RESPONSE_FAILURE_CODE } from '../../scm-github/src/observations/githubResponseFailure.js';
+import { githubIssueEndpointId } from '../../scm-github/src/observations/githubIssueCommentPollRuntime.js';
+import {
+  createGithubWebhookActionHandlerV1,
+  githubWebhookCommentPermissionInput,
+  inspectGithubWebhookCommentPermission,
+} from '../../scm-github/src/webhookAction.js';
+import {
+  GITHUB_CONNECTED_ACCOUNT_SERVICE,
+  GITHUB_PLUGIN_ID,
+  GITHUB_WEBHOOK_ACTION_ID,
+  GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
+  GITHUB_WEBHOOK_CONTRIBUTION_ID,
+} from '../../scm-github/src/observations/githubProviderContracts.js';
 import { settledSessionAttentionFixture } from './testkit/sessionPullRequestBindingFixture.js';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type {
@@ -36,6 +51,9 @@ import type {
   ConversationProviderObservationIngestInputV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  ConversationProviderConnectionReadInputV1Schema,
+  conversationConnectionWebhookSourceInstanceIdV1,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationPairingCreateResultV1Schema,
   ConversationPairingFinalizeResultV1Schema,
@@ -11788,6 +11806,171 @@ describe('Conversation checkpointed-poll ingress', () => {
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
     expect(harness.execute.mock.calls.filter(([action]) => action === 'session.archive')).toHaveLength(1);
     expect(harness.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['poll', 429], ['webhook', 429], ['poll', 503], ['webhook', 503], ['poll', 200], ['webhook', 200],
+  ] as const)('settles GitHub PR comments from %s after a permission response of %i', async (transport, status) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-10T12:00:00Z'));
+    try {
+      const connectionId = 'connection-1';
+      const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+      const webhookSourceInstanceId = conversationConnectionWebhookSourceInstanceIdV1(connectionId);
+      const webhookContributionRef = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_WEBHOOK_CONTRIBUTION_ID };
+      const integrationPrincipal = { id: '98', label: 'channels-team[bot]' };
+      const credentialRef = { accountId: 'repository-app', service: GITHUB_CONNECTED_ACCOUNT_SERVICE };
+      const repository = { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
+      const endpoint = { kind: 'githubPullRequest', audience: 'shared',
+        id: githubIssueEndpointId('77', { id: '5', number: 1, kind: 'githubPullRequest' }), parentId: '77', pullRequest: { repository: repository.nameWithOwner, number: 1 } } as const;
+      const origin = { ...telegramExecutionOrigin, materializationRef: {
+        ...telegramExecutionOrigin.materializationRef, pluginId: GITHUB_PLUGIN_ID,
+      } };
+      const contributor = { ...admittedTelegramProviderContribution.contributor, pluginId: GITHUB_PLUGIN_ID };
+      const providerContribution = { ...admittedTelegramProviderContribution, contributor, operations: {
+        observationsPoll: { identity: { ...telegramPollAction.identity, contributor } },
+      } };
+      const connection = createCurrentConversationConnectionFixture({
+        connectionId,
+        authority: {
+          ...telegramConnectionAuthority, providerPluginId: GITHUB_PLUGIN_ID, providerConnectionKey: 'github:repository:77',
+          credentialRef, integrationPrincipal, providerConfig: { v: 1, githubAppInstallationId: '301', repository, integrationPrincipal },
+        },
+        transport: transport === 'poll' ? { kind: 'checkpointedPull' }
+          : { kind: 'durablePush', webhookContributionRef, webhookEndpointId, webhookSourceInstanceId },
+      });
+      const author = { id: 123, login: 'octocat', type: 'User' };
+      const comment = { id: 444, body: 'Please inspect this failure.', created_at: '2026-08-10T12:00:01Z',
+        updated_at: '2026-08-10T12:00:01Z', issue_url: 'https://api.github.com/repos/acme/widgets/issues/1', user: author };
+      const issue = { id: 5, number: 1, pull_request: {} };
+      const headSha = 'a'.repeat(40);
+      const retryAfterSeconds = 60;
+      let published = false;
+      let permission = 'read';
+      let permissionStatus: number = status;
+      const http = createPluginHttpFixture({ request: async request => {
+        const path = new URL(request.url).pathname;
+        const response = (value: unknown, statusCode = 200, headers: Readonly<Record<string, string>> = {}) => ({
+          status: statusCode, headers, body: new TextEncoder().encode(JSON.stringify(value)),
+        });
+        if (path === '/repositories/77/issues/comments') return response(published ? [comment] : []);
+        if (path === '/repositories/77/issues/1') return response(issue);
+        if (path === '/repositories/77/pulls/1') return response({ number: 1, state: 'open', mergeable: true,
+          base: { repo: { id: 77 } }, head: { sha: headSha, ref: 'feature', repo: { id: 77 } } });
+        if (path === '/repositories/77/pulls/comments' || path === '/repositories/77/pulls/1/reviews') return response([]);
+        if (path === '/graphql') return response({ data: { row0: { databaseId: 77, pullRequest: {
+          headRefOid: headSha, commits: { nodes: [{ commit: { oid: headSha, statusCheckRollup: null } }] },
+        } } } });
+        if (path === '/repositories/77/collaborators/octocat/permission') return response(
+          permissionStatus === 200 ? { permission, user: author } : { message: 'Unavailable' },
+          permissionStatus, permissionStatus === 429 ? { 'retry-after': String(retryAfterSeconds) } : {},
+        );
+        throw new Error(`Unexpected GitHub request ${request.url}`);
+      } });
+      const harness = createIngressHarness({
+        connection,
+        readAdmittedProviderContributions: () => [providerContribution],
+        pollExecutionOrigin: origin,
+        pollExecution: (input, signal) => pollGithubChannelObservations(input, {
+          ...providerContext, signal, caller: { ...pluginCaller, pluginId: 'happier.channels' },
+        }),
+      });
+      const binding = harness.rows.get('binding-1')!;
+      const payload = record(binding.value.payload);
+      harness.rows.set(binding.rowId, retainedPrBindingRow({ ...binding.value, payload: { ...payload, endpoint, target: {
+        ...record(payload.target), pullRequestLink: endpoint.pullRequest,
+        pullRequestWatch: { policy: { mode: 'analyse', archiveAfterMerge: false } },
+      } } }, binding.revision));
+      const pluginCaller = {
+        kind: 'plugin', pluginId: GITHUB_PLUGIN_ID, occurrenceId: 'github-fixture-occurrence',
+        contribution: { id: GITHUB_WEBHOOK_ACTION_ID, qualifiedId: `${GITHUB_PLUGIN_ID}/actions/${GITHUB_WEBHOOK_ACTION_ID}` },
+        sourceCustody: { kind: 'development', registeredRootId: 'github-fixture-root' },
+        materialization: origin.materializationRef, executionOrigin: origin,
+      } as const;
+      const providerContext: PluginInvocationContext = {
+        ...harness.context, plugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' }, caller: pluginCaller,
+        services: { ...harness.context.services, http, connectedAccounts: {
+          ...harness.context.services.connectedAccounts,
+          materialize: async () => ({
+            kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture-installation-token' },
+            facts: { githubInstallationId: '301', githubRepositoryId: '77', githubBotLogin: integrationPrincipal.label },
+          }),
+        } },
+      };
+      const channelsContext = { ...harness.context, caller: pluginCaller };
+      // Dispatch across the host Action boundary into the real handlers on both sides.
+      const webhookContext: PluginInvocationContext = {
+        ...providerContext,
+        caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook', contribution: {
+          id: GITHUB_WEBHOOK_CONTRIBUTION_ID, qualifiedId: `${GITHUB_PLUGIN_ID}/${GITHUB_WEBHOOK_CONTRIBUTION_ID}`,
+        } },
+        services: { ...providerContext.services, actions: {
+          ...providerContext.services.actions,
+          execute: (async (action: { localId: string }, input: unknown) => {
+            if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+              return readConversationProviderConnectionForInvocation(ConversationProviderConnectionReadInputV1Schema.parse(input), channelsContext);
+            }
+            if (action.localId === GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID) {
+              return inspectGithubWebhookCommentPermission(githubWebhookCommentPermissionInput.parse(input), providerContext);
+            }
+            if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) {
+              return ingestConversationProviderObservationForInvocation(ConversationProviderObservationIngestInputV1Schema.parse(input), channelsContext);
+            }
+            throw new Error(`Unexpected Action ${action.localId}`);
+          }) as PluginServices['actions']['execute'],
+        } },
+      };
+      const bytes = Buffer.from(JSON.stringify({ action: 'created', installation: { id: 301 },
+        repository: { id: 77, full_name: repository.nameWithOwner }, issue, comment }));
+      const acceptWebhook = createGithubWebhookActionHandlerV1();
+      const push = (attempt: number) => acceptWebhook({
+        v: 1, endpoint: { webhookContribution: webhookContributionRef, webhookEndpointId, sourceInstanceId: webhookSourceInstanceId },
+        delivery: { deliveryId: 'delivery-1', attempt, replay: 0, receivedAtMs: Date.now(), providerDeliveryId: 'github-delivery-1' },
+        request: { contentType: 'application/json', headers: [{ name: 'x-github-event', value: 'issue_comment' }],
+          rawBodyBytes: bytes.length, rawBodyBase64: bytes.toString('base64') },
+        verified: { verifier: 'github_hmac_sha256_v1', eventType: 'issue_comment' },
+      }, webhookContext);
+      const poll = () => runNativePullRequestPoll(harness);
+      if (transport === 'poll') {
+        const baseline = await poll();
+        expect(baseline, JSON.stringify(record(harness.rows.get(connectionId)?.value.payload).pollFailure)).toMatchObject({ kind: 'committed' });
+      }
+      const checkpoint = currentCheckpoint(harness.rows);
+      published = true;
+      const nextPollAt = Number(record(checkpoint?.value.payload ?? {}).nextPollNotBeforeMs ?? 0);
+      vi.setSystemTime(Math.max(Date.parse(comment.created_at), nextPollAt));
+      if (transport === 'poll') {
+        await expect(poll()).resolves.toMatchObject({ kind: status === 200 ? 'committed' : 'retry' });
+        if (status === 200) expect(currentCheckpoint(harness.rows)).not.toEqual(checkpoint);
+        else {
+          expect(currentCheckpoint(harness.rows)).toEqual(checkpoint);
+          const failure = record(record(harness.rows.get(connectionId)?.value.payload).pollFailure);
+          expect(failure).toMatchObject({ phase: 'retryDue', retryNotBeforeMs: expect.any(Number) });
+          if (status === 429) expect(failure.retryNotBeforeMs).toBe(Date.now() + retryAfterSeconds * 1_000);
+          vi.setSystemTime(Number(failure.retryNotBeforeMs));
+        }
+      } else {
+        await expect(push(1)).resolves.toMatchObject(status === 200
+          ? { kind: 'settled', disposition: 'accepted' } : {
+            kind: 'retry', code: status === 429 ? GITHUB_RESPONSE_FAILURE_CODE.rateLimited : GITHUB_RESPONSE_FAILURE_CODE.serverError,
+          });
+        if (status === 429) vi.setSystemTime(Date.now() + retryAfterSeconds * 1_000);
+      }
+      expect(harness.send).not.toHaveBeenCalled();
+
+      permission = 'write';
+      permissionStatus = 200;
+      if (transport === 'poll') {
+        await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
+        await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
+        expect(currentCheckpoint(harness.rows)).not.toEqual(checkpoint);
+      } else {
+        for (const attempt of [2, 3]) {
+          await expect(push(attempt)).resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+        }
+      }
+      expect(harness.send).toHaveBeenCalledTimes(status === 200 ? 0 : 1);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each(['automatic', 'manual'] as const)(

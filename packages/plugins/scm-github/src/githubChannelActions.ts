@@ -66,6 +66,7 @@ import {
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
 } from './observations/githubProviderContracts.js';
+import { GithubCommentPermissionUnavailableError } from './observations/githubIssueCommentPermission.js';
 import { parseGithubRepositorySetupInput } from './observations/githubRepositorySetupInput.js';
 import { parseGithubChannelEndpoint as parseEndpointId } from './observations/githubChannelEndpoint.js';
 import { GithubPullRequestUpdateHistoryGapError } from './observations/githubPullRequestUpdates.js';
@@ -168,9 +169,7 @@ async function readConfiguredIdentityWithClient(
  * resource is a configuration problem, an exhausted limit is a throttle, and
  * anything GitHub did not decide stays retryable.
  */
-function providerFailureForGithubResponse(response: GithubApiResponseV1): ConversationProviderFailureV1 {
-  const nowMs = Date.now();
-  const failure = classifyGithubResponseFailure(response, nowMs);
+function providerFailureForGithubFailure(failure: GithubResponseFailureV1, nowMs: number): ConversationProviderFailureV1 {
   const retryAfterMs = readBoundedGithubRetryAfterMs(failure, nowMs);
   if (retryAfterMs !== null) {
     return {
@@ -216,9 +215,12 @@ function readBoundedGithubRetryAfterMs(failure: GithubResponseFailureV1, nowMs: 
 }
 
 function providerFailure(error: unknown): ConversationProviderFailureV1 {
-  if (error instanceof GithubApiResponseError) return providerFailureForGithubResponse(error.response);
-  if (error instanceof GithubIssueCommentPollResponseError) {
-    return providerFailureForGithubResponse(error.response);
+  if (error instanceof GithubCommentPermissionUnavailableError) {
+    return providerFailureForGithubFailure(error.failure, error.observedAtMs);
+  }
+  if (error instanceof GithubApiResponseError || error instanceof GithubIssueCommentPollResponseError) {
+    const nowMs = Date.now();
+    return providerFailureForGithubFailure(classifyGithubResponseFailure(error.response, nowMs), nowMs);
   }
   if (isPluginError(error)) {
     if (error.code === 'plugin_service_unavailable') return { kind: 'notReady', reason: 'network' };
