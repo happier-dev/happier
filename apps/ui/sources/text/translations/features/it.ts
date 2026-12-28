@@ -9862,6 +9862,8 @@ const it: typeof en = {
             cancelledTitle: 'Abbonamento annullato',
             grantEndedTitle: 'Concessione terminata',
             refundSubmitted: ({ amount }: { amount: string }) => `Rimborso di ${amount} inviato a Polar.`,
+            refundSubmittedWithoutAmount: 'Rimborso inviato a Polar.',
+            refundSucceededWithoutAmount: 'Rimborso completato.',
             refundSucceeded: ({ amount }: { amount: string }) => `${amount} rimborsati.`,
             refundRefused: ({ reason }: { reason: string }) => `Nessun rimborso: ${reason}.`,
             refundOutcomeUnknown: 'Polar non ha confermato il rimborso. Controlla l’ordine in Polar prima di riprovare.',

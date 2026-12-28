@@ -234,7 +234,7 @@ function AccountTable(props: Readonly<{
                 const marginAbout = costAbout || (row.feeEstimated ? '≈' : '');
                 return [
                     people[index]!.name,
-                    row.netRevenueCents > 0 ? money(row.netRevenueCents) : DASH,
+                    row.netRevenueCents !== 0 ? money(row.netRevenueCents) : DASH,
                     reportable ? `${costAbout}${money(row.costCents)}` : DASH,
                     reportable ? `${marginAbout}${margin < 0 ? `−${money(-margin)}` : money(margin)}` : DASH,
                     reportable && row.netRevenueCents > 0

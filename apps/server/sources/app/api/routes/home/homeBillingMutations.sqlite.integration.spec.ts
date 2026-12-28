@@ -544,7 +544,7 @@ describe("Home billing mutations", () => {
         const subscription = { product_id: productId, id: "original-subscription", status: "active", customer_id: "existing-customer",
             recurring_interval: "month", product: { metadata: { happier_kind: "plus" } }, metadata: { reference_id: target.id } };
         const order = { id: `refund-retry-order-${failure}`, status: "paid", paid: true, net_amount: 1200,
-            refundable_amount: 1200, refundable_tax_amount: 200, currency: "usd",
+            refundable_amount: 1200, refundable_tax_amount: 200, currency: failure === "validation" ? "eur" : "usd",
             created_at: "2026-12-01T00:00:00Z", subscription_id: subscription.id,
             metadata: subscription.metadata, customer_id: subscription.customer_id };
         const replacement = { ...subscription, id: "replacement-subscription" };
@@ -607,7 +607,7 @@ describe("Home billing mutations", () => {
                 }
                 providerRefunded++;
                 return Response.json({ id: "refund-retry-success", order_id, status: "succeeded",
-                    amount: 1200, tax_amount: 200, currency: "usd", created_at: order.created_at }, { status: 201 });
+                    amount: 1200, tax_amount: 200, currency: order.currency, created_at: order.created_at }, { status: 201 });
             }
             throw new Error(`unexpected Polar call: ${path}`);
         });
@@ -695,7 +695,7 @@ describe("Home billing mutations", () => {
                 try {
                     const winner = await Promise.race(retries);
                     expect(winner.statusCode, winner.body).toBe(200);
-                    expect(winner.json().refund).toMatchObject({ status: "submitted", orderId: order.id });
+                    expect(winner.json().refund).toMatchObject({ status: "submitted", orderId: order.id, currency: order.currency });
                     const refreshed = await post("/v1/home/billing/people/get", {});
                     expect(refreshed.statusCode, refreshed.body).toBe(200);
                     expect(refreshed.json().polarRefundRetrySubscriptionId).toBeUndefined();
@@ -717,7 +717,7 @@ describe("Home billing mutations", () => {
             const retry = await retryRefund();
             expect(retry.statusCode, retry.body).toBe(retryable ? 200 : 409);
             if (retryable) expect(retry.json()).toMatchObject({ subscriptionId: subscription.id,
-                refund: { status: "submitted", orderId: order.id, providerStatus: "succeeded", amountCents: 1400 } });
+                refund: { status: "submitted", orderId: order.id, providerStatus: "succeeded", amountCents: 1400, currency: order.currency } });
             expect(cancelled).toEqual([subscription.id]);
             expect(refunds).toEqual(retryable ? [order.id, order.id] : [order.id]);
             expect(providerRefunded).toBe(failure === "unproven-422" || failure === "unnamed-403" ? 0 : 1);

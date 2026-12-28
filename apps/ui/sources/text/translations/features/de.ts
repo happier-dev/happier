@@ -9863,6 +9863,8 @@ const de: typeof en = {
             cancelledTitle: 'Abo gekündigt',
             grantEndedTitle: 'Gewährung beendet',
             refundSubmitted: ({ amount }: { amount: string }) => `Erstattung von ${amount} an Polar gesendet.`,
+            refundSubmittedWithoutAmount: 'Erstattung an Polar gesendet.',
+            refundSucceededWithoutAmount: 'Erstattung abgeschlossen.',
             refundSucceeded: ({ amount }: { amount: string }) => `${amount} erstattet.`,
             refundRefused: ({ reason }: { reason: string }) => `Keine Erstattung: ${reason}.`,
             refundOutcomeUnknown: 'Polar hat die Erstattung nicht bestätigt. Prüfe die Bestellung in Polar, bevor du es erneut versuchst.',

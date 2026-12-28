@@ -9891,6 +9891,8 @@ const ru: typeof en = {
             cancelledTitle: 'Подписка отменена',
             grantEndedTitle: 'Выдача завершена',
             refundSubmitted: ({ amount }: { amount: string }) => `Возврат ${amount} отправлен в Polar.`,
+            refundSubmittedWithoutAmount: 'Запрос на возврат отправлен в Polar.',
+            refundSucceededWithoutAmount: 'Возврат выполнен.',
             refundSucceeded: ({ amount }: { amount: string }) => `Возвращено: ${amount}.`,
             refundRefused: ({ reason }: { reason: string }) => `Возврата нет: ${reason}.`,
             refundOutcomeUnknown: 'Polar не подтвердил возврат. Проверьте заказ в Polar, прежде чем пробовать снова.',

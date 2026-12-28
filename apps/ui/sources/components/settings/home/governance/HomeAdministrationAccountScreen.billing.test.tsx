@@ -91,6 +91,8 @@ const PERSON_PATH = '/v1/home/billing/people/get';
 const PLANS_PATH = '/v1/plans';
 const PLAN_SET_PATH = '/v1/home/billing/plan/set';
 const CANCEL_PATH = '/v1/home/billing/plan/cancel';
+const cancelRequests = () => harness.requests.filter(request => new URL(request.path, request.serverUrl).pathname === CANCEL_PATH);
+
 const CREDITS_PATH = '/v1/home/billing/credits/adjust';
 const RESET_GRANT_PATH = '/v1/home/billing/reset/grant';
 const RESET_TOKEN_PATH = '/v1/home/billing/reset/token/issue';
@@ -574,7 +576,7 @@ describe('the billing sheets', () => {
       expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true),
     );
     expect(
-      harness.requestsFor(CANCEL_PATH).map((request) => request.input),
+      cancelRequests().map((request) => request.input),
     ).toEqual([{ accountId: 'ada', target: 'polar', timing: 'now', subscriptionId: 'sub-1', refundLastOrder: true }]);
     expect(JSON.stringify(screen.tree.toJSON())).toContain(
       t('homeGovernance.billing.sheets.refundRefused', {
@@ -612,10 +614,14 @@ describe('the billing sheets', () => {
 
     await waitForHomeGovernance(() => expect(hasTestId(screen, 'home-billing-cancel-body')).toBe(false));
     await waitForHomeGovernance(() => expect(harness.requestsFor(PERSON_PATH)).toHaveLength(2));
-    expect(harness.requestsFor(CANCEL_PATH)).toHaveLength(1);
+    expect(cancelRequests()).toHaveLength(1);
   });
 
-  it('opens the refund retry after cancellation and sends the ended subscription', async () => {
+  it.each([
+    { currency: 'eur', providerStatus: 'succeeded', expected: '€5.00' },
+    { currency: 'eur', providerStatus: 'pending', expected: '€5.00' },
+    { currency: undefined, providerStatus: 'succeeded', expected: null },
+  ] as const)('shows a $providerStatus refund retry receipt in its currency ($currency)', async ({ currency, providerStatus, expected }) => {
     const home = await addHome({ person: {
       ...polarPerson(),
       effective: { planId: 'free', source: 'default', endsAt: null },
@@ -625,7 +631,7 @@ describe('the billing sheets', () => {
     harness.answer(home, CANCEL_PATH, {
       body: {
         kind: 'polar', subscriptionId: 'sub-ended', providerRecoveryNeeded: false,
-        refund: { status: 'submitted', orderId: 'order-ended', refundId: 'refund-ended', amountCents: 500, providerStatus: 'succeeded' },
+        refund: { status: 'submitted', orderId: 'order-ended', refundId: 'refund-ended', amountCents: 500, providerStatus, ...(currency ? { currency } : {}) },
       },
     });
     const screen = await renderWithBilling(home);
@@ -637,7 +643,10 @@ describe('the billing sheets', () => {
     await waitForHomeGovernance(() =>
       expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true),
     );
-    expect(harness.requestsFor(CANCEL_PATH).map(request => request.input)).toEqual([
+    const receipt = JSON.stringify(screen.tree.toJSON());
+    if (expected) expect(receipt.includes(expected)).toBe(true);
+    else expect(receipt.includes('$5.00')).toBe(false);
+    expect(cancelRequests().map(request => request.input)).toEqual([
       { accountId: 'ada', target: 'polar', timing: 'now', refundLastOrder: true, retryRefundForSubscriptionId: 'sub-ended' },
     ]);
   });
@@ -670,7 +679,7 @@ describe('the billing sheets', () => {
       expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true),
     );
     expect(
-      harness.requestsFor(CANCEL_PATH).map((request) => request.input),
+      cancelRequests().map((request) => request.input),
     ).toEqual([{ accountId: 'ada', target: 'grant', timing: 'now' }]);
   });
 
@@ -727,13 +736,13 @@ describe('the billing sheets', () => {
 
     const outcome = classifyHomeActionOutcome(await execute(id, input, { surface: 'agent', authority: 'account_automation' }), id);
     expect(outcome).toMatchObject({ kind: 'approval_pending' });
-    expect(harness.requestsFor(CANCEL_PATH)).toHaveLength(0);
+    expect(cancelRequests()).toHaveLength(0);
     if (outcome.kind !== 'approval_pending') throw new Error('Expected the grant cancellation approval');
 
     await expect(decideApprovalAsInbox(serverId, outcome.artifactId, 'approve')).resolves.toMatchObject({
       ok: true, result: { status: 'executed' },
     });
-    expect(harness.requestsFor(CANCEL_PATH).map(request => request.input)).toEqual([input]);
+    expect(cancelRequests().map(request => request.input)).toEqual([input]);
   });
 
   it('shows no plan change when cancelling a Polar subscription a higher Home grant outranks (J08)', async () => {

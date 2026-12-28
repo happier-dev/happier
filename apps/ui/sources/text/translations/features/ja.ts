@@ -9811,6 +9811,8 @@ const ja: typeof en = {
             cancelledTitle: 'サブスクリプションを解約しました',
             grantEndedTitle: '付与を終了しました',
             refundSubmitted: ({ amount }: { amount: string }) => `${amount} の返金を Polar に送信しました。`,
+            refundSubmittedWithoutAmount: '返金を Polar に送信しました。',
+            refundSucceededWithoutAmount: '返金が完了しました。',
             refundSucceeded: ({ amount }: { amount: string }) => `${amount} を返金しました。`,
             refundRefused: ({ reason }: { reason: string }) => `返金されませんでした: ${reason}。`,
             refundOutcomeUnknown: 'Polar が返金を確認しませんでした。再試行する前に Polar で注文を確認してください。',

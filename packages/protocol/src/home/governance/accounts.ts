@@ -275,7 +275,8 @@ export const HomeBillingPlanCancelResultV1Schema = lazyZodSchema(() => z.discrim
     refund: z.discriminatedUnion('status', [
       z.strictObject({ status: z.literal('not_requested') }),
       z.strictObject({ status: z.literal('submitted'), orderId: z.string(), refundId: z.string(),
-        amountCents: z.number().check(z.int(), z.positive()), providerStatus: z.enum(['pending', 'succeeded']) }),
+        amountCents: z.number().check(z.int(), z.positive()), currency: z.optional(z.string().check(z.regex(/^[a-z]{3}$/))),
+        providerStatus: z.enum(['pending', 'succeeded']) }),
       z.strictObject({ status: z.literal('refused'), reason: HomeBillingRefundRefusalReasonV1Schema,
         providerStatus: z.optional(z.number().check(z.int(), z.minimum(400), z.maximum(499))) }),
       z.strictObject({ status: z.literal('outcome_unknown'), orderId: z.string() }),

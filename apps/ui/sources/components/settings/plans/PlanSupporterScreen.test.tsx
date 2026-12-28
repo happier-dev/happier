@@ -1829,10 +1829,14 @@ describe('PlanSupporterScreen', () => {
 
     it.each([{ renews: true }, { renews: false }])('opens on how the person pays, and changes the period of their plan (renews: $renews) through the billed change, without a thank-you', async ({ renews }) => {
         const changeRequests: unknown[] = [];
+        const estimates: string[] = [];
         const cleanup = await bindPlanCheckout(() => ({
             ...freeOnCloud([yearlyPlus]),
             plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12), renews, graceEndsAt: null, overdue: false, interval: 'month' },
-        }), changeRequests);
+        }), changeRequests, undefined, [], { checkoutPrice: (url) => {
+            estimates.push(url.searchParams.get('product') ?? '');
+            return { estimate: estimates.length === 1 ? null : { amountMinor: 350, currency: 'usd' } };
+        } });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
             await vi.waitFor(() => expect(screen.findAllByTestId('plan-ladder-current-plus').length).toBeGreaterThan(0));
@@ -1841,12 +1845,25 @@ describe('PlanSupporterScreen', () => {
             await screen.pressByTestIdAsync('plan-ladder-switch-interval');
             const sheet = sheetSince(before);
             expect(sheet).toMatchObject({ interval: 'year', billedInterval: 'month', ending: !renews });
-            const opened = modal.show!.mock.calls.length;
-            let result: unknown;
-            await act(async () => { result = await (sheet.onConfirm as (interval: string) => Promise<unknown>)('year'); });
-            expect(result).toBe('changed');
-            expect(changeRequests).toEqual([{ offerId: 'plus', interval: 'year' }]);
-            expect(modal.show!.mock.calls.length).toBe(opened);
+            const { PlanUpgradeSheet } = await import('@/components/plans/offer/PlanUpgradeSheet');
+            const review = await renderScreen(
+                <ModalChromeHost>{setChrome => <PlanUpgradeSheet {...sheet as React.ComponentProps<typeof PlanUpgradeSheet>} setChrome={setChrome} onClose={vi.fn()} />}</ModalChromeHost>,
+            );
+            try {
+                await vi.waitFor(() => expect(review.findHostByTestId('plan-upgrade-estimate-retry')).not.toBeNull());
+                await review.pressByTestIdAsync('plan-upgrade-estimate-retry');
+                await vi.waitFor(() => expect(review.getTextContent()).toContain('$3.50'));
+                expect(estimates).toEqual(['plan:plus:year', 'plan:plus:year']);
+                const opened = modal.show!.mock.calls.length;
+                await review.pressByTestIdAsync('plan-upgrade-confirm');
+                await vi.waitFor(() => expect(changeRequests).toEqual([{ offerId: 'plus', interval: 'year', ...(renews ? {} : { renewalShown: true }) }]));
+                expect(modal.show!.mock.calls.length).toBe(opened);
+                const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                await act(async () => { retireActiveServerAccountScopeLifetime(); });
+                expect(review.getTextContent()).not.toContain('$3.50');
+            } finally {
+                await review.unmount();
+            }
             await screen.unmount();
         } finally {
             await cleanup();

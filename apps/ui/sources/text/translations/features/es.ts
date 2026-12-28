@@ -9749,6 +9749,8 @@ const es: typeof en = {
             cancelledTitle: 'Suscripción cancelada',
             grantEndedTitle: 'Concesión terminada',
             refundSubmitted: ({ amount }: { amount: string }) => `Reembolso de ${amount} enviado a Polar.`,
+            refundSubmittedWithoutAmount: 'Reembolso enviado a Polar.',
+            refundSucceededWithoutAmount: 'Reembolso completado.',
             refundSucceeded: ({ amount }: { amount: string }) => `${amount} reembolsados.`,
             refundRefused: ({ reason }: { reason: string }) => `Sin reembolso: ${reason}.`,
             refundOutcomeUnknown: 'Polar no confirmó el reembolso. Revisa el pedido en Polar antes de volver a intentarlo.',

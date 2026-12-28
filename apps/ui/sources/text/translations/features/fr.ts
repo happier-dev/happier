@@ -9887,6 +9887,8 @@ const fr: typeof en = {
             cancelledTitle: 'Abonnement résilié',
             grantEndedTitle: 'Octroi terminé',
             refundSubmitted: ({ amount }: { amount: string }) => `Remboursement de ${amount} envoyé à Polar.`,
+            refundSubmittedWithoutAmount: 'Remboursement envoyé à Polar.',
+            refundSucceededWithoutAmount: 'Remboursement effectué.',
             refundSucceeded: ({ amount }: { amount: string }) => `${amount} remboursés.`,
             refundRefused: ({ reason }: { reason: string }) => `Pas de remboursement : ${reason}.`,
             refundOutcomeUnknown: 'Polar n’a pas confirmé le remboursement. Vérifiez la commande dans Polar avant de réessayer.',

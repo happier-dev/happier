@@ -74,13 +74,9 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { planSurfaceSubtitle, planSurfaceTitle, resolvePlanSurfaceKind, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
 import { useBackupVaultCheckoutEmailOffer } from './useBackupVaultCheckoutEmailOffer';
 
-const PLAN_SUPPORTER_PROFILE_ID_SCOPE: StorageSubscriptionScope = Object.freeze({
-    profile: Object.freeze(['id']),
-});
 const PLAN_SUPPORTER_PROFILE_FIRST_NAME_SCOPE: StorageSubscriptionScope = Object.freeze({
     profile: Object.freeze(['firstName']),
 });
-const selectPlanSupporterProfileId = (state: StorageState) => state.profile.id;
 const selectPlanSupporterProfileFirstName = (state: StorageState) => state.profile.firstName;
 
 const COMPACT_BELOW_PX = 620;
@@ -167,7 +163,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const requestedSetting = useRequestedSettingAnchor();
     const accountActions = React.useMemo(() => createDefaultActionExecutor(), []);
     const actions = props.actions ?? accountActions;
-    const accountId = useStorage(selectPlanSupporterProfileId, PLAN_SUPPORTER_PROFILE_ID_SCOPE);
     const firstName = useStorage(selectPlanSupporterProfileFirstName, PLAN_SUPPORTER_PROFILE_FIRST_NAME_SCOPE);
     const hostedCheckout = supportsHostedCheckout();
     const storeCheckout = supportsStoreCheckout();
@@ -601,7 +596,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         }
         const loadEstimate = props.loadSwitchEstimate;
         const checkoutScope = captureActiveServerAccountScopeLifetime();
-        const estimateScope = checkoutScope?.scope.accountId === accountId ? checkoutScope : null;
         upgradeSheet.current = showPlanUpgradeSheet({
             intent: changeSubscription ? 'change' : 'purchase',
             current: currentColumn,
@@ -611,12 +605,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             ending: data.plan?.renews === false,
             billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store')
                 : hostedCheckout ? HOSTED_CHECKOUT_SELLER : null,
-            ...(estimateScope && loadEstimate && changeSubscription ? {
-                estimateScope,
+            ...(checkoutScope && loadEstimate && changeSubscription ? {
+                estimateScope: checkoutScope,
                 loadSwitchEstimate: (period: PlanInterval, signal: AbortSignal) => loadEstimate(chosenId, period, signal),
             } : {}),
-            ...(estimateScope && loadCheckoutPrice ? {
-                estimateScope,
+            ...(checkoutScope && loadCheckoutPrice ? {
+                estimateScope: checkoutScope,
                 loadCheckoutPrice: (period: PlanInterval, signal: AbortSignal) => loadCheckoutPrice(chosenId, period, resolvePlanReturnUrl(), signal),
             } : {}),
             ...(storeCheckout && !hostedCheckout && checkoutScope ? {

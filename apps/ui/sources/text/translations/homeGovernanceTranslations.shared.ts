@@ -979,6 +979,8 @@ export const en = {
             cancelledTitle: 'Subscription cancelled',
             grantEndedTitle: 'Grant ended',
             refundSubmitted: ({ amount }: { amount: string }) => `Refund of ${amount} sent to Polar.`,
+            refundSubmittedWithoutAmount: 'Refund sent to Polar.',
+            refundSucceededWithoutAmount: 'Refund completed.',
             refundSucceeded: ({ amount }: { amount: string }) => `${amount} refunded.`,
             refundRefused: ({ reason }: { reason: string }) => `No refund: ${reason}.`,
             refundOutcomeUnknown: 'Polar didn’t confirm the refund. Check the order in Polar before trying again.',

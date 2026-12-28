@@ -9882,6 +9882,8 @@ const pl: typeof en = {
             cancelledTitle: 'Subskrypcja anulowana',
             grantEndedTitle: 'Przyznanie zakończone',
             refundSubmitted: ({ amount }: { amount: string }) => `Zwrot ${amount} wysłany do Polar.`,
+            refundSubmittedWithoutAmount: 'Zwrot wysłano do Polar.',
+            refundSucceededWithoutAmount: 'Zwrot został zrealizowany.',
             refundSucceeded: ({ amount }: { amount: string }) => `Zwrócono ${amount}.`,
             refundRefused: ({ reason }: { reason: string }) => `Brak zwrotu: ${reason}.`,
             refundOutcomeUnknown: 'Polar nie potwierdził zwrotu. Sprawdź zamówienie w Polar, zanim spróbujesz ponownie.',

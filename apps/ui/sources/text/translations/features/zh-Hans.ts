@@ -9751,6 +9751,8 @@ const zhHans: typeof en = {
             cancelledTitle: '订阅已取消',
             grantEndedTitle: '授予已结束',
             refundSubmitted: ({ amount }: { amount: string }) => `已向 Polar 提交 ${amount} 的退款。`,
+            refundSubmittedWithoutAmount: '已向 Polar 提交退款。',
+            refundSucceededWithoutAmount: '退款已完成。',
             refundSucceeded: ({ amount }: { amount: string }) => `已退款 ${amount}。`,
             refundRefused: ({ reason }: { reason: string }) => `未退款：${reason}。`,
             refundOutcomeUnknown: 'Polar 没有确认退款。请先在 Polar 中查看该订单，再重试。',

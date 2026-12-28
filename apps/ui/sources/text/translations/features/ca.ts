@@ -9854,6 +9854,8 @@ const ca: typeof en = {
             cancelledTitle: 'Subscripció cancel·lada',
             grantEndedTitle: 'Concessió acabada',
             refundSubmitted: ({ amount }: { amount: string }) => `Reemborsament de ${amount} enviat a Polar.`,
+            refundSubmittedWithoutAmount: 'Reemborsament enviat a Polar.',
+            refundSucceededWithoutAmount: 'Reemborsament completat.',
             refundSucceeded: ({ amount }: { amount: string }) => `${amount} reemborsats.`,
             refundRefused: ({ reason }: { reason: string }) => `Sense reemborsament: ${reason}.`,
             refundOutcomeUnknown: 'Polar no ha confirmat el reemborsament. Comprova la comanda a Polar abans de tornar-ho a provar.',

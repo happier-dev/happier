@@ -6,7 +6,7 @@ import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } f
 import { isPolarSettledOrderStatus, PolarRefundNotSubmittedError, PolarRequestError, type PolarOrder, type PolarRefundClient } from "./polarClient";
 
 export type PolarLastOrderRefundResult =
-    | Readonly<{ status: "submitted"; orderId: string; refundId: string; amountCents: number; providerStatus: "pending" | "succeeded" }>
+    | Readonly<{ status: "submitted"; orderId: string; refundId: string; amountCents: number; currency?: string; providerStatus: "pending" | "succeeded" }>
     | Readonly<{ status: "refused"; reason: "no_verified_order" | "already_refunded" | "provider_mismatch" | "attempt_already_started" | "provider_unavailable" }>
     | Readonly<{ status: "refused"; reason: "provider_rejected"; providerStatus?: number }>
     | Readonly<{ status: "outcome_unknown"; orderId: string }>;
@@ -93,7 +93,7 @@ export async function refundLastVerifiedPolarOrder({ accountId, subscriptionId, 
         }
         if (refund.status === "pending" || refund.status === "succeeded") {
             return { status: "submitted", orderId: order.id, refundId: refund.id,
-                amountCents, providerStatus: refund.status };
+                amountCents, ...(/^[a-z]{3}$/.test(currency) ? { currency } : {}), providerStatus: refund.status };
         }
         // A matched failed or canceled refund returned no money.
         refusal = { status: "refused", reason: "provider_rejected" };

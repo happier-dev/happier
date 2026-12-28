@@ -9772,6 +9772,8 @@ const zhHant: typeof en = {
             cancelledTitle: '訂閱已取消',
             grantEndedTitle: '授予已結束',
             refundSubmitted: ({ amount }: { amount: string }) => `已向 Polar 提交 ${amount} 的退款。`,
+            refundSubmittedWithoutAmount: '已向 Polar 提交退款。',
+            refundSucceededWithoutAmount: '退款已完成。',
             refundSucceeded: ({ amount }: { amount: string }) => `已退款 ${amount}。`,
             refundRefused: ({ reason }: { reason: string }) => `未退款：${reason}。`,
             refundOutcomeUnknown: 'Polar 沒有確認退款。請先在 Polar 中查看該訂單，再重試。',
