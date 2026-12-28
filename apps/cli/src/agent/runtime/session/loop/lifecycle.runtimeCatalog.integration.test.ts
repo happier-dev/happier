@@ -849,6 +849,8 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
 
   it('does not log a hostile startup cleanup rejection after startup fails', async () => {
     loggerDebugMock.mockClear();
+    const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
     const authorityFailure = new Error('required startup authority refresh failed');
     const hostileCleanupFailure = createRevokedTranscriptFailure(
       'private startup instructions must not enter cleanup logs',
@@ -872,9 +874,9 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
     await expect(runSessionLoopLifecycle(params)).rejects.toBe(authorityFailure);
 
     expect(loggerReceivedIdentity(hostileCleanupFailure)).toBe(false);
-    expect(loggerDebugMock).toHaveBeenCalledWith(
-      '[Test] Shared startup coordinator cleanup failed after startup rejection (non-fatal)',
-      { error: 'startup_coordinator_cleanup_failed' },
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      '[Test] Session teardown failed after startup failure',
+      { errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null, stackFrames: [] },
     );
   });
 
@@ -4407,7 +4409,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         try { await run; } finally { terminate?.({ kind: 'killSession' }); await run; }
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
-        expect(reports).toEqual(wrappedBilling && !gateway ? [] : unnamed ? [expect.objectContaining({
+        // The daemon's request-auth owner can have evidence even when the Agent has no named Account.
+        expect(reports).toEqual(unnamed ? [expect.objectContaining({
           sessionId: 'session-1', modelSourceFailure: { runtimeIssueFingerprint: expect.any(String) },
         })] : acceptsFailure && !recoveryUnavailable ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
           serviceId: 'happier.agent.antigravity/antigravity-account', profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,

@@ -44,11 +44,21 @@ function formatRuntimeIssueTranscriptMessage(
 
 /** Only the Agent's explicit cancellation diagnostic can explain a refused Stop. */
 export function readStopAndSendRefusal(error: unknown) {
-  if (!isPluginError(error) || !error.data.message || error.data.message === error.code) return undefined;
-  const cause = { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: error.code } as const;
-  const reason = projectNativeTurnFailureReason({ ...cause, providerErrorMessage: error.data.message });
+  let code: string;
+  let message: string;
+  try {
+    if (!isPluginError(error) || !error.data.message) return undefined;
+    code = error.code;
+    message = error.data.message;
+  } catch {
+    // A native cancellation can reject with a value that does not allow inspection.
+    return undefined;
+  }
+  if (message === code) return undefined;
+  const cause = { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code } as const;
+  const reason = projectNativeTurnFailureReason({ ...cause, providerErrorMessage: message });
   if (!reason) return undefined;
-  return { code: error.code, severity: 'error' as const, details: { failureCause: { ...cause, providerErrorMessage: reason } } };
+  return { code, severity: 'error' as const, details: { failureCause: { ...cause, providerErrorMessage: reason } } };
 }
 
 /** The host's single failure-history writer, including rejections that never start a turn. */
