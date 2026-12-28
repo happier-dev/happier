@@ -363,7 +363,10 @@ export function describeHappierReach(
   agentTakes: (agentId: string) => 'full' | 'index' | 'none',
   kind: HappierWhereItsOnItemKind,
   labels: HappierWhereItsOnLabels,
-): HappierWhereItsOnConsequence {
+): HappierWhereItsOnConsequence & Readonly<{
+  /** Inventory sources for the agents named in the availability sentence. */
+  availableMachineAgents: readonly Readonly<{ machineId: string; agentIds: readonly string[] }>[];
+}> {
   const online = new Map<string, boolean | null>();
   for (let i = 0; i < machines.length; i += 1) {
     const machine = machines[i]!;
@@ -379,6 +382,7 @@ export function describeHappierReach(
     return cached;
   };
   const availableSet = new Set<string>();
+  const availableMachineAgents: { machineId: string; agentIds: string[] }[] = [];
   const onlineMachineNameSet = new Set<string>();
   const offlineMachineNameSet = new Set<string>();
   const cannotTakeSet = new Set<string>();
@@ -397,6 +401,7 @@ export function describeHappierReach(
       hasUnknownRow = true;
     }
     let hasTaking = false;
+    let onlineAgentIds: string[] | undefined;
     for (let agentIndex = 0; agentIndex < row.agents.length; agentIndex += 1) {
       const agent = row.agents[agentIndex]!;
       if (!agent.enabled) continue;
@@ -406,6 +411,7 @@ export function describeHappierReach(
         hasTaking = true;
         if (machineOnline === true) {
           availableSet.add(agent.agentId);
+          (onlineAgentIds ??= []).push(agent.agentId);
         }
       }
     }
@@ -414,7 +420,8 @@ export function describeHappierReach(
       offlineMachineNameSet.add(names.machineName(row.machineId));
       continue;
     }
-    if (machineOnline !== true) continue;
+    if (!onlineAgentIds) continue;
+    availableMachineAgents.push({ machineId: row.machineId, agentIds: onlineAgentIds });
     if (row.projectKey) projectKeys.add(row.projectKey);
     else availableOutsideProjects = true;
     onlineMachineNameSet.add(names.machineName(row.machineId));
@@ -439,6 +446,7 @@ export function describeHappierReach(
   return {
     availabilityUnknown: available.length === 0 && hasUnknownRow,
     availableAgentIds: available,
+    availableMachineAgents,
     onlineMachineNames,
     onlyProjectNames: availableOutsideProjects
       ? []
