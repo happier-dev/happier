@@ -67,6 +67,53 @@ function createSnapshot(input?: Partial<ScmWorkingSnapshot['branch']>): ScmWorki
 }
 
 describe('run stacked pull request action', () => {
+    it.each(['pushAndOpenOrReuse', 'commitPushAndOpenOrReuse', 'commit', 'push'] as const)(
+        'handles an omitted base for %s before changing refs',
+        async (action) => {
+            const cwd = mkdtempSync(join(tmpdir(), 'happier-stacked-base-'));
+            const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+            try {
+                git('init', '-q', '-b', 'topic');
+                git('config', 'user.name', 'Test');
+                git('config', 'user.email', 'test@example.com');
+                git('commit', '--allow-empty', '-qm', 'base');
+                git('init', '-q', '--bare', 'remote.git');
+                git('remote', 'add', 'origin', './remote.git');
+                git('push', '-q', '-u', 'origin', 'topic');
+                const remoteTip = git('rev-parse', 'HEAD');
+                git('commit', '--allow-empty', '-qm', 'local change');
+                const localTip = git('rev-parse', 'HEAD');
+                writeFileSync(join(cwd, 'selected.txt'), 'staged edit');
+                git('add', 'selected.txt');
+
+                const backend = createGitBackend();
+                const result = await runWithRealGitScmRuntime(() => backend.pullRequestRunStacked!({
+                    context: { ...context, cwd, detection: { ...context.detection, rootPath: cwd } },
+                    request: { action, commitMessage: 'Commit selected edit' },
+                }));
+                const pushedTip = git('--git-dir=remote.git', 'rev-parse', 'refs/heads/topic');
+
+                if (action === 'commit') {
+                    expect(result.success).toBe(true);
+                    expect(git('show', 'HEAD:selected.txt')).toBe('staged edit');
+                    expect(pushedTip).toBe(remoteTip);
+                } else if (action === 'push') {
+                    expect(result.success).toBe(true);
+                    expect(pushedTip).toBe(localTip);
+                    expect(git('diff', '--cached', '--name-only')).toBe('selected.txt');
+                } else {
+                    expect(git('rev-parse', 'HEAD')).toBe(localTip);
+                    expect(pushedTip).toBe(remoteTip);
+                    expect(git('diff', '--cached', '--name-only')).toBe('selected.txt');
+                    expect(result).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST });
+                    expect(result.events.map(event => event.kind)).toEqual(['action_started', 'action_failed']);
+                }
+            } finally {
+                rmSync(cwd, { force: true, recursive: true });
+            }
+        },
+    );
+
     it.each([
         { checkout: 'main', action: 'commitPushAndOpenOrReuse', base: 'main', head: 'feature', featureBranch: undefined, allowed: false },
         { checkout: 'main', action: 'commitAndPush', base: undefined, head: 'feature', featureBranch: undefined, allowed: false },

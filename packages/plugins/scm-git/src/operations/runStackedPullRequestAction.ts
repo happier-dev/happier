@@ -164,6 +164,11 @@ export function createGitRunStackedPullRequestAction(
             }
             const requestedHeadBranch = requestedFeatureBranch ?? requestHeadBranch;
             const workflowPhases = phasesForAction(request.action);
+            if (workflowPhases.includes('pr') && !requestedBaseBranch) {
+                const message = 'Base branch is required before opening a pull request';
+                append({ kind: 'action_failed', phase: 'pr', message });
+                return errorResponse({ error: message, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, events });
+            }
             const mutatesCurrentBranch = workflowPhases.includes('commit');
             if (requestedBaseBranch && requestedHeadBranch && requestedBaseBranch === requestedHeadBranch) {
                 const message = 'Create a feature branch before opening a pull request from the default branch';
@@ -344,20 +349,12 @@ export function createGitRunStackedPullRequestAction(
                     continue;
                 }
 
-                if (!request.base) {
-                    append({ kind: 'action_failed', phase, message: 'Base branch is required before opening a pull request' });
-                    return errorResponse({
-                        error: 'Base branch is required before opening a pull request',
-                        errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                        events,
-                    });
-                }
-
                 const opened = await pullRequestOpenOrReuse({
                     context,
                     request: {
                         ...(request.cwd ? { cwd: request.cwd } : {}),
-                        base: request.base,
+                        // A workflow with a PR phase has already required a base.
+                        base: requestedBaseBranch!,
                         ...(requestedHeadBranch ? { head: requestedHeadBranch } : {}),
                         ...(request.title ? { title: request.title } : {}),
                         ...(request.body !== undefined ? { body: request.body } : {}),
