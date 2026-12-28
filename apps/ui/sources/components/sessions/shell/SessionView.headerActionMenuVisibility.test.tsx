@@ -59,6 +59,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 
 const headerActionMenuSpy = vi.hoisted(() => vi.fn());
 const realHeaderMenuState = vi.hoisted(() => ({ enabled: false }));
+const realCompanionRail = vi.hoisted(() => ({ enabled: false }));
 const attachedTerminalState = vi.hoisted(() => ({ available: false, open: vi.fn() }));
 const chatHeaderSpy = vi.hoisted(() => vi.fn());
 const agentInputSpy = vi.hoisted(() => vi.fn());
@@ -248,17 +249,28 @@ vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
     const main = paneGeometry.layout
       ? <AppPaneScopeLayoutProvider value={paneGeometry.layout}>{props.main}</AppPaneScopeLayoutProvider>
       : props.main ?? null;
-    return React.createElement('AppPaneScopeHost', props, main);
+    return React.createElement('AppPaneScopeHost', props,
+      realCompanionRail.enabled ? props.wrapScopeContent?.(<>{main}</>) ?? main : main);
   },
 }));
 // Leaf Companion surfaces are stubbed so the shell's admission decision — mount
 // or do not mount — stays observable; the decision itself runs for real.
-vi.mock('@/components/sessions/companion/SessionCompanionHost', () => ({
-  SessionCompanionHost: (props: any) => React.createElement('SessionCompanionHost', props),
-}));
-vi.mock('@/components/sessions/companion/presentation/SessionCompanionPresentationBridge', () => ({
-  SessionCompanionPresentationBridge: (props: any) => React.createElement('SessionCompanionPresentationBridge', props),
-}));
+vi.mock('@/components/sessions/companion/SessionCompanionHost', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/companion/SessionCompanionHost')>();
+  return {
+    SessionCompanionHost: (props: React.ComponentProps<typeof actual.SessionCompanionHost>) => realCompanionRail.enabled
+      ? <actual.SessionCompanionHost {...props} />
+      : React.createElement('SessionCompanionHost', props),
+  };
+});
+vi.mock('@/components/sessions/companion/presentation/SessionCompanionPresentationBridge', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/companion/presentation/SessionCompanionPresentationBridge')>();
+  return {
+    SessionCompanionPresentationBridge: (props: React.ComponentProps<typeof actual.SessionCompanionPresentationBridge>) => realCompanionRail.enabled
+      ? <actual.SessionCompanionPresentationBridge {...props} />
+      : React.createElement('SessionCompanionPresentationBridge', props),
+  };
+});
 vi.mock('@/components/plugins/projection/useScopedPluginUiProjection', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/plugins/projection/useScopedPluginUiProjection')>();
   return {
@@ -434,9 +446,15 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
   useIsLandscape: () => responsiveState.isLandscape,
   useIsTablet: () => false,
 }));
-vi.mock('@/components/sessions/model/inactiveSessionUi', () => ({
-  getInactiveSessionUiState: () => ({ noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true }),
-}));
+vi.mock('@/components/sessions/model/inactiveSessionUi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/model/inactiveSessionUi')>();
+  return {
+    ...actual,
+    getInactiveSessionUiState: (...args: Parameters<typeof actual.getInactiveSessionUiState>) => realCompanionRail.enabled
+      ? actual.getInactiveSessionUiState(...args)
+      : { noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true },
+  };
+});
 vi.mock('@/components/sessions/model/useSessionMachineReachability', () => ({
   useSessionMachineReachability: () => ({ machineReachable: true, machineOnline: true }),
   useSessionReachableMachineTarget: () => null,
@@ -1938,6 +1956,73 @@ describe('SessionView header action menu visibility', () => {
           expect(headerActionMenuSpy.mock.calls.at(-1)?.[0]?.companionHeaderIntent)
             .toMatchObject({ operation: 'hide', expanded: true });
         } finally { await screen.unmount(); }
+      } finally {
+        markSessionSurfaceHidden(sessionId, serverId);
+        paneGeometry.layout = null;
+      }
+    });
+
+    it('hides the reserved Companion rail from the header of a Session without a composer', async () => {
+      realHeaderMenuState.enabled = true;
+      realCompanionRail.enabled = true;
+      mountedComposer.enabled = true;
+      onTestFinished(() => {
+        realCompanionRail.enabled = false;
+        mountedComposer.enabled = false;
+      });
+      const sessionId = 's1';
+      const serverId = account.home.id;
+      const paneScopeId = createSessionPaneScopeId(sessionId, serverId);
+      sessionState.session = createSessionFixture({ id: sessionId, serverId, active: false, encryptionMode: 'plain' });
+      windowDimensionsState.width = 3440;
+      paneGeometry.layout = {
+        arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+        containerWidthPx: 3150, containerHeightPx: 1140, mainRegionHeightPx: 1140, mainRegionWidthPx: 1200,
+        multiPaneEnabled: true, deviceType: 'tablet', bottomPresentation: 'docked',
+        layout: { main: 'docked', kind: 'twoPane', right: 'docked', details: 'hidden' },
+      };
+      const { useMutateSessionCompanionPreference } = await import('@/sync/store/sessionCompanion');
+      function SeedVisibleRail() {
+        const mutate = useMutateSessionCompanionPreference();
+        React.useEffect(() => {
+          expect(mutate(sessionId, () => VISIBLE_COMPANION_PREFERENCE, serverId)).toBe(true);
+        }, [mutate]);
+        return null;
+      }
+      const setup = await renderScreen(<SeedVisibleRail />, { wrapper: AppPaneProviderWrapper });
+      await setup.unmount();
+      const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+      const { withPopoverWebGlobals } = await import('@/dev/testkit');
+      markSessionSurfaceVisible(sessionId, serverId);
+      try {
+        await withPopoverWebGlobals(async () => {
+          const screen = await renderSessionView(serverId);
+          try {
+            await act(async () => {
+              pane.openRight({ tabId: 'files' });
+              pane.setRightTab('files');
+              publishSessionCompanionCardBounds({ sessionId, serverId, paneScopeId, density: 'compact', fontScale: 1 },
+                { widthPx: 320, heightPx: 210 });
+            });
+            expect(agentInputSpy).not.toHaveBeenCalled();
+            expect(screen.findByTestId('session-companion-reserved-rail')).not.toBeNull();
+            const headerDropdown = () => screen.root.findAllByType(DropdownMenu)
+              .find(node => node.props.maxWidthCap === 320 && node.props.rowKind === 'selectableRow');
+            const trigger = headerDropdown();
+            expect(trigger).toBeDefined();
+            await act(async () => { trigger!.props.onOpenChange(true); });
+            const dropdown = headerDropdown();
+            expect(dropdown?.props.open).toBe(true);
+            expect(dropdown!.props.items).toEqual(expect.arrayContaining([
+              expect.objectContaining({ id: 'header.openCompanion', checked: true }),
+            ]));
+            await act(async () => { dropdown!.props.onSelect('header.openCompanion'); });
+            await vi.waitFor(() => expect(screen.findByTestId('session-companion-reserved-rail') === null).toBe(true));
+            expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'files' });
+          } finally {
+            await screen.unmount();
+          }
+        });
       } finally {
         markSessionSurfaceHidden(sessionId, serverId);
         paneGeometry.layout = null;

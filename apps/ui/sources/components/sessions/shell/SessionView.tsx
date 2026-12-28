@@ -172,6 +172,8 @@ import { useSessionCompanionPreference } from "@/components/sessions/companion/s
 import { useSessionCompanionPlacement } from "@/components/sessions/companion/layout/useSessionCompanionPlacement";
 import type { SessionCompanionEdge } from "@/components/sessions/companion/state/sessionCompanionPreference";
 import { createSessionSummaryDestinations } from "@/components/sessions/companion/summary/sessionSummaryDestinations";
+import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { registerSessionPresentationOnlyTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { SessionCompanionPresentationBridge } from "@/components/sessions/companion/presentation/SessionCompanionPresentationBridge";
 import type { CurrentSessionPresentationAuthorIntentV1 } from "@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1";
 import type { SessionPresentationMutationOutcome } from "@/components/sessions/companion/presentation/sessionCompanionPresentationAdapter";
@@ -2472,6 +2474,20 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
 } & SessionComposerView) {
     const { theme } = useUnistyles();
     const input = hasComposerInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
+    const presence = useSessionSurfacePresenceSignal();
+    // An inactive Chat can still present Companion and Board alongside its transcript.
+    React.useEffect(() => {
+        if (hasComposerInput || !companionAddress || !sessionAccountLifetime) return;
+        const readPresented = () => presence.get().presented;
+        return followSignal({ get: readPresented, subscribe: presence.subscribe }, presented => {
+            if (!presented) return;
+            return registerSessionPresentationOnlyTarget(companionAddress, {
+                applySessionPresentationIntent: (intent, onCompanionMutation) =>
+                    sessionPresentationApplierRef.current?.(intent, onCompanionMutation) ?? { status: 'unavailable' },
+                isCurrent: () => readPresented() && sessionAccountLifetime.isCurrent() && sessionPresentationApplierRef.current !== null,
+            });
+        });
+    }, [companionAddress, hasComposerInput, presence, sessionAccountLifetime, sessionPresentationApplierRef]);
 
     const mountedBoard = useMountedSessionBoardController(companionAddress);
     const presentationPaneRef = React.useRef(pane);
