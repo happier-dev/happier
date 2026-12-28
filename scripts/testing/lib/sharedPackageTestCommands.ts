@@ -59,6 +59,7 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
   { id: 'voice-visual', ciSeconds: 3, args: ['--filter', '@happier-dev/voice-visual', '--silent', 'run', 'test'] },
   { id: 'support', ciSeconds: 3, args: ['--filter', '@happier-dev/support', '--silent', 'run', 'test'] },
   { id: 'connection-supervisor', ciSeconds: 2, args: ['--filter', '@happier-dev/connection-supervisor', '--silent', 'run', 'test'] },
+  { id: 'agent-session-host', ciSeconds: 10, args: ['--filter', '@happier-dev/agent-session-host', '--silent', 'run', 'test'] },
   { id: 'session-core', ciSeconds: 50, args: ['--filter', '@happier-dev/session-core', '--silent', 'run', 'test'] },
   { id: 'bootstrap', ciGroup: PUBLIC_SDK_CI_GROUP, ciSeconds: 48, args: ['--filter', '@happier-dev/bootstrap', '--silent', 'run', 'test:unit:local'] },
   { id: 'bootstrap:scripts', ciSeconds: 1, args: ['--filter', '@happier-dev/bootstrap', '--silent', 'run', 'test:scripts:local'] },
