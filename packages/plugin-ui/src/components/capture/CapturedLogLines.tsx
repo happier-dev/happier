@@ -243,7 +243,8 @@ function CapturedLogLine({
           {diagnostic ? (
             <HappierStateDetails
               label={text('plugins.telemetry.request.failureDetails', 'Details')}
-              details={diagnostic.code}
+              details={[diagnostic.code, diagnostic.failureCause?.phase,
+                diagnostic.failureCause?.errorCode ?? diagnostic.failureCause?.errorClass, diagnostic.requestId].filter(Boolean).join('\n')}
               align="start"
               renderCaret={(expanded) => <HappierDisclosureChevron expanded={expanded} color={theme.colors.secondaryText} />}
             />

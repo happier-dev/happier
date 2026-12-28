@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
 import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureQueryDetail, CaptureTraces, requestLabelOf } from '@happier-dev/plugin-ui/components';
 
@@ -178,6 +179,31 @@ describe('the public capture renderers', () => {
       act(() => button.click());
       expect(row.textContent?.match(/draining/g)).toHaveLength(1);
       expect(readBody).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
+  });
+
+  it('keeps a truncated log prefix and exposes the refused body read’s diagnostics', async () => {
+    const log = {
+      id: 'log', worktree: 'worktree', kind: 'log', source: 'otlp', at: 0,
+      bodyPrefix: 'Request paused', bodyPrefixTruncated: true,
+    } satisfies DatabaseCaptureSummaryV1;
+    const failure = createActionExecuteFailureError({
+      ok: false, error: 'Body read refused', errorCode: 'unavailable', requestId: 'capture-read-1',
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'collector_unavailable', httpStatus: null },
+    });
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureLogs items={[log]} loading={false} locale="en-GB" readBody={async () => { throw failure; }} />
+      </PluginUiProvider>,
+    );
+    try {
+      const row = view.container.querySelector('[data-testid="telemetry.capture.log.log"]')!;
+      await act(async () => row.querySelector<HTMLElement>('[role="button"]')!.click());
+      expect(row.textContent).toContain('Request paused…');
+      const details = [...row.querySelectorAll<HTMLElement>('[role="button"]')].find(button => button.textContent === 'Details')!;
+      await act(async () => details.click());
+      expect(row.textContent).toContain('unavailable\ndispatch\ncollector_unavailable\ncapture-read-1');
     } finally { view.unmount(); }
   });
 
