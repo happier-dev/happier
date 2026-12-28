@@ -1,6 +1,10 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { createDeferred, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
+import { getStorage } from '@/sync/domains/state/storage';
 import { installRouteRootCommonModuleMocks } from '../../routeRootTestHelpers';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -27,7 +31,7 @@ installRouteRootCommonModuleMocks({
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         return createExpoRouterMock({
-            router: { push: () => {} },
+            router: { push: () => {}, replace: hoisted.replace },
         }).module;
     },
     modal: async () => {
@@ -40,12 +44,8 @@ installRouteRootCommonModuleMocks({
     },
 });
 
-vi.mock('@/hooks/friends/useRequireFriendsEnabled', () => ({
-    useRequireFriendsEnabled: () => true,
-}));
-
 vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ credentials: { token: 't', secret: 's' } }),
+    useAuth: () => ({ credentials: hoisted.credentials }),
 }));
 
 vi.mock('@/components/friends/RequireFriendsIdentityForFriends', () => ({
@@ -71,16 +71,8 @@ const hoisted = vi.hoisted(() => {
         connectedServices: [],
         status: 'none',
     };
-    return { user };
+    return { user, replace: vi.fn(), credentials: { token: 't', secret: 's' } };
 });
-
-vi.mock('@/hooks/search/useSearch', () => ({
-    useSearch: () => ({
-        results: [hoisted.user],
-        isSearching: false,
-        error: null,
-    }),
-}));
 
 vi.mock('@/components/ui/avatar/Avatar', () => ({
     Avatar: () => null,
@@ -90,33 +82,60 @@ await initializeRealAppRuntimeForTests();
 const { SearchFriendsScreen } = await import('@/app/(app)/friends/search');
 
 describe('SearchFriendsScreen', () => {
-    it('updates the user row status after sending a friend request', async () => {
-        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://friends-screen.example',
-            accountId: 'viewer', settings: { actionsSettingsV1: { v: 1,
-                approvalWaivedSurfaces: { 'friends.add': ['ui'] } } } }],
-            route: request => {
+    it.each([true, false])('keeps a pending search route mounted until its Home answers (enabled: %s)', async (enabled) => {
+        hoisted.replace.mockClear();
+        const featureResponse = createDeferred<void>();
+        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: `https://friends-${enabled}.example`,
+            accountId: 'viewer', settings: { experiments: true, featureToggles: { 'social.friends': true },
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'friends.add': ['ui'] } } } }],
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                    await featureResponse.promise;
+                    return Response.json(buildServerFeaturesResponse({ friendsEnabled: enabled }));
+                }
                 if (request.method === 'POST' && request.path === '/v1/friends/add') {
                     expect(request.accountId).toBe('viewer');
                     expect(request.body).toEqual({ uid: hoisted.user.id });
                     return Response.json({ user: { ...hoisted.user, status: 'requested' } });
                 }
+                if (request.path === '/v1/user/search') return Response.json({ users: [hoisted.user], nextCursor: null });
                 return undefined;
             } });
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         try {
+            getStorage().getState().applySettingsLocal({ experiments: true, featureToggles: { 'social.friends': true } });
             const screen = await renderScreen(<SearchFriendsScreen />);
-            await flushHookEffects({ cycles: 4, turns: 2 });
+            const searchInputs = () => screen.findAllByType(CompactSearchField);
+            await vi.waitFor(() => expect(homes.httpRequests.some(request => request.path.startsWith('/v1/features'))).toBe(true));
+            expect(hoisted.replace).not.toHaveBeenCalled();
+            expect(searchInputs()).toHaveLength(0);
+            await act(async () => { featureResponse.resolve(undefined); });
+            if (!enabled) {
+                await vi.waitFor(() => expect(hoisted.replace).toHaveBeenCalledWith('/'));
+                expect(searchInputs()).toHaveLength(0);
+                return;
+            }
 
+            await vi.waitFor(() => expect(searchInputs()).toHaveLength(1));
+            expect(hoisted.replace).not.toHaveBeenCalled();
             expect(screen.findAllByType('KeyboardAwareScrollView' as any)).toHaveLength(1);
             expect(screen.findAllByType('KeyboardAvoidingView' as any)).toHaveLength(0);
-            const addFriendButton = screen.tree.findAllByProps({ accessibilityRole: 'button', accessibilityLabel: 'friends.addFriend' })[0];
-            expect(addFriendButton).toBeTruthy();
-            await pressTestInstanceAsync(addFriendButton, 'friends.addFriend');
-
-            // Expect the rendered status to reflect "requested" (sent).
+            const addButton = () => screen.tree.findAllByProps({
+                accessibilityRole: 'button', accessibilityLabel: 'friends.addFriend',
+            })[0];
+            await act(async () => { searchInputs()[0]!.props.onChangeText('qa3'); });
+            await vi.waitFor(() => expect(addButton()).toBeTruthy());
+            await pressTestInstanceAsync(addButton(), 'friends.addFriend');
             expect(screen.getTextContent()).toContain('friends.requestSent');
             expect(homes.requests.filter(request => request.path === '/v1/friends/add')).toHaveLength(1);
+
+            await act(async () => { searchInputs()[0]!.props.onChangeText('qa3b'); });
+            await vi.waitFor(() => expect(homes.httpRequests.some(request =>
+                request.path === '/v1/user/search' && request.url.searchParams.get('query') === 'qa3b')).toBe(true));
+            await vi.waitFor(() => expect(addButton()).toBeTruthy());
+            expect(screen.getTextContent()).not.toContain('friends.requestSent');
         } finally {
+            featureResponse.resolve(undefined);
             disposeExecutor();
             await homes.dispose();
         }

@@ -43,16 +43,20 @@ const FriendsSearchKeyboardAwareItemList = React.forwardRef<ScrollView, Keyboard
 export function SearchFriendsScreen() {
     useDestinationPageTitle(t('friends.addFriend'));
     const enabled = useRequireFriendsEnabled();
+    return enabled ? <EnabledFriendsSearch /> : null;
+}
+
+function EnabledFriendsSearch() {
     const { credentials } = useAuth();
     const { serverId } = useActiveServerSnapshot();
     const { execute } = useMountedActionExecution(serverId);
     const [searchQuery, setSearchQuery] = useState('');
     const [processingUserId, setProcessingUserId] = useState<string | null>(null);
-    const [profileOverrides, setProfileOverrides] = useState<Record<string, UserProfile>>({});
-    
-    if (!enabled) return null;
+    const [receipts, setReceipts] = useState<{
+        results: readonly UserProfile[];
+        profiles: Readonly<Record<string, UserProfile>>;
+    } | null>(null);
 
-    // Use the new search hook
     const { results: searchResults, isSearching, error: searchError } = useSearch(
         searchQuery,
         useCallback((query: string) => {
@@ -62,7 +66,8 @@ export function SearchFriendsScreen() {
             return searchUsersByUsername(credentials, query.trim());
         }, [credentials])
     );
-    
+    if (receipts && receipts.results !== searchResults) setReceipts(null);
+
     const handleAddFriend = useCallback(async (user: UserProfile) => {
         if (!credentials) return;
 
@@ -73,7 +78,10 @@ export function SearchFriendsScreen() {
             );
 
             if (updatedProfile) {
-                setProfileOverrides((prev) => ({ ...prev, [updatedProfile.id]: updatedProfile }));
+                setReceipts(previous => ({
+                    results: searchResults,
+                    profiles: { ...(previous?.results === searchResults ? previous.profiles : {}), [updatedProfile.id]: updatedProfile },
+                }));
                 trackFriendsConnect();
             } else {
                 await Modal.alert(t('friends.userNotFound'));
@@ -99,11 +107,11 @@ export function SearchFriendsScreen() {
         } finally {
             setProcessingUserId(null);
         }
-    }, [credentials, execute]);
+    }, [credentials, execute, searchResults]);
 
     const renderUserItem = ({ item }: { item: UserProfile }) => (
         <UserSearchResult
-            user={profileOverrides[item.id] ?? item}
+            user={(receipts?.results === searchResults ? receipts.profiles[item.id] : undefined) ?? item}
             onAddFriend={() => handleAddFriend(item)}
             isProcessing={processingUserId === item.id}
         />
