@@ -40,7 +40,7 @@ const workers: ReturnType<typeof startHostedPresetWorker>[] = [];
 
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-admin-', initAuth: true, initEncrypt: true,
-        env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+        env: { ...homeGuestCliEnv(), HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
 afterEach(async () => {
@@ -904,6 +904,54 @@ it.each(['the member is removed', 'the member is at their limit'] as const)('ref
     });
     expect(home.web.sandboxes.get(lease.providerResourceId!)).toMatchObject({ state: 'paused' });
 }, 60_000);
+
+it('keeps idle Account erasure sweep reads flat as retained Team providers grow', async () => {
+    process.env.HAPPIER_SQL_TELEMETRY_FINGERPRINTS = '1';
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const seedStandingTeams = async (count: number) => {
+        const teams = Array.from({ length: count }, () => ({ id: randomUUID(), name: 'Team with a standing computer' }));
+        const providers = teams.map(({ id: teamId }) => ({
+            id: randomUUID(), teamId, position: 0, revision: 1, entry: {}, encryptedSecrets: new Uint8Array([1]),
+        }));
+        await db.team.createMany({ data: teams });
+        await db.teamComputeProvider.createMany({ data: providers });
+        await db.hostedSandboxLease.createMany({ data: providers.map(({ id: provider, teamId }) => ({
+            accountId, teamId, provider, managedMachineId: randomUUID(), resourceTier: 'small',
+            status: 'hibernated', expiresAt: new Date(), reservedCredits: 1, includedReservedCredits: 1,
+            fenceToken: randomUUID(),
+        })) });
+        return providers;
+    };
+    const measureSweep = async () => {
+        const { summary } = await captureSqlTelemetry(finishPendingAccountErasures);
+        const queries = summary!.sqlFingerprints!
+            .filter(statement => statement.verb === 'SELECT')
+            .reduce((count, statement) => count + statement.count, 0);
+        return { queries, transactions: summary!.txCount };
+    };
+
+    const firstProviders = await seedStandingTeams(2);
+    const first = firstProviders[0]!;
+    const spare = { ...first, id: randomUUID(), position: 1 };
+    await db.teamComputeProvider.create({ data: spare });
+    const atTwo = await measureSweep();
+    const providers = [...firstProviders, ...await seedStandingTeams(18)];
+    const atTwenty = await measureSweep();
+    expect(await db.teamComputeProvider.count({ where: { id: { in: providers.map(({ id }) => id) } } })).toBe(20);
+    expect({ atTwo, atTwenty }).toEqual({
+        atTwo: { queries: 2, transactions: 0 },
+        atTwenty: { queries: 2, transactions: 0 },
+    });
+    expect(await db.teamComputeProvider.findUnique({ where: { id: spare.id } })).not.toBeNull();
+
+    await db.hostedSandboxLease.updateMany({
+        where: { teamId: first.teamId, provider: first.id }, data: { status: 'settled' },
+    });
+    await finishPendingAccountErasures();
+    expect(await db.team.findUnique({ where: { id: first.teamId } })).toBeNull();
+    expect(await db.teamComputeProvider.count({ where: { teamId: first.teamId } })).toBe(0);
+    expect(await db.teamComputeProvider.count({ where: { id: { in: providers.slice(1).map(({ id }) => id) } } })).toBe(19);
+});
 
 it('ends an empty Team on the erasure sweep after its former member’s stopped computer is deleted', async () => {
     const { deleteAccountForErasure, finishPendingAccountErasures } = await import('@/app/plugins/data/accountDataErase');

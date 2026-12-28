@@ -1,4 +1,4 @@
-import { teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
+import { listTeamIdsWithIdleComputeProvidersInTx, teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
 import { deleteProjectSourcesOfEndedTeamInTx, eraseProjectSourceAccountReferencesInTx, readProjectSourceErasurePublicationAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
@@ -73,6 +73,7 @@ import { applyUserKvMutationsInTx, type KVMutation } from "@/app/kv/kvMutate";
 import { deletePublicFile, deletePrivateFile } from "@/storage/blob/files";
 import { isAccountPrivateFileUpload } from "@/storage/privateFiles/accountPrivateFileCustody";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isTransactionStorageError } from "@/storage/transactionErrors";
 import { log, warn } from "@/utils/logging/log";
 import { readUnexpectedActionErrorDiagnosticV1 } from "@happier-dev/protocol/actions/actionExecutionResult";
@@ -814,15 +815,18 @@ export async function finishPendingAccountErasures(): Promise<void> {
                 "Account erasure completion failed");
         }
     }
-    const teams = await inReadSnapshot(tx => tx.team.findMany({
-        where: { ...emptyTeam, computeProviders: { some: {} } }, select: { id: true },
-    }), { singleStatementRead: true });
-    for (const { id } of teams) {
-        try {
-            await inTx(tx => endEmptyTeamInTx(tx, id));
-        } catch (error) {
-            warn({ module: "account-erasure", teamId: id, reason: "completion_error", ...readUnexpectedActionErrorDiagnosticV1(error) },
-                "Empty Team erasure completion failed");
+    const idleTeamIds = await inReadSnapshot(listTeamIdsWithIdleComputeProvidersInTx, { singleStatementRead: true });
+    for (const ids of portableQueryChunks({ values: idleTeamIds, bindingsPerValue: 1 })) {
+        const teams = await inReadSnapshot(tx => tx.team.findMany({
+            where: { id: { in: [...ids] }, ...emptyTeam }, select: { id: true },
+        }), { singleStatementRead: true });
+        for (const { id } of teams) {
+            try {
+                await inTx(tx => endEmptyTeamInTx(tx, id));
+            } catch (error) {
+                warn({ module: "account-erasure", teamId: id, reason: "completion_error", ...readUnexpectedActionErrorDiagnosticV1(error) },
+                    "Empty Team erasure completion failed");
+            }
         }
     }
     if (pending.length > 0) {

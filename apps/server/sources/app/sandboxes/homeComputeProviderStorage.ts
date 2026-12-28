@@ -107,10 +107,33 @@ export async function countActiveHomeProviderLeasesInTx(tx: Tx, accountId: strin
     return Number(row!.count);
 }
 
+function standingTeamProviderLeaseSql() {
+    const { sql, identifier } = storageSql();
+    return sql.sql`lease.${identifier('status')} IN (${sql.join(STANDING_COMPUTE_LEASE_STATUSES)})
+        AND ${teamProviderExistsSql(sql.sql`lease.${identifier('teamId')}`, sql.sql`lease.${identifier('provider')}`)}`;
+}
+
+export async function listTeamIdsWithIdleComputeProvidersInTx(tx: Tx): Promise<string[]> {
+    const { sql, identifier } = storageSql();
+    const rows = await tx.$queryRaw<Array<{ teamId: string }>>(sql.sql`
+        SELECT DISTINCT candidate.${identifier('teamId')}
+        FROM ${identifier('TeamComputeProvider')} AS candidate
+        WHERE candidate.${identifier('teamId')} NOT IN (
+            SELECT lease.${identifier('teamId')} FROM ${identifier('HostedSandboxLease')} AS lease
+            WHERE lease.${identifier('teamId')} IS NOT NULL AND ${standingTeamProviderLeaseSql()}
+        )
+    `);
+    return rows.map(({ teamId }) => teamId);
+}
+
 export async function teamHasStandingProviderComputersInTx(tx: Tx, teamIds: readonly string[]): Promise<boolean> {
     if (teamIds.length === 0) return false;
-    const providers = await tx.teamComputeProvider.findMany({ where: { teamId: { in: [...teamIds] } }, select: { id: true } });
-    return providers.length > 0 && await tx.hostedSandboxLease.count({ where: {
-        teamId: { in: [...teamIds] }, provider: { in: providers.map(({ id }) => id) }, status: { in: [...STANDING_COMPUTE_LEASE_STATUSES] },
-    } }) > 0;
+    const { sql, identifier } = storageSql();
+    const [row] = await tx.$queryRaw<Array<{ standing: boolean | number | bigint }>>(sql.sql`
+        SELECT EXISTS (
+            SELECT 1 FROM ${identifier('HostedSandboxLease')} AS lease
+            WHERE lease.${identifier('teamId')} IN (${sql.join(teamIds)}) AND ${standingTeamProviderLeaseSql()}
+        ) AS standing
+    `);
+    return Boolean(row?.standing);
 }
