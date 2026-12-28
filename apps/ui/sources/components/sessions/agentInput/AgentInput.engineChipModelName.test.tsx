@@ -2,6 +2,10 @@ import * as React from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createProviderModelProjectionFixture } from '@/dev/testkit/harness/providerSettingsHarness';
+import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { readSessionOptionValues } from '@/sync/domains/models/modelOptions';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 
 // Native, font/theme and icon adapters are the platform boundaries; the chip's naming is real.
@@ -70,6 +74,64 @@ describe('AgentInput engine chip model name', () => {
                 acpConfigOptionOverridesOverride: { v: 1, overrides: { reasoning_effort: { value: chosenEffort, updatedAt: 1 } } },
             }),
         })).toBe(label);
+    });
+
+    it('shows the saved Connected Account effort in the chip and picker, including an in-place change', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
+        const modelId = 'gpt-5.5';
+        const purpose = { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' };
+        const selection = { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId };
+        const binding = { purpose, target: { kind: 'account' as const, account: {
+            service: { pluginId: 'acme.gateway', localId: 'accounts' }, accountId: 'chat2',
+        } } };
+        const effort = { id: 'reasoning_effort', name: 'Thinking', type: 'select' as const, currentValue: 'medium',
+            options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] };
+        const projection = createProviderModelProjectionFixture({ agentTargetKey, groups: [{
+            connectionId: ProviderConnectionIdSchema.parse('connected-source:chat2'), providerName: 'Gateway', connectionName: 'Chat 2',
+            connectionRole: 'named', connectionDisplayNameMode: 'custom', connectionRevision: 1, authorization: { authorized: true },
+            manualModelPolicy: 'allowed', supportsFreeformModelIds: false, suppressedConnectedServiceIds: [],
+            connectedAccountTarget: binding.target, modelLoadAction: 'descriptor_absent',
+            rows: [{ ref: selection, descriptor: { id: modelId, name: 'GPT-5.5', modelOptions: [effort] }, gatewaySlots: [binding],
+                sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
+                compatibility: { result: { status: 'verified', selectedProtocol: 'openai-responses', evidence: {
+                    sourceUrls: ['https://example.test'], verifiedAt: '2026-07-13',
+                } }, compatibilityFingerprint: 'compatibility:v1:chat2', confirmed: true },
+                endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }],
+        }] });
+        function Composer() {
+            const [override, setOverride] = React.useState({ value: 'high', updatedAt: 20 });
+            const composerOptionsInput = projectComposerOptionsInputV1({
+                modelSelectionIntentV2: { v: 2, updatedAt: 20, ref: selection },
+                sessionConfigOptionOverridesV1: { v: 1, updatedAt: override.updatedAt, overrides: { reasoning_effort: override } },
+                sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 21, currentModelId: modelId,
+                    availableModels: [{ id: modelId, name: 'GPT-5.5', modelOptions: [effort] }] },
+            });
+            return <AgentInput value="" placeholder="Message" onChangeText={() => undefined} onSend={() => undefined}
+                autocompleteKinds={[]} autocompleteSuggestions={async () => []} voiceAffordance="none"
+                agentType="codex" permissionMode="default" onPermissionModeChange={() => undefined}
+                modelMode={modelId} onModelModeChange={() => undefined} onAcpConfigOptionChange={() => undefined}
+                sessionActive composerOptionsInput={composerOptionsInput}
+                modelContentOverride={<SessionModelPicker agentTargetKey={agentTargetKey} selected={selection}
+                    selectedConnectedAccountBinding={binding} nativeModels={[]} providerGroups={projection.groups}
+                    providerProtocols={['openai-responses']} providerProjectionAuthoritative onSelect={() => undefined}
+                    modelOptionOverrides={readSessionOptionValues(composerOptionsInput)}
+                    onSelectOptionControlValue={(_id, value) => setOverride({ value, updatedAt: 22 })} />} />;
+        }
+        const screen = await renderScreen(<Composer />);
+        try {
+            const chipId = 'agent-input-agent-chip';
+            const effortOption = (value: string) => 'model-picker-overlay-selected-option-control-option:reasoning_effort:' + value;
+            await screen.pressByTestIdAsync(chipId);
+            expect(screen.findHostByTestId(effortOption('high'))?.props['aria-checked']).toBe(true);
+            expect(screen.findHostByTestId(chipId)?.props.accessibilityLabel).toBe('GPT-5.5 · High');
+
+            await screen.pressByTestIdAsync(effortOption('low'));
+            expect(screen.findHostByTestId(effortOption('low'))?.props['aria-checked']).toBe(true);
+            expect(screen.findHostByTestId(chipId)?.props.accessibilityLabel).toBe('GPT-5.5 · Low');
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('uses a retained row before the current catalog has answered', async () => {

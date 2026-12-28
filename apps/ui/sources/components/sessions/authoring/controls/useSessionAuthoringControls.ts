@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
+import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
@@ -436,10 +437,17 @@ export function useSessionAuthoringControls(
         const control = [...(selectedModelOptionControls ?? []), ...(acpConfigOptionControls ?? [])]
             .find(candidate => candidate.option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
         if (control?.requestedValue === undefined || control.disabled === true) return null;
-        const shownValue = input.sessionActive === true ? control.option.currentValue : control.requestedValue;
+        const selectedRef = readSessionModelSelectionV2FromMetadata(composerOptionsInput)?.ref;
+        // Connected Account prompts use the Session's option intent, which the picker shows
+        // as the effective value. The Agent's catalog may still report its own default there.
+        const usesConnectedAccount = selectedRef?.source === 'connected_account'
+            && selectedRef.modelId === effectiveModelPolicy.selectedModelId;
+        const shownValue = input.sessionActive === true && !usesConnectedAccount
+            ? control.option.currentValue
+            : control.effectiveValue;
         const choices = control.option.groups?.flatMap(group => group.options) ?? control.option.options ?? [];
         return choices.find(choice => choice.value === shownValue)?.name ?? null;
-    }, [acpConfigOptionControls, input.sessionActive, selectedModelOptionControls]);
+    }, [acpConfigOptionControls, composerOptionsInput, effectiveModelPolicy.selectedModelId, input.sessionActive, selectedModelOptionControls]);
 
     return {
         modelOptions,
