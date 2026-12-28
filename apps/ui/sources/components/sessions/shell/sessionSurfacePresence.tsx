@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { useDestinationFocus, useDestinationPathname, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { isSessionRootRoutePathActive, isSessionRoutePathActive } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { useSurfaceAnchorPathname } from './surface/sessionSurfaceAnchorPathname';
+import { useSurfaceRouteAnchor } from './surface/sessionSurfaceAnchorPathname';
 
 /**
  * What a Session view's host adds to the destination's focus and visibility. A workspace tab switch
@@ -101,7 +101,7 @@ function useResolvedSessionSurfacePresence(host: SessionSurfaceHostPresence): Se
     const destinationFocused = useDestinationFocus();
     const destinationVisible = useDestinationVisibility();
     const pathname = useDestinationPathname();
-    const anchorPathname = useSurfaceAnchorPathname(pathname);
+    const { anchorPathname } = useSurfaceRouteAnchor(pathname);
     const scene = host.sceneActive ?? true;
     const focused = host.focusedOverride ?? (destinationFocused && scene);
     const visible = host.visibleOverride ?? (destinationVisible && scene);

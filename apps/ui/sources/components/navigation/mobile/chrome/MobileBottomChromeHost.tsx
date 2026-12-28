@@ -14,10 +14,7 @@ import {
     useSetting,
     useLocalSetting,
 } from '@/sync/domains/state/storage';
-import {
-    isOverlaySurfaceRoutePathname,
-    useSurfaceAnchorPathname,
-} from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
+import { useSurfaceRouteAnchor } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
@@ -134,7 +131,7 @@ function isBottomChromeStateSettled(
 
 export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost({ contentHidden = false }: Readonly<{ contentHidden?: boolean }>) {
     const pathname = usePathname();
-    const anchorPathname = useSurfaceAnchorPathname(pathname);
+    const { anchorPathname, overlayRouteActive } = useSurfaceRouteAnchor(pathname);
     const router = useRouter();
     const params = useGlobalSearchParams<Record<string, string | string[]>>();
     const auth = useAuth();
@@ -307,7 +304,6 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     // it. Recomputing here resolved "no tab, no session" for `/new` and tore the bar down, so
     // closing the composer had to build it back afterwards and the two read as a sequence instead of
     // one surface lifting away. Freezing the last real chrome keeps the bar mounted underneath.
-    const overlayRouteActive = typeof pathname === 'string' && isOverlaySurfaceRoutePathname(pathname);
     const frozenChromeRef = React.useRef<BottomChromeItem | null>(null);
 
     const pageBarFolds = usePageBarFoldsChrome();

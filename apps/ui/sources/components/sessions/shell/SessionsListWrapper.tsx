@@ -11,10 +11,7 @@ import {
     resolveSessionListSurfaceOwnership,
     SESSION_LIST_SURFACE_OWNER_PHONE_ROOT,
 } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
-import {
-    isOverlaySurfaceRoutePathname,
-    useSurfaceAnchorPathname,
-} from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
+import { useSurfaceRouteAnchor } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
 
 const stylesheet = StyleSheet.create(() => ({
     container: {
@@ -28,8 +25,7 @@ export function SessionsListWrapper(props: Readonly<{
     const isFocused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const routePathname = usePathname();
-    const anchorPathname = useSurfaceAnchorPathname(routePathname);
-    const overlayRouteActive = isOverlaySurfaceRoutePathname(routePathname);
+    const { anchorPathname, overlayRouteActive } = useSurfaceRouteAnchor(routePathname);
     // An overlay route (the new-session modal and friends) is presented *over* the root list, so the
     // list is still on screen behind it: keep it painted with its last active snapshot instead of
     // blanking, while `dataActive` stays false so it freezes rather than keeping subscriptions live.

@@ -518,6 +518,20 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         await navigateTo('/');
         expect(screen.findByType(MainAppTabBar)).toBe(before);
     });
+    it('releases the Home bar and its reserved height for the Screen composer and its pickers', async () => {
+        storage.setState(state => ({ settings: { ...state.settings, newSessionPresentationModeV1: 'screen' } }));
+        const screen = await renderScreen(<Harness />);
+        expect(screen.findHostByTestId('chrome-height')?.props.children).toBeGreaterThan(0);
+        for (const pathname of ['/new', '/new/pick/machine']) {
+            await navigateTo(pathname);
+            await finishAnimations();
+            expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
+            expect(screen.findHostByTestId('chrome-height')?.props.children).toBe(0);
+        }
+        await navigateTo('/');
+        await finishAnimations();
+        expect(screen.findByType(MainAppTabBar).props.activeTab).toBe('sessions');
+    });
     // Owner 2026-11-17: main tabs are peer views. Sessions, Inbox and Projects share the root screen, so pressing one
     // from a pushed section returns to that retained screen instead of stacking a second root and a history entry.
     it('navigates from route-owned Workflows to Home and back through the real controls', async () => {

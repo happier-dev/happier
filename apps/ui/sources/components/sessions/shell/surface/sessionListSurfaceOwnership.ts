@@ -40,8 +40,11 @@ export function resolvePhoneRootSessionListSurfaceDataActive(pathname: string): 
  * An overlay route blocks what is behind it, so the sidebar list must stop taking clicks while one
  * is open. It stays visible and data-active — only interaction is withheld.
  */
-export function resolveSidebarSessionListSurfaceInteractive(pathname: string): boolean {
-    return !isOverlaySurfaceRoutePathname(pathname);
+export function resolveSidebarSessionListSurfaceInteractive(
+    pathname: string,
+    mode?: Parameters<typeof isOverlaySurfaceRoutePathname>[1],
+): boolean {
+    return !isOverlaySurfaceRoutePathname(pathname, mode);
 }
 
 export function normalizeSessionListSurfaceOwnership(

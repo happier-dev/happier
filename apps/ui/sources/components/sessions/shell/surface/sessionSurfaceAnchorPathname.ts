@@ -1,11 +1,14 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
+import { useSetting } from '@/sync/domains/state/storage';
+import { isNewSessionModalRoute } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { ROOT_STACK_ANCHOR } from '@/components/navigation/root/rootStackAnchor';
 import { UNIVERSAL_SEARCH_ROUTE } from '@/components/appShell/search/universalSearchRoutePresentation';
 
 /**
  * Canonical owner of "which route is a surface anchored to".
  *
- * Overlay routes (`/new`, the external/direct browse sheets, the zen modals, native Search, and their sub-routes)
+ * Overlay routes (the New Session modal, the external/direct browse sheets, the zen modals, native Search, and their sub-routes)
  * are presented *over* the current screen rather than replacing it: on web expo-router's modal stack
  * filters them out of the state handed to the stack view and renders them as a scaled drawer
  * overlay, so the previous screen stays mounted **and visible**; on native they are
@@ -19,7 +22,6 @@ import { UNIVERSAL_SEARCH_ROUTE } from '@/components/appShell/search/universalSe
  * still block clicks on what is behind it, and it owns the address bar while it is open).
  */
 const OVERLAY_ROUTE_PATHNAMES: readonly string[] = [
-    '/new',
     '/external/browse',
     '/direct/browse',
     '/zen/new',
@@ -36,9 +38,11 @@ export function normalizeSurfaceRoutePathname(pathname: string | null | undefine
     return trimmed || '/';
 }
 
-export function isOverlaySurfaceRoutePathname(pathname: string | null | undefined): boolean {
+type NewSessionMode = Parameters<typeof isNewSessionModalRoute>[0]['mode'];
+
+export function isOverlaySurfaceRoutePathname(pathname: string | null | undefined, mode?: NewSessionMode): boolean {
     const routePathname = normalizeSurfaceRoutePathname(pathname);
-    return OVERLAY_ROUTE_PATHNAMES.some(
+    return isNewSessionModalRoute({ pathname: routePathname, mode, platformOs: Platform.OS }) || OVERLAY_ROUTE_PATHNAMES.some(
         (overlayPathname) => routePathname === overlayPathname || routePathname.startsWith(`${overlayPathname}/`),
     );
 }
@@ -47,13 +51,15 @@ export function isOverlaySurfaceRoutePathname(pathname: string | null | undefine
  * Pure anchor resolution. Returns the raw (un-normalized) pathname so callers keep their own
  * route parsing; `previousAnchorPathname` is only consulted while an overlay route is open.
  */
-export function resolveSurfaceAnchorPathname(
+export function resolveSurfaceRouteAnchor(
     pathname: string | null | undefined,
     previousAnchorPathname: string | null | undefined,
-): string {
+    mode?: NewSessionMode,
+) {
     const currentPathname = typeof pathname === 'string' ? pathname : '/';
-    if (!isOverlaySurfaceRoutePathname(currentPathname)) return currentPathname;
-    return typeof previousAnchorPathname === 'string' ? previousAnchorPathname : ROOT_STACK_ANCHOR.pathname;
+    const overlayRouteActive = isOverlaySurfaceRoutePathname(currentPathname, mode);
+    const anchorPathname = overlayRouteActive ? previousAnchorPathname ?? ROOT_STACK_ANCHOR.pathname : currentPathname;
+    return { anchorPathname, overlayRouteActive };
 }
 
 /**
@@ -66,10 +72,12 @@ export function resolveSurfaceAnchorPathname(
  * A surface that mounts while a directly linked overlay is already open uses the same Home anchor
  * that the root navigator inserts behind that overlay.
  */
-export function useSurfaceAnchorPathname(pathname: string): string {
+export function useSurfaceRouteAnchor(pathname: string) {
+    const mode = useSetting('newSessionPresentationModeV1');
     const anchorPathnameRef = React.useRef<string | null>(null);
-    if (!isOverlaySurfaceRoutePathname(pathname)) {
-        anchorPathnameRef.current = pathname;
+    const anchor = resolveSurfaceRouteAnchor(pathname, anchorPathnameRef.current, mode);
+    if (!anchor.overlayRouteActive) {
+        anchorPathnameRef.current = anchor.anchorPathname;
     }
-    return resolveSurfaceAnchorPathname(pathname, anchorPathnameRef.current);
+    return anchor;
 }
