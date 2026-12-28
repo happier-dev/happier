@@ -5428,7 +5428,7 @@ export const ru: TranslationStructure = {
       error: ({ error }: { error: string }) => `${error}`,
     },
     machine: {
-      invalidDoctorSnapshot: "Машина вернула некорректный doctor snapshot",
+      checkFailed: "Сейчас не удалось проверить",
     },
     machineRuns: {
       none: "Нет доступных машин в сети",

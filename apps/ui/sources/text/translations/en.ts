@@ -5101,7 +5101,7 @@ const enDiagnosis = {
     error: ({ error }: { error: string }) => `${error}`,
   },
   machine: {
-    invalidDoctorSnapshot: 'Machine returned an invalid doctor snapshot',
+    checkFailed: "Couldn’t check right now",
   },
   machineRuns: {
     none: 'No online machines available',

@@ -5326,7 +5326,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             error: ({ error }: { error: string }) => `${error}`,
         },
         machine: {
-            invalidDoctorSnapshot: 'Der Rechner hat einen ungültigen Doctor-Snapshot geliefert',
+            checkFailed: "Konnte gerade nicht geprüft werden",
         },
         machineRuns: {
             none: 'Keine Online-Rechner verfügbar',

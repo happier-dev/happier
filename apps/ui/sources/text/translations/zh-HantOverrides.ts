@@ -5544,7 +5544,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             error: ({ error }: { error: string }) => `${error}`,
         },
         machine: {
-            invalidDoctorSnapshot: '機器回傳了無效的 doctor snapshot',
+            checkFailed: "暫時無法檢查",
         },
         machineRuns: {
             none: '沒有可用的線上機器',

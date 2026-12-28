@@ -263,7 +263,7 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
             });
             invocation.assertCurrent();
             if (!isFreshMachineDoctorSnapshot(nextStatus)) {
-                setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'error', detail: t('diagnosis.machine.invalidDoctorSnapshot') } }));
+                setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'error', detail: t('diagnosis.machine.checkFailed') } }));
                 return null;
             }
             setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'ready' } }));
@@ -536,7 +536,7 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                                     <>
                                         {rest.map(row)}
                                         {foldFailures ? (
-                                            <CountedDisclosureItem testID="diagnosis-failed-machines" title={t('diagnosis.machine.invalidDoctorSnapshot')} count={failed.length}>
+                                            <CountedDisclosureItem testID="diagnosis-failed-machines" title={t('diagnosis.machine.checkFailed')} count={failed.length}>
                                                 {failed.map(row)}
                                             </CountedDisclosureItem>
                                         ) : null}

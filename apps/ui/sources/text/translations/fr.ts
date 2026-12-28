@@ -5535,7 +5535,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       error: ({ error }: { error: string }) => `${error}`,
     },
     machine: {
-      invalidDoctorSnapshot: "La machine a renvoyé un snapshot doctor invalide",
+      checkFailed: "Vérification impossible pour le moment",
     },
     machineRuns: {
       none: "Aucune machine en ligne disponible",

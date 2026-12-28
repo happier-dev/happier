@@ -315,7 +315,7 @@ describe('DiagnosisView', () => {
         const screen = await renderScreen(<DiagnosisView />);
         await runDiagnosis(screen);
         const group = screen.findAllByType(Item)
-            .find((node) => node.props.title === 'diagnosis.machine.invalidDoctorSnapshot');
+            .find((node) => node.props.title === 'diagnosis.machine.checkFailed');
         expect(group?.props.detail).toBe('4');
         // The machines are inside the closed group, not four loose "Error" rows.
         const looseErrors = screen.findAllByType(Item)

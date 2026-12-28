@@ -5708,7 +5708,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       error: ({ error }: { error: string }) => `${error}`,
     },
     machine: {
-      invalidDoctorSnapshot: "La máquina devolvió un doctor snapshot inválido",
+      checkFailed: "No se pudo comprobar ahora",
     },
     machineRuns: {
       none: "No hay máquinas en línea disponibles",

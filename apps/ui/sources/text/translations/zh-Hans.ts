@@ -5476,7 +5476,7 @@ export const zhHans: TranslationStructure = {
       error: ({ error }: { error: string }) => `${error}`,
     },
     machine: {
-      invalidDoctorSnapshot: "机器返回了无效的 doctor snapshot",
+      checkFailed: "暂时无法检查",
     },
     machineRuns: {
       none: "没有可用的在线机器",

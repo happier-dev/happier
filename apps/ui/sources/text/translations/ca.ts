@@ -5428,7 +5428,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             error: ({ error }: { error: string }) => `${error}`,
         },
         machine: {
-            invalidDoctorSnapshot: 'La màquina ha retornat un doctor snapshot no vàlid',
+            checkFailed: "Ara mateix no s'ha pogut comprovar",
         },
         machineRuns: {
             none: 'No hi ha màquines en línia disponibles',

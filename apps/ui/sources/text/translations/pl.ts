@@ -5554,7 +5554,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       error: ({ error }: { error: string }) => `${error}`,
     },
     machine: {
-      invalidDoctorSnapshot: "Maszyna zwróciła nieprawidłowy doctor snapshot",
+      checkFailed: "Nie udało się teraz sprawdzić",
     },
     machineRuns: {
       none: "Brak dostępnych maszyn online",

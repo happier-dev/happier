@@ -6046,7 +6046,7 @@ localTailscale: {
       error: ({ error }: { error: string }) => `${error}`,
     },
     machine: {
-      invalidDoctorSnapshot: "マシンが無効な doctor スナップショットを返しました",
+      checkFailed: "現在確認できませんでした",
     },
     machineRuns: {
       none: "オンラインのマシンがありません",

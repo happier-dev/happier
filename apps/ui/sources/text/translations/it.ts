@@ -5905,7 +5905,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       error: ({ error }: { error: string }) => `${error}`,
     },
     machine: {
-      invalidDoctorSnapshot: "La macchina ha restituito uno snapshot doctor non valido",
+      checkFailed: "Impossibile verificare al momento",
     },
     machineRuns: {
       none: "Nessuna macchina online disponibile",
