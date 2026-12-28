@@ -3,7 +3,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
@@ -595,7 +595,7 @@ export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTr
             lockedDescendants.set(ancestor, locks.has(ancestor) ? ancestor : id);
             ancestor = previousLocation.parentId;
         }
-        if (pluginJsonValuesEqual(previous, replacement)) continue;
+        if (sameDesignLayer(previous, replacement)) continue;
         if (previous.kind === 'text' && replacement?.kind === 'text') {
             assertDesignLockAllows(lock, id, true);
         } else if (previous.kind === 'element' && replacement?.kind === 'element') {
@@ -603,7 +603,8 @@ export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTr
             const { assetId: _nextAsset, attributes: nextAttributes, ...nextShape } = replacement;
             const shapeAttributes = (attributes: Record<string, string>) =>
                 Object.fromEntries(Object.entries(attributes).filter(([name]) => !contentAttributes.has(name)));
-            const contentOnly = pluginJsonValuesEqual(previousShape, nextShape)
+            const contentOnly = sameDesignInlineStyles(previous.styles, replacement.styles)
+                && pluginJsonValuesEqual(previousShape, nextShape)
                 && pluginJsonValuesEqual(shapeAttributes(previousAttributes), shapeAttributes(nextAttributes));
             assertDesignLockAllows(lock, id, contentOnly);
         } else {

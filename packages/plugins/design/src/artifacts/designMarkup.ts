@@ -1,5 +1,6 @@
 import { DomHandler, Parser, Tokenizer, parseDocument, type TokenizerCallbacks } from 'htmlparser2';
 import { computeSha256HexDigest, isRecord } from '@happier-dev/plugin-sdk';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
@@ -316,6 +317,29 @@ export const DesignLayerTreeV1Schema = z.strictObject({ ...CanvasLayerTreeV1Sche
     .refine(tree => isDesignForest(tree.roots, tree.nodes, node => node.kind === 'element' ? node.children : []));
 export type DesignLayerTreeV1 = z.infer<typeof DesignLayerTreeV1Schema>;
 export type DesignLayerV1 = z.infer<typeof DesignLayerV1Schema>;
+
+/** Inline declarations are written in this order. A shorthand and a longhand can have a different winner after a reorder. */
+export function sameDesignInlineStyles(before: Readonly<Record<string, unknown>>, next: Readonly<Record<string, unknown>>): boolean {
+    if (before === next) return true;
+    const beforeKeys = Object.keys(before);
+    const nextKeys = Object.keys(next);
+    return beforeKeys.length === nextKeys.length && nextKeys.every((key, index) =>
+        key === beforeKeys[index] && before[key] === next[key]);
+}
+
+export function sameDesignLayer(before: DesignLayerV1 | undefined, next: DesignLayerV1 | undefined): boolean {
+    return before === next || (pluginJsonValuesEqual(before, next)
+        && (before?.kind !== 'element' || next?.kind !== 'element' || sameDesignInlineStyles(before.styles, next.styles)));
+}
+
+export function sameDesignLayerTree(before: DesignLayerTreeV1, next: DesignLayerTreeV1 | undefined): boolean {
+    if (before === next) return true;
+    if (!next || !pluginJsonValuesEqual(before, next)) return false;
+    return Object.entries(next.nodes).every(([id, layer]) => {
+        const previous = before.nodes[id];
+        return layer.kind !== 'element' || previous?.kind !== 'element' || sameDesignInlineStyles(previous.styles, layer.styles);
+    });
+}
 
 export function designLayerCanContainChildren(layer: DesignLayerV1 | undefined): boolean {
     return layer?.kind === 'element' && (layer.namespace !== 'html' || !designHtmlVoidTags.has(layer.tag));

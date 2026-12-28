@@ -1134,7 +1134,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 
 it.each(['save the draft', 'delete after Undo',
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
-  'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
+  'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'fill with a replacement photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
@@ -1164,6 +1164,12 @@ it.each(['save the draft', 'delete after Undo',
   const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
   const initialWork = repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer);
+  const cssRecovery = recovery === 'checkout reorders CSS' || recovery === 'draft reorders CSS';
+  if (cssRecovery) {
+    const headline = initialWork.frames[FRAME]!.layerTree.nodes.headline;
+    if (headline?.kind !== 'element') throw new Error('Expected the checkout headline.');
+    headline.styles = { margin: '0', 'margin-top': '8px', color: 'red' };
+  }
   if (photoRecovery || fillPhoto) {
     initialWork.assets.push(originalAsset.assetId);
     const tree = initialWork.frames[FRAME]!.layerTree;
@@ -1432,6 +1438,41 @@ it.each(['save the draft', 'delete after Undo',
     });
     observeRead = undefined;
   };
+  if (cssRecovery) {
+    holdReceipt = false;
+    const externalOrder = recovery === 'checkout reorders CSS';
+    const raw = await readFile(framePath, 'utf8');
+    const originalStyle = 'margin:0;margin-top:8px;color:red';
+    expect(raw).toContain(originalStyle);
+    await writeFile(framePath, raw.replace(originalStyle, externalOrder
+      ? 'margin-top:8px;margin:0;color:red' : 'margin:0;margin-top:8px;color:green'));
+    const row = [...studio.root.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(item => item.textContent?.includes('From Git'));
+    expect(row).toBeDefined();
+    await act(async () => row!.click());
+    await act(async () => button(studio.root, 'Edit CSS').click());
+    const css = studio.root.querySelector<HTMLTextAreaElement>('textarea[aria-label="CSS"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(css, externalOrder
+        ? 'margin:0;\nmargin-top:8px;\ncolor:blue;' : 'margin-top:8px;\nmargin:0;\ncolor:red;');
+      css.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => button(studio.root, 'Apply').click());
+    await expect(written).rejects.toMatchObject({ code: 'version_mismatch' });
+    await act(async () => hostNotice.resolve(presentation));
+    await refreshCheckout('Refresh');
+    await act(async () => button(studio.root, 'Undo').click());
+    await act(async () => button(studio.root, 'Save draft').click());
+    await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    const colour = externalOrder ? 'blue' : 'green';
+    expect(await readFile(framePath, 'utf8')).toContain(`margin-top:8px;margin:0;color:${colour}`);
+    const reopened = await readCheckout();
+    const headline = reopened.work.frames[FRAME]!.layerTree.nodes.headline;
+    expect(headline?.kind === 'element' && Object.entries(headline.styles))
+      .toEqual([['margin-top', '8px'], ['margin', '0'], ['color', colour]]);
+    await studio.unmount();
+    return;
+  }
   if (recovery === 'two conflicts in a row') {
     holdReceipt = false;
     let external = await readFile(framePath, 'utf8');

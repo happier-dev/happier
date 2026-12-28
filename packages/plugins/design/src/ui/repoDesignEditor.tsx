@@ -8,7 +8,7 @@ import {
   resolveDesignRepoActionMedia, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
-import { isDesignRepoPlaceId, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
+import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
 import { readableDesignMessage } from './designMessages.js';
@@ -63,19 +63,62 @@ function checkoutDraftOverlap(): never {
     message: say('plugins.design.ui.theDraftOverlapsChangesIn', 'The draft overlaps changes in the checkout. Save a copy to keep it.') });
 }
 
-function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown): unknown {
-  if (previous === draft || pluginJsonValuesEqual(previous, draft)) return refreshed;
+function mergeDeclarationOrder(
+  previous: Record<string, unknown>, draft: Record<string, unknown>, refreshed: Record<string, unknown>,
+  merged: ReadonlyMap<string, unknown>,
+): string[] {
+  const relevantKeys = (styles: Record<string, unknown>) => Object.keys(styles).filter(key => merged.has(key));
+  const before = relevantKeys(previous);
+  const local = relevantKeys(draft);
+  const checkout = relevantKeys(refreshed);
+  const includeBoth = (first: string[], second: string[]) => [...new Set([...first, ...second])];
+  if (pluginJsonValuesEqual(before, local)) return includeBoth(checkout, local);
+  if (pluginJsonValuesEqual(before, checkout)) return includeBoth(local, checkout);
+  // Both writers changed the sequence. Combine them only when we can keep both orders.
+  for (const [first, second] of [[local, checkout], [checkout, local]] as const) {
+    const order = includeBoth(first, second);
+    const present = new Set(second);
+    if (pluginJsonValuesEqual(order.filter(key => present.has(key)), second)) return order;
+  }
+  return checkoutDraftOverlap();
+}
+
+function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown, path: readonly string[] = []): unknown {
+  if (previous === draft) return refreshed;
+  if (isRecord(previous) && isRecord(draft)) {
+    if (!isRecord(refreshed)) {
+      const changed = applyDraftChanges(previous, draft, previous, path);
+      if (changed === previous) return refreshed;
+      if (Array.isArray(refreshed)) checkoutDraftOverlap();
+      return changed;
+    }
+    const styles = path[0] === 'frames' && (
+      (path.length === 3 && path[2] === 'styles')
+      || (path.length === 6 && path[2] === 'layerTree' && path[3] === 'nodes' && path[5] === 'styles')
+    );
+    if (styles && sameDesignInlineStyles(previous, draft)) return refreshed;
+    const keys = new Set([...Object.keys(refreshed), ...Object.keys(draft), ...Object.keys(previous)]);
+    const merged = new Map<string, unknown>();
+    let changed = false;
+    for (const key of keys) {
+      const current = Object.hasOwn(refreshed, key) ? refreshed[key] : undefined;
+      const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
+      const after = Object.hasOwn(draft, key) ? draft[key] : undefined;
+      const value = applyDraftChanges(before, after, current, [...path, key]);
+      if (value !== undefined) merged.set(key, value);
+      changed ||= value !== current;
+    }
+    if (styles) {
+      const order = mergeDeclarationOrder(previous, draft, refreshed, merged);
+      if (!changed && pluginJsonValuesEqual(order, Object.keys(refreshed))) return refreshed;
+      return Object.fromEntries(order.map(key => [key, merged.get(key)]));
+    }
+    return changed ? Object.fromEntries(merged) : refreshed;
+  }
+  if (pluginJsonValuesEqual(previous, draft)) return refreshed;
   if ((Array.isArray(previous) || Array.isArray(draft) || Array.isArray(refreshed))
     && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
-  if (!isRecord(previous) || !isRecord(draft) || !isRecord(refreshed)) return draft;
-  const keys = new Set([...Object.keys(previous), ...Object.keys(draft), ...Object.keys(refreshed)]);
-  return Object.fromEntries([...keys].flatMap(key => {
-    const current = Object.hasOwn(refreshed, key) ? refreshed[key] : undefined;
-    const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
-    const after = Object.hasOwn(draft, key) ? draft[key] : undefined;
-    const value = applyDraftChanges(before, after, current);
-    return value === undefined ? [] : [[key, value]];
-  }));
+  return draft;
 }
 
 /**
@@ -90,10 +133,10 @@ function placesHold(previous: DesignLayerTreeV1, refreshed: DesignLayerTreeV1): 
     const current = refreshed.nodes[id];
     if (node.kind === 'element'
       && !samePlaces(node.children, current?.kind === 'element' ? current.children : [])) return false;
-    if (!isDesignRepoPlaceId(id) || pluginJsonValuesEqual(node, current)) return true;
+    if (!isDesignRepoPlaceId(id) || sameDesignLayer(node, current)) return true;
     return current?.kind === node.kind && samePlaces(previous.roots, refreshed.roots)
       && !Object.entries(refreshed.nodes).some(([place, other]) => isDesignRepoPlaceId(place)
-        && pluginJsonValuesEqual(other, node) && !pluginJsonValuesEqual(previous.nodes[place], node));
+        && sameDesignLayer(other, node) && !sameDesignLayer(previous.nodes[place], node));
   });
 }
 
@@ -101,7 +144,7 @@ function placesHold(previous: DesignLayerTreeV1, refreshed: DesignLayerTreeV1): 
 export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1, editedFrameId?: string): DesignWorkV1 {
   for (const [id, { layerTree }] of Object.entries(previous.frames)) {
     const current = refreshed.frames[id]?.layerTree;
-    if (current && (id === editedFrameId || !pluginJsonValuesEqual(layerTree, draft.frames[id]?.layerTree))
+    if (current && (id === editedFrameId || !sameDesignLayerTree(layerTree, draft.frames[id]?.layerTree))
       && !placesHold(layerTree, current)) checkoutDraftOverlap();
   }
   const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));

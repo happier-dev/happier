@@ -41,7 +41,7 @@ it.each([true, false])('checks nested locks when Keep improving reorders sibling
     }
 });
 
-it.each(['remove', 'change-copy', 'change-style', 'keep', 'edit-content'] as const)(
+it.each(['remove', 'change-copy', 'change-style', 'reorder-full', 'reorder-content', 'keep-order', 'keep', 'edit-content'] as const)(
     'checks the current Work lock when Keep improving would %s', async change => {
         const home = await createDesignMixFixture();
         onTestFinished(home.dispose);
@@ -50,13 +50,18 @@ it.each(['remove', 'change-copy', 'change-style', 'keep', 'edit-content'] as con
         const head = work('Original copy', source);
         const layer = head.frames[frameId]!.layerTree.nodes.card!;
         if (layer.kind !== 'element') throw new Error('Expected the header element');
-        layer.attributes['data-design-lock'] = change === 'edit-content' || change === 'change-style' ? 'content' : 'full';
+        const reorder = change === 'reorder-full' || change === 'reorder-content';
+        layer.attributes['data-design-lock'] = change === 'edit-content' || change === 'change-style' || change === 'reorder-content' ? 'content' : 'full';
+        if (reorder || change === 'keep-order') layer.styles = { margin: '0', 'margin-top': '8px' };
         home.advance(source.ref.artifactId, head);
         const saveRevision = home.revisions.get(source.ref.artifactId)!;
         const id = designRepoMarkup.layerIdAttribute;
         const copyId = '<!--' + designRepoMarkup.repoTextPrefix + '"copy"-->';
+        const styles = reorder ? 'margin-top:8px;margin:0'
+            : change === 'keep-order' ? 'margin:0;margin-top:8px'
+            : change === 'change-style' ? 'font-size:24px' : 'font-size:20px';
         const html = change === 'remove' ? '<article>Wholly replaced</article>'
-            : `<section ${id}="card" data-design-lock="${layer.attributes['data-design-lock']}" style="font-size:${change === 'change-style' ? '24px' : '20px'}">${copyId}${change === 'change-copy' || change === 'edit-content' ? 'Shorter copy' : 'Original copy'}</section><footer>Added help</footer>`;
+            : `<section ${id}="card" data-design-lock="${layer.attributes['data-design-lock']}" style="${styles}">${copyId}${change === 'change-copy' || change === 'edit-content' ? 'Shorter copy' : 'Original copy'}</section><footer>Added help</footer>`;
         const best = { ref: source.ref, revision: source.revision, scene: work('Original copy', source) };
         const prepared = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
             source: selection, best, draft: { html: `<div ${designRepoMarkup.repoFrameAttribute}="">${html}</div>`, title: 'Reviewed layout', hypothesis: 'Add help beside the header.' },
@@ -65,7 +70,7 @@ it.each(['remove', 'change-copy', 'change-style', 'keep', 'edit-content'] as con
             source: selection, bestRef: best.ref, bestRevision: best.revision, saveRevision, draft: prepared.draft, title: 'Reviewed layout',
             decision: { consumedImageCount: 0, value: { decision: 'done', better: true, reason: 'Easier to scan.', notes: [] } },
         });
-        if (change === 'keep' || change === 'edit-content') {
+        if (change === 'keep' || change === 'keep-order' || change === 'edit-content') {
             await expect(saved).resolves.toMatchObject({ best: { ref: source.ref } });
             const written = home.rows.get(source.ref.artifactId)!.frames[frameId]!.layerTree.nodes;
             expect(written.card).toMatchObject({ attributes: { 'data-design-lock': layer.attributes['data-design-lock'] } });
