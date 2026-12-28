@@ -524,7 +524,17 @@ export function useProjectsListModel() {
     ), [censusStatus, hasAnyProjects, lastReadyAtMs, rowsUnconfirmed]);
     // Each Project's Environments, and the Projects that only deploy (no checkout here), join the list once, here:
     // the tree, the count and "no Projects yet" all read this one list (pfc-redesign dProject tree).
-    const listedProjects = useProjectsTreeEnvironments(treeProjection.treeProjects);
+    const hiddenSourceIds = React.useMemo(() => {
+        const ids = new Set<string>();
+        for (const group of groups.hiddenProjectGroups) {
+            for (const ref of group.items) if (ref.source) ids.add(ref.source.sourceId);
+        }
+        for (const group of groups.projectGroups) {
+            for (const ref of group.items) if (ref.source) ids.delete(ref.source.sourceId);
+        }
+        return ids;
+    }, [groups.hiddenProjectGroups, groups.projectGroups]);
+    const listedProjects = useProjectsTreeEnvironments(treeProjection.treeProjects, hiddenSourceIds);
     const deployOnlyCount = React.useMemo(() => listedProjects.filter(project => project.checkouts.length === 0).length, [listedProjects]);
     const projectCount = groups.projectGroups.length + deployOnlyCount;
     // "Saved, not open" is only true once the census is complete and its Machines are known; until then every

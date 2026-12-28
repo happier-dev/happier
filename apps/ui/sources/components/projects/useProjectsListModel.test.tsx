@@ -810,6 +810,70 @@ describe('Projects model Action admission', () => {
         } finally { await hook.unmount(); account.dispose(); }
     });
 
+    it.each(['deployed', 'route-only'])('keeps a hidden %s Project out of the list and count while its route stays open', async scenario => {
+        const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
+        const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+        storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] } });
+        const deployed = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+        const standalone = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+            serverId, id: 'standalone-env', contentArtifactId: 'standalone-doc', projectSourceId: 'standalone-source',
+        }) });
+        const source = { id: deployed.environment.projectSourceId, revision: 1, name: 'Deployed checkout',
+            owner: { kind: 'account' as const, accountId: 'account-a' }, createdByAccountId: 'account-a', audience: [] };
+        const checkoutKey = { kind: 'workspace-ref' as const, serverId, id: 'ref' };
+        rows[0] = { key: checkoutKey, revision: 1, content: { t: 'plain', v: { key: checkoutKey, value: {
+            id: 'ref', serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1,
+            source: { sourceId: source.id, revision: source.revision },
+        } } } };
+        const visibleKey = { kind: 'workspace-ref' as const, serverId, id: 'visible' };
+        rows.push({ key: visibleKey, revision: 1, content: { t: 'plain', v: { key: visibleKey, value: {
+            id: 'visible', serverId, machineId: 'machine', rootPath: '/visible', projectKey: 'visible', createdAtMs: 2,
+        } } } });
+        const visibleOrganization = { kind: 'project-organization' as const, serverId, projectKey: 'visible' };
+        rows.push({ key: visibleOrganization, revision: 1, content: { t: 'plain', v: {
+            key: visibleOrganization, value: { hidden: false },
+        } } });
+        homes.answer(serverId, `/v1/projects/sources/${source.id}`, { body: { ok: true, source, canManage: true } });
+        homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, {
+            body: { ok: true, sources: [source], coverage: { complete: true, nextCursor: null } },
+        });
+        const account = await captureLazyActionAccountContext(serverId);
+        for (const deployment of [deployed, standalone]) await account.createArtifactDocument({
+            artifactId: deployment.environment.contentArtifactId,
+            header: { kind: 'deployment-environment.v1', title: 'Production' }, body: JSON.stringify(deployment.content),
+        });
+        homes.answer(serverId, '/v1/deployments/environments', { body: DeploymentEnvironmentListResultV1Schema.parse({ ok: true,
+            items: scenario === 'deployed' ? [deployed.environment, standalone.environment] : [standalone.environment],
+            currentDeployments: [], runtimeTargetLinks: [], nextCursor: null,
+            projectSources: [{ id: source.id, name: source.name }, { id: standalone.environment.projectSourceId, name: 'Deploys only' }],
+        }) });
+        const { sync } = await import('@/sync/sync');
+        expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+        const hook = await renderHook(() => useProjectsListModel(), { wrapper: ({ children }) => (
+            <CurrentRouteLocationProvider value={{ pathname: '/projects/source', params: { serverId, projectSourceId: source.id } }}>
+                {children}
+            </CurrentRouteLocationProvider>
+        ) });
+        try {
+            await act(async () => { await hook.getCurrent().sourceCreation.controller.load(); });
+            await vi.waitFor(() => {
+                expect(hook.getCurrent().projectCount).toBe(3);
+                expect(hook.getCurrent().treeProjects.find(project => project.key === 'anchor')?.environments ?? [])
+                    .toHaveLength(scenario === 'deployed' ? 1 : 0);
+            });
+            const ref = hook.getCurrent().groups.projectGroups.find(group => group.projectKey.projectKey === 'anchor')!.items[0]!;
+            await act(async () => { await hook.getCurrent().setProjectHidden(ref, true); });
+            expect(hook.getCurrent().treeProjects.map(project => project.name)).toContain('Deploys only');
+            expect(hook.getCurrent().treeProjects.some(project => project.key === 'visible')).toBe(true);
+            expect(hook.getCurrent().projectCount).toBe(2);
+            expect(hook.getCurrent().deployOnlyCount).toBe(1);
+            await act(async () => { await hook.getCurrent().setProjectHidden(ref, false); });
+            expect(hook.getCurrent().projectCount).toBe(3);
+            expect(hook.getCurrent().treeProjects.find(project => project.key === 'anchor')?.environments ?? [])
+                .toHaveLength(scenario === 'deployed' ? 1 : 0);
+        } finally { await hook.unmount(); account.dispose(); }
+    });
+
     it('opens Save as a source on the checkout\'s own repository address', async () => {
         const { useProjectsSourcesComposition } = await import('./useProjectsSourcesComposition');
         const hook = await renderHook(() => useProjectsSourcesComposition());
