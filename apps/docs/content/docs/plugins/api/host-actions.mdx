@@ -4511,7 +4511,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `browser.workspace.open`
 
-**Open a page in the Browser** — Open a target in the exact answering-client workspace, before a Browser view exists. Requires the current Home and mounted workspace owner.
+**Open a page in the Browser** — Open a page in the Browser. While your Session is open in the App, use your own Session ID as scopeId. For a localhost page, use an externalUrl target with the complete address in target.url.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -19444,7 +19444,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `config` (json, required): Access selection
-- `upstreamUrl` (json): Upstream url
+- `upstreamUrl` (url): Upstream URL
 - `clientId` (text): Client id
 
 ## `relay.access.disable`

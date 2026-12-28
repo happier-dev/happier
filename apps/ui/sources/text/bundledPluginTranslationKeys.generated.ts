@@ -5190,6 +5190,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.devcontainer.actions.inspect'
     | 'plugins.devcontainer.actions.install-cli'
     | 'plugins.devcontainer.actions.install-runtime'
+    | 'plugins.devcontainer.actions.observe-cleanup'
     | 'plugins.devcontainer.actions.options'
     | 'plugins.devcontainer.actions.power'
     | 'plugins.devcontainer.actions.prepare-build'
@@ -16980,6 +16981,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.devcontainer.actions.inspect",
   "plugins.devcontainer.actions.install-cli",
   "plugins.devcontainer.actions.install-runtime",
+  "plugins.devcontainer.actions.observe-cleanup",
   "plugins.devcontainer.actions.options",
   "plugins.devcontainer.actions.power",
   "plugins.devcontainer.actions.prepare-build",

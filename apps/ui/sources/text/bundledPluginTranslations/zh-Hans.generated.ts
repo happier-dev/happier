@@ -5191,6 +5191,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.inspect": "检查保留的开发容器",
   "plugins.devcontainer.actions.install-cli": "安装 Dev Containers CLI",
   "plugins.devcontainer.actions.install-runtime": "安装容器运行时",
+  "plugins.devcontainer.actions.observe-cleanup": "观察 Devcontainer 删除",
   "plugins.devcontainer.actions.options": "审核开发容器的影响",
   "plugins.devcontainer.actions.power": "更改开发容器电源状态",
   "plugins.devcontainer.actions.prepare-build": "准备容器镜像",
