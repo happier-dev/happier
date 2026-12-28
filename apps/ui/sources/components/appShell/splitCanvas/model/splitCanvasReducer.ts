@@ -35,6 +35,11 @@ function measuredRatioBounds(input: Readonly<{
     };
 }
 
+export function canSplitCanvasAtDefaultRatio(input: Parameters<typeof measuredRatioBounds>[0]): boolean {
+    const bounds = measuredRatioBounds(input);
+    return bounds !== null && bounds.minRatio <= SPLIT_CANVAS_DEFAULT_RATIO && bounds.maxRatio >= SPLIT_CANVAS_DEFAULT_RATIO;
+}
+
 export function createSplitCanvasState<TLeafPayload>(input: Readonly<{
     root: SplitCanvasLeafNode<TLeafPayload> | null;
     focusedLeafId?: string | null;
@@ -101,8 +106,7 @@ function reduceSplitCanvasAction<TLeafPayload>(
         case 'splitLeaf': {
             if (!findSplitCanvasLeaf(state.root, action.targetLeafId)) return state;
             if (action.availableSizePx !== undefined || action.minimumFirstSizePx !== undefined || action.minimumSecondSizePx !== undefined) {
-                const bounds = measuredRatioBounds(action);
-                if (!bounds || bounds.minRatio > SPLIT_CANVAS_DEFAULT_RATIO || bounds.maxRatio < SPLIT_CANVAS_DEFAULT_RATIO) return state;
+                if (!canSplitCanvasAtDefaultRatio(action)) return state;
             }
             const nextRoot = splitSplitCanvasLeaf(state.root, {
                 targetLeafId: action.targetLeafId,

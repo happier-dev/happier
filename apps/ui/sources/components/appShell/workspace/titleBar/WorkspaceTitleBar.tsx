@@ -92,7 +92,7 @@ function WorkspaceTitleBarSegments(props: Readonly<{
                             catalog={props.catalog}
                             focused={workspace.state.focusedGroupId === segment.group.id}
                             placement="bar"
-                            trailing={segment.last ? <WorkspaceSplitButton workspace={workspace} /> : undefined}
+                            trailing={segment.last ? <WorkspaceSplitButton workspace={workspace} geometry={props.geometry} /> : undefined}
                         />
                     </View>
                 </React.Fragment>
@@ -102,13 +102,16 @@ function WorkspaceTitleBarSegments(props: Readonly<{
 }
 
 /** Split right for the focused pane, admitted by its measured width like every other split. */
-function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationContextValue }>) {
+function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationContextValue; geometry: WorkspaceBarGeometry }>) {
     const { state, desktopPresentation, navigationForTab } = props.workspace;
     const presentation = useWorkspacePresentationVisibility(desktopPresentation);
     const groupId = state.focusedGroupId;
     const group = state.groups[groupId];
     const tabId = group ? selectWorkspaceVisibleGroup(state, group, presentation).activeTabId : '';
+    const { subscribe, getFocusedSplitRight } = props.geometry;
+    const measured = React.useSyncExternalStore(subscribe, getFocusedSplitRight, getFocusedSplitRight);
     if (!tabId) return null;
+    const available = measured.groupId === groupId ? measured.available : null;
     const split = () => {
         fireAndForget(executeWorkspaceUiAction({ actionId: 'workspace.split', input: { groupId, tabId, direction: 'right' } }, href => {
             const navigation = navigationForTab(tabId);
@@ -128,6 +131,8 @@ function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationCo
             tooltip={t('workspaceBar.splitRight')}
             shortcutCommandId="workspace.splitRight"
             tooltipPlacement="bottom"
+            disabled={available !== true}
+            disabledReason={available === false ? t('entityDragDrop.pane.tooNarrow') : undefined}
             onPress={split}
         />
     );

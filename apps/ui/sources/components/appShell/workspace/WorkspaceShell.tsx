@@ -7,6 +7,7 @@ import { hrefForDestinationRef, readWorkspacePluginAppPageAddress, type CompactA
 import type { DestinationNavigation } from './destinationInstanceContext';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { SplitCanvasHost, type SplitCanvasRetainedLeafContent } from '@/components/appShell/splitCanvas/components/SplitCanvasHost';
+import { canSplitCanvasAtDefaultRatio } from '@/components/appShell/splitCanvas/model/splitCanvasReducer';
 import type { SplitCanvasAction, SplitCanvasDirection, SplitCanvasLeafNode } from '@/components/appShell/splitCanvas/model/splitCanvasTypes';
 import { useWorkspaceRefs, useActiveServerAccountScope, useLocalSetting } from '@/sync/domains/state/storage';
 import { DEFAULT_EDITOR_MIN_PX } from '@/components/ui/panels/paneBreakpoints';
@@ -272,7 +273,15 @@ function WorkspaceCanvas(props: Readonly<{
         const group = latest.visibleGroups[input.leafId];
         if (group?.activeTabId) splitTab(latest.workspace, { ...input, groupId: group.id, tabId: group.activeTabId });
     }, []);
+    const publishFocusedSplitRight = React.useCallback<NonNullable<React.ComponentProps<typeof SplitCanvasHost>['onFocusedSplitRightMeasurement']>>((leafId, measurement) => {
+        titleBarGeometry?.setFocusedSplitRight(leafId, measurement && canSplitCanvasAtDefaultRatio({
+            availableSizePx: measurement.availableSizePx,
+            minimumFirstSizePx: measurement.minimumExistingSizePx,
+            minimumSecondSizePx: WORKSPACE_VIEW_MINIMUM.width,
+        }));
+    }, [titleBarGeometry]);
     return <SplitCanvasHost
+        onFocusedSplitRightMeasurement={titleBarGeometry && !workspace.phone ? publishFocusedSplitRight : undefined}
         entityDrop={entityDrop}
         controlsRef={workspace.canvasControlsRef}
         state={canvasState}

@@ -354,6 +354,40 @@ describe('WorkspaceTitleBar', () => {
         expect(stateOf(screen).groups['group:1'].activeTabId).toBe('pinned');
     });
 
+    it('disables Split right in a narrow pane and enables it when that pane has room', async () => {
+        let initial = reduceWorkspaceState(createWorkspaceState(tab('store')), {
+            type: 'openTab', groupId: 'group:1', tab: tab('session'),
+        });
+        initial = reduceWorkspaceState(initial, {
+            type: 'splitTab', tabId: 'session', sourceGroupId: 'group:1', targetGroupId: 'group:1',
+            newGroupId: 'group:2', axis: 'row', placement: 'after', availableSizePx: 1104,
+            minimumFirstSizePx: 480, minimumSecondSizePx: 480,
+        });
+        initial = reduceWorkspaceState(initial, { type: 'activateTab', groupId: 'group:1', tabId: 'store' });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} />, {
+            createNodeMock: windowMeasurement({ 'workspace-title-bar': { x: 0, width: 1440 },
+                'workspace-group-group_1': { x: 320, width: 552 }, 'workspace-group-group_2': { x: 884, width: 552 } }),
+        });
+        const measureCanvas = (width: number) => act(async () => {
+            const layout = { nativeEvent: { layout: { width, height: 800, x: 0, y: 0 } } };
+            screen.findByTestId('split-canvas-host')?.props.onLayout(layout);
+        });
+        try {
+            await measureCanvas(1112);
+            expect(screen.findHostByTestId('workspace-split-right')?.props.accessibilityState?.disabled).toBe(true);
+            expect(Object.keys(stateOf(screen).groups)).toHaveLength(2);
+
+            await measureCanvas(2200);
+            expect(screen.findHostByTestId('workspace-split-right')?.props.accessibilityState?.disabled).toBe(false);
+            await screen.pressByTestIdAsync('workspace-split-right');
+            await vi.waitFor(() => { expect(Object.keys(stateOf(screen).groups)).toHaveLength(3); });
+            expect(stateOf(screen).groups['group:2'].tabIds).toEqual(['session']);
+            expect(stateOf(screen).groups[stateOf(screen).focusedGroupId].tabIds).toEqual(['store']);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('splits the visible tab when the saved selection is detached', async () => {
         let initial = reduceWorkspaceState(createWorkspaceState(tab('visible')), {
             type: 'openTab', groupId: 'group:1', tab: tab('detached'),

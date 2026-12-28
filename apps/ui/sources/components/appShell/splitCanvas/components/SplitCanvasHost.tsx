@@ -81,8 +81,10 @@ type RenderLeaf<TLeafPayload> = (input: Readonly<{
 type SplitCanvasContentProps<TLeafPayload> =
     | Readonly<{ renderLeaf: RenderLeaf<TLeafPayload>; renderLeafHeader?: undefined; retainedLeafContents?: undefined }>
     | Readonly<{ renderLeaf?: undefined; renderLeafHeader: RenderLeaf<TLeafPayload>; retainedLeafContents: readonly SplitCanvasRetainedLeafContent[] }>;
+type SplitMeasurement = Readonly<{ availableSizePx: number; minimumExistingSizePx: number }>;
+
 export type SplitCanvasHostControls = Readonly<{
-    readSplitMeasurement: (leafId: string, direction: SplitCanvasDirection) => Readonly<{ availableSizePx: number; minimumExistingSizePx: number }> | null;
+    readSplitMeasurement: (leafId: string, direction: SplitCanvasDirection) => SplitMeasurement | null;
     resizeSplit: (splitId: string, ratio: number) => boolean;
 }>;
 
@@ -180,6 +182,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         availableSizePx?: number;
         minimumExistingSizePx?: number;
     }>) => void;
+    onFocusedSplitRightMeasurement?: (leafId: string | null, measurement: SplitMeasurement | null) => void;
     entityDrop?: SplitCanvasEntityDrop;
     keyboardEnabled?: boolean;
     controlsRef?: React.MutableRefObject<SplitCanvasHostControls | null>;
@@ -308,6 +311,12 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         props.controlsRef.current = controls;
         return () => { if (props.controlsRef?.current === controls) props.controlsRef.current = null; };
     }, [props.controlsRef, readSplitMeasurement]);
+    const { focusedLeafId } = props.state;
+    const { onFocusedSplitRightMeasurement } = props;
+    React.useLayoutEffect(() => {
+        onFocusedSplitRightMeasurement?.(focusedLeafId, focusedLeafId ? readSplitMeasurement(focusedLeafId, 'right') : null);
+    }, [focusedLeafId, onFocusedSplitRightMeasurement, readSplitMeasurement]);
+
     const handleSplitRequest = React.useCallback((leafId: string, direction: SplitCanvasDirection) => {
         const measurement = readSplitMeasurement(leafId, direction);
         props.onRequestSplitLeaf?.({ leafId, direction, ...(measurement ?? {}) });
