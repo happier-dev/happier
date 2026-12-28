@@ -2753,8 +2753,8 @@ describe('Project deployments page', () => {
       await waitForHomeGovernance(() => {
         expect(deleteEnvironment).toHaveBeenCalledOnce();
         expect(screen.getTextContent()).toContain('Review Stop and remove before deleting it');
-        expect(screen.findAllByProps({ accessibilityRole: 'alert' }).some(alert =>
-          alert.findAllByProps({ testID: 'project-deployments.disposition.refused' }).length > 0)).toBe(true);
+        expect(screen.findAllByProps({ testID: 'project-deployments.disposition.refused' }).some(refusal =>
+          refusal.findAllByProps({ accessibilityRole: 'alert' }).length > 0)).toBe(true);
       });
     } finally { await act(async () => { controller.retire(); }); }
   });

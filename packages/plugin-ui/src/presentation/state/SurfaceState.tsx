@@ -680,12 +680,20 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   ) : (
     props.actionSlot
   ));
+  const sentenceRegion = details && props.accessibilitySemantics ? liveRegionProps : undefined;
+  const blockRegion = sentenceRegion ? undefined : liveRegionProps;
   if (cause) {
+    const sentence = (
+      <>
+        {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
+        {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
+      </>
+    );
     return (
       <View>
         <View
           testID={props.testID}
-          {...liveRegionProps}
+          {...blockRegion}
           style={{
             backgroundColor: bindings.causeFill,
             borderRadius: CAUSE_BLOCK_METRICS.radiusPx,
@@ -694,8 +702,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
             gap: CAUSE_BLOCK_METRICS.gapPx,
           }}
         >
-          {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
-          {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
+          {sentenceRegion ? <View {...sentenceRegion} style={{ gap: CAUSE_BLOCK_METRICS.gapPx }}>{sentence}</View> : sentence}
           {lineActions}
           {detailsBesideToggle ? null : openedDetails}
         </View>
@@ -711,7 +718,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
           : undefined
       }
     >
-      <View {...liveRegionProps}>
+      <View {...blockRegion}>
         <HappierStateLine
           testID={props.testID}
           icon={props.glyph}
@@ -724,15 +731,15 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
           below={detailsBesideToggle ? undefined : openedDetails}
         >
           {props.lineSubtitle != null ? (
-            <View>
+            <View {...sentenceRegion}>
               {bindings.renderText({ role: 'lineTitle', metrics: textMetrics, children: props.lineText })}
               {bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle })}
             </View>
-          ) : bindings.renderText({
-            role: 'line',
-            metrics: textMetrics,
-            children: props.lineText,
-          })}
+          ) : sentenceRegion ? (
+            <View {...sentenceRegion}>
+              {bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineText })}
+            </View>
+          ) : bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineText })}
         </HappierStateLine>
       </View>
       {/* With Details offered the toggle is the QA handle; the code stays out of the tree until opened. */}
