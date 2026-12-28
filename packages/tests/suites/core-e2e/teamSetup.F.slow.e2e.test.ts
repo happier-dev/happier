@@ -14,12 +14,13 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { SavedSecretReferenceV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema,
   WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
@@ -336,6 +337,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     let releaseProjectTurn: string;
     /** Sample names set in the daemon environment. */
     const sampleEnvironmentNames = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'];
+    const requesterCredentialName = 'ANTHROPIC_API_KEY';
 
     const context = () => contextFor(machine);
     const launch = (cwd = machine.workspaceDir) => ({ sessionId: null, intent: 'agent',
@@ -350,7 +352,8 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     const contextFor = ({ target, workspaceDir }: FixtureMachine) => ({ executionRunTargetMachineId: target.machineId,
       externalActionTarget: { kind: 'machine' as const, machineId: target.machineId,
         project: { machineId: target.machineId, directory: workspaceDir } } });
-    const createNative = (testDir: string) => createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: sampleEnvironmentNames,
+    const createNative = (testDir: string) => createIsolatedFakeClaudeControlShim({ testDir,
+      captureEnvironmentKeys: [...sampleEnvironmentNames, requesterCredentialName],
       logFullStdin: true, scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: join(testDir, 'release-project-turn') });
 
     /** One Machine, reached by its custodian and by the given Team members through a Can use grant. */
@@ -408,12 +411,13 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       finally { await Promise.all(disposeMcpEndpoints.map(dispose => dispose())); }
     }, 0);
 
-    async function runNativeControl(account: FixtureAccount, on: SharedMachine = shared) {
+    async function runNativeControl(account: FixtureAccount, on: SharedMachine = shared, credential?: SavedSecretReferenceV1) {
       const context = () => contextFor(on.machine);
       const controlInput = randomUUID();
       const earlierEvents = (await readFakeClaudeLogEvents(on.native.logPath)).length;
       const previousRequestId = on.fixture.requestProxy?.entries().at(-1)?.id ?? 0;
       const control = await account.executeAsPerson('execution.run.start', { ...launch(on.machine.workspaceDir), connectedServices: 'native',
+        ...(credential ? { secretReferenceOverlay: { v: 1, bindings: { [requesterCredentialName]: credential } } } : {}),
         capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         instructions: 'Reply ready.', localInputId: controlInput }, context());
       if (!control.ok) {
@@ -451,6 +455,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
             const observed = environmentAttestation[name];
             return isRecord(observed) && observed.present === true;
           })).toEqual(account === on.custodian ? sampleEnvironmentNames : []);
+          if (credential) expect(environmentAttestation[requesterCredentialName]).toMatchObject({ present: true });
         }
         if (account !== on.custodian) {
           expect(await on.custodian.executeAsPerson('execution.run.get', { sessionId: null, runId: controlId }, context()))
@@ -463,12 +468,20 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       await runNativeControl(custodian);
     });
 
-    it('needs an enrolled requester’s own Machine for a detached Run (Core F3, U3 and U4)', async () => {
+    it('lets an enrolled requester start a detached Run on a Full shared Machine (Core F3, U3 and U4)', async () => {
       expect(await outsider.executeAsPerson('execution.run.start', { ...launch(), instructions: 'Reply ready.' }, context()))
         .toMatchObject({ ok: false });
-      // An enrolled encrypted requester's detached Run needs one of their own Machines.
-      expect(await requester.executeAsPerson('execution.run.start', { ...launch(), instructions: 'Reply ready.' }, context()))
-        .toMatchObject({ ok: false, errorCode: PQ_ACCOUNT_FOREIGN_MACHINE });
+      const saved = await requester.executeAsPerson('secrets.create', {
+        name: 'Requester fixture credential', kind: 'apiKey', value: `requester-fixture-${randomUUID()}`,
+      });
+      if (!saved.ok) throw new Error(`Requester credential fixture refused: ${saved.errorCode}`);
+      const { secretId, secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(saved.result);
+      const listed = await requester.executeAsPerson('secrets.list', { secretId });
+      if (!listed.ok) throw new Error(`Requester credential fixture read refused: ${listed.errorCode}`);
+      const { secrets } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(listed.result);
+      const credential = secrets.find(row => row.secretId === secretId && row.secretRef === secretRef);
+      if (!credential) throw new Error('Requester credential was missing from the catalog');
+      await runNativeControl(requester, shared, { ref: secretRef, revision: credential.updatedAt });
     });
 
     describe('on a Home with Plain Accounts', () => {

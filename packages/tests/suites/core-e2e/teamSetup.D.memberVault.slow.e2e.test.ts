@@ -7,6 +7,7 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamInvitationCreateResultV1Schema } from '@happier-dev/protocol/teams/invitation';
 import { TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
 import { SavedSecretResourceContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -112,7 +113,7 @@ describe('Team setup member-local vault references', () => {
       const requesterContext = { ...context, serverId: requester.ui.serverId };
       const profileId = randomUUID();
       const profile = await requester.ui.executeConfirmed('launch_profiles.create', { expectedRevision: 'absent',
-        profile: { v: 2, id: profileId, name: 'Member vault task', createdAt: 1, updatedAt: 1,
+        profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Member vault task', createdAt: 1, updatedAt: 1,
           envVarRequirements: [{ name: 'TEAM_VAULT_SENTINEL', kind: 'secret', required: true }] } }, requesterContext);
       expect(profile).toMatchObject({ ok: true, result: { status: 'updated' } });
       return profileId;

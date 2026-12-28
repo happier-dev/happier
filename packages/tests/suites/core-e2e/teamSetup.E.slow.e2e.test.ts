@@ -132,7 +132,8 @@ it('TS.E.nativeGh keeps real device output in the requester terminal and cancels
     expect(await ui.execute('machines.agents.signIn.cancel', { machineId, agentId, terminalId }, context))
       .toMatchObject({ ok: true, result: { ok: true } });
   }
-  await waitFor(async () => (await readPrivateOutput()).done, { timeoutMs: 60_000 });
+  expect(await machineTerminalStreamReadBytes(machineId, { terminalId, byteOffset }, { serverId: context.serverId }))
+    .toMatchObject({ ok: false, code: 'terminal_not_found' });
   expect(await ui.execute('machines.agents.signIn.status', { machineId, agentId }, context))
     .toMatchObject({ ok: true, result: { status: 'signedOut' } });
 });
