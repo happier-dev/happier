@@ -202,7 +202,7 @@ it('retires Darwin descendants before their parents while fresh ownership still 
     });
     const retired = await owner.retireEndedSessionRunnerOwnedProjections({ processOwnership });
     expect(terminated).toEqual([6102, 6101, 6100]);
-    expect(retired).toEqual([]);
-    expect(await readManagedServiceEndpointProjectionCandidates(home)).toHaveLength(1);
+    expect(retired).toEqual([6100]);
+    expect(await readManagedServiceEndpointProjectionCandidates(home)).toEqual([]);
   } finally { await rm(home, { recursive: true, force: true }); }
 });

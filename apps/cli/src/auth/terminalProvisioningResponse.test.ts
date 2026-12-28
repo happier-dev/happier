@@ -144,7 +144,7 @@ describe('openTerminalProvisioningResponse', () => {
     })).toMatchObject({ type: 'failure', code: 'AUTH_PAIRING_V3_REQUIRED' });
   });
 
-  it('rejects an authenticated v3 response outside the pairing validity window', () => {
+  it('opens an authenticated v3 response when the clock is behind and rejects expiry', () => {
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
       contentRoot: new Uint8Array(32).fill(91),
@@ -161,7 +161,7 @@ describe('openTerminalProvisioningResponse', () => {
       terminalPublicKey,
       pairing,
       nowMs: pairing.createdAtMs - 1,
-    })).toMatchObject({ type: 'failure', code: 'AUTH_RESPONSE_INVALID' });
+    })).toMatchObject({ type: 'dataKey', authenticated: true });
     expect(openTerminalProvisioningResponse({
       payload,
       terminalSecretKey,

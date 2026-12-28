@@ -174,7 +174,7 @@ describe('paired installation binding', () => {
         expect([await read(full), await read(restricted)]).toEqual([undefined, undefined]);
     });
 
-    it('returns the installation keys a hosted first start is verified against', async () => {
+    it('returns the installation keys and registered binding for a hosted first start', async () => {
         const accountId = 'account-1';
         const machineId = 'machine-1';
         const { paired, store } = await setup({ accountId, machineId, confirmedByServer: true });
@@ -201,7 +201,7 @@ describe('paired installation binding', () => {
             installationBindingByMachineId: { [machineId]: binding }, accountMlDsa65PkByMachineId: { [machineId]: accountMlDsa65Pk } }));
 
         expect(await paired.readConfirmedRestrictedMachineInstallation({ scope, token }))
-            .toEqual({ accountId, installation, hostedDelegation: delegation, installationPublicFacts });
+            .toEqual({ accountId, installation, hostedDelegation: delegation, hostedInstallationBinding: binding, installationPublicFacts });
     });
 
     it('drops the prior binding when a successful pairing supplies no binding', async () => {
