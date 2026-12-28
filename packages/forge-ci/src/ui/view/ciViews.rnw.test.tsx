@@ -31,6 +31,7 @@ import { formatForgeCiDurationV1 } from './format.js';
 import { ForgeCiRunDetailView } from './ForgeCiRunDetailView.js';
 import { ForgeCiRailPanel } from './ForgeCiRailPanel.js';
 import { ForgeCiStateNotice } from './ForgeCiStateNotice.js';
+import { ForgeCiRunWorkflowForm } from './ForgeCiRunWorkflowForm.js';
 import { createForgeCiMountedViewV1 } from '../mountedCiIntent.js';
 
 (
@@ -64,6 +65,7 @@ function boundary(
     job?: Partial<ForgeCiJobV1>;
     cancel?: 'accepted' | 'lost';
     paged?: boolean;
+    failFirstTriggerRead?: boolean;
     rerunToAttempt?: NonNullable<ForgeCiRunV1['currentAttempt']>;
     declined?: 'forceCancelRun' | 'approveForkRun';
   }> = {},
@@ -95,6 +97,13 @@ function boundary(
       if (operation === options.declined) throw new PluginError({ code: 'denied', diagnostics: [
         { severity: 'error', code: 'plugin_action_current_intent_rejected' },
       ] });
+      if (operation === 'readTrigger' && options.failFirstTriggerRead) {
+        const { workflowId, ref } = ForgeCiActionInputSchemasV1.readTrigger.parse(input);
+        if (calls.filter(call => call === 'readTrigger').length === 1) {
+          return { kind: 'unavailable', failure: { class: 'transient', code: 'definition_unavailable' } };
+        }
+        return { kind: 'value', value: { workflowId, ref, revision: 'abc123', dispatchable: true, inputs: [{ name: 'count', type: 'number' }] } };
+      }
       if (operation === 'approveForkRun') return { kind: 'accepted', affected: { repository: run.ref.repository, run: run.ref } };
       if (operation === 'cancelRun') {
         if (options.cancel === 'lost')
@@ -321,6 +330,23 @@ describe('rate-limit read recovery', () => {
     const retry = await fixture.getByRole('button', { name: presentation === 'line' ? 'Retry' : 'Try again' });
     await fixture.press(retry);
     expect(refreshes).toBe(1);
+  });
+});
+
+describe('ForgeCiRunWorkflowForm', () => {
+  it('retries the first failed definition on the same ref without reopening', async () => {
+    const b = boundary({ failFirstTriggerRead: true });
+    const repository = b.run.ref.repository;
+    try {
+      const fixture = await mount(<ForgeCiRunWorkflowForm ci={b.ci} repository={repository}
+        workflowId="42" initialRef="release/current" onStarted={() => undefined} />);
+      await fixture.getByRole('textbox', { label: 'Use workflow from', value: 'release/current' });
+      expect(await fixture.queryByRole('textbox', { label: 'count' })).toBeUndefined();
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
+      expect((await fixture.getByRole('textbox', { label: 'count' })).state?.disabled).not.toBe(true);
+      expect(b.calls).toEqual(['readTrigger', 'readTrigger']);
+      expect(b.inputs).toEqual(Array(2).fill({ repository, workflowId: '42', ref: 'release/current' }));
+    } finally { b.reads.retire(); }
   });
 });
 

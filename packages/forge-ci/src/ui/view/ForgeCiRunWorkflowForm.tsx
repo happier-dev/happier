@@ -114,7 +114,7 @@ function RunWorkflowFormBody({
       )
     ) : readStatus.snapshot?.failure ? (
       <ForgeCiStateNotice
-        presentation="banner"
+        presentation={draft === null ? "surface" : "banner"}
         about={about}
         onRetry={readStatus.refresh}
         state={readForgeOperationStateV1({
