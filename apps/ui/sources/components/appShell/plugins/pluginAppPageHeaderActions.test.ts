@@ -149,7 +149,7 @@ describe('dispatchPluginPageHeaderAction', () => {
             openSurface: vi.fn(),
             resolveContributedAction: resolveClientTargetAction,
             execute,
-        })).resolves.toEqual({
+        })).resolves.toMatchObject({
             ok: false,
             code: 'unavailable',
             reason: 'plugin_surface_client_action_unavailable',

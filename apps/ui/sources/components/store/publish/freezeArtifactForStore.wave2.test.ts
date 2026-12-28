@@ -84,7 +84,7 @@ describe('freezeArtifactForStore Wave 2 Bot projection (R9)', () => {
             selection: 'general_copy',
             generalCopy: {
               title: 'Generalized Skill',
-              entries: [{ path: 'SKILL.md', contentBase64: Buffer.from('PORTABLE_CONTENT').toString('base64'), contentKind: 'utf8' }],
+              entries: [{ path: 'SKILL.md', contentBase64: Buffer.from('---\nname: generalized-skill\ndescription: A portable Skill fixture.\n---\nPORTABLE_CONTENT').toString('base64'), contentKind: 'utf8' }],
             },
           },
         ],
