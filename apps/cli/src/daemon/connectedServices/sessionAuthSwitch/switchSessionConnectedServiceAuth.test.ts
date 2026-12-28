@@ -707,7 +707,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       }
     } finally { first.dispose(); replacement?.dispose(); get.mockRestore(); post.mockRestore(); await rm(directory, { recursive: true, force: true }); }
   });
-  it.each(['manual', 'automatic', 'rematerialize', 'rollback_failed'] as const)('retains a deferred executable replacement refusal (%s)', async mode => {
+  it.each(['manual', 'automatic', 'rematerialize', 'rollback_failed', 'shutdown_deferred', 'shutdown_before_signal', 'shutdown_after_signal'] as const)('retains the cause of an interrupted runner restart (%s)', async mode => {
     const tracked = trackedSession({ processStartTimeMs: 100, processCommandHash: 'launcher-hash' });
     const runner = { pid: 124, processStartTimeMs: 200, processCommandHash: 'runner-hash', processCommand: 'runner' };
     adoptTrackedSessionRunnerIdentity(tracked, runner);
@@ -719,6 +719,17 @@ describe('switchSessionConnectedServiceAuth', () => {
     const previousSpawnOptions = tracked.spawnOptions;
     const profileId = 'new-profile';
     const restartRequestedSessions = new Set<SessionTrackingKey>();
+    const shutdown = new AbortController();
+    const shuttingDown = mode.startsWith('shutdown_');
+    const interrupted: RestartSessionRunnerCompletion = { ok: false, status: 'partial_failure' };
+    const handoff = createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion>({
+      timeoutMs: null, timeoutCompletion: interrupted, supersededCompletion: interrupted, cancelledCompletion: interrupted,
+      lifetime: { signal: shutdown.signal,
+        completion: { ...interrupted, diagnostics: { respawnTerminalReason: 'daemon_shutdown' } } },
+    });
+    const recovery = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now, recover: async () => {
+      throw new Error('The retry should remain scheduled during shutdown');
+    } });
     let deferred!: () => void;
     const pendingBoundary = new Promise<void>(resolve => { deferred = resolve; });
     const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false,
@@ -750,12 +761,22 @@ describe('switchSessionConnectedServiceAuth', () => {
         deferral: { kind: 'connected_service_switch', source: mode === 'manual' ? 'manual' : 'automatic',
           policy: 'defer_until_turn_boundary', turnDeferralQueue: queue,
           target: { serviceId: 'happier.agent.claude/anthropic', profileId, groupId: 'work', generation: 4 } },
+        isShuttingDown: () => shutdown.signal.aborted,
+        completion: mode === 'shutdown_after_signal' ? {
+          hasPending: () => handoff.has('sess_1', child.pid),
+          join: () => handoff.join({ sessionId: 'sess_1', previousPid: child.pid, tracked: child }),
+          create: () => handoff.create({ sessionId: 'sess_1', previousPid: child.pid, tracked: child }),
+        } : undefined,
         isProcessSafeToSignal: witness => isPidSafeHappySessionProcess(witness, {
           readProcessIdentityByPidFn: async pid => ({ pid, processStartTimeMs: pid === child.pid ? 100 : 200,
             command: 'fixture-runner' }),
         }),
-        requestSignal: request => requestConnectedServiceSessionRestartSignal({ pid: child.pid, delayMs: 0,
-          shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure }),
+        requestSignal: async request => {
+          const outcome = await requestConnectedServiceSessionRestartSignal({ pid: child.pid, delayMs: 0,
+            shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure });
+          if (mode === 'shutdown_after_signal' && outcome.status === 'requested') shutdown.abort();
+          return outcome;
+        },
       }),
       persistSessionBindings: async ({ normalizedBindings, rollback }) => {
         if (mode === 'rollback_failed' && persisted.length > 0) throw new Error('Metadata transport unavailable');
@@ -772,14 +793,31 @@ describe('switchSessionConnectedServiceAuth', () => {
       await Promise.race([pendingBoundary, pending.then(result => {
         throw new Error(`Switch settled before restart deferral: ${JSON.stringify(result)}`);
       })]);
-      adoptTrackedSessionRunnerIdentity(tracked, { ...runner, pid: 125, processStartTimeMs: 300 });
-      queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' });
-      await expect(pending).resolves.toMatchObject({ ok: false,
+      if (mode === 'shutdown_deferred') {
+        shutdown.abort();
+        await queue.cancelAll('daemon_shutdown');
+      } else {
+        if (mode === 'shutdown_before_signal') shutdown.abort();
+        if (!shuttingDown) adoptTrackedSessionRunnerIdentity(tracked, { ...runner, pid: 125, processStartTimeMs: 300 });
+        queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'assistant_message_end' });
+      }
+      const result = await pending;
+      expect(result).toMatchObject({ ok: false,
         errorCode: mode === 'rollback_failed' ? 'partial_applied_pending_reconciliation' : 'restart_failed',
         diagnostics: { failurePhase: mode === 'rollback_failed' ? 'reconciliation' : 'restart',
-          restartRefusalReason: 'runner_identity_changed', retryable: false } });
-      expect(signals).not.toHaveBeenCalled();
-      expect(restartRequestedSessions.size).toBe(0);
+          restartRefusalReason: shuttingDown ? 'shutting_down' : 'runner_identity_changed', retryable: shuttingDown } });
+      expect(signals).toHaveBeenCalledTimes(mode === 'shutdown_after_signal' ? 1 : 0);
+      if (mode !== 'shutdown_after_signal') expect(restartRequestedSessions.size).toBe(0);
+      if (shuttingDown && !result.ok) {
+        const serviceId = 'happier.agent.claude/anthropic';
+        const classification = { kind: 'usage_limit', limitCategory: 'usage_limit',
+          serviceId, groupId: 'work', profileId: 'old-profile', resetsAtMs: null, retryAfterMs: null,
+          quotaScope: 'account', providerLimitId: null, action: null, planType: null, rateLimits: null,
+          source: 'structured_provider_error', runtimeIssueFingerprint: 'usage-limit:shutdown' } as const;
+        await recovery.enqueueApplyFailure({ sessionId: 'sess_1', classification, result: { status: 'switch_attempted',
+          result: { ...result, status: 'generation_apply_failed', generation: 4, activeProfileId: profileId } } });
+        expect(recovery.read('sess_1')).toMatchObject({ status: 'waiting', lastError: 'restart_failed' });
+      }
       expect(tracked.spawnOptions).toBe(previousSpawnOptions);
       if (mode !== 'rematerialize' && mode !== 'rollback_failed') {
         expect(persisted).toEqual([
@@ -788,6 +826,7 @@ describe('switchSessionConnectedServiceAuth', () => {
         ]);
       }
     } finally {
+      recovery.dispose();
       await queue.cancelAll('daemon_shutdown');
       signals.mockRestore();
     }

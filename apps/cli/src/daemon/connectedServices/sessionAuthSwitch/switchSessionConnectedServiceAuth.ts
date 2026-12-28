@@ -51,6 +51,7 @@ import type { ConnectedServiceTransitionLockMode } from './locking/connectedServ
 import { runSerializedConnectedServiceTransition } from './locking/runSerializedConnectedServiceTransition';
 import { buildConnectedServiceSwitchContinuationAttemptId } from './buildConnectedServiceSwitchContinuationAttemptId';
 import { resolveTrackedConnectedServiceVendorResumeId } from './resolveTrackedConnectedServiceSwitchContinuityContext';
+import { ConnectedServiceSwitchDeferralConflictError } from './connectedServiceSwitchDeferralQueue';
 import { isConnectedServiceRestartSignalStaleProcessError } from './requestConnectedServiceSessionRestartSignal';
 import { resolveSwitchUxDiagnosticSource } from './resolveSwitchUxDiagnosticSource';
 import {
@@ -380,21 +381,25 @@ class ConnectedServiceRestartNotCompletedError extends Error {
 export function assertConnectedServiceRestartCompleted(
   restart: Awaited<ReturnType<SwitchSessionConnectedServiceAuthInput['restartSession']>>,
 ): void {
-  if (restart && (!restart.signaled || restart.completion?.ok === false)) {
-    throw new ConnectedServiceRestartNotCompletedError(!restart.signaled ? restart.notSignaledReason : undefined);
+  if (!restart) return;
+  if (!restart.signaled) throw new ConnectedServiceRestartNotCompletedError(restart.notSignaledReason);
+  if (restart.completion?.ok === false) {
+    throw new ConnectedServiceRestartNotCompletedError(
+      restart.completion.diagnostics?.respawnTerminalReason === 'daemon_shutdown' ? 'shutting_down' : undefined,
+    );
   }
 }
 
 export function buildConnectedServiceRestartFailureDiagnostics(
   error: unknown,
 ): Pick<SessionConnectedServiceAuthSwitchDiagnostics, 'restartRefusalReason' | 'retryable'> {
-  if (error instanceof ConnectedServiceRestartNotCompletedError && error.notSignaledReason) {
-    return {
-      restartRefusalReason: error.notSignaledReason,
-      // This attempt's captured executable is obsolete; replaying it cannot become safe.
-      ...(error.notSignaledReason === 'runner_identity_changed' ? { retryable: false } : {}),
-    };
-  }
+  const reason = error instanceof ConnectedServiceRestartNotCompletedError ? error.notSignaledReason
+    : error instanceof ConnectedServiceSwitchDeferralConflictError && error.code === 'daemon_shutdown' ? 'shutting_down'
+    : undefined;
+  if (reason === 'shutting_down') return { restartRefusalReason: reason, retryable: true };
+  // This attempt's captured executable is obsolete; replaying it cannot become safe.
+  if (reason === 'runner_identity_changed') return { restartRefusalReason: reason, retryable: false };
+  if (reason) return { restartRefusalReason: reason };
   return isConnectedServiceRestartSignalStaleProcessError(error) ? { retryable: true } : {};
 }
 
@@ -670,7 +675,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   restartSession(tracked: TrackedSession): Promise<void | Readonly<{
     signaled: boolean;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
-    completion?: Readonly<{ ok: boolean }>;
+    completion?: Readonly<{ ok: boolean; diagnostics?: Record<string, unknown> }>;
   }>>;
 	  hotApply(input: Readonly<{
 	    tracked: TrackedSession;

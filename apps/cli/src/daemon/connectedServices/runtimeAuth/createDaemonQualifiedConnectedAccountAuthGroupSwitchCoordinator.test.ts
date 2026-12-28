@@ -728,7 +728,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
     ] as const;
 
     it.each([
-        ...(['stop', 'credit', 'resume', 'new message', 'later turn', 'dated reset', 'dated reset with readable usage'] as const)
+        ...(['stop', 'credit', 'resume', 'new message', 'later turn', 'earliest dated reset', 'dated reset', 'dated reset with readable usage'] as const)
             .map(wake => ({ name: wake, wake, poolWake: null })),
         ...poolWakeCases.map(poolWake => ({ name: `${poolWake.member} ${poolWake.provider}: ${poolWake.change}`, wake: null, poolWake })),
     ])('keeps vendor requests bounded while recovering pool usage limits ($name)', async ({ wake, poolWake }) => {
@@ -764,7 +764,8 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         const credentialRevision = (profileId: string) => profileId === 'primary' ? primaryCredentialRevision : backupCredentialRevision;
         const vendorResetAtMs = Date.now() + 60_000;
         let creditRestored = false;
-        const datedReset = wake === 'dated reset' || wake === 'dated reset with readable usage';
+        const earliestDatedReset = wake === 'earliest dated reset';
+        const datedReset = earliestDatedReset || wake === 'dated reset' || wake === 'dated reset with readable usage';
         let backupHasCredit = wake === 'later turn';
         let answers = 0;
         let providerProof: ReturnType<RuntimeAuthRecoveryScheduler['markProviderOutcomeProofByIdentity']> | undefined;
@@ -783,7 +784,10 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     sourceProviderAccountId: `vendor-${profileId}`,
                     sourceProviderOrganizationId: currentAccount.organization,
                 } : {}),
-                resetsAtMs: currentAccount ? Date.now() + (profileId === 'primary' ? 3 : 2) * 60 * 60_000 : datedReset && profileId === 'primary' ? vendorResetAtMs : null,
+                resetsAtMs: currentAccount ? Date.now() + (profileId === 'primary' ? 3 : 2) * 60 * 60_000
+                    : datedReset && profileId === 'primary' ? vendorResetAtMs
+                    : earliestDatedReset ? vendorResetAtMs + 27 * 60_000
+                    : null,
                 retryAfterMs: null, quotaScope: currentAccount?.organization ? 'organization' : 'account', providerLimitId: currentAccount?.meterId ?? 'weekly',
                 action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
                 runtimeIssueFingerprint: `usage-limit:example:turn-${attempts.length}:${Date.now()}:no-reset`,
@@ -950,10 +954,20 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             if (datedReset) {
                 await vi.advanceTimersByTimeAsync(59_999);
                 expect(attempts).toEqual(['primary', 'backup']);
+                if (earliestDatedReset) {
+                    expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: vendorResetAtMs });
+                    creditRestored = true;
+                }
                 await vi.advanceTimersByTimeAsync(2);
                 expect(attempts).toEqual(['primary', 'backup', 'primary']);
                 await vi.advanceTimersByTimeAsync(180_000);
                 expect(attempts).toHaveLength(3);
+                if (earliestDatedReset) {
+                    expect(vendorRequests.slice(2)).toEqual([{ profileId: 'primary', message: interruptedMessage }]);
+                    expect(answers).toBe(1);
+                    expect(scheduler.read(sessionId)?.status).toBe('recovered');
+                    return;
+                }
                 expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
                 if (wake === 'dated reset') return;
             } else {
