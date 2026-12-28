@@ -1,4 +1,5 @@
 import { tailLiveToolOutput } from '@happier-dev/protocol/activity/liveToolOutput';
+import { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 
 import { resolveLiveSnapshotIntervalMs, type ReadStreamEnvironment } from './streamedTranscriptWriter/env.js';
 
@@ -63,7 +64,11 @@ export function carriesLiveToolOutput(progress: unknown): boolean {
   return isRecord(progress) && Array.isArray(progress.content) && progress.content.length > 0;
 }
 
-function buildProjectedToolInput(snapshot: Readonly<Record<string, unknown>>, redact: LiveToolOutputPolicy['redact']): unknown {
+function buildProjectedToolInput(
+  snapshot: Readonly<Record<string, unknown>>,
+  toolName: string,
+  redact: LiveToolOutputPolicy['redact'],
+): unknown {
   const effectiveRawInput = snapshot.rawInput;
   const args: Record<string, unknown> = isRecord(effectiveRawInput)
     ? { ...effectiveRawInput }
@@ -81,13 +86,9 @@ function buildProjectedToolInput(snapshot: Readonly<Record<string, unknown>>, re
       : null;
   }
   acp.rawInput = Object.hasOwn(snapshot, 'rawInput') ? snapshot.rawInput : null;
-  if (Array.isArray(snapshot.locations)) {
-    args.locations = snapshot.locations;
-    acp.locations = snapshot.locations;
-  } else {
-    args.locations = [];
-    acp.locations = null;
-  }
+  const locations = Array.isArray(snapshot.locations) ? snapshot.locations : null;
+  acp.locations = locations;
+  if (!parseMcpToolWireNameV1(toolName)) args.locations = locations ?? [];
   acp.content = Array.isArray(snapshot.content)
     ? snapshot.content.map((item: unknown) => isRecord(item) && item.type === 'text' && typeof item.text === 'string'
       ? { ...item, text: redact(tailLiveToolOutput(item.text)) } : item)
@@ -105,7 +106,7 @@ export function projectLiveToolSnapshot(
   if (!isRecord(progress) || typeof progress.toolName !== 'string' || progress.toolName.length === 0) return null;
   return {
     toolName: progress.toolName,
-    input: buildProjectedToolInput(progress, redact),
+    input: buildProjectedToolInput(progress, progress.toolName, redact),
     meta: {
       source: 'runtime',
       runtimeEventKind: 'tool-progress',

@@ -790,6 +790,36 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
     expect(fixture.durableRows.size).toBe(1);
   });
 
+  it.each([
+    { rawInput: {}, expectedArgs: {} },
+    { rawInput: { locations: [] }, expectedArgs: { locations: [] } },
+  ])('keeps only the MCP server arguments in a live tool row ($rawInput)', async ({ rawInput, expectedArgs }) => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const fixture = createRuntimeToolProjectionFixture();
+    await projectRuntimeTranscriptEvent({
+      session: fixture.session,
+      provider: 'pi',
+      event: canonicalRuntimeEvent({
+        kind: 'tool-progress',
+        sessionId: 'session-1',
+        emittedAtMs: 101,
+        turnId: 'turn-1',
+        toolCallId: 'call-1',
+        progress: {
+          toolName: 'mcp__walk18__show_card',
+          rawInput,
+          content: [{ type: 'text', text: 'Creating the card' }],
+        },
+      }),
+    });
+
+    const body = fixture.session.sendAgentMessageEphemeral.mock.calls[0]?.[1];
+    if (!body) throw new Error('expected projected tool call');
+    const input = Object.fromEntries(Object.entries(body.input as Record<string, unknown>)
+      .filter(([name]) => !name.startsWith('_')));
+    expect(input).toEqual(expectedArgs);
+  });
+
   it('encodes cleared canonical progress metadata without retaining stale fields', async () => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     const fixture = createRuntimeToolProjectionFixture();

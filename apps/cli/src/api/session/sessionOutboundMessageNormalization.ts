@@ -1,4 +1,5 @@
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol';
+import { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { normalizeToolCallV2, normalizeToolResultV2 } from '@/agent/tools/normalization';
 import { setBoundedMap } from '@/utils/collections/lru';
 import { resolveHappierToolResultObservationProjector } from '@/agent/tools/happierTools/resultObservation';
@@ -21,17 +22,18 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-function ensureOpaqueAcpToolCallInputEnvelope(input: unknown): unknown {
+function ensureOpaqueAcpToolCallInputEnvelope(input: unknown, toolName: string): unknown {
   const record = asRecord(input);
   if (!record) return input;
 
   const hasAcp = Object.prototype.hasOwnProperty.call(record, '_acp');
-  const hasLocations = Object.prototype.hasOwnProperty.call(record, 'locations');
-  if (hasAcp && hasLocations) return input;
+  // MCP inputs are the tool's arguments. ACP's location default is a transport detail.
+  const needsLocations = !Object.hasOwn(record, 'locations') && !parseMcpToolWireNameV1(toolName);
+  if (hasAcp && !needsLocations) return input;
 
   const next: Record<string, unknown> = { ...record };
   if (!hasAcp) next._acp = {};
-  if (!hasLocations) next.locations = [];
+  if (needsLocations) next.locations = [];
   return next;
 }
 
@@ -146,7 +148,7 @@ export function normalizeAcpSessionMessageBody(params: {
       rawInput: hintedRawInput,
       callId,
     });
-    const inputWithOpaque = ensureOpaqueAcpToolCallInputEnvelope(input);
+    const inputWithOpaque = ensureOpaqueAcpToolCallInputEnvelope(input, canonicalToolName);
     const key = getToolCallNameKey(provider, callId);
     setToolCallCacheEntry({
       map: params.toolCallCanonicalNameByProviderAndId,
