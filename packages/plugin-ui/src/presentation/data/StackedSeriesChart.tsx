@@ -196,16 +196,19 @@ function HatchPattern(props: Readonly<{ id: string; color: string }>) {
   </Pattern>;
 }
 
-function HatchSwatch(props: Readonly<{ ink: string }>) {
+function HatchSwatch(props: Readonly<{ ink: string; style?: ViewStyle }>) {
   const id = `hatch-${useId().replace(/:/gu, '')}`;
-  return <Svg width="100%" height="100%"><Defs><HatchPattern id={id} color={props.ink} /></Defs>
+  return <Svg width="100%" height="100%" style={props.style}><Defs><HatchPattern id={id} color={props.ink} /></Defs>
     <Rect width="100%" height="100%" fill={`url(#${id})`} /></Svg>;
 }
 
 /** A column narrower than a compact peak figure ("12.4M") cannot centre it without cutting it at the plot's edge. */
 const PEAK_LABEL_SLOT_PX = 44;
 
-type SeriesBarProps = Readonly<{ top: number; height: number; color: string; opacity: number; fillPattern?: 'hatch'; patternInk: string;
+const barOutline = { borderWidth: HAPPIER_DATA_METRICS.barSeamPx, borderStyle: 'dashed' as const };
+const insetBar = { width: '70%', left: '15%' } satisfies ViewStyle;
+
+type SeriesBarProps = Readonly<{ top: number; height: number; color: string; opacity: number; outline: boolean; inset: boolean; fillPattern?: 'hatch'; patternInk: string;
   motion: StackedSeriesChartProps['barMotion']; reducedMotion: boolean; testID?: string }>;
 type BarChange = NonNullable<NonNullable<StackedSeriesChartProps['barMotion']>['change']>;
 
@@ -220,10 +223,25 @@ function SeriesBar(props: SeriesBarProps) {
     : <StaticSeriesBar {...props} />;
 }
 
+function seriesBarPaint(props: SeriesBarProps): { base: ViewStyle; ink?: ReactNode } {
+  const full: ViewStyle = { position: 'absolute', width: '100%', opacity: props.opacity };
+  if (props.outline) {
+    return { base: { ...full, ...barOutline, borderColor: props.color, backgroundColor: 'transparent' } };
+  }
+  const fill = { backgroundColor: props.color };
+  const hatch = props.fillPattern === 'hatch'
+    ? <HatchSwatch ink={props.patternInk} style={props.inset ? { position: 'absolute', top: 0, left: 0 } : undefined} />
+    : null;
+  if (props.inset && hatch) {
+    // The fill leaves room for the previous outline. The paper hatch still spans the whole column.
+    return { base: full, ink: <><View style={{ ...insetBar, ...fill, position: 'absolute', top: 0, bottom: 0 }} />{hatch}</> };
+  }
+  return { base: { ...full, ...fill, ...(props.inset ? insetBar : null) }, ink: hatch };
+}
+
 function StaticSeriesBar(props: SeriesBarProps) {
-  const base = { position: 'absolute' as const, width: '100%' as const, backgroundColor: props.color, opacity: props.opacity };
-  const pattern = props.fillPattern === 'hatch' ? <HatchSwatch ink={props.patternInk} /> : null;
-  return <View testID={props.testID} style={{ ...base, top: props.top, height: props.height }}>{pattern}</View>;
+  const { base, ink } = seriesBarPaint(props);
+  return <View testID={props.testID} style={{ ...base, top: props.top, height: props.height }}>{ink}</View>;
 }
 
 function AnimatedSeriesBar(props: SeriesBarProps & Readonly<{ change: BarChange; initialHeight: number; animateOnMount: boolean }>) {
@@ -255,12 +273,11 @@ function AnimatedSeriesBar(props: SeriesBarProps & Readonly<{ change: BarChange;
     animation.start();
     return () => animation.stop();
   }, [animatedHeight, props.animateOnMount, props.change, props.height]);
-  const base = { position: 'absolute' as const, width: '100%' as const, backgroundColor: props.color, opacity: props.opacity };
-  const pattern = props.fillPattern === 'hatch' ? <HatchSwatch ink={props.patternInk} /> : null;
+  const { base, ink } = seriesBarPaint(props);
   if (Platform.OS === 'web') {
-    return <View ref={webBar} testID={props.testID} style={{ ...base, top: bottomEdge - paintedHeight.current, height: paintedHeight.current }}>{pattern}</View>;
+    return <View ref={webBar} testID={props.testID} style={{ ...base, top: bottomEdge - paintedHeight.current, height: paintedHeight.current }}>{ink}</View>;
   }
-  return <Animated.View testID={props.testID} style={{ ...base, top: Animated.subtract(bottomEdge, animatedHeight), height: animatedHeight }}>{pattern}</Animated.View>;
+  return <Animated.View testID={props.testID} style={{ ...base, top: Animated.subtract(bottomEdge, animatedHeight), height: animatedHeight }}>{ink}</Animated.View>;
 }
 
 type WebRiseStyle = ViewStyle & {
@@ -528,6 +545,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     if (!seriesIndexById.has(entry.id)) seriesIndexById.set(entry.id, i);
   }
   const hasMultipleNonOverlaySeries = nonOverlaySeriesCount > 1;
+  const hasBarOverlay = props.variant === 'bar' && nonOverlaySeriesCount < props.series.length;
   const bucketIndexById = new Map<string, number>();
   for (let i = 0; i < geometry.buckets.length; i += 1) {
     const bucket = geometry.buckets[i]!;
@@ -1076,13 +1094,17 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
               : geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) + seam;
             const barId = props.testID ? `${props.testID}-bar-${index}-${seriesIndex}` : undefined;
             const ink = entry.color ?? color(seriesIndex);
-            const pattern = partialBuckets?.has(bucket.id) ? 'hatch' : props.series[seriesIndex]?.fillPattern;
-            if (props.barDotColumns && pattern === undefined && barHeight > 0) {
+            const series = props.series[seriesIndex]!;
+            const outline = series.overlay === true;
+            const inset = hasBarOverlay && !outline;
+            const pattern = outline ? undefined : partialBuckets?.has(bucket.id) ? 'hatch' : series.fillPattern;
+            if (props.barDotColumns && !outline && pattern === undefined && barHeight > 0) {
               const current = props.barDotColumns.currentBucketId === bucket.id;
               const dots = Math.max(1, Math.floor(barHeight / 6));
               const radius = Math.min(current ? 2.5 : 2, barHeight / 2);
               return <View key={entry.seriesId} testID={barId ? `${barId}${current ? '-current' : ''}-dots` : undefined}
-                style={{ position: 'absolute', top, height: barHeight, width: '100%', opacity: current || selectedId === bucket.id ? 1 : 0.6 }}>
+                style={{ position: 'absolute', top, height: barHeight, width: '100%', opacity: current || selectedId === bucket.id ? 1 : 0.6,
+                  ...(inset ? { ...insetBar, overflow: 'hidden' } : null) }}>
                 <Svg width="100%" height={barHeight}>
                   {Array.from({ length: dots }, (_, dot) => <Circle key={dot} cx="50%" cy={barHeight - radius - dot * 6}
                     r={radius} fill={current && props.series.length === 1 ? seriesAccent : ink} />)}
@@ -1093,7 +1115,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             return <SeriesBar key={entry.seriesId} testID={barId}
               top={top} height={barHeight}
               color={ink} opacity={entry.opacity ?? (selectedId === bucket.id || props.series.length > 1 || emphasized || props.barEmphasis === 'none' ? 1 : props.barEmphasis === 'maximum' ? Math.max(0.55, 0.9 * barHeight / height) : 0.65)}
-              fillPattern={pattern} patternInk={props.theme.colors.surface}
+              outline={outline} inset={inset} fillPattern={pattern} patternInk={props.theme.colors.surface}
               motion={props.barMotion} reducedMotion={reducedMotion} />;
           })}</StackRise>
           {showsGap(bucket) ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
@@ -1106,7 +1128,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
           {range ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
             testID={props.testID ? `${props.testID}-range-${bucket.id}` : undefined}
             style={{ position: 'absolute', left: 0, right: 0, top: geometry.yAt(range.upper), height: geometry.yAt(range.lower) - geometry.yAt(range.upper),
-              borderWidth: HAPPIER_DATA_METRICS.barSeamPx, borderStyle: 'dashed', borderColor: props.theme.colors.secondaryText, opacity: 0.6 }} /> : null}
+              ...barOutline, borderColor: props.theme.colors.secondaryText, opacity: 0.6 }} /> : null}
           </View>
         </View>;
         const columnKey = props.variant === 'bar' && props.barMotion?.identity === 'slot' ? index : bucket.id;

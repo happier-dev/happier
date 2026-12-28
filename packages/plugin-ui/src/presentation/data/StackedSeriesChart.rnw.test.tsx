@@ -422,6 +422,41 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'observed-bar-2-0')).toBeTruthy();
     } finally { mount.unmount(); }
   });
+  it('centres current fills inside full-width previous outlines, hatches and controls', () => {
+    const input = [
+      { id: 'current', label: 'Current', color: '#235bb7', points: [10, 10, 10].map((y, x) => ({ id: String(x), x, y })) },
+      { id: 'previous', label: 'Previous', color: '#696969', overlay: true, lineStyle: 'dashed' as const,
+        points: [6, 10, 14].map((y, x) => ({ id: String(x), x, y })) },
+    ];
+    const onSelect = vi.fn();
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Visitors" series={input}
+      width={360} viewportHeight={120} variant="bar" size="full" testID="visitors" reducedMotion partialBucketIds={['2']} onSelect={onSelect} />);
+    try {
+      for (const [index, ratio] of [0.6, 1, 1.4].entries()) {
+        const current = find(mount.container, `visitors-bar-${index}-0`);
+        const previous = find(mount.container, `visitors-bar-${index}-1`);
+        const interior = getComputedStyle(previous).backgroundColor;
+        expect(['transparent', 'rgba(0, 0, 0, 0)']).toContain(interior);
+        expect(getComputedStyle(previous).borderTopStyle).toBe('dashed');
+        expect(previous.querySelector('pattern')).toBeNull();
+        expect(Number.parseFloat(previous.style.height) / Number.parseFloat(current.style.height)).toBeCloseTo(ratio);
+        const fill = [current, ...Array.from(current.children)].find(part => getComputedStyle(part).backgroundColor === 'rgb(35, 91, 183)');
+        expect(fill).toBeDefined();
+        expect.soft(getComputedStyle(fill!).width).toBe('70%');
+        expect.soft(getComputedStyle(fill!).left).toBe('15%');
+        expect(getComputedStyle(previous).width).toBe('100%');
+      }
+      const partial = find(mount.container, 'visitors-bar-2-0');
+      expect(getComputedStyle(partial).width).toBe('100%');
+      expect(partial.querySelector('svg')?.getAttribute('width')).toBe('100%');
+      expect(partial.querySelector('pattern')).not.toBeNull();
+      const bucket = find(mount.container, 'visitors-bucket-2');
+      act(() => bucket.click());
+      expect(onSelect).toHaveBeenLastCalledWith('2');
+      expect(bucket.getAttribute('aria-selected') ?? bucket.getAttribute('aria-pressed')).toBe('true');
+    } finally { mount.unmount(); }
+  });
+
   it('draws a partial bucket with the paper hatch on every segment and names it in the key (78 N1)', () => {
     const input = [
       { id: 'a', label: 'Alpha', points: [4, 9, 2].map((y, x) => ({ id: String(x), x, y })) },
@@ -434,6 +469,12 @@ describe('neutral series dataset', () => {
       expect([hatched('spend-bar-0-0'), hatched('spend-bar-0-1'), hatched('spend-bar-1-0'), hatched('spend-bar-1-1'), hatched('spend-bar-2-0')])
         .toEqual([false, false, true, true, true]);
       expect(find(mount.container, 'spend-partial-key').textContent).toBe('Partial');
+      for (const id of ['spend-bar-0-0', 'spend-bar-1-0']) {
+        const segment = find(mount.container, id);
+        expect(getComputedStyle(segment).width).toBe('100%');
+        expect(getComputedStyle(segment).left).toBe('auto');
+        expect(getComputedStyle(segment).backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+      }
     } finally { mount.unmount(); }
     const complete = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Spend" series={input} width={200} viewportHeight={100}
       variant="bar" size="full" testID="spend" showLegend partialBucketIds={[]} partialLabel="Partial" />);
