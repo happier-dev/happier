@@ -1185,6 +1185,11 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     currentVersion: data.currentVersion,
                     pendingKeys: Object.keys(pendingServerSettings).sort(),
                 };
+                if (params.signal?.aborted && params.oneShotServerSettingsMutation
+                    && params.oneShotServerSettingsMutation.rebaseOnConflict !== true) {
+                    // The Home refused this write. Nobody shows the current document any more.
+                    return Object.freeze({ status: 'conflict', currentSettingsVersion: data.currentVersion });
+                }
                 baseline = await baselineFromVersionMismatch(data);
                 if (!params.oneShotServerSettingsMutation) {
                     pendingLegacySessionOrganizationImported = await maybeImportLegacySessionOrganization(

@@ -190,6 +190,10 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
 export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
   accountEncryptionMode: 'e2ee';
   material: AccountScopedContentCryptoMaterial;
+}>): AccountScopedCryptoMaterialSnapshotV1;
+export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
+  accountEncryptionMode: 'e2ee';
+  material: AccountScopedContentCryptoMaterial;
   dataKeyPublicKey?: Uint8Array;
 }>): AccountScopedCryptoMaterialSnapshotV1 {
   if (params.accountEncryptionMode !== 'e2ee') {

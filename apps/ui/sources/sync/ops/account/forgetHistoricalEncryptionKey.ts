@@ -33,6 +33,7 @@ export async function forgetHistoricalEncryptionKey(params: Readonly<{
     const auth = getCurrentAuth();
     const credentials = auth?.credentials;
     const token = credentials?.token;
+    const refreshCredential = credentials?.refreshCredential;
     if (!auth || !credentials || !token) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
     const captured = await captureAccountSettingsRequest({ credentials, ...params });
     const scopeChanged = (): ActionExecuteFailure => ({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
@@ -72,7 +73,7 @@ export async function forgetHistoricalEncryptionKey(params: Readonly<{
         if (!captured.isCurrent()) return scopeChanged();
         if (latest.mode !== 'plain') return { ok: false, errorCode: 'account_encryption_mode_mismatch', error: 'account_encryption_mode_mismatch' };
         const replacementCredentials = {
-            token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
+            token, ...(refreshCredential ? { refreshCredential } : {}),
         };
         captured.prepareCredentialAdoption(replacementCredentials);
         const replacement = await auth.loginWithCredentials(replacementCredentials,
