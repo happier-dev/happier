@@ -2075,8 +2075,10 @@ In the unreleased 0.3 development version, choose the **Session to review**.
 When opened from a Session, the start review offers that Session by default.
 A new Review runs its authored steps once. Choose reviewers and instructions
 for each Review or verification step.
-Executable reviewers can use engines, existing Sessions or models; people receive
-separate required or optional review requests.
+When choosing an executable reviewer for a Review or verification step, select
+an available saved setup under **Roles** or **Presets** to start a fresh reviewer,
+or choose from the other Agent and Session options. People receive separate
+required or optional review requests.
 
 Verification checks findings without changing the code and saves its decisions
 and evidence on the review comments. The result shows persisted findings,
@@ -2216,6 +2218,10 @@ In 0.3 development, a [Role](/agents/roles#automations-on-a-role) or
 [Session preset](/agents/profiles) can give new Sessions repeatable work, such
 as a review after every turn. A trigger shared by the Role and preset attaches
 once. Open **Session Info** and choose **Automations** to see what attached.
+
+In the Session's **Automations**, set **Review my changes** to **Each turn**.
+Under **Who reviews**, choose an available saved setup under
+**Roles** or **Presets**. The resulting reviews appear in **Reviews**.
 
 A start on a Restricted Machine that would attach an Automation is refused
 before it creates a Session. Choose another Machine or use a setup without
