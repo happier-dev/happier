@@ -91,11 +91,11 @@ type HubComposerFill = (suggestion: HomeComposerSuggestionFill) => void;
 function suggestionParams(suggestion: HomeComposerSuggestionFill) {
     return {
         suggestedPrompt: suggestion.prompt,
+        suggestedDirectory: suggestion.placement?.directory,
         ...(suggestion.placement
             ? {
                 spawnServerId: suggestion.placement.serverId ?? undefined,
                 machineId: suggestion.placement.machineId,
-                directory: suggestion.placement.directory,
             }
             : {}),
     };

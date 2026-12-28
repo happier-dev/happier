@@ -660,12 +660,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const simpleNewSessionBottomPadding = 8;
     const { params: requestedRouteParams, promptLink: linkedPrompt } = useNewSessionHostEntry();
     const hostSuggestedPrompt = embeddedHost?.params.suggestedPrompt;
+    const hostSuggestedDirectory = embeddedHost?.params.suggestedDirectory;
     const releaseFailedCreationThenRef = React.useRef<(apply: () => void) => Promise<void>>(async (apply) => apply());
     const managedDraftTouchedRef = React.useRef(false);
     const markPlacementChosen = React.useCallback(() => { managedDraftTouchedRef.current = true; }, []);
     const { params: routeParams, tempSessionData } = useNewSessionTargetRequest(
         typeof hostSuggestedPrompt === 'string'
-            ? { ...requestedRouteParams, suggestedPrompt: hostSuggestedPrompt }
+            ? {
+                ...requestedRouteParams,
+                suggestedPrompt: hostSuggestedPrompt,
+                suggestedDirectory: typeof hostSuggestedDirectory === 'string' ? hostSuggestedDirectory : undefined,
+            }
             : requestedRouteParams,
         releaseFailedCreationThenRef, router.setParams, markPlacementChosen,
     );
@@ -2973,14 +2978,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
 
     const suggestedPrompt = routeParams.suggestedPrompt;
+    const suggestedDirectory = readWorkspacePathSpellingV1(routeParams.suggestedDirectory);
     const draftConflict = input?.draftConflict === true;
     const setEmbeddedParams = embeddedHost?.setParams;
     React.useEffect(() => {
         if (!suggestedPrompt || !setEmbeddedParams || !newSessionLayoutPresented || draftConflict || !draftScope) return;
+        if (suggestedDirectory && explicitMachineId && !directoryIntentFixed) {
+            setSelectedMachineTarget({ machineId: explicitMachineId, path: suggestedDirectory });
+            commitDirectoryIntent({ kind: 'path', path: suggestedDirectory });
+        }
         // The person chose this local suggestion. Edit the same authoring document as typing.
         setSessionPrompt(suggestedPrompt);
-        setEmbeddedParams({ suggestedPrompt: undefined });
-    }, [suggestedPrompt, setEmbeddedParams, newSessionLayoutPresented, draftConflict, draftScope, setSessionPrompt]);
+        setEmbeddedParams({ suggestedPrompt: undefined, suggestedDirectory: undefined });
+    }, [suggestedPrompt, suggestedDirectory, explicitMachineId, directoryIntentFixed, setSelectedMachineTarget,
+        commitDirectoryIntent, setEmbeddedParams, newSessionLayoutPresented, draftConflict, draftScope, setSessionPrompt]);
 
     const launchSessionModeId = cloudSelected && !cloudModes?.some(mode => mode.id === acpSessionModeId) ? null : acpSessionModeId;
     const draftActions = useSessionDraftActions(newSessionComposerDocument.ref, draftScope);

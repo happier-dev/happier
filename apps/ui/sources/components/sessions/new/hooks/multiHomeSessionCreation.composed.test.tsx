@@ -624,18 +624,12 @@ describe('multi-Home Session creation composition', () => {
         });
     }
 
-    async function renderProductionCreateCaller(params: Readonly<{
+    async function arrangeProductionCreateBoundary(params: Readonly<{
         activeServerId: string;
         accountId?: string;
         targetServerId?: string;
-        draftId?: string;
-        mountTemporaryController?: boolean;
-        mountWorkflowComposer?: boolean;
         authoringOriginAtBirth?: boolean;
-        dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
-        launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
         operationProtocolCapabilities?: import('@/sync/domains/state/storageTypes').Machine['operationProtocolCapabilities'];
-        projectContext?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['projectContext'];
         managedInputRuntime?: import('@/sync/domains/state/storageTypes').Machine['managedInputRuntime'];
     }>) {
         const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -693,6 +687,17 @@ describe('multi-Home Session creation composition', () => {
             machineHttpSnapshots.set(new URL(targetProfile.serverUrl).origin, machines);
             storage.getState().applyMachines(machines, true, { sourceServerId: params.targetServerId });
         }
+    }
+
+    async function renderProductionCreateCaller(params: Parameters<typeof arrangeProductionCreateBoundary>[0] & Readonly<{
+        draftId?: string;
+        mountTemporaryController?: boolean;
+        mountWorkflowComposer?: boolean;
+        dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
+        launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
+        projectContext?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['projectContext'];
+    }>) {
+        await arrangeProductionCreateBoundary(params);
         const draftId = params.draftId ?? crypto.randomUUID();
         const activeProfile = profiles.getServerProfileById(params.activeServerId);
         if (!activeProfile) throw new Error('Creation fixture has no active Home profile');
@@ -6914,7 +6919,7 @@ describe('multi-Home Session creation composition', () => {
         };
         const selectMachine = async (machine: Machine) => {
             const renderPicker = readProps().machinePopover?.renderContent;
-            if (!renderPicker) throw new Error('Missing Machine picker');
+            if (typeof renderPicker !== 'function') throw new Error('Missing Machine picker');
             const picker = renderPicker({ maxHeight: 560, requestClose: () => {} });
             await selectMountedComposerMachine(picker, homeAToken, machine, homeAScopeId);
             await hook.rerender();
@@ -6939,6 +6944,74 @@ describe('multi-Home Session creation composition', () => {
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachmentSeeds).toBeUndefined();
             expect(readComposer().attachmentRowItems).toEqual([]);
         } finally { await hook.unmount(); }
+    });
+
+    it('sends a repeated Home suggestion in its folder after manually choosing another folder', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = async url => coreHttp(new URL(url).pathname);
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('home-suggestion', { applyConnectionManager: true }));
+        await arrangeHomeB();
+        await selectHomeView({ version: 1, activeTargetKind: 'server', activeTargetId: homeBScopeId, groups: [] });
+        await arrangeProductionCreateBoundary({ activeServerId: homeAScopeId, targetServerId: homeBScopeId });
+        const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+        const { HubComposerSuggestions } = await import('@/components/hub/composer/suggestions/HubComposerSuggestions');
+        const { NewSessionComposerCard } = await import('../components/NewSessionComposerCard');
+        const { NewSessionShellHostProvider } = await import('../navigation/newSessionEntry');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const machine = storage.getState().machineListByServerId[homeBScopeId]?.find(candidate => candidate.id === 'machine-b');
+        if (!machine) throw new Error('Missing Home B Machine');
+        routeBoundary.params = {};
+        const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/', focused: true, isFocused: () => true, visible: true, navigation }}>
+                <NewSessionShellHostProvider><HubComposerSection suggestions="tiles" /></NewSessionShellHostProvider>
+            </DestinationInstanceContext.Provider>
+        </InjectedAuthProvider>);
+        const composer = (): React.ComponentProps<typeof NewSessionComposerCard>['panelProps'] =>
+            screen.root.findByType(NewSessionComposerCard).props.panelProps;
+        type SuggestionFill = Parameters<NonNullable<React.ComponentProps<typeof HubComposerSuggestions>['onFill']>>[0];
+        const suggestionComponent = 'type' in HubComposerSuggestions && typeof HubComposerSuggestions.type === 'function'
+            ? HubComposerSuggestions.type
+            : HubComposerSuggestions;
+        const fill = (suggestion: SuggestionFill) => act(async () => {
+            const onFill: (value: SuggestionFill) => void = screen.root.findByType(suggestionComponent).props.onFill;
+            onFill(suggestion);
+        });
+        const suggestion = { prompt: 'Review recent changes', placement: { directory: '/workspace/suggested', machineId: machine.id, serverId: homeBScopeId } };
+        const chooseFolder = () => act(async () => {
+            const changeDirectory = composer().onChangeDirectory;
+            if (!changeDirectory) throw new Error('Missing folder selection');
+            await changeDirectory('/workspace/manual');
+        });
+        try {
+            await fill(suggestion);
+            await vi.waitFor(() => expect(composer().selectedPath).toBe(suggestion.placement.directory));
+            await chooseFolder();
+            expect(composer().selectedPath).toBe('/workspace/manual');
+            await fill({ prompt: 'Review local caches', placement: null });
+            expect(composer().promptStore.getPrompt()).toBe('Review local caches');
+            expect(composer().selectedPath).toBe('/workspace/manual');
+            const renderPicker = composer().machinePopover?.renderContent;
+            if (typeof renderPicker !== 'function') throw new Error('Missing Machine picker');
+            await selectMountedComposerMachine(renderPicker({ maxHeight: 560, requestClose: () => {} }), homeAToken, machine, homeBScopeId);
+            expect(composer().selectedPath).toBe('/workspace/manual');
+
+            await fill(suggestion);
+            expect(composer().selectedPath).toBe(suggestion.placement.directory);
+            await chooseFolder();
+            expect(composer().selectedPath).toBe('/workspace/manual');
+            await fill(suggestion);
+            expect(composer().promptStore.getPrompt()).toBe(suggestion.prompt);
+            await act(async () => { await composer().handleCreateSession({ initialMessage: 'skip' }); });
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: { serverId: homeBScopeId, machineId: machine.id },
+                directory: { kind: 'path', path: suggestion.placement.directory },
+            });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('applies an embedded host suggestion to its own draft and writes placement back to the host', async () => {

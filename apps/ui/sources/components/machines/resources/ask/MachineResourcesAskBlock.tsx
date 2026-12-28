@@ -160,11 +160,9 @@ const AskComposer = React.memo(function AskComposer(
     (suggestion: HomeComposerSuggestionFill) => {
       const params = {
         suggestedPrompt: suggestion.prompt,
+        suggestedDirectory: suggestion.placement?.directory,
         spawnServerId: suggestion.placement?.serverId ?? props.serverId,
         machineId: suggestion.placement?.machineId ?? props.machineId,
-        ...(suggestion.placement?.directory
-          ? { directory: suggestion.placement.directory }
-          : {}),
       };
       if (docked && shell) {
         shell.host.setParams(params);
