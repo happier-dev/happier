@@ -9,6 +9,7 @@ import { WebIframeEngine } from './WebIframeEngine';
 import { resolvePluginHostedWebFrameGrants } from '../../../plugins/hostedWeb/sandbox';
 import type { BrowserFrameMessageReceipt } from '../types';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '../../../ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
+import { HostedHtmlMcpAppSurface } from '../../../ui/surfaces/hostedHtml/HostedHtmlMcpAppSurface';
 import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -84,6 +85,24 @@ function mountWidget(source: ArtifactHtmlBundleV1, viewportHeight: number) {
     </div>);
 }
 
+const appToolCalls: string[] = [];
+let setAppVisible: (visible: boolean) => void = () => undefined;
+function McpApp({ html, connectDomains }: Readonly<{ html: string; connectDomains: readonly string[] }>) {
+    const [visible, setVisible] = React.useState(true);
+    setAppVisible = setVisible;
+    const [mcpApp] = React.useState(() => ({ mountKey: 'browser-app', html, csp: { connectDomains }, input: { month: 'May' },
+        result: { content: [{ type: 'text', text: 'Sales 42' }] },
+        callTool: async (name: string) => { appToolCalls.push(name); return { ok: true as const, result: { content: [{ type: 'text', text: `${name} answered` }] } }; } }));
+    return <React.Activity mode={visible ? 'visible' : 'hidden'}>
+        <HostedHtmlMcpAppSurface title="Sales" testID="mcp-app" mcpApp={mcpApp} fallback={<p id="fallback">Ordinary result</p>} />
+    </React.Activity>;
+}
+
+function mountMcpApp(html: string, connectDomains: readonly string[]) {
+    appToolCalls.length = 0;
+    root.render(<McpApp html={html} connectDomains={connectDomains} />);
+}
+
 function mountBundle(bundle: ArtifactHtmlBundleV1, options: Parameters<typeof buildArtifactHtmlDocumentV1>[1] = {}) {
     // The same grant owner the plugin host adapter uses.
     renderFrame({ html: buildArtifactHtmlDocumentV1(bundle, options) }, resolvePluginHostedWebFrameGrants(
@@ -100,6 +119,7 @@ function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: strin
         onUnexpectedNavigation={() => events.push('retired')} />);
 }
 
-Object.assign(globalThis, { hostedFrameHarness: { mount, mountBundle, mountCaller, mountWidget, heights, events, activations, rejections,
+Object.assign(globalThis, { hostedFrameHarness: { mount, mountBundle, mountCaller, mountWidget, mountMcpApp, appToolCalls,
+    showMcpApp: (visible: boolean) => setAppVisible(visible), heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),
     push: (message: unknown) => sendHost?.(message) } });

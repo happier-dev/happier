@@ -33,7 +33,7 @@ import {
     buildCooperativeKeyboardConfiguration, parseCooperativeKeyboardEvent,
     type CooperativeNavigationCommand,
 } from '@happier-dev/peer-mediation/browser/collector/cooperative';
-import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
+import { resolveWebSandboxPageUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { resolveBrowserPreviewRefusal, type BrowserPreviewRefusal, type BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
 
@@ -183,12 +183,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const hostedDocument = props.html !== undefined;
     const hostedSandbox = props.sandbox.split(/\s+/).filter(token => token !== 'allow-same-origin').join(' ');
     const hostOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined;
-    const sandboxUrl = React.useMemo(() => {
-        if (!hostOrigin) return undefined;
-        const url = new URL(`${resolveWebDeploymentBaseUrl()}/mcp-app-sandbox.html`, hostOrigin);
-        url.hash = new URLSearchParams({ hostOrigin }).toString();
-        return url.href;
-    }, [hostOrigin]);
+    const sandboxUrl = React.useMemo(() => hostOrigin ? resolveWebSandboxPageUrl(hostOrigin) : undefined, [hostOrigin]);
     const hostedLoadRef = React.useRef<() => void>(() => undefined);
     const listenedFrameRef = React.useRef<HTMLIFrameElement | null>(null);
 

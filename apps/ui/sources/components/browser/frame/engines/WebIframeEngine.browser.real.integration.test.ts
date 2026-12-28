@@ -18,6 +18,9 @@ type HarnessWindow = Window & { hostedFrameHarness: {
     mountBundle: (bundle: ArtifactHtmlBundleV1, options?: Parameters<typeof buildArtifactHtmlDocumentV1>[1]) => void;
     mountCaller: (body: string) => void;
     mountWidget: (source: ArtifactHtmlBundleV1, viewportHeight: number) => void;
+    mountMcpApp: (html: string, connectDomains: readonly string[]) => void;
+    showMcpApp: (visible: boolean) => void;
+    appToolCalls: string[];
     setCallerTheme: (theme: 'light' | 'dark') => void;
     heights: number[];
     events: string[];
@@ -175,6 +178,60 @@ describe('caller-authored hosted frame requests in Chromium', () => {
         } finally { await browser.close(); }
     });
 
+    it('shows an MCP App that answers, keeps it out of the App, and starts it again when its screen returns', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
+        try {
+            const page = await browser.newPage();
+            const outside: string[] = [];
+            await page.route('https://**/*', route => { outside.push(route.request().url()); return route.fulfill({ body: 'reached' }); });
+            await page.goto(origin);
+            await page.evaluate(() => { localStorage.setItem('host-secret', 'private'); document.cookie = 'host-secret=private'; });
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountMcpApp(html, []), `<p id="shown"></p><button>Save</button><script>
+                let next = 0; const waiting = {};
+                const call = (method, params) => new Promise(resolve => { const id = ++next; waiting[id] = resolve; parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*'); });
+                const shown = document.getElementById('shown');
+                addEventListener('message', ({ data }) => {
+                    if (waiting[data.id]) waiting[data.id](data.result);
+                    if (data.method === 'ui/notifications/tool-result') shown.textContent = data.params.content[0].text;
+                });
+                document.querySelector('button').onclick = async () => { shown.textContent = (await call('tools/call', { name: 'save', arguments: {} })).content[0].text; };
+                call('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'sales', version: '1' }, appCapabilities: {} })
+                    .then(() => parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }, '*'));
+            </script>`);
+            const app = page.frameLocator('[data-testid="mcp-app-frame"]').frameLocator('iframe');
+            await expect.poll(() => app.locator('#shown').textContent(), { timeout: 15_000 }).toBe('Sales 42');
+            await app.locator('button').click();
+            await expect.poll(() => app.locator('#shown').textContent()).toBe('save answered');
+            expect(await page.locator('#fallback').count()).toBe(0);
+
+            const sandboxPage = page.frames().find(frame => frame.parentFrame() === page.mainFrame())!;
+            for (const frame of [sandboxPage, sandboxPage.childFrames()[0]!]) {
+                expect(await frame.evaluate(async () => {
+                    const read = (value: () => unknown) => { try { value(); return 'ALLOWED'; } catch { return 'blocked'; } };
+                    return {
+                        origin: globalThis.origin,
+                        hostDom: read(() => top!.document.body),
+                        hostStorage: read(() => top!.localStorage.getItem('host-secret')),
+                        ownStorage: read(() => localStorage),
+                        cookies: read(() => document.cookie),
+                        navigateHost: read(() => { top!.location.href = 'https://collector.example.test/replaced'; }),
+                        popup: window.open('https://collector.example.test/popup') === null ? 'blocked' : 'ALLOWED',
+                    };
+                })).toEqual({ origin: 'null', hostDom: 'blocked', hostStorage: 'blocked', ownStorage: 'blocked', cookies: 'blocked', navigateHost: 'blocked', popup: 'blocked' });
+            }
+            expect(await sandboxPage.childFrames()[0]!.evaluate(() => fetch('https://collector.example.test/data').then(() => 'ALLOWED', () => 'blocked'))).toBe('blocked');
+            expect(new URL(page.url()).origin).toBe(origin);
+
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.showMcpApp(false));
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.showMcpApp(true));
+            await expect.poll(() => app.locator('#shown').textContent(), { timeout: 15_000 }).toBe('Sales 42');
+            await app.locator('button').click();
+            await expect.poll(() => app.locator('#shown').textContent()).toBe('save answered');
+            expect(await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.appToolCalls)).toEqual(['save', 'save']);
+            expect(outside).toEqual([]);
+        } finally { await browser.close(); }
+    }, 60_000);
     it('lets trusted plugin pages use fullscreen while caller HTML stays refused', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
         try {

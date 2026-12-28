@@ -14384,7 +14384,7 @@ entrypoint. App bindings supply localized text, typography, theme facts and
 typed rendering leaves. Artifact loading, authenticated publication, fragment
 secret custody, audit reads and revision restoration stay with their existing
 host owners. The shared HTML frame owns geometry and loading/error presentation,
-not sandbox admission: the app retains isolated-URL validation, credentialless
+not sandbox admission: the app retains its opaque sandbox page, credentialless
 web framing and private native WebView/navigation policy. These are 0.3
 development source contracts, not evidence of publication or live visual parity.
 

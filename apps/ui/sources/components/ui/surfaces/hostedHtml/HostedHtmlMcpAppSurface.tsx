@@ -131,7 +131,6 @@ function HostedMcpAppDocument({
         csp: mcpApp.csp,
         channel,
     }), [channel, mcpApp.csp, mcpApp.html]);
-    const unavailableProxy = React.useCallback(() => setUnavailable('mcp_app_sandbox_proxy_unavailable'), []);
     const onUnexpectedNavigation = React.useCallback(() => lifecycle.fail('unexpected_navigation'), [lifecycle.fail]);
     const onLoadError = React.useCallback(() => lifecycle.fail('load_failed'), [lifecycle.fail]);
 
@@ -164,7 +163,6 @@ function HostedMcpAppDocument({
 
     const failure = unavailable ?? lifecycle.failure;
     const reloadUnavailable = failure === 'mcp_app_protocol_unsupported'
-        || failure === 'mcp_app_sandbox_proxy_unavailable'
         || failure === 'native_frame_adapter_unavailable'
         || failure === 'hosted_web_profile_isolation_unavailable';
     const fullscreenLabel = expanded ? t('common.close') : t('files.viewer.viewFullScreen');
@@ -197,7 +195,7 @@ function HostedMcpAppDocument({
                                     importantForAccessibility={lifecycle.ready ? 'auto' : 'no-hide-descendants'}>
                                     <HostedFrameHost title={title} mcpApp={presentation} sandbox={SANDBOX} security={SECURITY}
                                         testID={`${testID}-frame`} onNativeHostedHtmlUnavailable={setUnavailable}
-                                        onMcpAppSandboxUnavailable={unavailableProxy} onUnexpectedNavigation={onUnexpectedNavigation}
+                                        onUnexpectedNavigation={onUnexpectedNavigation}
                                         onError={onLoadError} />
                                 </View>
                             </View>

@@ -186,8 +186,10 @@ and **Allow** settings. When Happier asks, respond in the session composer.
 If the app cannot reopen after the session stops, resume the session and rerun
 the originating tool. The ordinary result stays in the conversation.
 
-For a self-hosted web client, configure the [separate MCP Apps sandbox
-origin](/self-hosting/repo-local#mcp-apps-sandbox-for-web-development).
+In a browser the app runs in an isolated frame of the Home you opened. It can't
+read your Happier sign-in, storage or page, and it needs no extra setup. When
+you leave the session's tab and come back, the app starts again with the same
+result.
 
 ## Test and diagnose a server
 

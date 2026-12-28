@@ -30,7 +30,6 @@ export function PluginHostedWebFrame(props: Readonly<{
     url?: string;
     bundle?: ArtifactHtmlBundleV1;
     mcpApp?: McpAppFramePresentation;
-    onMcpAppSandboxUnavailable?: () => void;
     /** Host-selected generated Artifact profile; never a caller HTML grant. */
     generatedArtifact?: boolean;
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
@@ -81,7 +80,7 @@ export function PluginHostedWebFrame(props: Readonly<{
     if (props.mcpApp) {
         return <React.Suspense fallback={null}>
             <McpAppSandboxFrame title={props.title} testID={props.testID} presentation={props.mcpApp}
-                onUnavailable={props.onMcpAppSandboxUnavailable} onError={props.onError} onRetired={props.onUnexpectedNavigation} />
+                onError={props.onError} onRetired={props.onUnexpectedNavigation} />
         </React.Suspense>;
     }
     if (props.desktopArtifact) {
