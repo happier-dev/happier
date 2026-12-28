@@ -127,5 +127,5 @@ export function continueSessionPullRequestFixProgress(previous: SessionPullReque
     fixAttemptLimit: number | null;
 }>): SessionPullRequestFixProgressV1 {
     if (input.fixAttemptLimit === null || !isSessionPullRequestFixSequenceExhausted(previous, input.fixAttemptLimit)) return previous;
-    return { ...previous, continuationRounds: previous.continuationRounds + input.fixAttemptLimit };
+    return { ...previous, continuationRounds: previous.roundsStarted };
 }

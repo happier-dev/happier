@@ -32,7 +32,7 @@ describe('portable Account PR Watch Action', () => {
 
     async function configuredFixFixture(options: { head?: string; expectedHead?: string; closed?: boolean; exhausted?: boolean;
         send?: 'rejected' | 'heldByPerson' | 'unknownThenAccepted' | 'typedError' | 'fanoutFailure' | 'fanoutUnknownThenFailure'; endpointMetadata?: boolean;
-        pollFailure?: ConversationConnectionPollFailureV1 | null } = {}) {
+        pollFailure?: ConversationConnectionPollFailureV1 | null; fixAttemptLimit?: () => number } = {}) {
         const declaration = GITHUB_PLUGIN.manifest.contributes.targetedPluginContributions?.find(entry => typeof entry.target === 'object' && entry.target !== null && 'pluginId' in entry.target && entry.target.pluginId === CHANNELS_PLUGIN.manifest.id);
         if (!declaration) throw new Error('Missing real GitHub Channels contribution');
         const state = new MemoryCollection<Record<string, JsonValue>>();
@@ -95,7 +95,7 @@ describe('portable Account PR Watch Action', () => {
             storage: { account: { collection: () => state } } as unknown as PluginServices['storage'],
             actions: { execute } as unknown as PluginServices['actions'],
             settings: { forScope: () => ({ snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
-                get: async <T extends JsonValue>() => 3 as T, describe: () => [], watch: () => ({ dispose() {} }),
+                get: async <T extends JsonValue>() => (options.fixAttemptLimit?.() ?? 3) as T, describe: () => [], watch: () => ({ dispose() {} }),
                 set: async () => { throw new Error('Read only'); }, reset: async () => { throw new Error('Read only'); } }) },
         };
         const kit = await createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest,
@@ -357,6 +357,53 @@ describe('portable Account PR Watch Action', () => {
             expect(await f.progress()).toMatchObject({ roundsStarted: 0, activeRound: { started: false } });
         } finally { await f.kit.dispose(); }
     });
+    it.each([1, 2, 3])('starts exactly %s more Fix rounds after one continuation', async limit => {
+        let fixAttemptLimit = 3;
+        const f = await configuredFixFixture({ fixAttemptLimit: () => fixAttemptLimit });
+        try {
+            const fallback = f.execute.getMockImplementation()!;
+            const started = new Set<JsonValue>();
+            let sends = 0;
+            f.execute.mockImplementation(async (id, input) => {
+                if (id === 'session.message.send') return { status: 'accepted', localId: `input-${++sends}` };
+                if (id !== 'session.input.result.get') return fallback(id, input);
+                if (!input || typeof input !== 'object' || !('localId' in input)) throw new Error('Expected the retained input');
+                const { localId } = input;
+                return { ok: true, sessionId: 'session-a', localId, acceptedTurnId: localId, ...(started.has(localId)
+                    ? { turnStartWitnessId: localId, result: { kind: 'final_text', text: 'Done' } }
+                    : { result: { kind: 'pending' } }) };
+            });
+            const readRevision = async () => {
+                const row = await f.state.get('pr-1');
+                if (!row) throw new Error('Missing binding');
+                return row.revision;
+            };
+            const requestForRound = async (round: number) => ({
+                ...f.request, expectedRevision: await readRevision(),
+                delivery: { ...f.request.delivery, idempotencyKey: `round-${round}` },
+            });
+            const startRound = async (round: number) => {
+                const request = await requestForRound(round);
+                const localId = `input-${round}`;
+                const receipt = { kind: 'configuredFixResult', result: { status: 'accepted', localId } };
+                await expect(f.invoke(request)).resolves.toEqual(receipt);
+                expect(await f.progress()).toMatchObject({ roundsStarted: round - 1 });
+                started.add(localId);
+                await expect(f.invoke(request)).resolves.toEqual(receipt);
+                expect(await f.progress()).toMatchObject({ roundsStarted: round });
+            };
+            for (const round of [1, 2, 3]) await startRound(round);
+            await expect(f.invoke(await requestForRound(4))).resolves.toEqual({ kind: 'configuredFixHeld', reason: 'exhausted' });
+            fixAttemptLimit = limit;
+            const retry = { kind: 'retryFix', sessionId: 'session-a', bindingId: 'pr-1',
+                expectedRevision: await readRevision() } as const;
+            const outcomes = await Promise.allSettled([f.invoke(retry), f.invoke(retry)]);
+            expect(outcomes.map(outcome => outcome.status).sort()).toEqual(['fulfilled', 'rejected']);
+            for (let round = 4; round <= 3 + limit; round += 1) await startRound(round);
+            await expect(f.invoke(await requestForRound(4 + limit))).resolves.toEqual({ kind: 'configuredFixHeld', reason: 'exhausted' });
+            expect(sends).toBe(3 + limit);
+        } finally { await f.kit.dispose(); }
+    });
     it.each([2, 3, 5, null])('continues an exhausted fixing sequence once through the current binding CAS and effective limit %s', async limit => {
         const state = new MemoryCollection<Record<string, JsonValue>>();
         const value = sessionPullRequestBindingFixture('pr-1', 'session-a', 12);
@@ -407,7 +454,7 @@ describe('portable Account PR Watch Action', () => {
             expect(binding.target.pullRequestWatch?.progress).toEqual(progress);
         } else {
             expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1);
-            expect(binding.target.pullRequestWatch?.progress).toEqual({ ...progress, continuationRounds: limit });
+            expect(binding.target.pullRequestWatch?.progress).toEqual({ ...progress, continuationRounds: progress.roundsStarted });
             expect(binding.authorityEpoch).toBe(1);
             await expect(invoke({ ...request, expectedRevision: row.revision }))
                 .rejects.toMatchObject({ code: 'channels_pr_watch_not_exhausted' });
