@@ -191,10 +191,13 @@ export function attachDesignCanvasGestures(
     const x = box.x - change.base.x;
     const y = box.y - change.base.y;
     const changes = change.targets.map(target => {
-      const styles = designPositionPatch(target.styles, x, y, target.axes);
-      if (change.kind === 'resize') {
-        if (box.width !== change.base.width) styles.width = `${Math.max(1, change.contentWidth + box.width - change.base.width)}px`;
-        if (box.height !== change.base.height) styles.height = `${Math.max(1, change.contentHeight + box.height - change.base.height)}px`;
+      const sizeDelta = change.kind === 'resize'
+        ? { width: box.width - change.base.width, height: box.height - change.base.height }
+        : undefined;
+      const styles = designPositionPatch(target.styles, x, y, target.axes, sizeDelta);
+      if (change.kind === 'resize' && sizeDelta) {
+        if (sizeDelta.width) styles.width = `${Math.max(1, change.contentWidth + sizeDelta.width)}px`;
+        if (sizeDelta.height) styles.height = `${Math.max(1, change.contentHeight + sizeDelta.height)}px`;
       }
       return { layerId: target.layerId, styles };
     });

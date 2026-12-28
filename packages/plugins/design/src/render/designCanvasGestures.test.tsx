@@ -4,6 +4,9 @@ import { act, Profiler, useRef, useEffect, useSyncExternalStore } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { DesignFrameV1Schema, editLayers } from '../artifacts/designWorkV1.js';
+
 import {
   attachDesignCanvasGestures,
   type DesignCanvasCommit,
@@ -407,6 +410,48 @@ describe('design canvas gestures', () => {
     expect(f.card.style.width).toBe('200px');
     expect(f.card.style.height).toBe('');
     await act(async () => f.root.unmount());
+  });
+
+  it.each([
+    ['se', { right: '20px', bottom: '30px' }, { right: '0px', bottom: '10px' }, 'X 100  Y 100  W 220  H 140'],
+    ['nw', { right: '20px', bottom: '30px' }, {}, 'X 120  Y 120  W 180  H 100'],
+    ['se', { left: '100px', top: '100px' }, {}, 'X 100  Y 100  W 220  H 140'],
+    ['nw', { left: '100px', top: '100px' }, { left: '120px', top: '120px' }, 'X 120  Y 120  W 180  H 100'],
+  ] as const)('resizes from %s with authored insets, moving only the dragged edges (%j)', async (edge, insets, changed, readout) => {
+    const styles = { position: 'absolute', width: '200px', height: '120px', ...insets };
+    const f = await mountEditor([], () => styles);
+    f.store.setSelection(['card']);
+    const handle = document.createElement('i');
+    handle.setAttribute('data-design-handle', edge);
+    f.viewport.append(handle);
+    for (const [property, value] of Object.entries(styles)) f.card.style.setProperty(property, value);
+    const start = edge === 'se' ? { x: 300, y: 220 } : { x: 100, y: 100 };
+    const end = { x: start.x + 20, y: start.y + 20 };
+    const size = edge === 'se' ? { width: '220px', height: '140px' } : { width: '180px', height: '100px' };
+    const expected = { ...styles, ...changed, ...size };
+    try {
+      pointer('pointerdown', { ...start, target: handle });
+      pointer('pointermove', { ...end, target: handle });
+      for (const [property, value] of Object.entries(expected)) expect(f.card.style.getPropertyValue(property)).toBe(value);
+      expect(f.card.style.translate).toBe('');
+      expect(f.readout.textContent).toBe(readout);
+      pointer('pointerup', { ...end, target: handle });
+      expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: { ...changed, ...size } }] }]);
+      const tree = importDesignHtml(`<div style="${Object.entries(styles)
+        .map(([key, value]) => `${key}: ${value}`).join('; ')}"></div>`);
+      const nodeId = tree.roots[0]!;
+      const frame = DesignFrameV1Schema.parse({
+        frameId: 'frame', frameRevision: 1, layerTree: tree, styles: {}, stylesheet: '',
+      });
+      const edited = editLayers(frame, [{ op: 'set_styles', nodeId, styles: f.commits[0]!.changes[0]!.styles }], 2);
+      const reopened = DesignFrameV1Schema.parse(JSON.parse(JSON.stringify(edited.frame)));
+      expect(reopened.layerTree.nodes[nodeId]).toMatchObject({ styles: expected });
+      const undo = editLayers(reopened, edited.inverse, 3);
+      expect(undo.frame.layerTree.nodes[nodeId]).toMatchObject({ styles });
+      expect(editLayers(undo.frame, undo.inverse, 4).frame.layerTree.nodes[nodeId]).toMatchObject({ styles: expected });
+    } finally {
+      await act(async () => f.root.unmount());
+    }
   });
 
   it('drags a gradient handle through any angle with zero React commits and commits one property on pointerup', async () => {
