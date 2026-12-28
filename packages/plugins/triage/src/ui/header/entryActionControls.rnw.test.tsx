@@ -281,7 +281,7 @@ describe('the mounted configured entry action controls', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         readResource: async ({ resource }) => {
-          expect(resource).toEqual({ hostRead: 'review.get', input: { reviewId: 'review-1' } });
+          expect(resource).toEqual({ hostRead: 'review.get', input: { reviewId: 'review-1', includeWalkthrough: false } });
           await pending.promise;
           return reviewResource(total);
         },

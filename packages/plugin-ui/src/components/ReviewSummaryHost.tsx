@@ -80,12 +80,11 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const presentationHost = useOptionalPluginUiPresentationHost();
   const { palette } = resolveHappierWorkTheme(usePluginTheme());
   const roundOrdinal = pullRequest?.roundOrdinal;
-  const includeWalkthrough = pullRequest ? false : undefined;
   const detailResource = useLivePluginResourceProjection(
-    reviewDetailResourceReference(reviewId, roundOrdinal, includeWalkthrough), reviewDetailProjection, select,
+    reviewDetailResourceReference(reviewId, roundOrdinal, false), reviewDetailProjection, select,
   );
   const publication = useHappierReviewPublicationEvidence(
-    reviewId, roundOrdinal, pullRequest?.observedHead, { includeWalkthrough },
+    reviewId, roundOrdinal, pullRequest?.observedHead, { includeWalkthrough: false },
   );
   const reviewedAt = publication.reviewedHead;
   // Where the host draws the Review page's own findings (decide, answer, page: FINALISE B3), that owner reads them; the

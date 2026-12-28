@@ -13,7 +13,7 @@ const digest = `sha256:${'1'.repeat(64)}`;
 
 const RAW_USER_ID = 'e47cce90-1361-41c5-8176-11345c8ae910';
 
-type ReviewFixture = Readonly<{ requestedVerdict?: boolean; findingsFail?: boolean }>;
+type ReviewFixture = Readonly<{ requestedVerdict?: boolean; findingsFail?: boolean; walkthrough?: Promise<void> }>;
 
 async function mountReview(needsDecision: number, sink: Readonly<{ opened: unknown[]; reads: unknown[] }>, options: ReviewFixture = {}) {
   const input = createTriageSourceV1Fixture().detailInput;
@@ -32,6 +32,7 @@ async function mountReview(needsDecision: number, sink: Readonly<{ opened: unkno
         readResource: async ({ resource }) => {
           if (typeof resource === 'string' || !('hostRead' in resource)) throw new Error('Expected the admitted Review Resource');
           sink.reads.push(resource);
+          if (resource.hostRead === 'review.get' && resource.input.includeWalkthrough !== false) await options.walkthrough;
           const value = resource.hostRead === 'review.get' ? {
             review: { reviewId: 'review/one', state: 'completed', counts: { total: 1, needsDecision } },
             human: { needsYou: { needsYou: needsDecision > 0 || options.requestedVerdict === true,
@@ -61,11 +62,11 @@ function fillOf(name: string): string {
 
 it('embeds the shared Review summary, whose own link opens the selected Review', async () => {
   const sink = { opened: [] as unknown[], reads: [] as unknown[] };
-  const fixture = await mountReview(1, sink);
+  const fixture = await mountReview(1, sink, { walkthrough: new Promise(() => {}) });
   try {
     const open = await fixture.findByRole('button', { name: 'Open review' });
     await expect(fixture.getByText('Settings modal remounts on every tab switch')).resolves.toBeDefined();
-    expect(sink.reads).toContainEqual({ hostRead: 'review.get', input: { reviewId: 'review/one' } });
+    expect(sink.reads).toContainEqual({ hostRead: 'review.get', input: { reviewId: 'review/one', includeWalkthrough: false } });
     // One way into the Review: the summary's own link, never a second full-width button.
     await expect(fixture.queryByRole('button', { name: 'Open Review' })).resolves.toBeUndefined();
     await act(async () => { await fixture.press(open); });

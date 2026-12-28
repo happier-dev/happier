@@ -19,6 +19,7 @@ import { useOptionalHappierTabPanelActivityInternal } from '../presentation/navi
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
 import { reviewDetailProjection, reviewDetailResourceReference } from './reviewDetailProjection.js';
+export { reviewDetailResourceReference } from './reviewDetailProjection.js';
 export { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
 import type {
   PluginUiResourceEntry,
