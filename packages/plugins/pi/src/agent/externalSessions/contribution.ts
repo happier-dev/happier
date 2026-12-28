@@ -1176,7 +1176,6 @@ async function listPiCandidatesByActivity(params: Readonly<{
       signal: request.signal,
       readRows: async (rows) => await mapWithConcurrency(rows, PI_IO_CONCURRENCY, async (row) => await inspectPiCandidateFile({
         filePath: row.filePath,
-        fullScanLineLimit: request.maxItems,
         updatedAtMs: row.updatedAtMs,
       })),
       fitsAppend: (candidates, proposed, next) => {
@@ -1632,7 +1631,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
               }
               return await inspectPiCandidateFile({
                 filePath: item.filePath,
-                fullScanLineLimit: request.maxItems,
                 matchesMetadata,
               });
             }));
@@ -1679,7 +1677,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             }
             candidate = await inspectPiCandidateFile({
               filePath,
-              fullScanLineLimit: request.maxItems,
             });
             if (candidate && control) {
               const remoteSessionId = candidate.remoteSessionId;
