@@ -134,7 +134,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         : unregisteredComputer
         ? `Your message was not sent. ${unregisteredComputer}`
         : cause === 'execution_run_not_running'
-        ? 'The Run has already finished, so your message was not sent. If it was a Review, ask for a follow-up instead.'
+        ? 'The Run has already finished, so your message was not sent. If you stopped a kept Run, use `happier session run ensure --session-id SESSION_ID --run-id RUN_ID --resume` and send again. For a Review, ask for a follow-up.'
         : cause === 'access_removed'
         ? 'Your access to this machine was withdrawn, so your message was not sent. Continue in a new session on a machine you can use.'
         : code === 'session_input_target_unavailable' && cause === 'target_unavailable'

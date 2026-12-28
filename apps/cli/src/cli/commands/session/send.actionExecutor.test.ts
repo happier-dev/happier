@@ -810,7 +810,7 @@ describe('happier session send truthfulness over the canonical admission status'
     }
   });
 
-  it('says in plain words that the Run has finished and the message was not sent', async () => {
+  it('shows how to resume a stopped kept Run when the send is refused', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
     execute.mockResolvedValueOnce({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable',
       failureCause: { phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: 'execution_run_not_running', httpStatus: null } } });
@@ -822,6 +822,7 @@ describe('happier session send truthfulness over the canonical admission status'
     }
     expect(text.text()).toMatch(/run has already finished/i);
     expect(text.text()).toMatch(/not sent/i);
+    expect(text.text()).toContain('happier session run ensure --session-id SESSION_ID --run-id RUN_ID --resume');
     expect(text.text()).not.toContain('session_input_target_unavailable');
     expect(process.exitCode).toBe(1);
   });
