@@ -210,7 +210,7 @@ const nativeTunnelState = vi.hoisted(() => ({
         nativeTunnelState.listener?.();
         return lease;
     }),
-    releaseTunnel: vi.fn(async (leaseId: string) => {
+    retireTunnel: vi.fn(async (leaseId: string) => {
         nativeTunnelState.leases = nativeTunnelState.leases.filter((lease) => lease.leaseId !== leaseId);
         nativeTunnelState.listener?.();
     }),
@@ -307,7 +307,7 @@ vi.mock('@/sync/runtime/nativeSshTunnels/runtime', () => ({
     getNativeSshTunnelRuntime: () => ({
         ensureTunnel: nativeTunnelState.ensureTunnel,
         listTunnels: () => ({ leases: nativeTunnelState.leases, platformLimitations: [] }),
-        releaseTunnel: nativeTunnelState.releaseTunnel,
+        retireTunnel: nativeTunnelState.retireTunnel,
         markSuspended: vi.fn(),
         markForeground: vi.fn(async () => undefined),
         subscribe: vi.fn((listener: () => void) => {
@@ -375,7 +375,7 @@ vi.mock('@/components/systemTasks/nativeSshBridgeInterruptionStore', () => ({
             nativeTunnelState.listener = null;
             nativeTunnelState.startLifecycle.mockClear();
             nativeTunnelState.ensureTunnel.mockClear();
-            nativeTunnelState.releaseTunnel.mockClear();
+            nativeTunnelState.retireTunnel.mockClear();
             nativeTunnelState.hostKeyPromptResolver = null;
             nativeTunnelState.setHostKeyPromptResolver.mockClear();
             nativeTunnelState.authPromptResolver = null;
@@ -1030,7 +1030,7 @@ await import('./collection/remoteHostsCollectionController');
             status: 'failed',
             startedAt: '2026-05-06T10:00:00.000Z',
         }];
-        if (failure === 'native-error') nativeTunnelState.releaseTunnel.mockRejectedValueOnce(new Error('native_stop_failed'));
+        if (failure === 'native-error') nativeTunnelState.retireTunnel.mockRejectedValueOnce(new Error('native_stop_failed'));
 
         const { RemoteHostsScreen } = await loadRemoteHostsScreen();
         if (failure === 'policy-off') {
@@ -1052,10 +1052,10 @@ await import('./collection/remoteHostsCollectionController');
 
         if (failure === 'policy-off') {
             await vi.waitFor(() => expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage'));
-            expect(nativeTunnelState.releaseTunnel).not.toHaveBeenCalled();
+            expect(nativeTunnelState.retireTunnel).not.toHaveBeenCalled();
             return;
         }
-        expect(nativeTunnelState.releaseTunnel).toHaveBeenCalledWith('native-lease-failed');
+        expect(nativeTunnelState.retireTunnel).toHaveBeenCalledWith('native-lease-failed');
         expect(modalSpies.alert).toHaveBeenCalledWith('common.error', 'errors.operationFailed');
     });
 

@@ -157,7 +157,7 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
             if (request.actionId === 'remote_hosts.tunnel.stop') {
                 if (request.input.target.kind === 'native') {
                     if (getDefaultSystemTaskRunner().mode !== 'native') throw new RemoteHostOperationError('native_host_required');
-                    await getNativeSshTunnelRuntime().releaseTunnel(request.input.target.leaseId);
+                    await getNativeSshTunnelRuntime().retireTunnel(request.input.target.leaseId);
                     return { ok: true, result: { status: 'released' } };
                 }
                 const runner = getDefaultSystemTaskRunner();

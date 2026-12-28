@@ -182,6 +182,34 @@ export function createNativeSshTunnelRuntime(params: Readonly<{
         return disposal;
     }
 
+    async function finishTunnel(leaseId: string, operation: 'releaseTunnel' | 'retireTunnel'): Promise<void> {
+        const credentialsRefs = credentialRefsByLeaseId.get(leaseId);
+        const releasingSupervisor = supervisor;
+        const releasingLifetime = accountLifetimeBinding?.lifetime;
+        try {
+            await releasingSupervisor[operation](leaseId);
+            if (!ownsCredentialCleanup(releasingSupervisor, releasingLifetime)) return;
+            const leaseStillRetained = releasingSupervisor.listTunnels().leases
+                .some((lease) => lease.leaseId === leaseId);
+            if (credentialsRefs && !leaseStillRetained) {
+                for (const credentialsRef of credentialsRefs.values()) {
+                    clearNativeSshTunnelCredentialResolution(credentialsRef);
+                }
+                credentialRefsByLeaseId.delete(leaseId);
+            }
+        } catch (error) {
+            if (credentialsRefs && ownsCredentialCleanup(releasingSupervisor, releasingLifetime)) {
+                for (const credentialsRef of credentialsRefs.values()) {
+                    clearNativeSshTunnelCredentialResolution(credentialsRef);
+                }
+                credentialRefsByLeaseId.delete(leaseId);
+            }
+            throw error;
+        } finally {
+            notify();
+        }
+    }
+
     return {
         async ensureTunnel(request: NativeSshTunnelRequest): Promise<NativeSshTunnelLease> {
             if (withdrawn) throw new Error('native_ssh_tunnel_account_retired');
@@ -209,33 +237,8 @@ export function createNativeSshTunnelRuntime(params: Readonly<{
         listTunnels(): NativeSshTunnelSnapshot {
             return readSnapshot();
         },
-        async releaseTunnel(leaseId: string): Promise<void> {
-            const credentialsRefs = credentialRefsByLeaseId.get(leaseId);
-            const releasingSupervisor = supervisor;
-            const releasingLifetime = accountLifetimeBinding?.lifetime;
-            try {
-                await releasingSupervisor.releaseTunnel(leaseId);
-                if (!ownsCredentialCleanup(releasingSupervisor, releasingLifetime)) return;
-                const leaseStillRetained = releasingSupervisor.listTunnels().leases
-                    .some((lease) => lease.leaseId === leaseId);
-                if (credentialsRefs && !leaseStillRetained) {
-                    for (const credentialsRef of credentialsRefs.values()) {
-                        clearNativeSshTunnelCredentialResolution(credentialsRef);
-                    }
-                    credentialRefsByLeaseId.delete(leaseId);
-                }
-            } catch (error) {
-                if (credentialsRefs && ownsCredentialCleanup(releasingSupervisor, releasingLifetime)) {
-                    for (const credentialsRef of credentialsRefs.values()) {
-                        clearNativeSshTunnelCredentialResolution(credentialsRef);
-                    }
-                    credentialRefsByLeaseId.delete(leaseId);
-                }
-                throw error;
-            } finally {
-                notify();
-            }
-        },
+        releaseTunnel: leaseId => finishTunnel(leaseId, 'releaseTunnel'),
+        retireTunnel: leaseId => finishTunnel(leaseId, 'retireTunnel'),
         markSuspended(): void {
             suspended = true;
             supervisor.markSuspended();

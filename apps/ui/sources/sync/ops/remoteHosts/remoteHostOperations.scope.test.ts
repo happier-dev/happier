@@ -27,10 +27,14 @@ const [{ getActiveServerSnapshot }, { setActiveServerId },
 
 // Global test cleanup resets runtimeFetch after every case. Reinstall the
 // genuine HTTP boundary before the next captured Account can issue a request.
-beforeEach(() => { installHomeGovernanceBoundaries(home); });
+beforeEach(() => {
+    installHomeGovernanceBoundaries(home);
+    vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'native');
+});
 
 afterEach(async () => {
     await standardCleanup();
+    vi.unstubAllEnvs();
     publishAppliedActiveServerRuntimeAvailability(false);
     await home.reset();
 });
@@ -64,12 +68,12 @@ it('removes the reviewed local trust pin and refuses to clear keys added after r
     } finally { store.clear(); account.dispose(); }
 });
 
-it('releases only the captured native lease through the real runtime and leaves the neighboring tunnel usable', async () => {
-    vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'native');
+it('stops a twice-connected native endpoint through the real runtime and leaves the neighboring tunnel usable', async () => {
     const { createNativeSshTunnelSupervisor } = await import('@/sync/runtime/nativeSshTunnels/supervisor');
-    const { getNativeSshTunnelRuntime, disposeNativeSshTunnelRuntime } = await import('@/sync/runtime/nativeSshTunnels/runtime');
+    const { getNativeSshTunnelRuntime, disposeNativeSshTunnelRuntime, readNativeSshTunnelCredentialResolution } = await import('@/sync/runtime/nativeSshTunnels/runtime');
     await disposeNativeSshTunnelRuntime();
     const liveHandles = new Set<string>();
+    const stopLoopbackTunnel = vi.fn(async (handle: string) => { liveHandles.delete(handle); });
     // The adapter is the native OS/process boundary; both lease owners remain real.
     const runtime = getNativeSshTunnelRuntime({ createSupervisor: () => createNativeSshTunnelSupervisor({
         adapter: {
@@ -78,26 +82,49 @@ it('releases only the captured native lease through the real runtime and leaves 
                 liveHandles.add(nativeTunnelId);
                 return { nativeTunnelId, localPort: request.remoteHostId === 'first' ? 49152 : 49153 };
             },
-            stopLoopbackTunnel: async handle => { liveHandles.delete(handle); },
+            stopLoopbackTunnel,
         },
         probe: async () => ({ ok: true }),
     }) });
     await runtime.markForeground();
-    const request = (remoteHostId: string) => ({ remoteHostId, sshTarget: 'dev@private.example', destinationHost: '127.0.0.1' as const,
-        destinationPort: 3005, purpose: 'server-http' as const,
-        credentialsRef: { remoteHostId, credentialId: 'credential', storage: 'session-memory' as const } });
-    const first = await runtime.ensureTunnel(request('first'));
-    const second = await runtime.ensureTunnel(request('second'));
     const serverId = await home.addHome({ name: 'Tunnel owner', serverUrl: 'https://tunnel-owner.test', accountId: 'account' });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { getDefaultSystemTaskRunner } = await import('@/components/systemTasks');
+    const { NATIVE_SSH_SUPPORTED_TASK_KINDS } = await import('@/components/systemTasks/bridges/native');
+    const { connectRemoteHostFromDevice } = await import('@/components/settings/remoteHosts/remoteHostTaskOperations');
+    const { buildNativeSshTunnelRequestFromRemoteHostConfig } = await import('@/components/settings/remoteHosts/remoteHostOutcomeActions');
     const account = await captureLazyActionAccountContext(serverId);
+    const runner = { ...getDefaultSystemTaskRunner(), capabilities: { nativeSsh: {
+        available: true, supportsLoopbackTunnel: true, supportedTaskKinds: NATIVE_SSH_SUPPORTED_TASK_KINDS,
+    } } };
+    const config = { sshTarget: 'dev@private.example', sshPort: null, sshAuth: 'password' as const,
+        password: 'fixture', identityFilePath: '', identityPrivateKey: '', sshConfigFilePath: '' };
+    const connect = (remoteHostId: string) => connectRemoteHostFromDevice({
+        remoteHostId, serverId, runner, config, assertCurrent: () => account.assertCurrent(),
+    });
     try {
-        expect(await createUiRemoteHostActionExecuteV1(account)({ actionId: 'remote_hosts.tunnel.stop',
-            input: { target: { kind: 'native', leaseId: first.leaseId } } }, {}))
-            .toMatchObject({ ok: true, result: { status: 'released' } });
-        expect(runtime.listTunnels().leases.map(lease => lease.leaseId)).toEqual([second.leaseId]);
-        expect([...liveHandles]).toEqual(['native-second']);
-    } finally { account.dispose(); await disposeNativeSshTunnelRuntime(); vi.unstubAllEnvs(); }
+        expect(await connect('first')).toEqual({ status: 'connected' });
+        expect(await connect('first')).toEqual({ status: 'connected' });
+        expect(await connect('second')).toEqual({ status: 'connected' });
+        const [first, second] = runtime.listTunnels().leases;
+        expect(first?.remoteHostId).toBe('first');
+        expect(second?.remoteHostId).toBe('second');
+        if (!first || !second) throw new Error('Expected the two connected endpoints');
+        const published: string[][] = [];
+        const unsubscribe = runtime.subscribe(() => published.push(runtime.listTunnels().leases.map(lease => lease.leaseId)));
+        try {
+            expect(await createUiRemoteHostActionExecuteV1(account)({ actionId: 'remote_hosts.tunnel.stop',
+                input: { target: { kind: 'native', leaseId: first.leaseId } } }, {}))
+                .toMatchObject({ ok: true, result: { status: 'released' } });
+            expect.soft(runtime.listTunnels().leases.map(lease => lease.leaseId)).toEqual([second.leaseId]);
+            expect.soft(published.at(-1)).toEqual([second.leaseId]);
+            expect.soft([...liveHandles]).toEqual(['native-second']);
+            expect.soft(stopLoopbackTunnel.mock.calls).toEqual([['native-first']]);
+            expect.soft(readNativeSshTunnelCredentialResolution(
+                buildNativeSshTunnelRequestFromRemoteHostConfig({ remoteHostId: 'first', config }).credentialsRef,
+            )).toBeNull();
+        } finally { unsubscribe(); }
+    } finally { account.dispose(); await disposeNativeSshTunnelRuntime(); }
 });
 
 it.each(['list', 'read', 'duplicate'] as const)('serves the current destination %s Action without awaiting history maintenance', async operation => {

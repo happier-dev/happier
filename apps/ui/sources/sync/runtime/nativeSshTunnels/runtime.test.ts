@@ -393,6 +393,7 @@ describe('app native SSH tunnel runtime', () => {
         let releaseCalls = 0;
         const lease = createLease();
         const supervisor: NativeSshTunnelSupervisor = {
+            retireTunnel: vi.fn(async () => undefined),
             ensureTunnel: vi.fn(async () => lease),
             listTunnels: vi.fn(() => ({
                 leases: releaseCalls < 2 ? [lease] : [],
@@ -466,6 +467,7 @@ describe('app native SSH tunnel runtime', () => {
         expect(loaded).not.toBeNull();
 
         const supervisor: NativeSshTunnelSupervisor = {
+            retireTunnel: vi.fn(async () => undefined),
             ensureTunnel: vi.fn(async () => {
                 throw new Error('native_ssh_tunnel_probe_failed');
             }),
@@ -496,6 +498,7 @@ describe('app native SSH tunnel runtime', () => {
 
         const lease = createLease();
         const supervisor: NativeSshTunnelSupervisor = {
+            retireTunnel: vi.fn(async () => undefined),
             ensureTunnel: vi.fn(async () => lease),
             listTunnels: vi.fn(() => ({ leases: [lease], platformLimitations: [] })),
             releaseTunnel: vi.fn(async () => {
