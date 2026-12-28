@@ -571,6 +571,8 @@ export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({
   members: z.array(z.object({
     accountId: z.string(),
     teamProviderStandardHoursThisMonth: z.optional(z.number().check(z.minimum(0))),
+    /** Estimate from the Team's configured USD rates. Absent when a rate is unavailable for any of the member's Team provider hours. */
+    teamProviderEstimatedCostUsdThisMonth: z.optional(z.number().check(z.minimum(0))),
     meters: z.array(z.object({
       metric: z.string(),
       reserved: z.int().check(z.minimum(0)),

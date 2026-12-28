@@ -18,7 +18,7 @@ import { readAccountPlanLapseStateInTx, readCloudComputerSourcesInTx, readSeated
 import { readStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocument';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readHomeComputeAccess, readHomeComputeDailySpendUsd, resolveHomeComputerPlans } from './homeComputeSettings';
-import { countActiveHomeProviderLeasesInTx, readComputeLeaseEntryInTx, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
+import { countActiveHomeProviderLeasesInTx, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import type { ResolvedAllowance } from '@/app/plans/accountLimits';
 
 // Keep the stored names of the first two tiers readable.
@@ -513,9 +513,13 @@ function teamProviderCommitment(lease: Readonly<{ startedAt: Date | null; resour
 /** Monthly usage per member, split between the Team plan and the Team's own providers. */
 export async function readTeamComputerUsageInTx(tx: Tx, teamId: string, now: Date, member?: { accountId: string }) {
     const since = utcMonthStart(now);
-    const providerIds = new Set((await tx.teamComputeProvider.findMany({ where: { teamId }, select: { id: true } })).map(row => row.id));
+    const slots = member ? null : await readComputeProviderSlotsInTx(tx, { kind: 'team', teamId });
+    const providerIds = new Set((slots ?? await tx.teamComputeProvider.findMany({
+        where: { teamId }, select: { id: true },
+    })).map(row => row.id));
+    const rates = new Map(slots?.map(({ id, entry }) => [id, entry?.standardHourUsd] as const));
     const measured = await tx.sandboxCreditEntry.groupBy({
-        by: ['accountId', 'kind'],
+        by: member ? ['accountId', 'kind'] : ['accountId', 'kind', 'bucket'],
         where: { ...measuredThisMonth(now), teamId, ...(member ? { ...member, kind: measuredTeamProviderSpendKind } : {}) },
         _sum: { credits: true },
     });
@@ -523,20 +527,26 @@ export async function readTeamComputerUsageInTx(tx: Tx, teamId: string, now: Dat
         where: { teamId, status: { in: [...activeStatuses] }, ...(member ? { ...member, provider: { in: [...providerIds] } } : {}) },
         select: { accountId: true, resourceTier: true, startedAt: true, provider: true, expiresAt: true },
     });
-    const usage = new Map<string, { plan: number; teamProvider: number; teamProviderHeld: number }>();
-    const add = (accountId: string, source: 'plan' | 'teamProvider' | 'teamProviderHeld', credits: number) => {
+    const usage = new Map<string, { plan: number; teamProvider: number; teamProviderHeld: number; estimatedCostUsd: number | null }>();
+    const add = (accountId: string, source: 'plan' | 'teamProvider' | 'teamProviderHeld', credits: number, provider?: string) => {
         if (credits <= 0) return;
-        const row = usage.get(accountId) ?? { plan: 0, teamProvider: 0, teamProviderHeld: 0 };
+        const row = usage.get(accountId) ?? { plan: 0, teamProvider: 0, teamProviderHeld: 0, estimatedCostUsd: 0 };
         row[source] += credits;
+        if (!member && source === 'teamProvider' && row.estimatedCostUsd !== null) {
+            const rate = provider === undefined ? undefined : rates.get(provider);
+            // A partial estimate would understate the total.
+            row.estimatedCostUsd = rate === undefined ? null
+                : row.estimatedCostUsd + (credits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR) * rate;
+        }
         usage.set(accountId, row);
     };
     for (const entry of measured) {
-        add(entry.accountId, entry.kind === measuredTeamProviderSpendKind ? 'teamProvider' : 'plan', entry._sum.credits ?? 0);
+        add(entry.accountId, entry.kind === measuredTeamProviderSpendKind ? 'teamProvider' : 'plan', entry._sum.credits ?? 0, entry.bucket);
     }
     for (const lease of active) {
         const used = runningUsage(lease, since, now);
         const suppliedByTeam = providerIds.has(lease.provider);
-        add(lease.accountId, suppliedByTeam ? 'teamProvider' : 'plan', used);
+        add(lease.accountId, suppliedByTeam ? 'teamProvider' : 'plan', used, lease.provider);
         if (member && suppliedByTeam) add(lease.accountId, 'teamProviderHeld', teamProviderCommitment(lease, since, now, used) - used);
     }
     return usage;

@@ -962,6 +962,28 @@ describe('Team › Usage', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('shows included hours and only the recorded Team provider estimate', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true });
+    harness.answer(serverId, USAGE_PATH, { body: {
+      quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] },
+      members: [
+        { accountId: 'account-nora', meters: [{ metric: 'sandbox_credits', reserved: 0, settled: 500 }],
+          teamProviderStandardHoursThisMonth: 1, teamProviderEstimatedCostUsdThisMonth: 4.5 },
+        { accountId: 'account-jun', meters: [], teamProviderStandardHoursThisMonth: 2 },
+      ],
+    } });
+    const screen = await renderScreen(<TeamUsageScreen serverId={serverId} teamId="team-1" />);
+    const { t } = await import('@/text');
+    const { formatComputeUsd } = await import('@/components/settings/compute/computePresentation');
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-provider-hours'));
+    const text = screen.getTextContent();
+    expect.soft(text).toContain(t('planSurface.included'));
+    expect.soft(text).toContain(`${formatComputeUsd(4.5)} ${t('homeGovernance.compute.estimated')}`);
+    expect(text).toContain(t('cloudComputers.hours', { hours: '2' }));
+    expect(text).not.toContain(formatComputeUsd(0));
+    await screen.unmount();
+  });
+
   it('shows a Team admin the pooled use and one row per member, with guests on their own plan', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true });
     harness.answer(serverId, USAGE_PATH, { body: {

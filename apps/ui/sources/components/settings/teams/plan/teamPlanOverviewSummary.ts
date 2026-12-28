@@ -79,9 +79,10 @@ export function teamUsageOverviewSummary(
 type TeamUsageMember = TeamUsageResponseV1['members'][number];
 
 /** Hours on the Team's own providers this month, most first. They are billed to the Team and use none of its plan. */
-export function teamProviderHoursByMember(usage: TeamUsageResponseV1): readonly Readonly<{ accountId: string; hours: number }>[] {
+export function teamProviderHoursByMember(usage: TeamUsageResponseV1): readonly Readonly<{ accountId: string; hours: number; estimatedCostUsd?: number }>[] {
   return usage.members
-    .flatMap(({ accountId, teamProviderStandardHoursThisMonth: hours = 0 }) => hours > 0 ? [{ accountId, hours }] : [])
+    .flatMap(({ accountId, teamProviderStandardHoursThisMonth: hours = 0, teamProviderEstimatedCostUsdThisMonth: estimatedCostUsd }) =>
+      hours > 0 ? [{ accountId, hours, ...(estimatedCostUsd === undefined ? {} : { estimatedCostUsd }) }] : [])
     .sort((a, b) => b.hours - a.hours);
 }
 
