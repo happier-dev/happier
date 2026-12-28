@@ -52,7 +52,8 @@ import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
 import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import { DeploymentDomainsList, projectDeploymentBuiltInAddresses, type DeploymentDomainRowActions, type DomainCredentialRole, type DomainItem } from './DeploymentDomainRow';
 import { isProviderDomainSettingUp } from './deploymentDomainAttention';
-import { useMachineDisplayNamesById } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById, useMachineField } from '@/sync/store/hooks';
+import { readBuiltinRelayAccessProviderId } from '@happier-dev/cli-common/relayAccess/catalog';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
@@ -427,6 +428,7 @@ export function DeploymentDomainsPanel(
           taken={items.flatMap(item => item.content.hostname ? [item.content.hostname] : [])}
           generatedDomains={editing.generatedDomains === true}
           recordedIngress={content?.ingress}
+          serverId={serverId}
           provider={editing.targetLink.provider}
           inspect={editing.actions.inspectPlatformTarget}
           services={services}
@@ -601,6 +603,7 @@ function DomainAddForm(
     taken: readonly string[];
     generatedDomains: boolean;
     recordedIngress?: DeploymentEnvironmentContentV1['ingress'];
+    serverId: string;
     provider?: DeploymentTargetLinkContentV1 | null;
     inspect?: DomainIngressInspection;
     /** The definition's selected Compose services; empty means Service is typed. */
@@ -694,7 +697,17 @@ function DomainAddForm(
   const typedPort = target.enteredPort?.service === null;
   const port = target.enteredPort && (typedPort || target.enteredPort.service === service) ? target.enteredPort.value
     : servicePorts.length === 1 ? String(servicePorts[0]) : '';
-  const [ingressMode, setIngressMode] = useInlineAddDraftField<IngressMode>(props.draftKey, 'ingressMode', props.recordedIngress?.kind === 'cloudflareTunnel' ? 'cloudflare' : 'environment');
+  const [chosenIngressMode, setIngressMode] = useInlineAddDraftField<IngressMode | null>(props.draftKey, 'ingressMode', null);
+  const servingMachineId = workloads?.length === 1 ? workloads[0]?.id : undefined;
+  const posture = useMachineField(servingMachineId ?? '', 'metadata', 'reachabilityPosture', {
+    serverId: props.serverId,
+    enabled: servingMachineId !== undefined && chosen === 'own' && !provider && !props.recordedIngress && chosenIngressMode === null,
+  });
+  const defaultIngress = posture?.defaultServiceIngress;
+  const namedTunnelDefault = defaultIngress?.kind === 'provider'
+    && readBuiltinRelayAccessProviderId(defaultIngress.selection.provider) === 'cloudflareNamed';
+  const ingressMode = chosenIngressMode
+    ?? (props.recordedIngress?.kind === 'cloudflareTunnel' || namedTunnelDefault ? 'cloudflare' : 'environment');
   const needsZone = props.provider?.providerEnvironment?.selection.kind === 'script';
   const principal = props.provider?.credentialPrincipal;
   const linkedZone = needsZone ? principal?.kind === 'account' && principal.target.kind === 'account'

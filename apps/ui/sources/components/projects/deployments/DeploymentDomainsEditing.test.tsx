@@ -14,10 +14,13 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import {
   act,
   createDeferred,
+  createMachineFixture,
   standardCleanup,
   waitForTestEvent,
 } from '@/dev/testkit';
 import { t } from '@/text';
+import { storage } from '@/sync/domains/state/storageStore';
+import { MachineReachabilityPostureV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { temporaryAddressProviderLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -2078,6 +2081,76 @@ describe('Environment → Domains: one Find, then a tunnel Happier can create (r
     credentialRefs: [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount' as const, account } }] });
   const created = selection({ kind: 'create', name: 'docs.happier.dev' });
   const adopted = selection({ kind: 'adopt', tunnelId: 'tunnel-1', name: 'office' });
+  it.each(['already published', 'late', 'late after choosing Caddy'] as const)(
+    'offers the serving computer’s named tunnel as a visible default (%s)', async timing => {
+      const detail = createDeploymentEnvironmentDetailV1();
+      const machineId = detail.targetLinks[0]!.targetLink.members[0]!.machineId;
+      const machine = createMachineFixture({ id: machineId });
+      const base = created.config.controller;
+      const posture = MachineReachabilityPostureV1Schema.parse({
+        revision: 1, management: { providers: [], publicSsh: { kind: 'closed' } },
+        defaultServiceIngress: { kind: 'provider', selection: {
+          ...created,
+          config: { hostname: 'home.example.test', controller: {
+            ...base, zoneId: 'home-zone', tunnel: { kind: 'create', name: 'home' },
+            owned: [{ hostname: 'home.example.test', expectedService: 'http://localhost:3000' }],
+            dnsOwnership: [{ hostname: 'home.example.test', recordId: 'home-record' }],
+          } },
+        } },
+      });
+      const publish = (reachabilityPosture?: typeof posture) => act(async () => {
+        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, reachabilityPosture } }],
+          false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+      });
+      const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async (_action, input) =>
+        (input as { zoneId?: string }).zoneId
+          ? { ok: true, value: { kind: 'ready', options: [{ label: 'office', selection: adopted }] } }
+          : { ok: true, value: { kind: 'ready', zones: [{ zoneId: 'zone-1', name: 'happier.dev' }], options: [] } });
+      const actions = { ...domainActions(detail), inspectPlatformTarget };
+      await publish(timing === 'already published' ? posture : undefined);
+      const { screen, controller, settle } = await renderDomains(detail, [], actions);
+      const caddy = `${id}.ingress.mode:environment`;
+      const cloudflare = `${id}.ingress.mode:cloudflare`;
+      const isChosen = (tile: string) => screen.findByTestId(tile)?.props.accessibilityState?.checked;
+      try {
+        expect(await settle(id)).not.toBeNull();
+        await screen.pressByTestIdAsync(id);
+        if (timing !== 'already published') {
+          expect(isChosen(caddy)).toBe(true);
+          if (timing === 'late after choosing Caddy') await screen.pressByTestIdAsync(caddy);
+          await publish(posture);
+        }
+        await act(async () => {
+          screen.changeTextByTestId(`${id}.host`, 'docs.happier.dev');
+          screen.changeTextByTestId(`${id}.port`, '3000');
+        });
+        if (timing === 'late after choosing Caddy') {
+          expect(isChosen(caddy)).toBe(true);
+          await screen.pressByTestIdAsync(`${id}.save`);
+          await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledOnce());
+          expect(actions.addDomain.mock.calls[0]?.[0]).not.toHaveProperty('content.ingress');
+          return;
+        }
+        expect(isChosen(cloudflare)).toBe(true);
+        expect(actions.inspectPlatformTarget).not.toHaveBeenCalled();
+        const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+        await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account', account }, null));
+        await screen.pressByTestIdAsync(`${id}.ingress.zones.read`);
+        await vi.waitFor(() => expect(actions.inspectPlatformTarget.mock.calls[1]?.[1]).toMatchObject({
+          hostname: 'docs.happier.dev', zoneId: 'zone-1',
+        }));
+        await screen.pressByTestIdAsync(`${id}.save`);
+        await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          content: expect.objectContaining({ ingress: adopted }),
+        })));
+      } finally {
+        await screen.unmount();
+        controller.retire();
+        await publish();
+      }
+    },
+  );
+
   async function findChoices(existing: readonly unknown[], previewDomainDns?: () => Promise<never>, automaticSelection = false,
     refusal?: { addDomain: () => Promise<unknown>; openRecovery: () => void }) {
     const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async (_action, input) => (input as { zoneId?: string }).zoneId
