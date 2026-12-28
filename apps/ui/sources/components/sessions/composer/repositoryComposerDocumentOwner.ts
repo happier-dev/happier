@@ -180,14 +180,17 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
         read: () => input.isCurrent?.() === false
             ? { document: EMPTY_DOCUMENT, revision: observed.revision }
             : refresh(),
-        observe: (listener) => input.isCurrent?.() === false
-            ? () => undefined
-            : subscribeSessionDraft(input.scope, address, () => {
-            if (input.isCurrent?.() === false) return;
-            const previousRevision = observed.revision;
-            const next = refresh();
-            if (next.revision !== previousRevision) listener();
-        }),
+        observe: (listener) => {
+            if (input.isCurrent?.() === false) return () => undefined;
+            let deliveredRevision = refresh().revision;
+            return subscribeSessionDraft(input.scope, address, () => {
+                if (input.isCurrent?.() === false) return;
+                const { revision } = refresh();
+                if (revision === deliveredRevision) return;
+                deliveredRevision = revision;
+                listener();
+            });
+        },
         apply: (expectedRevision, mutation) => {
             if (input.isCurrent?.() === false) return { status: 'composerUnavailable' };
             const current = refresh();
