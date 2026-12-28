@@ -1255,15 +1255,32 @@ describe('Oh My Pi public External Sessions contribution', () => {
       ]));
 
       await appendFile(sessionFilePath, appendBytes);
-      const after = await reader.readAfterTranscript({ ...linked, cursor: before.value.tailCursor });
-      if (!after.ok || after.value.outcome !== 'advanced') throw new Error('Expected the native resume to advance');
-      expect.soft(after.value.items).toHaveLength(2);
-      expect.soft(after.value.items[1]).toMatchObject({
-        raw: { role: 'agent', content: { data: { type: 'message', message: 'EXTERNAL_READER_REPLY_SECOND' } } },
+      const bookkeeping = {
+        items: [],
+        diagnostics: [{ code: 'non_transcript_record_skipped', severity: 'benign', count: 1 }],
+      };
+      const expectedPages = [
+        { ...bookkeeping, hasMore: true },
+        { items: [{ raw: { role: 'user' } }], hasMore: true },
+        { items: [{
+          raw: { role: 'agent', content: { data: { type: 'message', message: 'EXTERNAL_READER_REPLY_SECOND' } } },
+        }], hasMore: true },
+        { ...bookkeeping, hasMore: false },
+      ];
+      let cursor = before.value.tailCursor;
+      for (const expected of expectedPages) {
+        const after = await reader.readAfterTranscript({ ...linked, cursor, maxItems: 1 });
+        if (!after.ok || after.value.outcome !== 'advanced') throw new Error('Expected the native resume to advance');
+        expect(after.value).toMatchObject(expected);
+        expect(after.value.nextCursor).not.toBe(cursor);
+        expect(after.value.diagnostics ?? []).not.toEqual(expect.arrayContaining([
+          expect.objectContaining({ code: 'external_sessions_transcript_unsupported_record' }),
+        ]));
+        cursor = after.value.nextCursor;
+      }
+      await expect(reader.readAfterTranscript({ ...linked, cursor, maxItems: 1 })).resolves.toEqual({
+        ok: true, value: { outcome: 'already_current' },
       });
-      expect.soft(after.value.diagnostics ?? []).not.toEqual(expect.arrayContaining([
-        expect.objectContaining({ code: 'external_sessions_transcript_unsupported_record' }),
-      ]));
     } finally { await kit.dispose(); }
   });
 
