@@ -121,6 +121,8 @@ export type NativeComposeActivatedProject = Readonly<{
     composeArgs: readonly string[];
     services: readonly string[];
     health: 'healthy' | 'unverified';
+    /** After a restore: the services that connect to the restored data and did not come up cleanly. */
+    notStarted?: readonly string[];
     durableData?: 'present' | 'absent';
     removalInventory(): AdoptedComposeActivationV1;
     routingGeneration(): NativeComposeRoutingGeneration;
@@ -2114,10 +2116,21 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                     // Supported Compose builds expose --wait on up but not start.
                     // Resume the admitted running set without recreating containers
                     // or starting dependencies that were deliberately stopped.
-                    const startArgs = ['up', '--wait', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', ...runningServices];
-                    const start = await authorize([...capture.composeArgs, ...startArgs], request.signal,
-                        undefined, false, runtimeProjection(startArgs));
-                    try { await runAuthorized(start, request.signal, true, authority); } finally { await start.release(); }
+                    const start = async (services: readonly string[]) => {
+                        const startArgs = ['up', '--wait', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', ...services];
+                        const launched = await authorize([...capture.composeArgs, ...startArgs], request.signal,
+                            undefined, false, runtimeProjection(startArgs));
+                        try { await runAuthorized(launched, request.signal, true, authority); } finally { await launched.release(); }
+                    };
+                    const onVolume = runningServices.filter(service => reboundVolume?.targetsByService.has(service));
+                    const clients = runningServices.filter(service => !onVolume.includes(service));
+                    if (onVolume.length) await start(onVolume);
+                    // The restored volume is judged by its own services. The proof below names a client that didn't come up.
+                    if (clients.length) await start(clients).catch(error => {
+                        if (request.signal?.aborted) throw error;
+                        logger.warnLocalFile('[Native Compose] A service did not start on restored data',
+                            projectActionFailureCauseV1(error, 'deployment.native.activate', { allowUnknownErrorCode: false }));
+                    });
                 }
                 input.onReferenceAddresses?.(launch.deploymentReferenceAddresses ?? []);
                 input.onTelemetryProjection?.(telemetryProjection);

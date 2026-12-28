@@ -22090,6 +22090,8 @@ settingsSession: {
       restoreCodeUnchanged: "正在运行的代码保持不变。",
       restoreIntegrityUnavailable: "数据已恢复。PostgreSQL 的可选附加检查 amcheck 未运行，因为此数据库不包含它。正在运行的代码保持不变。",
       restoreReplacedKept: "被替换的数据会保留在服务器上，直到下一次恢复。",
+      restoreNotStarted: ({ services }: { services: string }) => `数据已恢复。尚未稳定运行：${services}`,
+      restoreUndoneKept: "恢复的数据也会保留在服务器上，包括应用保存到其中的内容。",
       restoreEarlierKept: "之前恢复留下的数据也仍在那里。",
       restoreEarlierRemoved: ({ times }: { count: number; times: string }) => `应用恢复运行后，之前的恢复（${times}）保留的副本将被移除。其中保存着应用在该次恢复之前保存的内容。`,
       restoreCheckAgain: "该检查已过期。请重新检查备份。",

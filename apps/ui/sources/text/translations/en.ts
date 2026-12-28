@@ -24885,6 +24885,8 @@ const enProjects = {
       restoreCodeUnchanged: "The running code is unchanged.",
       restoreIntegrityUnavailable: "Your data is restored. PostgreSQL’s optional extra check, amcheck, wasn’t run because this database doesn’t include it. The running code is unchanged.",
       restoreReplacedKept: "The replaced data stays on the server until the next restore.",
+      restoreNotStarted: ({ services }: { services: string }) => `Data restored. Not running steadily yet: ${services}`,
+      restoreUndoneKept: "The restored data stays on the server too, with anything the app saved to it.",
       restoreEarlierKept: "Data from earlier restores is still there too.",
       restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `The copy kept by the restore of ${times} is removed once the app runs again. It holds what the app saved up to that restore.`
         : `The copies kept by the restores of ${times} are removed once the app runs again. Each holds what the app saved up to that restore.`,

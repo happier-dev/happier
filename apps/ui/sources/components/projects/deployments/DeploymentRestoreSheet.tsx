@@ -553,7 +553,13 @@ function DeploymentRestoreSheet(
       ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
         t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
       : guidance.reason ?? t(integrityUnavailable ? 'projects.deployments.restoreIntegrityUnavailable' : 'projects.deployments.restoreCodeUnchanged');
-    const replacedCopy = restored && isRecord(evidence?.replacedCopy) ? evidence.replacedCopy.name : undefined;
+    // A finished restore names the data it replaced, an undone one the restored data it left.
+    const replacedCopy = isRecord(evidence?.replacedCopy) ? evidence.replacedCopy.name : undefined;
+    const undoneCopy = !restored && typeof replacedCopy === 'string' ? replacedCopy : undefined;
+    const [notStarted] = guidance.notStarted;
+    const { onOpenRecovery, onOpenServiceLogs } = props;
+    const openLogs = !notStarted ? undefined : onOpenServiceLogs ? () => onOpenServiceLogs(notStarted)
+      : onOpenRecovery ? () => onOpenRecovery('logs') : undefined;
     const earlierCopies = restored && isRecord(evidence?.earlierCopies) ? evidence.earlierCopies : null;
     const earlierFailure = ActionFailureCauseV1Schema.safeParse(earlierCopies?.failureCause);
     const earlierFailureCode = earlierFailure.success ? earlierFailure.data.errorCode ?? earlierFailure.data.phase : undefined;
@@ -575,7 +581,8 @@ function DeploymentRestoreSheet(
         : result.kind === 'outcome_unknown' ? freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshUnknown'
           : 'projects.deployments.restoreUnknown'
         : 'projects.deployments.restoreRecoveryRequired');
-    const technicalDetails = failure ? [...guidance.details, ...failure.technicalDetails.map(line => `${line.label}: ${line.value}`)] : undefined;
+    const technicalDetails = failure ? [...guidance.details, ...(undoneCopy ? [undoneCopy] : []),
+      ...failure.technicalDetails.map(line => `${line.label}: ${line.value}`)] : undefined;
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.restore" style={deploymentSheetStyles.body}>
@@ -585,7 +592,7 @@ function DeploymentRestoreSheet(
               title={guidance.title ?? title}
               description={guidance.reason
                 ?? (result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : failure?.reason ?? undefined)}
-              points={guidance.points}
+              points={undoneCopy ? [...(guidance.points ?? []), [t('projects.deployments.restoreUndoneKept')]] : guidance.points}
               details={technicalDetails}
               tone="danger"
               announce="alert"
@@ -596,15 +603,20 @@ function DeploymentRestoreSheet(
               testID={testID}
               size="details"
               layout="inline"
-              kind={restored && !guidance.points && !earlierFailure.success ? 'success' : 'warning'}
-              title={title}
+              kind={restored && !guidance.points && !notStarted && !earlierFailure.success ? 'success' : 'warning'}
+              title={guidance.title ?? title}
               reason={[failure?.reason ?? fallbackReason, ...(guidance.points?.flat() ?? []),
-                replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
+                undoneCopy ? t('projects.deployments.restoreUndoneKept') : '',
+                restored && replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
                 earlierCopies ? t('projects.deployments.restoreEarlierKept') : ''].filter(Boolean).join(' ')}
               // The card opens its details only beside a code.
-              diagnosticCode={guidance.details.length > 0 ? 'access_not_restored'
+              diagnosticCode={guidance.details.length > 0 ? 'access_not_restored' : notStarted ? 'service_not_steady'
                 : earlierFailureCode ?? (restored || superseded ? undefined : code)}
               diagnosticDetail={technicalDetails?.join('\n') ?? ([...guidance.details, ...copyDetails].join('\n') || undefined)}
+              // A plain success has no details to open.
+              note={copyDetails.length > 0 && !guidance.points && !notStarted && !earlierFailureCode ? copyDetails.join('\n') : undefined}
+              action={openLogs ? { label: t('deploymentRecovery.action.service_not_stopped'),
+                onPress: () => { onClose(); openLogs(); } } : undefined}
             />
           )}
           {restoredExclusions ? <Text>{restoredExclusions}</Text> : null}

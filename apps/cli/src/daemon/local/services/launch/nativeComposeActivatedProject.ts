@@ -33,6 +33,7 @@ export function createNativeComposeActivatedProject(input: Readonly<{
     };
     return {
         composeArgs: input.composeArgs, services: current.services, health: generation.health,
+        ...(generation.notStarted.length ? { notStarted: generation.notStarted } : {}),
         ...(input.durableData ? { durableData: input.durableData } : {}),
         removalInventory: input.removalInventory,
         routingGeneration() {

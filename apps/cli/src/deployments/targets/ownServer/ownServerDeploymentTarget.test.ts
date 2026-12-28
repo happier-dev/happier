@@ -3894,9 +3894,9 @@ describe('own-server target at the Action host boundary', () => {
                             expect(promotionSource.targetLinks[0]!.targetLink.activeDeploymentId).toBe('source-current-release');
                             const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean)
                                 .map(line => JSON.parse(line) as { kind: string; argv?: string[] });
-                            expect(events.filter(event => event.kind === 'safetyBytes')).toHaveLength(1);
-                            expect(events.findIndex(event => event.kind === 'safetyBytes'))
-                                .toBeLessThan(events.findIndex(event => event.kind === 'imported'));
+                            // The import fills a separate database: the present one is saved before it is renamed, and not at all when the import fails.
+                            expect(events.filter(event => event.kind === 'safetyBytes' || event.kind === 'rename').map(event => event.kind))
+                                .toEqual(scenario === 'public_preview_copy_failure' ? [] : ['safetyBytes', 'rename', 'rename']);
                             expect(events.filter(event => event.kind === 'restic' && event.argv?.includes(recordedCapture.repository.repository))
                                 .every(event => !event.argv?.includes('backup'))).toBe(true);
                             expect(recoveryCapture.content.ownServer?.preMigrationBackup).toEqual(recordedCapture);

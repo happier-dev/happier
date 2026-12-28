@@ -22278,6 +22278,8 @@ settingsSession: {
       restoreCodeUnchanged: "Działający kod pozostaje bez zmian.",
       restoreIntegrityUnavailable: "Twoje dane zostały przywrócone. Dodatkowe, opcjonalne sprawdzenie PostgreSQL, amcheck, nie zostało wykonane, ponieważ ta baza danych go nie zawiera. Działający kod pozostaje bez zmian.",
       restoreReplacedKept: "Zastąpione dane pozostają na serwerze do następnego przywracania.",
+      restoreNotStarted: ({ services }: { services: string }) => `Dane przywrócone. Jeszcze nie działa stabilnie: ${services}`,
+      restoreUndoneKept: "Przywrócone dane też pozostają na serwerze, razem ze wszystkim, co aplikacja w nich zapisała.",
       restoreEarlierKept: "Są tam też nadal dane z wcześniejszych przywracań.",
       restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `Kopia pozostawiona przez przywracanie (${times}) zostanie usunięta, gdy aplikacja znów zacznie działać. Zawiera to, co aplikacja zapisała do tego przywracania.`
         : `Kopie pozostawione przez przywracania (${times}) zostaną usunięte, gdy aplikacja znów zacznie działać. Każda zawiera to, co aplikacja zapisała do danego przywracania.`,

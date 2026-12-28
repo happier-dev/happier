@@ -21333,6 +21333,8 @@ La meva pregunta: `,
       restoreCodeUnchanged: "El codi en execució no canvia.",
       restoreIntegrityUnavailable: "Les teves dades s’han restaurat. La comprovació addicional i opcional de PostgreSQL, amcheck, no s’ha executat perquè aquesta base de dades no la inclou. El codi en execució no canvia.",
       restoreReplacedKept: "Les dades substituïdes es queden al servidor fins a la pròxima restauració.",
+      restoreNotStarted: ({ services }: { services: string }) => `Dades restaurades. Encara no funciona de manera estable: ${services}`,
+      restoreUndoneKept: "Les dades restaurades també es queden al servidor, amb tot el que l’aplicació hi ha desat.",
       restoreEarlierKept: "També hi ha encara dades de restauracions anteriors.",
       restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `La còpia conservada per la restauració (${times}) s’elimina quan l’aplicació torna a funcionar. Conté el que l’aplicació va desar fins a aquella restauració.`
         : `Les còpies conservades per les restauracions (${times}) s’eliminen quan l’aplicació torna a funcionar. Cadascuna conté el que l’aplicació va desar fins a aquella restauració.`,

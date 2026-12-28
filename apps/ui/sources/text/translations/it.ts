@@ -22465,6 +22465,8 @@ settingsSession: {
       restoreCodeUnchanged: "Il codice in esecuzione non cambia.",
       restoreIntegrityUnavailable: "I tuoi dati sono stati ripristinati. Il controllo aggiuntivo facoltativo di PostgreSQL, amcheck, non è stato eseguito perché questo database non lo include. Il codice in esecuzione non cambia.",
       restoreReplacedKept: "I dati sostituiti restano sul server fino al prossimo ripristino.",
+      restoreNotStarted: ({ services }: { services: string }) => `Dati ripristinati. Non ancora stabile: ${services}`,
+      restoreUndoneKept: "Anche i dati ripristinati restano sul server, con tutto ciò che l’app vi ha salvato.",
       restoreEarlierKept: "Ci sono ancora anche dati di ripristini precedenti.",
       restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `La copia conservata dal ripristino (${times}) viene rimossa quando l’app torna a funzionare. Contiene ciò che l’app ha salvato fino a quel ripristino.`
         : `Le copie conservate dai ripristini (${times}) vengono rimosse quando l’app torna a funzionare. Ognuna contiene ciò che l’app ha salvato fino a quel ripristino.`,

@@ -22379,6 +22379,8 @@ settingsSession: {
       restoreCodeUnchanged: "実行中のコードは変わりません。",
       restoreIntegrityUnavailable: "データは復元されました。PostgreSQL の任意の追加チェック amcheck は、このデータベースに含まれていないため実行されませんでした。実行中のコードは変わりません。",
       restoreReplacedKept: "置き換え前のデータは、次の復元までサーバーに残ります。",
+      restoreNotStarted: ({ services }: { services: string }) => `データを復元しました。まだ安定して動作していません：${services}`,
+      restoreUndoneKept: "復元したデータも、アプリが保存した内容を含めてサーバーに残ります。",
       restoreEarlierKept: "以前の復元で残ったデータもまだあります。",
       restoreEarlierRemoved: ({ times }: { count: number; times: string }) => `アプリが再び動作すると、以前の復元（${times}）で残したコピーは削除されます。そこには、その復元までにアプリが保存した内容が入っています。`,
       restoreCheckAgain: "この確認は最新ではありません。バックアップをもう一度確認してください。",

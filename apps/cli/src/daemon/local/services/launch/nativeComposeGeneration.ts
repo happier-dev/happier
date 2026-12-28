@@ -54,10 +54,11 @@ export function createNativeComposeGenerationProof(input: Readonly<{
         }
         return { ids, rows };
     };
+    /** Restarted since the baseline: Docker reads as running again and no longer shows the exit. A fresh start sets its count back to 0. */
+    const restarted = (row: Container) => row.RestartCount > 0 && row.RestartCount !== (baseline?.get(row.Id) ?? 0);
     return {
         snapshot: read,
-        /** Restarted since the baseline: Docker reads as running again and no longer shows the exit. */
-        restarted: (row: Container) => row.RestartCount > (baseline?.get(row.Id) ?? 0),
+        restarted,
         /** The exit code of the start before the current one, which Docker keeps in its events only. Both bounds are its own clock. */
         async readPreviousExitCode(row: Container, signal?: AbortSignal): Promise<number | undefined> {
             if (typeof row.Created !== 'string' || !record(row.State) || typeof row.State.StartedAt !== 'string') return undefined;
@@ -98,6 +99,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
             const completed = nativeComposeCompletedServices(current.model);
             const participants = new Set(current.healthServices);
             const stopped = new Set(current.stoppedServices);
+            const notStarted = new Set<string>();
             const serviceNativeIds = new Map<string, readonly string[]>();
             const serviceContainerImages = new Map<string, readonly Readonly<{ id: string; nativeImageId: string; imageConfigDigest: string;
                 configurationMatches: NativeComposeConfigurationMatcher }>[]>();
@@ -110,18 +112,28 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                 const init = completed.has(service);
                 const reboundVolume = current.reboundVolume;
                 const mountTargets = reboundVolume?.targetsByService.get(service);
+                // Only a service on the restored volume decides about it. One that connects to that data and doesn't come up
+                // is named instead: undoing the restore for it would drop what the app wrote since.
+                const restoredClient = !retiring && !!reboundVolume && !mountTargets && !stopped.has(service);
                 for (const row of containers) {
                     if (!record(row.State) || typeof row.Image !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(row.Image)
-                        || !retiring && row.RestartCount !== (baseline.get(row.Id) ?? 0)) return refuse('deployment_activation_failed');
+                        || !retiring && !restoredClient && restarted(row)) return refuse('deployment_activation_failed');
                     const finished = init && row.State.Status === 'exited' && row.State.ExitCode === 0;
                     if (!retiring && stopped.has(service) && row.State.Status !== 'created' && row.State.Status !== 'exited') return refuse('deployment_activation_failed');
                     if (!retiring && !stopped.has(service) && !finished && (init || row.State.Status !== 'running'
-                        || participants.has(service) && record(row.State.Health) && row.State.Health.Status !== 'healthy')) return refuse('deployment_activation_failed');
+                        || restoredClient && restarted(row)
+                        || participants.has(service) && record(row.State.Health) && row.State.Health.Status !== 'healthy')) {
+                        if (!restoredClient) return refuse('deployment_activation_failed');
+                        notStarted.add(service);
+                        health = 'unverified';
+                    }
                     if (reboundVolume && mountTargets) {
                         const mounts = row.Mounts;
                         if (!Array.isArray(mounts) || !mountTargets.every(target => mounts.some(mount =>
                             record(mount) && mount.Type === 'volume' && mount.Name === reboundVolume.physicalName
                             && mount.Destination === target))) return refuse('deployment_activation_failed');
+                        // 'healthy' lets a restore remove older copies: a service on that data has to run and say it itself.
+                        if (!finished && (stopped.has(service) || !record(row.State.Health) || row.State.Health.Status !== 'healthy')) health = 'unverified';
                     }
                     if (participants.has(service) && !finished && !record(row.State.Health)) health = 'unverified';
                     const image = input.pin(service);
@@ -155,7 +167,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                         return { id: row.Id, name: nativeComposeContainerDnsName(row.Id, row.Name.slice(1)), networks: Object.keys(row.NetworkSettings.Networks) };
                     }) };
             });
-            return { serviceNativeIds, serviceContainerImages, health, routingServices, ownedNetworkIds, mountedVolumeNames };
+            return { serviceNativeIds, serviceContainerImages, health, notStarted: [...notStarted], routingServices, ownedNetworkIds, mountedVolumeNames };
         },
     };
 }

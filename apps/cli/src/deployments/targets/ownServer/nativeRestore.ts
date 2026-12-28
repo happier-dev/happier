@@ -406,7 +406,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         await input.onIncumbentServicesChanged?.([...stoppedServices]);
                         await input.onExpectedDownServicesChanged?.([...expectedDownServices]);
                         return { kind: 'health', status: active.health === 'healthy' || !request.destination.runningServices.length
-                            ? 'healthy' : 'unverified' };
+                            ? 'healthy' : 'unverified', ...(active.notStarted ? { notStarted: active.notStarted } : {}) };
                     }
                     case 'replacedVolumes':
                         return { ...completedControl, stdout: JSON.stringify(await input.project.readReplacedVolumes({ render: input.render, signal })) };

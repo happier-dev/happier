@@ -24,6 +24,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
+import { joinList } from '@/utils/text/joinList';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, type PublishTargetRecommendationInput } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
@@ -242,9 +243,12 @@ export function presentDeploymentRestoreReceiptGuidance(
   if (details.length > 0 || (managed && result.kind === 'recoveryRequired' && code === 'outcome_unknown')) {
     points.push(t('projects.deployments.receipt.restoreAccessNotReturned'));
   }
+  const notStarted = result.kind === 'restored' && Array.isArray(evidence?.notStarted) ? evidence.notStarted.map(String) : [];
   return {
     details,
-    title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
+    notStarted,
+    title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle')
+      : notStarted.length > 0 ? t('projects.deployments.restoreNotStarted', { services: joinList(notStarted) }) : undefined,
     // A managed database is restored in place: only what the backup holds is replaced.
     reason: snapshotIncomplete || (managed && result.kind === 'restored') ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
     points: points.length > 0 ? points.map(point => [point]) : undefined,

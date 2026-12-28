@@ -87,7 +87,9 @@ export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown'
         accessNotRestored?: readonly string[];
     }>)
     /** `unverified` is a running service that declares no health check of its own. */
-    | Readonly<{ kind: 'health'; status: 'healthy' | 'unhealthy' | 'unverified' | 'unknown' }>
+    | Readonly<{ kind: 'health'; status: 'healthy' | 'unhealthy' | 'unverified' | 'unknown';
+        /** The other services of a switched volume's app that did not come up cleanly. */
+        notStarted?: readonly string[] }>
     | DeploymentRestoreIntegrityUnavailableV1;
 type NativeExecute = (request: DeploymentRestoreNativeRequestV1) => Promise<DeploymentRestoreNativeResultV1>;
 type RestoreCapture = Readonly<{
@@ -136,7 +138,11 @@ export type DeploymentRestoreResultV1 = Readonly<{
     /** Where database logins may do something else than before the restore: one table, login or right per line. */
     accessNotRestored?: readonly string[];
     steps?: readonly DeploymentRestoreStepV1[];
-    /** The database or volume this restore replaced. It stays on the server until the next restore. */
+    /** Services that connect to the restored data and did not come up cleanly. Only the service that holds the data
+     * decides about the restore: undoing it for these would drop what the app wrote since. */
+    notStarted?: readonly string[];
+    /** The data this restore took out of use: what it replaced, or, once it was undone, the restored data with what the
+     * app wrote into it. It stays on the server; the next restore may end only what an earlier one replaced. */
     replacedCopy?: Readonly<{ name: string }>;
     /** Copies of earlier restores that are still on the server, and why removing them failed. */
     earlierCopies?: Readonly<{ names: readonly string[]; failureCause?: ActionFailureCauseV1 }>;
@@ -181,18 +187,21 @@ export async function recoverDeploymentRestoreV1(input: Readonly<{
         ...(safetyBackup.restoreCaptures ? { restoreCaptures: safetyBackup.restoreCaptures } : {}),
     } } : {}),
         ...(failureCause ? { failureCause } : {}), ...(nativeFailure ? { nativeFailure } : {}) };
+    // The app may have run on the restored data: whatever becomes of this, the result says where that is.
+    const replacedCopy = { name: recovery.destination.stagingVolume };
     return input.runProtectedStage(async () => {
         try {
             cancelled(input.signal);
             const health = await steps.run('start', () => input.execute({ kind: 'switchVolume',
                 destination: recovery.destination, physicalName: recovery.destination.currentVolume }));
             steps.record('health', readServing(health));
-            return { ...evidence, kind: 'rolledBack', verified: false, nextAction: 'none', steps: steps.snapshot(),
+            return { ...evidence, ...steps.nameNotStarted(readNotStarted(health)),
+                replacedCopy, kind: 'rolledBack', verified: false, nextAction: 'none', steps: steps.snapshot(),
                 ...(previousCode ? { code: codeOf({ code: previousCode }) } : {}) };
         } catch (error) {
             steps.failRunning();
             const cause = projectActionFailureCauseV1(error, 'restore.recover');
-            return { ...evidence, kind: 'recoveryRequired', verified: false, nextAction: 'restorePreviousVolume',
+            return { ...evidence, replacedCopy, kind: 'recoveryRequired', verified: false, nextAction: 'restorePreviousVolume',
                 code: codeOf(error), steps: steps.snapshot(), failureCause: recovery.failureCause ?? cause,
                 ...(recovery.failureCause ? { recoveryFailureCause: cause } : {}) };
         }
@@ -208,13 +217,24 @@ function restoreSteps(input: Pick<RestoreCapture, 'onStep'>, previous: readonly 
         else steps = steps.map((item, at) => at === index ? step : item);
         input.onStep?.(step);
     };
+    /** Not a full success: the check then reads as failed, and earlier copies stay. */
+    const nameNotStarted = (services: readonly string[]): Pick<DeploymentRestoreResultV1, 'notStarted'> => {
+        if (!services.length) return {};
+        record('health', 'failed');
+        return { notStarted: services };
+    };
     return { record, snapshot: () => steps,
         /** A service without a health check is no failed restore: the step then says its health was not read. */
-        async health(read: () => Promise<DeploymentRestoreNativeResultV1>) {
+        async health(read: () => Promise<DeploymentRestoreNativeResultV1>, readOthers?: () => Promise<readonly string[]>) {
             record('health', 'running');
-            try { record('health', readServing(await read())); }
-            catch (error) { record('health', 'failed'); throw error; }
+            try {
+                const own = readServing(await read());
+                const notStarted = await readOthers?.() ?? [];
+                record('health', own);
+                return nameNotStarted(notStarted);
+            } catch (error) { record('health', 'failed'); throw error; }
         },
+        nameNotStarted,
         failRunning() { for (const step of steps) if (step.status === 'running') record(step.id, 'failed'); },
         async run<T>(id: DeploymentRestoreStepV1['id'], effect: () => Promise<T>) {
             record(id, 'running');
@@ -222,6 +242,9 @@ function restoreSteps(input: Pick<RestoreCapture, 'onStep'>, previous: readonly 
             catch (error) { record(id, 'failed'); throw error; }
         },
     };
+}
+function readNotStarted(observed: DeploymentRestoreNativeResultV1): readonly string[] {
+    return observed.kind === 'health' ? observed.notStarted ?? [] : [];
 }
 function readServing(observed: DeploymentRestoreNativeResultV1): 'completed' | 'skipped' {
     if (observed.kind !== 'health' || observed.status === 'unknown') return refuse('outcome_unknown');
@@ -548,6 +571,21 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         cancelled(input.signal);
         return input.execute(request);
     };
+    /** Starts what was stopped for the restore. The service that holds the data is judged by its own health afterwards. */
+    const startApp = (services: readonly string[]) => steps.run('start', async () => {
+        const started = await execute({ kind: 'writers', operation: 'start', services });
+        if (started.kind !== 'outcome_unknown') completed(started);
+    });
+    const observeNotStarted = async (copied: Readonly<{ service: string; writerServices: readonly string[] }>) => {
+        const names: string[] = [];
+        for (const name of copied.writerServices) {
+            if (name === copied.service) continue;
+            // The data is restored by now: neither this look nor a Stop during it may undo that.
+            const observed = await execute({ kind: 'health', service: name }).catch(() => null);
+            if (observed?.kind !== 'health' || observed.status === 'unhealthy' || observed.status === 'unknown') names.push(name);
+        }
+        return names;
+    };
     /** The app that uses the restored data runs. A service without a health check doesn't count. */
     const appServes = async (copied: DeploymentRestoreCopiedDestinationV1) => {
         if (!steps.snapshot().some(step => step.id === 'health' && step.status === 'completed')) return false;
@@ -667,9 +705,10 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                         || restored.producer.checksumSha256 !== source.producerChecksumSha256
                         || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
                 });
-                await control('start');
-                await steps.health(() => execute({ kind: 'health', service: destination.service }));
-                return result('restored', 'none');
+                if (writersStopped) { writersStopped = false; await startApp(destination.writerServices); }
+                else steps.record('start', 'skipped');
+                const notStarted = await steps.health(() => execute({ kind: 'health', service: destination.service }), () => observeNotStarted(destination));
+                return { ...result('restored', 'none'), ...notStarted };
             } catch (error) {
                 steps.failRunning();
                 if (writersStopped && !input.signal.aborted) {
@@ -712,10 +751,12 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 cancelled(input.signal);
                 activationAttempted = true;
                 await steps.run('restore', async () => completed(await execute({ kind: 'sqlite', operation: 'activate', destination, operationId: prepare.operationId })));
-                await control('start');
-                if (restarted) await steps.health(health);
-                else steps.record('health', 'skipped');
-                return result('restored', 'none');
+                if (writersStopped) { writersStopped = false; await startApp(destination.writerServices); }
+                else steps.record('start', 'skipped');
+                if (!restarted) steps.record('health', 'skipped');
+                const notStarted = restarted ? await steps.health(health, () => observeNotStarted(destination))
+                    : steps.nameNotStarted(await observeNotStarted(destination));
+                return { ...result('restored', 'none'), ...notStarted };
             } catch (error) {
                 steps.failRunning();
                 if (activationAttempted && recoveryReady && !input.signal.aborted) {
@@ -771,18 +812,20 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     const health = await steps.run('start', () => execute({ kind: 'switchVolume', destination, physicalName: destination.stagingVolume }));
                     // Nothing ran, so nothing read the restored volume.
                     steps.record('health', destination.runningServices.length ? readServing(health) : 'skipped');
-                    return await settleCopies(result('restored', 'none'), destination);
+                    const notStarted = steps.nameNotStarted(readNotStarted(health));
+                    return await settleCopies({ ...result('restored', 'none'), ...notStarted }, destination);
                 } catch (error) {
                     if (switchAttempted) {
+                        const replacedCopy = { name: destination.stagingVolume };
                         try {
                             const recovered = await execute({ kind: 'switchVolume', destination, physicalName: destination.currentVolume });
                             readServing(recovered);
-                            return result('rolledBack', 'checkServiceHealth', codeOf(error), error);
+                            return { ...result('rolledBack', 'checkServiceHealth', codeOf(error), error), replacedCopy };
                         } catch {
                             // Undo did not verify. Keep the activation's first cause
                             // with the recovery action instead of replacing it with undo's failure.
                         }
-                        return result('recoveryRequired', 'restorePreviousVolume', codeOf(error), error);
+                        return { ...result('recoveryRequired', 'restorePreviousVolume', codeOf(error), error), replacedCopy };
                     }
                     if (input.signal.aborted) return result('notActivated', 'checkServiceHealth', codeOf(error), error);
                     try {
@@ -804,6 +847,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     let writersStopped = false;
     let incumbentUnchanged = false;
     let accessNotRestored: readonly string[] = [];
+    /** The restored data the app ran on, once it is taken out of the app's way again. */
+    let undoneCopy: Pick<DeploymentRestoreResultV1, 'replacedCopy'> = {};
     const observeNames = async () => {
         const observed = completed(await execute(sql(destination, `SELECT COALESCE(json_agg(datname), '[]'::json) FROM pg_database WHERE datname IN (${[
             destination.database, destination.stagingDatabase, destination.recoveryDatabase].map(literal).join(',')})`)));
@@ -820,9 +865,13 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 writersStopped = true;
                 await steps.run('stop', async () => completed(await execute({ kind: 'writers', operation: 'stop', services: destination.writerServices })));
             }
-            if (fullSwap) completed(await execute(rename(destination, destination.database, destination.stagingDatabase)));
+            // Only a completed swap let the app write to the restored data.
+            if (fullSwap) {
+                completed(await execute(rename(destination, destination.database, destination.stagingDatabase)));
+                undoneCopy = { replacedCopy: { name: destination.stagingDatabase } };
+            }
             if (names.old) completed(await execute(rename(destination, destination.recoveryDatabase, destination.database)));
-            return result('rolledBack', 'checkServiceHealth', code, error);
+            return { ...result('rolledBack', 'checkServiceHealth', code, error), ...undoneCopy };
         }
         return names.canonical === destination.databaseExists && names.stage && !names.old
             ? result('notActivated', 'none', code, error)
@@ -830,8 +879,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     };
     const recoveryFailure = (error: unknown) => {
         const code = codeOf(error);
-        return code === 'outcome_unknown' ? result('outcome_unknown', 'observeDatabaseNames', code, error)
-            : result('recoveryRequired', input.signal.aborted ? 'observeDatabaseNames' : 'restoreRecoveryDatabase', code, error);
+        return { ...(code === 'outcome_unknown' ? result('outcome_unknown', 'observeDatabaseNames', code, error)
+            : result('recoveryRequired', input.signal.aborted ? 'observeDatabaseNames' : 'restoreRecoveryDatabase', code, error)), ...undoneCopy };
     };
     const restartWriters = async (outcome: DeploymentRestoreResultV1): Promise<DeploymentRestoreResultV1> => {
         if (!writersStopped) return { ...outcome, steps: steps.snapshot() };
@@ -1017,12 +1066,12 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     // A lost start acknowledgement may mean writers are already live;
                     // recovery must stop them again before renaming databases.
                     writersStopped = false;
-                    await steps.run('start', async () => completed(await execute({ kind: 'writers', operation: 'start', services: destination.writerServices })));
+                    await startApp(destination.writerServices);
                 } else {
                     steps.record('start', 'skipped');
                 }
-                await steps.health(() => execute({ kind: 'health', service: destination.service }));
-                outcome = { ...result('restored', 'none'), ...(accessNotRestored.length ? { accessNotRestored } : {}) };
+                const notStarted = await steps.health(() => execute({ kind: 'health', service: destination.service }), () => observeNotStarted(destination));
+                outcome = { ...result('restored', 'none'), ...notStarted, ...(accessNotRestored.length ? { accessNotRestored } : {}) };
             } catch (error) {
                 steps.failRunning();
                 const code = codeOf(error);

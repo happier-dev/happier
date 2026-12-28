@@ -22575,6 +22575,8 @@ settingsSession: {
       restoreCodeUnchanged: "Der laufende Code bleibt unverändert.",
       restoreIntegrityUnavailable: "Deine Daten sind wiederhergestellt. Die optionale Zusatzprüfung von PostgreSQL, amcheck, lief nicht, weil diese Datenbank sie nicht enthält. Der laufende Code bleibt unverändert.",
       restoreReplacedKept: "Die ersetzten Daten bleiben bis zur nächsten Wiederherstellung auf dem Server.",
+      restoreNotStarted: ({ services }: { services: string }) => `Daten wiederhergestellt. Läuft noch nicht stabil: ${services}`,
+      restoreUndoneKept: "Die wiederhergestellten Daten bleiben ebenfalls auf dem Server, mit allem, was die App darin gespeichert hat.",
       restoreEarlierKept: "Auch Daten früherer Wiederherstellungen liegen noch dort.",
       restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `Die Kopie von der Wiederherstellung (${times}) wird entfernt, sobald die App wieder läuft. Sie enthält, was die App bis zu dieser Wiederherstellung gespeichert hat.`
         : `Die Kopien von den Wiederherstellungen (${times}) werden entfernt, sobald die App wieder läuft. Jede enthält, was die App bis zu ihrer Wiederherstellung gespeichert hat.`,

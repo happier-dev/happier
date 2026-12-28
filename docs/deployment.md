@@ -3606,7 +3606,9 @@ Docker applies the existing steady-state probe schedule after startup.
 The native owner starts the full admitted dependency graph, then waits only for
 participating services; required dependency health and successful init completion
 still apply. Its generation proof checks every service's image, process state and
-restart count. Participating services use Docker's reported `State.Health.Status`:
+restart count. After a volume restore everything starts at once, so a service that
+doesn't mount the restored volume may be restarted by Docker until its database
+answers; that doesn't undo the restore. Participating services use Docker's reported `State.Health.Status`:
 healthy checks settle as healthy; a participant without a check leaves the aggregate
 unverified. Observation reuses that native proof without a separate Happier check or
 new polling. Excluding every service yields unverified readiness.
@@ -5405,7 +5407,12 @@ besides types. A login that owned only a type may use it again but no longer own
 the database refused. The settings saved for the replaced database (`ALTER DATABASE ... SET`,
 such as `search_path`, and `ALTER ROLE ... IN DATABASE ... SET`) are in no backup, so they come along
 the same way and a refused one is named there too. A linked database is restored in place and keeps its own.
-A restore keeps the database or volume it replaced; `evidence.replacedCopy` names it. Preparing the next
+Only the service that holds the restored data decides whether a restore stands or is undone. Another
+service that doesn't start, keeps restarting or can't be read leaves the result `restored`:
+`evidence.notStarted` names it, the health step reports `failed`, and copies of earlier restores stay.
+A restore keeps the database or volume it replaced; `evidence.replacedCopy` names it. When a PostgreSQL
+or volume restore is undone after the app ran on the restored data, that data stays and `evidence.replacedCopy` names it instead,
+also when the undo itself fails. SQLite puts the earlier file back in place; MongoDB is not undone and keeps its safety backup. Preparing the next
 restore of the same data reads the copies earlier restores left into
 `prepared.earlierCopies`. The reviewed confirm input carries that stored list as
 `earlierCopies`, so the App, an approval card and the CLI prompt name the same copies.

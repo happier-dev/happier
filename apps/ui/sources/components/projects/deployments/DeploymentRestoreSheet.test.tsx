@@ -920,6 +920,44 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
+  it.each([
+    { kind: 'restored', title: 'Data restored. Not running steadily yet: web', kept: 'until the next restore', evidence: { notStarted: ['web'] } },
+    { kind: 'rolledBack', title: 'uses its data from before the restore', kept: 'The restored data stays on the server too',
+      evidence: { code: 'restore_failed' } },
+    { kind: 'restored', title: 'data is restored', kept: 'until the next restore', evidence: {} },
+    { kind: 'recoveryRequired', title: 'The restored data stays on the server too', kept: 'The restored data stays on the server too',
+      evidence: { code: 'restore_failed' } },
+  ] as const)('names the kept copy and what needs a look ($kind)', async ({ kind, title, kept, evidence }) => {
+    const opened: string[] = [];
+    const view = await renderRestore(input => input.mode === 'prepare'
+      ? { ok: true, result: prepared(String(input.environmentId), true) }
+      : { ok: true, result: { kind, verified: kind === 'restored', nextAction: 'none',
+        evidence: { ...evidence, replacedCopy: { name: 'happier_other_data' } } } },
+    'postgres', destination => { opened.push(destination); });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      const card = `project-deployments.restore.result.${kind}`;
+      await view.until(card);
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      const shown = view.screen.findAllByType(SurfaceStateCard).find(item => item.props.testID === card);
+      if (shown) expect(shown.props.kind).toBe(kind === 'restored' && !('notStarted' in evidence) ? 'success' : 'warning');
+      expect(view.screen.getTextContent()).toContain(title);
+      expect(view.screen.getTextContent()).toContain(kept);
+      const toggle = [`${card}-details-toggle`, `${card}.details`].find(id => view.screen.findByTestId(id));
+      if (toggle) await view.screen.pressByTestIdAsync(toggle);
+      expect(view.screen.getTextContent()).toContain('happier_other_data');
+      await act(async () => { shown?.props.action?.onPress(); });
+      expect(opened).toEqual('notStarted' in evidence ? ['logs'] : []);
+    } finally { view.dispose(); }
+  });
+
   it('shows the restore steps the owner reported once the restore settles', async () => {
     const view = await renderRestore((input) =>
       input.mode === 'prepare'

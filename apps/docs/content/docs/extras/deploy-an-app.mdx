@@ -939,8 +939,12 @@ one you intend to use.
 
 To undo a restore, open **Restore a backup** again and select the safety backup.
 It is listed under the time Happier saved it, until your backup's keep rules remove it.
-Except for MongoDB, the database or volume a restore replaced also stays on the server.
-The restore result shows its name under the technical details.
+If another service of the app doesn't run steadily afterwards, the restore still stands. The result names
+that service, so you can read its log. If a PostgreSQL database or a volume's own service fails on the restored
+data, Happier goes back to the data from before. The restored data stays too, and the result names it.
+
+For PostgreSQL and volumes, the data a restore replaced also stays on the server.
+The restore result shows its name.
 The next restore of the same data removes it once the app's health checks pass, and says so before you
 choose **Replace data**. That includes the volume you started with, if Happier manages it. The copy stays
 when a service of the app has no health check, and when you go back to the backup Happier saved before a restore.
