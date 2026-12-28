@@ -302,7 +302,12 @@ export function readSessionOrganizationFolderProject(folder: Readonly<{
   const value = folder.displayState.value ?? (folder.display?.t === 'plain' ? folder.display.v : null);
   if (!value || typeof value !== 'object' || !('workspace' in value)) return null;
   const parsed = SessionFolderWorkspaceRefV1StoredSchema.safeParse(value.workspace);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  const workspace = parsed.data;
+  // The 0.2 Session folder writer stripped the separator from absolute drive roots.
+  return workspace.t === 'workspaceScope' && /^[a-z]:$/.test(workspace.rootPath)
+    ? { ...workspace, rootPath: `${workspace.rootPath}/` }
+    : workspace;
 }
 
 /** The stored tree can contain unloaded Sessions. Walk definitions, then look up only these assignments. */
