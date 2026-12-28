@@ -1145,7 +1145,7 @@ describe('SessionView (direct sessions)', () => {
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: selection.resourceId, teamId: selection.teamId, displayName: teamCredentialDisplayNameFixture('Shared provider'),
       resourceRevision: selection.expectedResourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
-      mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
+      mayBroker: true, mayReceiveDirect: selection.deliveryMode === 'direct', directMaterialState: 'never_delivered',
       sessionUsePolicy, providerModels: [model], connectedServiceSelections: [],
       sourcePresentation: { kind: 'provider', provider: {
         identity: application.implementationIdentity, definitionRevision: 1,
@@ -6799,49 +6799,57 @@ describe('SessionView (direct sessions)', () => {
     expect(findProviderBindingLine(screen)).toBeNull();
   });
 
-  it('reports a Team resource selection the Home never committed as its own refusal', async () => {
-    const teamCredentialModel = {
-      kind: 'team_credential_provider_model' as const,
-      teamId: 'team-1',
-      resourceId: 'resource-1',
-      expectedResourceRevision: 7,
-      deliveryMode: 'brokered' as const,
-      agentTargetKey: 'agent:happier.agent.codex/codex',
-      modelId: 'team-model',
-    };
-    await installTeamModelSelectionHome(teamCredentialModel);
+  it.each(['activation race', 'borrowed Direct resource'] as const)(
+    'preserves the draft when the Home refuses a new Team resource (%s)', async (scenario) => {
+      const borrowed = scenario === 'borrowed Direct resource';
+      const teamCredentialModel = {
+        kind: 'team_credential_provider_model' as const,
+        teamId: 'team-1',
+        resourceId: 'resource-1',
+        expectedResourceRevision: 7,
+        deliveryMode: borrowed ? 'direct' as const : 'brokered' as const,
+        agentTargetKey: 'agent:happier.agent.codex/codex',
+        modelId: 'team-model',
+      };
+      await installTeamModelSelectionHome(teamCredentialModel);
 
-    storageState.sessions.s1 = { ...storageState.sessions.s1, accessLevel: 'owner', access: createSessionAccessFixture('owner') };
-    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    await act(async () => {
-      await sync.migrateSessionMetadataOwnerLayout('s1', { serverId: canonicalDraftScope.serverId });
-      // The projected inactive read loses to activation at the real Home boundary.
-      storage.getState().applySessions([{ ...storage.getState().sessions.s1, active: false }]);
-    });
-    homes.answer(canonicalDraftScope.serverId, 'PATCH /v2/sessions/s1', { select: (input) => {
-      const patch = SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input);
-      expect(patch.sessionExpectation).toEqual({ kind: 'inactive_model_intent' });
-      return { status: 409, body: { code: 'session_active' } };
-    } });
-    const modelContentOverride = await mountTeamModelPicker(screen, teamCredentialModel);
-    let accepted: unknown;
-    await act(async () => {
-      const onSelect = modelContentOverride.props.onSelectTeamCredentialModel;
-      expect(onSelect).toEqual(expect.any(Function));
-      if (!onSelect) throw new Error('Team resource selection callback is unavailable');
-      accepted = await onSelect(teamCredentialModel);
-    });
-    await settleDirectSessionView();
-    expect(accepted).toBe(false);
+      storageState.sessions.s1 = { ...storageState.sessions.s1, accessLevel: 'owner', access: createSessionAccessFixture('owner') };
+      const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+      await act(async () => {
+        await sync.migrateSessionMetadataOwnerLayout('s1', { serverId: canonicalDraftScope.serverId });
+        // The projected inactive read loses to activation at the real Home boundary.
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1, active: false }]);
+      });
+      await act(async () => { findAgentInput(screen).props.onChangeText('Keep this draft'); });
+      homes.answer(canonicalDraftScope.serverId, 'PATCH /v2/sessions/s1', { select: (input) => {
+        const patch = SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input);
+        expect(patch.sessionExpectation).toEqual({ kind: 'inactive_model_intent' });
+        return { status: 409, body: borrowed
+          ? { code: 'session_team_credential_binding_rejected', reason: 'restricted_direct_new_session_required' }
+          : { code: 'session_active' } };
+      } });
+      const modelContentOverride = await mountTeamModelPicker(screen, teamCredentialModel);
+      let accepted: unknown;
+      await act(async () => {
+        const onSelect = modelContentOverride.props.onSelectTeamCredentialModel;
+        expect(onSelect).toEqual(expect.any(Function));
+        if (!onSelect) throw new Error('Team resource selection callback is unavailable');
+        accepted = await onSelect(teamCredentialModel);
+      });
+      await settleDirectSessionView();
+      expect(accepted).toBe(false);
 
-    // Nothing was saved, so there is nothing to restart into.
-    expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
-    expect(findProviderBindingLine(screen)).toBeNull();
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(
-      'common.error',
-      'teams.credentials.selection.activeTransitionUnsupported',
-    ));
-  });
+      // Nothing was saved, so there is nothing to restart into.
+      expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+      expect(findProviderBindingLine(screen)).toBeNull();
+      expect(readComposerText(findAgentInput(screen))).toBe('Keep this draft');
+      expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
+      await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(
+        'common.error',
+        borrowed ? 'session.startFailure.teamCredentialBinding.restricted_direct_new_session_required'
+          : 'teams.credentials.selection.activeTransitionUnsupported',
+      ));
+    });
 
   it.each(['brokered', 'direct'] as const)(
     'preserves the exact %s route when restoring an existing-session Team model proposal',

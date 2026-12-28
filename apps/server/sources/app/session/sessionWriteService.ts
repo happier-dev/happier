@@ -18,10 +18,11 @@ import { nextSessionUsageTiming } from './metadata/sessionUsageTiming';
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
 import * as z from 'zod/mini';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { MachineDriveCaller, VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { isPostQuantumAccount, postQuantumAccountSelect, readSessionStartOnMachine, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
@@ -154,6 +155,7 @@ import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credenti
 import {
     readSessionProviderModelTeamCredentialBindingsInTx,
     areSessionTeamCredentialBindingIntentsCurrentInTx,
+    readSessionTeamCredentialBindingInTx,
     validateExistingSessionTeamCredentialResourceInTx,
     writeSessionTeamCredentialBindingsInTx,
 } from "@/app/teams/credentials/sessionBinding";
@@ -5859,6 +5861,32 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         )
     ) {
         return toMetadataEnvelopeTupleVersionMismatch(current, params);
+    }
+    if (params.mode === 'owner_team_credential_binding' && params.operation === 'session.model.set') {
+        const [intent] = params.teamCredentialBindings;
+        if (intent?.slot.kind === 'provider_model' && intent.resourceId !== null && intent.deliveryMode === 'direct') {
+            const placement = readRetainedSessionMachineBinding({
+                id: params.sessionId, accountId: access.sessionOwnerId,
+                runtimeMachineTarget: access.sessionState.runtimeMachineTarget,
+            });
+            const machine = placement && await tx.machine.findUnique({
+                where: { id: placement.machineId }, select: { accountId: true, accessClass: true },
+            });
+            // Without the person's sign-in there, a borrowed Machine receives Direct material only with the signed start.
+            // The credential it started with stays usable, also after its share was edited.
+            if (machine && machine.accountId !== access.sessionOwnerId
+                && readSessionStartOnMachine({ requesterAccountId: access.sessionOwnerId, custodianAccountId: machine.accountId,
+                    effectiveAccessClass: await resolveEffectiveMachineAccessClassInTx(tx,
+                        { machineId: placement.machineId, actorAccountId: access.sessionOwnerId }),
+                    installationAccessClass: machine.accessClass, madeForOneRun: false,
+                    postQuantumRequester: isPostQuantumAccount(await tx.account.findUniqueOrThrow({
+                        where: { id: access.sessionOwnerId }, select: postQuantumAccountSelect })) }) === 'scoped'
+                && (await readSessionTeamCredentialBindingInTx(tx, { sessionId: params.sessionId, slot: intent.slot,
+                    deliveryMode: 'direct' }))?.resourceId !== intent.resourceId) {
+                return { ok: false, error: 'session_team_credential_binding_rejected',
+                    reason: 'restricted_direct_new_session_required' };
+            }
+        }
     }
     const nextMetadataVersion =
         params.sharedMetadata.expectedVersion + 1;

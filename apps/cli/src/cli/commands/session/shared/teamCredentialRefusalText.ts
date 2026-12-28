@@ -19,6 +19,7 @@ const SENTENCES = {
   resource_corrupt: 'This Team model couldn’t be read. Ask the person who shared it to set it up again.',
   source_owner_required: 'Only the person who shared this Team model can use it here. Choose another model.',
   source_replaced_or_missing: 'This Team model’s connection was replaced or removed. Ask the person who shared it to set it up again.',
+  restricted_direct_new_session_required: 'Start a new Session to use this model on this computer.',
   team_context_required: 'This Team model works only in Sessions that belong to its Team. Start the Session in that Team.',
   team_visibility_required: 'This Team model needs an audience that includes its Team. Choose that audience or choose another model.',
   broker_unavailable: 'The computer that shares this Team model can’t be reached right now. Try again later, or choose another model.',

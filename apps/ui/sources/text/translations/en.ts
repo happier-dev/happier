@@ -11031,6 +11031,7 @@ const enSession = {
       runTeamVisibilityRequired: "This model requires work that its Team can see. Choose another model.",
       team_context_required: "This Team model works only in sessions that belong to its Team. Start the session in that Team.",
       team_visibility_required: "This Team model needs an audience that includes its Team. Choose that audience or choose another model.",
+      restricted_direct_new_session_required: "Start a new session to use this model on this computer.",
       authentication_required: "This Team asks you to sign in before you use its models. Sign in to the Team, then try again.",
       authentication_unavailable: "This Team’s sign-in policy couldn’t be checked. Try again in a moment.",
       team_seat_required: "This Team model needs a Team seat. Ask a Team admin for one, or choose another model.",

@@ -113,6 +113,7 @@ import { AccountEncryptionModeChangedError, convertAccountEncryptionMode, refuse
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { runAccountSettingsMutation } from '@/sync/engine/settings/accountSettingsMutationOrder';
 import { AccountSettingsHistoryRestoreInvalidError, restoreAccountSettingsFromHistorySnapshot } from '@/sync/engine/settings/accountSettingsHistoryRestore';
@@ -6219,6 +6220,14 @@ function deferActionPort<T>(create: () => T): () => T {
             selection: { ...selection, updatedAt: state.updatedAt }, updatedAt: state.updatedAt };
         } catch (error) {
           if (isInactiveModelIntentSessionActiveError(error)) return uncommitted();
+          if (error instanceof Error && 'code' in error && 'reason' in error) {
+            const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
+              code: error.code, reason: error.reason,
+            });
+            if (refusal.success) {
+              return { ok: false, errorCode: refusal.data.code, error: refusal.data.code, details: { reason: refusal.data.reason } };
+            }
+          }
           throw error;
         }
       }

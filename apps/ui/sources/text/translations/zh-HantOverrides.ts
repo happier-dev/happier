@@ -8749,6 +8749,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               runTeamVisibilityRequired: "使用此模型時，工作必須讓其團隊看得到。請選擇其他模型。",
               team_context_required: "此 Team 模型只能用於屬於其 Team 的工作階段。請在該 Team 中開始工作階段。",
               team_visibility_required: "此模型要求工作階段的存取範圍包含其所屬團隊。請選擇相應的存取範圍，或選擇其他模型。",
+              restricted_direct_new_session_required: "若要在這部電腦上使用此模型，請開始新的工作階段。",
               authentication_required: "此 Team 要求先登入才能使用其模型。請登入 Team，然後重試。",
               authentication_unavailable: "無法檢查此 Team 的登入原則。請稍後重試。",
               team_seat_required: "此 Team 模型需要 Team 席位。請向 Team 管理員申請席位，或選擇其他模型。",

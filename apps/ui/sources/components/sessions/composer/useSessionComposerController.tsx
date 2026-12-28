@@ -4694,7 +4694,8 @@ export function useSessionComposerController({
                 Modal.alert(t('common.error'), t('teams.credentials.selection.activeTransitionUnsupported'));
                 return false;
             }
-            Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));
+            const fallback = t('settingsProviders.models.connectionUnavailable');
+            Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, fallback, { closedCodesOnly: true }) ?? fallback);
         } catch {
             setModelTransitionActionRequired(null);
             Modal.alert(t('common.error'), t('settingsProviders.models.connectionUnavailable'));

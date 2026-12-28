@@ -4,6 +4,7 @@ import type { SetSessionModelResult } from '@/session/services/setSessionModel';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionModelUnarm' | 'sessionModelSet'>;
@@ -95,7 +96,15 @@ export function createCliSessionModelActionDeps(
             installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey },
         } : {}),
       });
-      const res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
+      let res: SetSessionModelResult;
+      try {
+        res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate());
+      } catch (error) {
+        const errorCode = 'session_team_credential_binding_rejected';
+        if (!(error instanceof Error && 'code' in error && error.code === errorCode && 'reason' in error)) throw error;
+        const details = { reason: error.reason };
+        return { ok: false, errorCode, error: describeTeamCredentialRefusal(errorCode, details) ?? errorCode, details };
+      }
       if (!res.ok) return projectSessionModelActionFailure(res);
       if (res.status === 'intent_updated') {
         return {
