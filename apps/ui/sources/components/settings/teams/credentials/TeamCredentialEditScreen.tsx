@@ -348,7 +348,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         || resource.capabilities.manageLimits
         || resource.capabilities.updateBrokerPlacement
         || resource.capabilities.updateDeliveryPolicy;
-    if (!canEdit || !context.mutationsAvailable || context.archived) {
+    if (!canEdit || context.archived) {
         return (
             <ItemGroup description={t('teams.credentials.forbidden')}>
                 <Item
@@ -362,7 +362,9 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
 
     // An unresolved approval already carries this draft. Keep the editor and
     // its unsaved values, disabled, rather than letting a second save race it.
-    const busy = saving || view.writesSuspended;
+    const editingLocked = saving || context.approvalPending;
+    // A re-read only holds back writes: the form and the field someone is typing in stay as they are.
+    const busy = editingLocked || view.writesSuspended || !context.mutationsAvailable;
     const atBasisRevision = resource.revision === basis;
     const movedUnderEditor = !saving && edited && resource.revision > basis;
     const sourceCustodian = resource.custodianAccountId === context.scope.accountId && resource.source !== null;
@@ -455,7 +457,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     return (
         <>
             {props.section === undefined && resource.capabilities.managePolicy ? <ItemGroup title={t('teams.credentials.edit.nameLabel')}>
-                {nameEditable ? <Item title={t('teams.credentials.edit.nameLabel')} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="team-credential-edit-name" value={name} onChangeText={(value) => patchResourceDraft({ name: value })} placeholder={t('teams.credentials.edit.namePlaceholder')} accessibilityLabel={t('teams.credentials.edit.nameLabel')} maxLength={NAME_MAX_LENGTH} editable={!busy} />} />
+                {nameEditable ? <Item title={t('teams.credentials.edit.nameLabel')} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="team-credential-edit-name" value={name} onChangeText={(value) => patchResourceDraft({ name: value })} placeholder={t('teams.credentials.edit.namePlaceholder')} accessibilityLabel={t('teams.credentials.edit.nameLabel')} maxLength={NAME_MAX_LENGTH} editable={!editingLocked} />} />
                     : <Item testID="team-credential-edit-name-locked" title={view.lockedName?.title ?? t('common.unavailable')} subtitle={view.lockedName?.hint} subtitleLines={0} showChevron={false} />}
             </ItemGroup> : null}
 
@@ -664,7 +666,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     onEditorChange={setLimitEditor}
                     stagedLimits={stagedLimits}
                     page={limits}
-                    busy={busy}
+                    busy={editingLocked}
                     onRequestDraftChange={resourceDraft.setDraft}
                 />
             ) : null}
@@ -678,11 +680,11 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
               */}
             <ItemGroup description={notice ?? (movedUnderEditor
                 ? t('teams.credentials.edit.conflict')
-                : view.writesSuspended ? t('teams.credentials.approvalPending') : undefined)}>
+                : context.approvalPending ? t('teams.credentials.approvalPending') : undefined)}>
                 <Item
                     testID="team-credential-edit-save"
                     title={t('common.save')}
-                    loading={busy}
+                    loading={editingLocked}
                     disabled={!canSave || busy}
                     onPress={async () => {
                         // The revision fence is a correctness rule, not a

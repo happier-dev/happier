@@ -278,7 +278,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         );
     }
     if (projection.viewer === null) return <ItemGroup><Item testID="team-credential-create-loading" title={t('teams.credentials.create.title')} loading showChevron={false} /></ItemGroup>;
-    if (!mayOffer || (!context.canMutate && !context.approvalPending)) return <ItemGroup description={t('teams.credentials.create.notAllowed')}><Item testID="team-credential-create-forbidden" title={t('teams.denied.title')} showChevron={false} /></ItemGroup>;
+    if (!mayOffer || context.archived) return <ItemGroup description={t('teams.credentials.create.notAllowed')}><Item testID="team-credential-create-forbidden" title={t('teams.denied.title')} showChevron={false} /></ItemGroup>;
     // Nobody fills in a form this device can't submit.
     if (availability.kind === 'needs_key') return <TeamCredentialShareKeyRequired />;
     if (availability.kind === 'loading') return <ItemGroup><Item testID="team-credential-create-loading" title={t('teams.credentials.create.title')} loading showChevron={false} /></ItemGroup>;
@@ -334,7 +334,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                 && requestPolicyEditorProjection?.storedPolicyUnsupported === false
             ))
             && (!needsBroker || !hasLimit || pendingLimit !== null) && uniqueLimits))
-        && !busy;
+        && !busy && context.mutationsAvailable;
     const providerCatalogLoading = providerConnections.loading
         && providerSourceOffers.length === 0
         && sources.supportedKinds.includes('provider_connection');

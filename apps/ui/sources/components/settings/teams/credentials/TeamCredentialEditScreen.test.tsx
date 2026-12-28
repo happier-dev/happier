@@ -1352,6 +1352,67 @@ describe('TeamCredentialEditScreen broker placement', () => {
         await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
     });
 
+    it('keeps the form and its typed name while somebody else’s change is read, and saves afterwards', async () => {
+        const { screen, serverId, resource } = await renderEditor({
+            resourceOverrides: { allMembersAllowedRoutes: ['brokered'] },
+            automationScopeBoundary: { current: () => false, allow: () => undefined },
+        });
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+        const { getTeamSnapshot, getTeamCredentialResourceSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
+        const scope = { serverId, accountId: 'account-ada' };
+        const address = { serverId, teamId: 'team-1' };
+        const teamStale = () => getTeamSnapshot(scope, address)?.stale;
+        const resourceStale = () => getTeamCredentialResourceSnapshot(scope, address, resource.id)?.stale;
+        const toggle = () => screen.findAllByType(Switch)
+            .find(node => node.props.testID === 'team-credential-automation-scope-everyone');
+        await vi.waitFor(() => expect(toggle()?.props).toMatchObject({ value: false, disabled: false }));
+        act(() => screen.changeTextByTestId('team-credential-edit-name', 'Half-typed'));
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
+
+        const teamAnswer = createDeferred<void>();
+        const resourceAnswer = createDeferred<void>();
+        harness.answer(serverId, TEAM_GET_PATH, {
+            respondAfter: teamAnswer.promise, body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }),
+        });
+        harness.answer(serverId, CREDENTIAL_GET_PATH, {
+            respondAfter: resourceAnswer.promise,
+            body: { ...resource, automationScopes: [{ grant: { kind: 'team' }, allowed: true }] },
+        });
+        const expectFormWaiting = async () => {
+            expect(screen.findByTestId('team-credential-edit-forbidden')).toBeNull();
+            expect(screen.findByTestId('team-credential-edit-name')?.props).toMatchObject({ value: 'Half-typed', editable: true });
+            expect(screen.getTextContent()).not.toContain(t('teams.credentials.approvalPending'));
+            expect(toggle()?.props.disabled).toBe(true);
+            expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(true);
+        };
+        await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { teamIds: ['team-1'] }));
+        await vi.waitFor(() => expect([teamStale(), resourceStale()]).toEqual([true, true]));
+        await expectFormWaiting();
+        // The Team's own answer comes first; the credential is still being read.
+        await act(async () => teamAnswer.resolve());
+        await waitForHomeGovernance(() => expect(teamStale()).toBe(false));
+        await expectFormWaiting();
+
+        await act(async () => resourceAnswer.resolve());
+        await vi.waitFor(() => expect(toggle()?.props).toMatchObject({ value: true, disabled: false }));
+        expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe('Half-typed');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(lastCredentialUpdateInput().replacement?.displayName?.content).toEqual({ t: 'plain', v: 'Half-typed' });
+    });
+
+    it('still refuses the form once the Team is archived', async () => {
+        const { screen, serverId } = await renderEditor();
+        act(() => applyTeamProjection({
+            scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' },
+            team: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}), archivedAt: 5 }), observedAt: Date.now() + 1,
+        }));
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-forbidden')).not.toBeNull());
+        expect(screen.findByTestId('team-credential-edit-name')).toBeNull();
+    });
+
     it('keeps the refreshed name when saving Access', async () => {
         const { screen, serverId, resource } = await renderEditor({
             section: 'access',

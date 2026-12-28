@@ -1119,6 +1119,37 @@ describe('TeamCredentialCreateScreen', () => {
         });
     });
 
+    it('keeps the filled-in form while the Team is read again, and shares afterwards', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        harness.answer(serverId, SOURCES_PATH, { body: {
+            candidates: [teamCredentialSourceCandidateFixture({ directExportSupport: 'supported' })],
+            supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation(),
+        } });
+        const screen = await renderCreate(serverId);
+        await chooseFirstSource(screen);
+        await screen.pressByTestIdAsync('team-credential-create-ceiling:direct_allowed');
+        await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:direct');
+        act(() => screen.changeTextByTestId('team-credential-create-name', 'Half-typed'));
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+
+        const { invalidateTeamSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
+        const { refreshTeam } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+        const scope = { serverId, accountId: 'account-ada' };
+        const address = { serverId, teamId: 'team-1' };
+        await act(async () => { invalidateTeamSnapshot(scope, address); });
+        expect(screen.findByTestId('team-credential-create-forbidden')).toBeNull();
+        expect(screen.findByTestId('team-credential-create-name')?.props).toMatchObject({ value: 'Half-typed', editable: true });
+        expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(true);
+
+        await act(async () => { await refreshTeam(scope, address); });
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('Half-typed');
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+    });
+
     it('does not ask for sources a viewer the Home refuses to let offer', async () => {
         const serverId = await addHome();
         answerViewer(serverId, false);
