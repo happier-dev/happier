@@ -38,7 +38,7 @@ export type ReviewNewRoundReviewer = Readonly<{
 }>;
 
 export type ReviewNewRoundStart = (costConsent: boolean) => Promise<
-  Readonly<{ ok: true } | { ok: false; message: string } | { ok: false; returnedToOffer: true }>
+  Readonly<{ ok: true } | { ok: false; message: string | null } | { ok: false; returnedToOffer: true }>
 >;
 
 export function projectReviewNewRoundStart(result: { ok: true } | { ok: false; errorCode: string },

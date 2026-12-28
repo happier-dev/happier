@@ -2102,6 +2102,7 @@ async function prepareRequesterAccountActionContextWithCustody(
         ? signal => retainOperation(admitted, signal) : undefined;
       const prepared = await prepareAuthorization(Object.freeze({ ...admitted,
         ...(encoded?.reviewRunKey ? { reviewRunKey: encoded.reviewRunKey } : {}),
+        ...(encoded?.reviewRoles ? { reviewRoles: encoded.reviewRoles } : {}),
         ...(encoded?.secretAnswer ? { secretAnswer: encoded.secretAnswer } : {}),
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
       if (!prepared) { await admitted.dispose(); return refused(phase); }

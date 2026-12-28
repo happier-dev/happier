@@ -16,7 +16,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
@@ -73,6 +73,8 @@ import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requ
 import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
 import { readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { openRunStartChoicesReceiptV1, sealRunStartChoicesReceiptV1,
@@ -1479,6 +1481,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let reviewRunner: Pick<Parameters<typeof sealManagedControllerActionCodecV1>[0], 'reviewRoles' | 'runSignIns'> | undefined;
+        let roundRoles: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRoles'];
+        const sealReviewerChoice = (contentRoot: Uint8Array, reviewer: ReviewEngineReviewerSelectionV1) =>
+            sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: deriveExecutionRunIdFromActionRequestId(root.requestId) },
+                [{ reviewer }], getRandomBytes);
+        const readReviewerRoles = async () => {
+            const roles = await readUiRequesterRoles(account, params.signal, 'reviewer');
+            const [leftOut] = roles.leftOut;
+            if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
+            if (roles.changes.status !== 'ready' || roles.own.status !== 'ready') {
+                throw createActionExecuteFailureError({ ...failure('account_role_overrides_unavailable'), effectAttempted: false,
+                    details: { reason: 'source-unavailable' } });
+            }
+            return roles;
+        };
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
         let workflowReplaySourceKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowReplaySourceKey'];
         let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
@@ -1527,7 +1543,26 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         reviewRunKey = key;
                     }
                     // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
-                    if (!runTeamSelection) {
+                    const round = binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+                        ? ReviewNewRoundInputV1Schema.safeParse(params.input) : undefined;
+                    if (round?.success && 'target' in round.data && round.data.target.kind === 'detached'
+                        && installationRecipient.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
+                        const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
+                        const receipt = round.data.reviewChoicesReceipt;
+                        const choices = !round.data.reviewer && receipt && contentRoot
+                            ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId: round.data.runId }, receipt) : null;
+                        const choice = choices?.length === 1 ? choices[0] : undefined;
+                        const reviewer = round.data.reviewer ?? (choice && 'reviewer' in choice ? choice.reviewer : undefined);
+                        if (!reviewer) return { ...failure('requester_agent_credential_isolation_unavailable'),
+                            error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false };
+                        if (!contentRoot) return failure('requester_account_material_unavailable');
+                        const { readReviewRunnerSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                        runSignIns = await readReviewRunnerSignInsInContext(account, reviewer,
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                        if (!runSignIns) return { ...failure('requester_account_material_unavailable'), effectAttempted: false };
+                        roundRoles = await readReviewerRoles();
+                        runSignIns = { ...runSignIns, reviewChoicesReceipt: sealReviewerChoice(contentRoot, reviewer) };
+                    } else if (!runTeamSelection) {
                         const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                         runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
@@ -1587,14 +1622,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const reviewSignIns = await readInitialReviewRunSignInsInContext(account, params.input,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                         if (reviewSignIns) {
-                            const reviewRoles = await readUiRequesterRoles(account, params.signal, 'reviewer');
-                            const [leftOut] = reviewRoles.leftOut;
-                            if (leftOut) return createRoleLeftOutFailureV1(leftOut);
-                            if (reviewRoles.changes.status !== 'ready' || reviewRoles.own.status !== 'ready') {
-                                return { ...failure('account_role_overrides_unavailable'), effectAttempted: false,
-                                    details: { reason: 'source-unavailable' } };
-                            }
-                            reviewRunner = { runSignIns: reviewSignIns, reviewRoles };
+                            reviewRunner = { runSignIns: { ...reviewSignIns.signIns,
+                                reviewChoicesReceipt: sealReviewerChoice(contentRoot, reviewSignIns.reviewer) },
+                                reviewRoles: await readReviewerRoles() };
                         }
                     }
                 } else {
@@ -1983,7 +2013,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...(syncRows.workspaceSyncRows ? { workspaceSyncOpenInput: params.input } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
                         ...(workflowReplaySourceKey ? { workflowReplaySourceKey } : {}),
-                        ...(reviewRunKey ? { reviewRunKey } : {}),
+                        ...(reviewRunKey ? { reviewRunKey } : {}), ...(roundRoles ? { reviewRoles: roundRoles } : {}),
                         ...(params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
                         ...recipient, randomBytes: getRandomBytes,
                         executorKeyPin: params.executorKeyPin ?? await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),

@@ -136,6 +136,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   teamConnectedAccount: z.optional(RunTeamConnectedAccountV1Schema),
   /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */
   ownAgents: z.optional(z.array(RunOwnAgentV1Schema)),
+  /** A detached Review keeps the requesting App's opaque runner choice for the next press. */
+  reviewChoicesReceipt: z.optional(z.base64()),
   /** Workflow starts retain an installation-sealed box. Detached starts use the in-memory envelope. */
   startEnvironments: z.optional(z.union([z.string().check(z.base64()), RunStartEnvironmentsV1Schema])),
   /** The Provider connections the steps' models name, and no other. Each names its keys by reference only. */

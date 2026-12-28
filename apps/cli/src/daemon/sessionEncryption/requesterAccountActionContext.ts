@@ -61,6 +61,7 @@ export type RequesterAccountActionContext = Readonly<{
   credentials: StoredCredentials;
   /** The key of the one Discussion this Review request writes to, when the person's Account is encrypted. */
   reviewRunKey?: ReviewRunKeyV1;
+  reviewRoles?: RequesterRolesV1;
   /** The value a guest's App sent beside this one decision; only that decision's own call reads it. */
   secretAnswer?: RequestedSecretAnswerV1;
   /** Reads the one older encrypted Session a Plain Account's start names as its source; nothing is written with it. */
@@ -114,6 +115,10 @@ export function retainRequesterReviewKey(authorization: ExternalActionExecutionA
 }
 export function readRequesterReviewKey(authorization?: ExternalActionExecutionAuthorizationV1): RequesterReviewKey | undefined {
   return authorization ? requesterReviewKeys.get(authorization) : undefined;
+}
+
+export function readRequesterReviewRoles(authorization?: ExternalActionExecutionAuthorizationV1): RequesterRolesV1 | undefined {
+  return readRequesterReviewKey(authorization)?.reviewRoles ?? readRequesterAccountActionContext(authorization)?.reviewRoles;
 }
 
 const codecWorkspaceSyncRows = new WeakMap<ExternalActionExecutionAuthorizationV1, WorkspaceSyncRequestRowsV1>();

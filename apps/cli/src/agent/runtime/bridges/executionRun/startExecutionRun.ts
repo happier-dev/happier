@@ -45,7 +45,7 @@ import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { readRequesterAccountActionContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readExecutionRunPresets } from './runtime/presetEnvironment';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -444,11 +444,14 @@ export async function startExecutionRun(args: StartExecutionRunArgs): Promise<Ex
 async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
   if (args.params.actionRequestAttributionV1) args = { ...args, params: { ...args.params,
     actionRequestAttributionV1: materializeActionRequestAttributionV1(args.params.actionRequestAttributionV1) } };
-  const actionRequestId = typeof args.params.actionRequestId === 'string'
-    ? args.params.actionRequestId.trim()
-    : '';
+  const requester = args.params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(args.params.projectLaunchContext?.ingress);
+  const reviewChoicesReceipt = args.params.intent === 'review' && args.params.sessionId === null
+    ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
+      ?? readRequesterAccountActionContext(requester)?.runSignIns?.reviewChoicesReceipt
+    : undefined;
+  const actionRequestId = reviewChoicesReceipt ? requester?.binding.requestId : args.params.actionRequestId?.trim();
   const requestBoundRunId = actionRequestId
-    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, args.params.fanoutIndex)
+    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, reviewChoicesReceipt ? undefined : args.params.fanoutIndex)
     : null;
   if (requestBoundRunId) {
     await args.recoverRetainedRun?.(requestBoundRunId);
@@ -474,8 +477,8 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
     try {
       return await (admittedAuthorization
         ? runWithScmAccountScope(admittedAuthorization.binding.accountId,
-          () => startAdmittedExecutionRun(args, runId, requestBoundRunId, admittedAuthorization), admittedAuthorization)
-        : startAdmittedExecutionRun(args, runId, requestBoundRunId));
+          () => startAdmittedExecutionRun(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization), admittedAuthorization)
+        : startAdmittedExecutionRun(args, runId, requestBoundRunId, reviewChoicesReceipt));
     } catch (error) {
       // Start acknowledges creation, not successful execution or initial-input
       // delivery. Keep a known Run observable even when its initialization fails.
@@ -495,6 +498,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
 
 async function startAdmittedExecutionRun(
   args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
+  reviewChoicesReceipt?: string,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
   if (args.params.intent === 'review' || args.params.installedReviewCustody) {
@@ -518,12 +522,13 @@ async function startAdmittedExecutionRun(
   return await (native?.memberIdentity
     ? runWithScmComparisonOperations(createMemberScmComparisonOperations({ native,
       signal: native.signal }),
-      () => startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, admittedAuthorization))
-    : startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, admittedAuthorization));
+      () => startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization))
+    : startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization));
 }
 
 async function startAdmittedExecutionRunInWorkspace(
   args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
+  reviewChoicesReceipt?: string,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
   const task = readExecutionRunBackgroundTaskIdV1(args.params);
@@ -549,9 +554,10 @@ async function startAdmittedExecutionRunInWorkspace(
     ? bootstrap : undefined;
   const requesterOperation = readRequesterAccountActionContext(executionAuthorization)?.savedSecretOperationContext
     ?? requesterBootstrap?.savedSecretOperationContext;
-  const heldReviewRoles = readRequesterReviewKey(executionAuthorization)?.reviewRoles;
   try {
     const roleId = args.params.roleId ?? resolveExecutionRunImplicitRoleIdV1(args.params.intent);
+    const heldReviewRoles = args.params.intent === 'review' && roleId === resolveExecutionRunImplicitRoleIdV1('review')
+      ? readRequesterReviewRoles(executionAuthorization) : undefined;
     const frozenRole = args.params.resolvedRole ?? (roleId
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
     const readRequesterOperation = async () => {
@@ -586,7 +592,7 @@ async function startAdmittedExecutionRunInWorkspace(
       defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(readBackendTargetRefV2(args.params.backendTarget)) },
     });
     // Preserve the role owner's typed cause before requiring admitted start context.
-    if (args.params.roleId && !args.params.resolvedRole) {
+    if (args.params.roleId && !args.params.resolvedRole && !heldReviewRoles) {
       throw Object.assign(new Error('The requested role has no admitted start context.'), {
         code: 'target_unavailable',
         details: withExecutionRunStartFailureDetails({ executionRunStart: { v: 1, runCreation: 'noRunCreated',
@@ -956,6 +962,7 @@ async function startAdmittedExecutionRunInWorkspace(
     ...(!args.startEnvironment && args.params.secretReferenceOverlay
       ? { secretReferenceOverlay: args.params.secretReferenceOverlay }
       : {}),
+    ...(reviewChoicesReceipt ? { reviewChoicesReceipt } : {}),
     ...(args.startEnvironment ? { startEnvironment: args.startEnvironment } : {}),
   };
   try {

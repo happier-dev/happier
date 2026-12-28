@@ -2,6 +2,7 @@ import { deriveRunStartChoicesReceiptKeyV1 } from '../../crypto/keyDerivation.js
 import { decryptSecretStringV1, encryptSecretStringV1 } from '../../crypto/settingsSecretStringsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RunStartEnvironmentSelectorV1Schema } from '../../workflows/workflowRunSignInsV1.js';
+import { ReviewReviewerChangeV1Schema } from '../../reviews/reviewStart.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 const choiceSchema = lazyZodSchema(() => z.strictObject({
@@ -13,7 +14,8 @@ export type RunStartChoiceV1 = z.infer<typeof choiceSchema>;
 const reviewChoiceSchema = lazyZodSchema(() => z.object({
   reviewId: z.string().check(z.minLength(1)),
 }));
-const choicesSchema = lazyZodSchema(() => z.array(z.union([choiceSchema, reviewChoiceSchema])));
+const reviewerChoiceSchema = lazyZodSchema(() => z.strictObject({ reviewer: ReviewReviewerChangeV1Schema }));
+const choicesSchema = lazyZodSchema(() => z.array(z.union([choiceSchema, reviewChoiceSchema, reviewerChoiceSchema])));
 type ReceiptChoice = z.infer<typeof choicesSchema>[number];
 type ReceiptScope = Parameters<typeof deriveRunStartChoicesReceiptKeyV1>[1];
 

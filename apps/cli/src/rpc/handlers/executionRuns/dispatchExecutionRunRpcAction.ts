@@ -1483,7 +1483,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       const projectLaunchContext = readProjectLaunchContext(opts?.runtimeAccountContext);
       const startsReview = isReviewRunStartActionIdV1(parsed.actionId);
-      const childContext = runState && startsReview
+      const scopedRoundRequester = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && sessionId === null
+        ? readRequesterAccountActionContext((opts?.runtimeAccountContext as RpcActionExecutorContext | undefined)?.callerInputAuthorization
+          ?? opts?.externalActionExecutionAuthorization) : null;
+      const bringsScopedReviewer = scopedRoundRequester?.reviewRoles !== undefined
+        && (runState?.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')) === resolveExecutionRunImplicitRoleIdV1('review');
+      const childContext = runState && startsReview && !bringsScopedReviewer
         // The Role is prepared for the request that asked for this Run, as a start's is.
         ? await prepareRoleStartContext({ ...opts, ...opts?.runtimeAccountContext }, {
             roleId: runState.roleId, intent: runState.intent, sessionId: runState.sessionId,

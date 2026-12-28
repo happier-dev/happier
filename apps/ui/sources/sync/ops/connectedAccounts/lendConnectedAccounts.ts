@@ -17,7 +17,7 @@ import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } f
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { ReviewStartInputSchema, requiresReviewWorkflowCompositionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewStartInputSchema, requiresReviewWorkflowCompositionV1, ReviewReviewerChangeV1Schema, type ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
@@ -228,18 +228,32 @@ export async function readBackgroundRunSignInsInContext(account: LazyActionAccou
 
 /** Lend the choices of the direct runner the person chose for a new detached Review. */
 export async function readInitialReviewRunSignInsInContext(account: LazyActionAccountContext, input: unknown,
-    computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    computer: OtherComputer, signal?: AbortSignal): Promise<{ reviewer: ReviewEngineReviewerSelectionV1; signIns: WorkflowRunSignInsV1 } | undefined> {
     const review = ReviewStartInputSchema.safeParse(input);
     if (!review.success || review.data.target?.kind !== 'detached' || review.data.reviewRound
         || requiresReviewWorkflowCompositionV1(review.data)) return undefined;
     const reviewer = review.data.reviewers[0];
     if (reviewer?.kind !== 'engine') return undefined;
-    if (!reviewer.runnerAgentTarget) throw createActionExecuteFailureError({
+    const selection = readReviewEngineRunSelectionV1(reviewer.engineId, { ...review.data, ...reviewer });
+    if (!selection) return undefined;
+    const choice = ReviewReviewerChangeV1Schema.parse({ kind: reviewer.kind, engineId: reviewer.engineId,
+        runnerAgentTarget: reviewer.runnerAgentTarget, connectedServices: selection.connectedServices,
+        modelId: selection.modelId, modelSelection: selection.modelSelection, teamCredentialModel: selection.teamCredentialModel });
+    return { reviewer: choice, signIns: await readReviewRunSignIns(account, selection, computer, signal) };
+}
+
+export async function readReviewRunnerSignInsInContext(account: LazyActionAccountContext, reviewer: ReviewEngineReviewerSelectionV1,
+    computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    const selection = readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
+    return selection ? await readReviewRunSignIns(account, selection, computer, signal) : undefined;
+}
+
+async function readReviewRunSignIns(account: LazyActionAccountContext, selection: NonNullable<ReturnType<typeof readReviewEngineRunSelectionV1>>,
+    computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1> {
+    if (!selection.runnerAgentTarget) throw createActionExecuteFailureError({
         ok: false, errorCode: 'requester_agent_credential_isolation_unavailable',
         error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false,
     });
-    const selection = readReviewEngineRunSelectionV1(reviewer.engineId, { ...review.data, ...reviewer });
-    if (!selection) return undefined;
     return await readBackgroundRunSignInsInContext(account, selection, computer, signal)
         ?? { defaultsByAgentTargetKey: {}, accounts: [] };
 }

@@ -386,6 +386,32 @@ it.each([false, true])('opens the actual native New round with exact inventory a
   await screen.unmount();
 });
 
+it('asks for a reviewer in a detached round whose prior choice is unavailable', async () => {
+  const scope = await restoreRoundAccount();
+  run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
+    execute: () => null,
+    failure: () => ({ errorCode: 'requester_agent_credential_isolation_unavailable',
+      error: 'Reviewer choice unavailable', effectAttempted: false }),
+  });
+  const screen = await renderScreen(<Harness scope={scope} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('review-new-round:start');
+    await vi.waitFor(() => expect(screen.findByTestId('review-new-round:unavailable')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.chooseOwnAgentSignIn'));
+    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
+    expect(screen.findHostByTestId('review-new-round:reviewer:retained-run:engine')).not.toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
 it('shows both scopes again when the observed pull request head moves after a refusal', async () => {
   const scope = await restoreRoundAccount();
   run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',

@@ -41,7 +41,7 @@ export function readChangedReviewer(selection: RoleEngineSessionSelectionV1): Re
     const model = ref ? projectSessionModelRefToExecutionModelSelection(ref) : null;
     // The shared picker also reports the account it chose for the model.
     const accounts = 'connectedServices' in selection && selection.connectedServices ? { connectedServices: selection.connectedServices } : {};
-    const parsed = ReviewReviewerChangeV1Schema.safeParse({ kind: 'engine',
+    const parsed = ReviewReviewerChangeV1Schema.safeParse({ kind: 'engine', runnerAgentTarget: agentTarget,
         engineId: resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) ?? buildBackendTargetKeyV2(agentTarget),
         ...applyExecutionRunChildSelection(accounts, !model ? 'agentDefault'
             : model.teamCredentialModel ? { teamCredentialModel: model.teamCredentialModel } : model.modelSelection),

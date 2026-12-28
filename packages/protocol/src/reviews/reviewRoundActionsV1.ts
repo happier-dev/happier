@@ -140,7 +140,9 @@ export const ReviewNewRoundInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ runId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)),
     ...ReviewNativeNewRoundInputV1Schema.shape }),
   z.strictObject({ runId: z.string().check(z.minLength(1)), target: z.strictObject({ kind: z.literal('detached') }),
-    ...ReviewNativeNewRoundInputV1Schema.shape }),
+    ...ReviewNativeNewRoundInputV1Schema.shape,
+    reviewChoicesReceipt: z.optional(z.base64()),
+  }),
 ]));
 
 export const ReviewNativeNewRoundResultV1Schema = lazyZodSchema(() => z.looseObject({

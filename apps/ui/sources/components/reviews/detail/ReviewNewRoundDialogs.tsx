@@ -251,7 +251,9 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     const continuity = run ? resolveReviewRunContinuityV1(run, { kind: 'new_round' }) : null;
     const engines = useReviewerEngineChanges({ serverId: props.lifetime.scope.serverId, machineId: props.reference.machineId });
     const changed = run ? engines.changed.get(run.runId) : undefined;
-    const ready = Boolean(run && (costs.ready || changed) && !snapshot?.loading && !snapshot?.failed && !snapshot?.unavailable);
+    const [reviewerRequired, requireReviewer] = React.useState(false);
+    const needsReviewer = reviewerRequired && !changed;
+    const ready = Boolean(run && !needsReviewer && (costs.ready || changed) && !snapshot?.loading && !snapshot?.failed && !snapshot?.unavailable);
     const reviewer = run ? engines.present({ id: run.runId,
         label: resolveExecutionRunBackendLabel(run.backendTarget) ?? resolveExecutionRunTitle(run),
         mark: <ExecutionRunAgentMark agentId={resolveExecutionRunAgentMarkId(run.backendTarget, theme)} size={18} />,
@@ -266,8 +268,14 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         const result = await props.execute('review.new_round', { runId: props.reference.runId, continuedReviewId: props.reviewId,
             ...(props.scope === undefined ? {} : { scope: props.scope }),
             ...(props.reference.sessionId ? { sessionId: props.reference.sessionId } : { target: { kind: 'detached' } }),
-            ...(changed ? { reviewer: changed } : {}), ...(costConsent ? { costConsent: true } : {}) }, props.reference.sessionId ? undefined : {
+            ...(changed ? { reviewer: changed } : !props.reference.sessionId && run?.reviewChoicesReceipt
+                ? { reviewChoicesReceipt: run.reviewChoicesReceipt } : {}),
+            ...(costConsent ? { costConsent: true } : {}) }, props.reference.sessionId ? undefined : {
             executionRunTargetMachineId: props.reference.machineId });
+        if (!changed && !props.reference.sessionId && !result.ok && result.errorCode === 'requester_agent_credential_isolation_unavailable') {
+            requireReviewer(true);
+            return { ok: false, message: null };
+        }
         return projectReviewNewRoundStart(result, props.onRangeRefusal);
     };
     const failed = snapshot?.failed || snapshot?.unavailable;
@@ -279,6 +287,6 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         ? t('sessionAgentActivity.roster.unavailable.machineOfflineUnnamed') : t(SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS[blocked]);
     return <ReviewNewRoundDialog {...props} reviewers={reviewer ? [reviewer, ...props.people] : props.people}
         ready={ready} loading={(snapshot?.loading ?? true) || Boolean(run && !changed && !costs.ready && !costs.failure)} onStart={onStart}
-        reason={costFailure?.message ?? (failed ? failedReason : null)}
+        reason={needsReviewer ? t('reviewWalkthrough.start.chooseOwnAgentSignIn') : costFailure?.message ?? (failed ? failedReason : null)}
         reasonCode={costFailure?.code} onRetry={failed || costFailure ? retry : undefined} />;
 }

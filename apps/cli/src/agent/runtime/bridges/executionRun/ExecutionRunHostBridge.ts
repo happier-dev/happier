@@ -5757,7 +5757,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(opts?.readNativeOfferedModel ? { readNativeOfferedModel: opts.readNativeOfferedModel } : {}),
             ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
           }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
-          if (newRound && startParams.resumeHandle === null) return await startFresh();
+          const continuedRequester = readRequesterAccountActionContext(readRunRequesterAuthorization(opts?.projectLaunchContext?.ingress));
+          // A separate press lends its own runner inputs and never resumes the former sign-in or Role.
+          if (newRound && (startParams.resumeHandle === null || continuedRequester?.reviewRoles)) return await startFresh();
           const parentId = runId;
           // Establish the retained occurrence even for a finished reviewer. Its
           // controller is the one input authority while a child borrows the native conversation.

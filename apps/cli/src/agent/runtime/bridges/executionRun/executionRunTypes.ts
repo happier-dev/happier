@@ -357,6 +357,8 @@ export type ExecutionRunState = Readonly<{
     connectedServicesSelectionAgent?: import('@happier-dev/protocol').PluginContributionIdentityV1;
     connectedServicesRegistration?: ExecutionRunConnectedServicesLaunchV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
+    /** The requesting App's sealed Review choice. */
+    reviewChoicesReceipt?: string;
     /** The Account's receipt and the names of the variables this Run needs again. */
     startEnvironment?: Readonly<{
       receipt?: string;
