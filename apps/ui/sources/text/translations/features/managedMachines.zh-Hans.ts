@@ -1158,6 +1158,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startTitle: ({ provider, kind }: { provider: string; kind: string }) => `启动 ${provider} ${kind}`,
         startSubtitleSend: "准备好后，你的消息会立即发送。",
         startSubtitle: "发送第一条消息时开始。",
+        scheduledUsesPreset: ({ rule }: { rule: string }) => `定时运行遵循预设的规则：${rule}。`,
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `在 ${provider} ${kind}中启动`,
         startPrimaryOn: ({ provider }: { provider: string }) => `在 ${provider} 上启动`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `无需机器：此应用会用 ${account} 的 ${provider} 账户创建它。`,

@@ -1175,6 +1175,7 @@ export const managedMachinesEn = {
         startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Start ${indefiniteArticle(provider)} ${provider} ${lowerKind(kind)}`,
         startSubtitleSend: "Your message sends as soon as it’s ready.",
         startSubtitle: "It starts when you send your first message.",
+        scheduledUsesPreset: ({ rule }: { rule: string }) => `Scheduled runs use the preset’s rule: ${rule}.`,
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Start in ${provider} ${lowerKind(kind)}`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Start on ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `No machine needed: this app creates it with ${account}’s ${provider} account.`,

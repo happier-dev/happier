@@ -4,7 +4,7 @@ import {
   type MachineRetentionDefaultsV1,
   type MachineRetentionPolicyV1,
 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -150,6 +150,15 @@ export function describeRetention(
     suspendAt: time => t('managedRetention.suspendAt', { time }),
   } });
 }
+/** What a schedule's computers follow: the saved preset alone, since a schedule keeps no rule of its own. */
+export function describeScheduledPresetRule(
+  preset: Readonly<{ retention?: RetentionV1 | null; stopWhenQuiet?: boolean | null }>,
+  supportedIntents: Parameters<typeof retentionParking>[0] | undefined,
+): string {
+  const retention = resolveHomeMadeMachineRetentionV1(preset.retention ?? undefined, preset.stopWhenQuiet);
+  return t('managedOneOff.scheduledUsesPreset', { rule: describeRetention(retention, undefined, supportedIntents && retentionParking(supportedIntents)) });
+}
+
 /** stoppedBilling describes compute. Retained storage can still bill independently of that fact. */
 export type RetentionConsequenceFacts = Readonly<{
   location: 'local' | 'cloud' | 'unknown';

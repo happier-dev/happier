@@ -175,10 +175,10 @@ import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { resolveLaunchProfilePlacementDirectoryIntentV1 } from '@happier-dev/protocol/profiles/launchPreferencesV1';
 import { useNewSessionMachinePathState, type NewSessionPresetPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
 import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft, readManagedMachineSelectionName } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { useManagedMachineConfigurator } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
+import { useManagedMachineConfigurator, withManagedMachineCreationScope } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { hasOpenedManagedMachinePresetCreationV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { managedOneOffEditContinuation, reviseManagedMachinePresetSelection } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
+import { managedOneOffEditContinuation, readScheduledPresetRule, reviseManagedMachinePresetSelection } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
@@ -4023,7 +4023,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudWhereChipLabel = cloudSelected
         ? [cloudUi ? translateCloud(cloudUi.destination.titleKey) : t('newSession.cloudWhere.inCloud'), cloudStarterLabel].filter(Boolean).join(' · ')
         : null;
-    const { pathPopover: composerPathPopover, machinePopover, resumePopover } = useNewSessionInputPopovers({
+    const { pathPopover: composerPathPopover, machinePopover: whereItRunsPopover, resumePopover } = useNewSessionInputPopovers({
         cloudWhere,
         resumeCloudWhere: cloudResumeById ? cloudWhere : undefined,
         cloudEnvironment: remoteWorkspaceCloudEnvironmentPopover,
@@ -4088,6 +4088,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentOptionState,
         pluginProjectionV2: currentProjectionInputs?.pluginProjectionV2 ?? null,
     });
+    const schedules = automationDraft.creationMode === 'composer' && automationDraft.triggers.length > 0;
+    const machinePopover = React.useMemo(() => schedules ? withManagedMachineCreationScope(whereItRunsPopover, 'schedule') : whereItRunsPopover,
+        [schedules, whereItRunsPopover]);
     const composerResumePopover = cloudSelected && !cloudResumeById ? undefined : resumePopover;
     const automationPresetRead = managedPlacementPresetRecord.state;
     const buildAutomationAuthoringDraft = React.useCallback((automation: NewSessionAutomationDraft) => ({
@@ -4113,6 +4116,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         accountLifetime: temporaryComputerTargetBinding,
         buildAuthoringDraft: buildAutomationAuthoringDraft,
         preset: automationPreset,
+        presetRule: readScheduledPresetRule(managedMachineSelection, automationPresetRead.value),
         startsFromYourDevices: automationPreset === null && selectedMachine != null && isMachineStartedOnlyByOwnDevices(selectedMachine),
         readComposer: newSessionComposerDocument.readCurrentDocumentSnapshot,
         composerDocument: newSessionComposerDocument,

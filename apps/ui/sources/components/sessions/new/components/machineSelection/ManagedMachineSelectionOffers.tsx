@@ -1,5 +1,6 @@
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -49,13 +50,25 @@ export type ManagedMachineConfigurationRequest = Readonly<{
     accountId: string;
     onUse: ManagedMachineUse;
     startsSession: boolean;
-    /** What the machine is created for: a Session, or a Workflow's task (its archive choice names that end). */
-    creationScope?: 'session' | 'task';
+    /** What the machine is created for: its archive choice names that end, and a schedule follows its preset. */
+    creationScope?: ManagedMachineCreationScope;
     allowPrewarm?: boolean;
 }>;
 
-/** A composer that starts a Workflow's task, not a Session, says so to the machine picker it hosts. */
-export const ManagedMachineCreationScopeContext = React.createContext<'session' | 'task'>('session');
+export type ManagedMachineCreationScope = 'session' | 'task' | 'schedule';
+const ManagedMachineCreationScopeContext = React.createContext<ManagedMachineCreationScope>('session');
+
+/** A composer that starts a Workflow's task or saves a schedule, not a Session, says so to the machine picker it hosts. */
+export function withManagedMachineCreationScope<T extends AgentInputContentPopoverConfig | undefined>(popover: T, scope: ManagedMachineCreationScope): T {
+    return popover && {
+        ...popover,
+        renderContent: args => (
+            <ManagedMachineCreationScopeContext.Provider value={scope}>
+                {typeof popover.renderContent === 'function' ? popover.renderContent(args) : popover.renderContent}
+            </ManagedMachineCreationScopeContext.Provider>
+        ),
+    } satisfies AgentInputContentPopoverConfig as T;
+}
 
 /**
  * A host that already holds a sheet presents the review inside it (the handoff sheet) instead of stacking a
@@ -88,7 +101,7 @@ type OffersProps = Readonly<{
     allowPrewarm?: boolean;
 }>;
 
-type ManagedMachineConfigureOptions = Readonly<{ creationScope?: 'session' | 'task'; poolId?: string; startsSession?: boolean }>;
+type ManagedMachineConfigureOptions = Readonly<{ creationScope?: ManagedMachineCreationScope; poolId?: string; startsSession?: boolean }>;
 
 /**
  * Opens the "New machine" configurator for a preset or a one-off. The modal owns its own lifetime:

@@ -36,7 +36,7 @@ import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } f
 import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import type { NewSessionManagedMachineDraftModel } from './newSessionScreenModelTypes';
 import { presentNewSessionManagedRun } from './screenModel/newSessionManagedRun';
-import { ManagedMachineCreationScopeContext } from '../components/machineSelection/ManagedMachineSelectionOffers';
+import { withManagedMachineCreationScope } from '../components/machineSelection/ManagedMachineSelectionOffers';
 import { NewSessionManagedRunSlot } from '../components/NewSessionManagedRunSlot';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -359,14 +359,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     const managedRun = presentNewSessionManagedRun(managedMachineDraft);
     // A machine this composer creates is for the Workflow's task: the picker it hosts names that end ("Until the task finishes").
     const hostedMachinePopover = props.machinePopover;
-    const machinePopover = React.useMemo<typeof hostedMachinePopover>(() => hostedMachinePopover ? {
-        ...hostedMachinePopover,
-        renderContent: args => (
-            <ManagedMachineCreationScopeContext.Provider value="task">
-                {typeof hostedMachinePopover.renderContent === 'function' ? hostedMachinePopover.renderContent(args) : hostedMachinePopover.renderContent}
-            </ManagedMachineCreationScopeContext.Provider>
-        ),
-    } : undefined, [hostedMachinePopover]);
+    const machinePopover = React.useMemo(() => withManagedMachineCreationScope(hostedMachinePopover, 'task'), [hostedMachinePopover]);
     const shownProject = recoveryProject ?? fixedProject;
     const startPlacement = React.useMemo<WorkflowRunComposerProps['startPlacement']>(() => shownProject ? {
         target: shownProject, machineName: placedMachine.name ?? shownProject.machineId,

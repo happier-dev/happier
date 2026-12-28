@@ -110,7 +110,7 @@ import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorFieldDimension, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
     managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDimension, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
-import { describeKeepCosts, describeRetentionConsequence, describeRetainedWorkspaceComputer, isLeftToItsPerson, offeredRetentionEffects, withoutDeleteDefaults } from './managedRetentionPresentation';
+import { describeKeepCosts, describeRetentionConsequence, describeRetainedWorkspaceComputer, describeScheduledPresetRule, isLeftToItsPerson, offeredRetentionEffects, withoutDeleteDefaults } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
 import { formatProviderAmount, formatPriceUnit, presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
@@ -125,6 +125,7 @@ import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/mac
 import type { ManagedPrerequisiteV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRetentionDuration } from './managedRetentionPresentation';
+import type { ManagedMachineCreationScope } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { presentConnectSheet } from '../../connectedServices/setup/ConnectedServiceSetupModal';
 import { ConnectedServiceMark } from '../../connectedServices/ConnectedServiceMark';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -181,8 +182,11 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
      * a session", which uses the machine and asks the composer's own Send to run (`{ send: true }`).
      */
     startsSession?: boolean;
-    /** What a composer's Use creates the machine for, so its archive choice names that end (a Workflow's task). */
-    creationScope?: 'session' | 'task';
+    /**
+     * What a composer's Use creates the machine for, so its archive choice names that end (a Workflow's task). A schedule
+     * keeps no rule of its own: its review says the preset's instead of offering a choice.
+     */
+    creationScope?: ManagedMachineCreationScope;
     allowPrewarm?: boolean;
     /** Add-to-Preset hand-off: the editor starts from this draft plus the item, and returns after its own Save or Cancel. */
     presetContinuation?: MachinePresetEditContinuation;
@@ -924,7 +928,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const nativeExpiry = retentionCapabilities?.nativeExpiry;
     const receiptController = homeManages ? undefined : receiptFacts?.controller ?? controller;
     // Only a composer's Use creates for one Session, and only a controller can carry out the archive effect.
-    const archiveEffects = props.onUse && !props.createOnUse && !props.presetOnly && receiptController && retentionCapabilities
+    const scheduled = props.creationScope === 'schedule';
+    const archiveEffects = props.onUse && !scheduled && !props.createOnUse && !props.presetOnly && receiptController && retentionCapabilities
         ? supportedMachineRetentionEffectsV1(retentionCapabilities.supportedIntents) : [];
     const reviewedArchiveEffect = archiveEffect !== 'keep' && archiveEffects.includes(archiveEffect) ? archiveEffect : 'keep';
     const savedControllerName = receiptController && preset?.controller && preset.controller.machineId === receiptController.machineId
@@ -1360,9 +1365,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const draftCost = resolveManagedConfigurationCost({ billing: readDeclaredManagedBilling(presentation.descriptor, fieldInput, billing), provider: title });
     const flowFailureSubtitle = !flowFailure || creationOutcomeUnknown ? undefined
         : t(flowFailure.during === 'create' && draftCost.kind !== 'local' ? 'managedOneOff.nothingCreatedOrBilled' : 'managedOneOff.nothingCreatedYet');
+    const flowSubtitle = flowFailureSubtitle ?? (scheduled && preset && !finiteOnly ? describeScheduledPresetRule(preset, retentionCapabilities?.supportedIntents) : undefined);
     React.useLayoutEffect(() => {
-        if (flowHeading && title) flowHeading(flowFailureTitle ?? flowTitle, flowFailureSubtitle);
-    }, [flowHeading, flowTitle, flowFailureTitle, flowFailureSubtitle, title]);
+        if (flowHeading && title) flowHeading(flowFailureTitle ?? flowTitle, flowSubtitle);
+    }, [flowHeading, flowTitle, flowFailureTitle, flowSubtitle, title]);
     // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
     const leftToItsPerson = isLeftToItsPerson({ managed: !accountAcquire, homeLooksAfter: homeCreates || createsFromSavedPreset, finiteOnly });
     const flowPrimaryLabel = !managedFlowIsForSession(props)
@@ -1944,7 +1950,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const identityFact = draft.enrollmentIdentity ? describeManagedEnrollmentIdentityFact(draft.enrollmentIdentity, identityDeclared) : null;
         const agentFacts = managedAgentSignInReceiptFacts(agentSignIn).flatMap(fact => fact.value === null ? []
             : [{ key: fact.id, label: fact.label, value: fact.value, testID: `managed-config.flow.fact:${fact.id}` }]);
-        const moreParts = [t('managedOneOff.moreName'), receipt.keep ? t('managedOneOff.moreKeep') : null,
+        const keep = scheduled ? undefined : receipt.keep;
+        const moreParts = [t('managedOneOff.moreName'), keep ? t('managedOneOff.moreKeep') : null,
             canPrewarm ? t('managedOneOff.morePrewarm') : null].filter((part): part is string => !!part);
         // A lone "name" reads like a stray label: the hint names what it holds only when that is more than the name.
         const moreHint = moreParts.length > 1 ? moreParts.join(', ') : undefined;
@@ -1975,9 +1982,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 {/* The step's own grammar (lab o-2more): fields in pairs, switches as lines, facts label over value. */}
                 <ManagedFlowFields cells={[<ManagedFlowNameField key="name" value={draft.name} disabled={busy}
                     onChange={name => setDraft(current => current ? { ...current, name } : current)} />,
-                    receipt.keep ? <ManagedMachineKeepControl key="keep" {...receipt.keep} presentation="flow" testID="managed-config.flow.keep" /> : null,
+                    keep ? <ManagedMachineKeepControl key="keep" {...keep} presentation="flow" testID="managed-config.flow.keep" /> : null,
                     ...advancedFields.map(field => flowLaunchField(field))]} />
-                {receipt.keep ? <ManagedMachineKeepWake {...receipt.keep} presentation="flow" testID="managed-config.flow.keep" /> : null}
+                {keep ? <ManagedMachineKeepWake {...keep} presentation="flow" testID="managed-config.flow.keep" /> : null}
                 {canPrewarm ? <ManagedFlowSwitchLine testID="managed-config.prewarm" label={t('managedMachines.prewarm.title')}
                     description={t('managedMachines.prewarm.description', { provider: title })} value={prewarm} onChange={setPrewarm} disabled={!mayCreate} /> : null}
                 </View>

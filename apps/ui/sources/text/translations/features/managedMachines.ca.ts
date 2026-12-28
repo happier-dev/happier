@@ -1158,6 +1158,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Inicia ${kind.toLocaleLowerCase('ca')} de ${provider}`,
         startSubtitleSend: "El teu missatge s’envia tan bon punt estigui a punt.",
         startSubtitle: "S’inicia quan envies el primer missatge.",
+        scheduledUsesPreset: ({ rule }: { rule: string }) => `Les execucions programades segueixen la regla del valor predefinit: ${rule}.`,
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Inicia a ${provider} (${kind})`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Inicia a ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `No cal cap màquina: aquesta app la crea amb el compte de ${provider} de ${account}.`,

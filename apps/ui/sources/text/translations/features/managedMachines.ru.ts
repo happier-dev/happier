@@ -1159,6 +1159,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Запустить ${provider}: ${kind.toLocaleLowerCase('ru')}`,
         startSubtitleSend: "Сообщение отправится, как только всё будет готово.",
         startSubtitle: "Запустится, когда вы отправите первое сообщение.",
+        scheduledUsesPreset: ({ rule }: { rule: string }) => `Запуски по расписанию следуют правилу пресета: ${rule}.`,
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Запустить в ${provider} (${kind})`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Запустить в ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `Машина не нужна: это приложение создаёт её через аккаунт ${provider} ${account}.`,

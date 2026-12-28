@@ -1158,6 +1158,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startTitle: ({ provider, kind }: { provider: string; kind: string }) => `${provider} の${kind}を開始`,
         startSubtitleSend: "準備ができしだい、メッセージが送信されます。",
         startSubtitle: "最初のメッセージを送信すると開始します。",
+        scheduledUsesPreset: ({ rule }: { rule: string }) => `スケジュール実行はプリセットのルールに従います：${rule}。`,
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `${provider} の${kind}で開始`,
         startPrimaryOn: ({ provider }: { provider: string }) => `${provider} で開始`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `マシンは不要です：このアプリが ${account} の ${provider} アカウントで作成します。`,

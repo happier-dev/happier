@@ -9,10 +9,11 @@ import { isDeferredManagedMachineAuthorPresetDraft, managedMachinePresetOrigin, 
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { resolveMachineDestinationPurposeEligibility } from './buildMachineDestinationModel';
-import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { resolveHomeMadeMachineRetentionV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
+import { describeScheduledPresetRule } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import type { ManagedConfiguratorDraft } from '@/components/settings/machines/managed/managedConfiguratorModel';
 
 export {
@@ -174,6 +175,16 @@ export function resolveManagedMachineArchiveChoiceAvailability(input: Readonly<{
         ...(!eligibility.eligible ? { reason: eligibility.reason } : {}),
         nativeUnsupportedEffects: (['stop', 'delete'] as const).filter(effect => !nativeEffects.includes(effect)),
     };
+}
+
+/** The rule a schedule on this preset follows, where the review had chosen another one that only a direct start uses. */
+export function readScheduledPresetRule(draft: ManagedMachineSelectionDraft | null | undefined,
+    preset: Pick<OpenedManagedMachinePresetV1, 'retention' | 'stopWhenQuiet'> | null | undefined): string | null {
+    const receipt = readManagedMachineSelectionReceipt(draft);
+    if (!draft || !receipt || !preset || draft.selection.kind !== 'preset' || receipt.retentionCapabilities.finiteOnly) return null;
+    const followed = resolveHomeMadeMachineRetentionV1(preset.retention ?? undefined, preset.stopWhenQuiet);
+    return draft.archiveEffect === 'keep' && sameStrictJsonValue(receipt.retention, followed) ? null
+        : describeScheduledPresetRule(preset, receipt.retentionCapabilities.supportedIntents);
 }
 
 export function managedMachineSelectionOptionId(selection: ManagedCreationSelectionV1): string {

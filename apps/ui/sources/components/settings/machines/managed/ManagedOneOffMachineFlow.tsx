@@ -145,7 +145,7 @@ export function ManagedOneOffMachineFlow(
       subtitle:
         step === 'where'
           ? t(forSession ? 'managedOneOff.whereSubtitle' : 'managedOneOff.whereSubtitleMachine')
-          : heading?.subtitle ?? (props.startsSession
+          : heading?.subtitle ?? (props.creationScope === 'schedule' ? undefined : props.startsSession
             ? t('managedOneOff.startSubtitleSend')
             : t(forSession ? 'managedOneOff.startSubtitle' : 'managedOneOff.startSubtitleMachine')),
       dimensions: { size: 'md' },
@@ -164,7 +164,7 @@ export function ManagedOneOffMachineFlow(
       footer,
       ...(back ? { back } : {}),
     });
-  }, [setChrome, step, stepCount, leadingSteps, forSession, heading, props.startsSession, footer, back]);
+  }, [setChrome, step, stepCount, leadingSteps, forSession, heading, props.creationScope, props.startsSession, footer, back]);
   const gutter = useFlowSheetGutterPx();
   // A kind only one of your machines can run, with none connected: the step offers Connect a machine. Inside Connect a
   // machine that is its first step; elsewhere the modal stack keeps this step for Back.

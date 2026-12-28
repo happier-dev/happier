@@ -1160,6 +1160,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Uruchom ${provider}: ${kind.toLocaleLowerCase('pl')}`,
         startSubtitleSend: "Twoja wiadomość wyśle się, gdy tylko będzie gotowe.",
         startSubtitle: "Uruchomi się, gdy wyślesz pierwszą wiadomość.",
+        scheduledUsesPreset: ({ rule }: { rule: string }) => `Zaplanowane uruchomienia stosują regułę z ustawienia: ${rule}.`,
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Uruchom w ${provider} (${kind})`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Uruchom w ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `Maszyna niepotrzebna: ta aplikacja tworzy ją na koncie ${provider} ${account}.`,

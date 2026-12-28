@@ -480,6 +480,48 @@ describe('mounted managed configurator', () => {
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
+  it('reviews a preset for a schedule with the preset\'s own rule in place of a choice no run would use', async () => {
+    const homeId = 'srv_schedule_saved_preset';
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://schedule-saved-preset.example',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const saved = createPlainManagedMachinePresetFixture({ id: 'workshop', homeId, revision: 2, name: 'Workshop',
+      owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
+      launch: { provider: sandbox.contribution, schemaVersion: 1, name: 'Virtual machine', choices: { cpu: 2 } } });
+    const preset = { ...saved, retention: { kind: 'unused' as const, afterMs: 3_600_000, effect: 'stop' as const } };
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const { describeRetention } = await import('./managedRetentionPresentation');
+    const rule = t('managedOneOff.scheduledUsesPreset', { rule: describeRetention(preset.retention) });
+    for (const creationScope of ['schedule', 'session'] as const) {
+      const subtitles: Array<string | undefined> = [];
+      const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} creationScope={creationScope}
+        provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} presetId="workshop" initialController={defaultController}
+        onUse={vi.fn()} sheetFooter={vi.fn()} flowHeading={(_heading, subtitle) => { subtitles.push(subtitle); }} />);
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.more')).not.toBeNull());
+        await screen.pressByTestIdAsync('managed-config.flow.more');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.name')).not.toBeNull());
+        const keep = () => screen.tree.findAll(node => node.props.testID === 'managed-config.flow.keep:retention').length;
+        if (creationScope === 'session') await waitForHomeGovernance(() => expect(keep()).toBeGreaterThan(0));
+        else {
+          await waitForHomeGovernance(() => expect(subtitles.at(-1)).toBe(rule));
+          expect(keep()).toBe(0);
+        }
+        expect(subtitles.includes(rule)).toBe(creationScope === 'schedule');
+      } finally { await screen.unmount(); }
+    }
+  });
   it('starts a saved preset under its own name and does not offer to save it again', async () => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://start-saved-preset.example',
       serverIdentityId: 'srv_start_saved_preset', accountId: 'owner', currentAccount: true });

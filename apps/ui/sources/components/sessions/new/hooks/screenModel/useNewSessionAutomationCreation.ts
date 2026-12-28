@@ -104,12 +104,14 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     preset?: NewSessionAutomationPreset | null;
     /** The chosen machine is one a Run can't start while it's paused. */
     startsFromYourDevices?: boolean;
+    /** The preset's own idle rule, when the person had reviewed another one that no scheduled run uses. */
+    presetRule?: string | null;
     readComposer: () => NewSessionAutomationComposerCapture | null;
     composerDocument: NewSessionComposerDocument;
     router: Pick<ReturnType<typeof useRouter>, 'push'>;
 }>) {
     const { availability, legacyAutomationRequested, draft, setDraft, accountLifetime, buildAuthoringDraft, placementUnavailableReason,
-        preset, startsFromYourDevices, readComposer, composerDocument, router } = params;
+        preset, startsFromYourDevices, presetRule, readComposer, composerDocument, router } = params;
     const { isCurrent: isComposerCurrent, captureSubmissionSnapshot, clearAcceptedSnapshot, scopeSignal } = composerDocument;
     const buildSeed = React.useCallback((automation: NewSessionAutomationDraft, snapshot: NewSessionAutomationComposerCapture | null) => {
         if (placementUnavailableReason) {
@@ -306,8 +308,9 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             : missing && missing !== 'preset_loading' ? { kind: 'needs' as const, missing }
                 : unattended ? { kind: 'unattended' as const, custody: unattended }
                 : (composerAutomation || legacyAutomationEntry) && failure ? { kind: 'failed' as const, message: failure }
-                    : composerAutomation && !missing && startsFromYourDevices ? { kind: 'startsFromYourDevices' as const } : null,
-    [composerAutomation, confirmation, failure, legacyAutomationEntry, missing, recovery, startsFromYourDevices, unattended]);
+                    : composerAutomation && !missing && startsFromYourDevices ? { kind: 'startsFromYourDevices' as const }
+                    : composerAutomation && !missing && presetRule ? { kind: 'presetRule' as const, message: presetRule } : null,
+    [composerAutomation, confirmation, failure, legacyAutomationEntry, missing, presetRule, recovery, startsFromYourDevices, unattended]);
     const dismissStatus = React.useCallback(() => { setCreated(null); setSavedWithoutSchedule(null); setFailure(null); }, []);
     return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: pendingRunId !== null && isPending(pendingRunId),
         runRejoin: retainedRequest?.unresolved === true,

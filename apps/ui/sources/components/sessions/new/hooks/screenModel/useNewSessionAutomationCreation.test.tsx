@@ -32,14 +32,14 @@ function authoring(choice: Pick<SessionAuthoringDraft, 'executionTarget' | 'dire
         ...choice } as SessionAuthoringDraft;
 }
 
-async function renderCreation(draft: SessionAuthoringDraft) {
+async function renderCreation(draft: SessionAuthoringDraft, presetRule?: string) {
     const promptStore = createNewSessionPromptStore('Check the inbox');
     const buildAuthoringDraft = () => draft;
     return await renderHook(() => {
         const composerDocument = useNewSessionComposerDocument({ promptStore, persistedAttachments: [],
             composerAttachmentEntriesById: {}, scopeKey: 'server-a/account-a', canSubmitRef: { current: true }, isSubmitting: false });
         return useNewSessionAutomationCreation({ availability: 'available', draft: automation, setDraft, accountLifetime,
-            buildAuthoringDraft, readComposer: composerDocument.readCurrentDocumentSnapshot, composerDocument, router });
+            buildAuthoringDraft, presetRule, readComposer: composerDocument.readCurrentDocumentSnapshot, composerDocument, router });
     });
 }
 
@@ -77,6 +77,15 @@ describe('New session automation creation', () => {
         await hook.rerender({ selected: true });
         expect(navigation.push).toHaveBeenCalledOnce();
         await hook.unmount();
+    });
+
+    it('says before Create which rule its computers follow, once nothing else is missing', async () => {
+        const ready = await renderCreation(authoring({ executionTarget: machine, directoryKind: 'path' }), 'the preset rule');
+        expect(ready.getCurrent().status).toEqual({ kind: 'presetRule', message: 'the preset rule' });
+        await ready.unmount();
+        const incomplete = await renderCreation(authoring({ executionTarget: null }), 'the preset rule');
+        expect(incomplete.getCurrent().status).toEqual({ kind: 'needs', missing: 'placement_required' });
+        await incomplete.unmount();
     });
 
     it.each([
