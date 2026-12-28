@@ -12,7 +12,7 @@ import { resolveAgentSetupPlatform } from '@happier-dev/protocol/agents/setup';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { getAcpArchiveInstallableDescriptor, getAcpNpmRuntimeSpec, getAcpUvRuntimeSpec, installAcpLaunch, resolveAcpLaunch, type AcpLaunchInstallResult } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { hasPinnedArchiveManagedInstall } from '@/packagedRuntime/installables/sourceAdapters/pinnedArchive';
-import { removeManagedAcpInstall } from '@/agent/acp/catalog/registry/managedAgentInstalls';
+import { removeManagedAcpInstall, removeManagedUvInstallForRepair } from '@/agent/acp/catalog/registry/managedAgentInstalls';
 import type { AgentInstallJobRegistry, MemberAgentInstallOperation } from './agentInstallJobOwner';
 
 export type AgentInstallExecutionOptions = Readonly<{
@@ -93,8 +93,8 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         if (replaceExistingCurrent && isTargetInUse()) {
           result = fail('in_use', 'Stop the sessions using this Agent before replacing its managed installation.');
         } else {
-          const removed = uv && replaceExistingCurrent ? await removeManagedAcpInstall({ accountId: options.accountId,
-            definitionId: definition.id, version: definition.launch.version, env, signal, isDefinitionInUse: () => isTargetInUse() }) : { ok: true as const };
+          const removed = uv && replaceExistingCurrent ? await removeManagedUvInstallForRepair({ runtimeSpec: uv,
+            env, signal, isTargetInUse }) : { ok: true as const };
           const installed: AcpLaunchInstallResult = removed.ok ? await installAcpLaunch({
             ...params,
             canReplaceExistingCurrent: replaceExistingCurrent && !uv ? () => !isTargetInUse() : undefined,

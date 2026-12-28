@@ -4,7 +4,7 @@ import {
   readManagedAgentCliInstallMetadata, removeAgentCliManagedInstallForRuntime,
   resolveAgentCliManagedInstallRootForRuntime, resolveManagedToolsRoot,
   managedAcpAccountNamespace, readManagedAcpInstallNamespace,
-  uninstallManagedUvAgent,
+  readManagedUvAgentMetadata, uninstallManagedUvAgent, type ManagedUvAgentSpec,
 } from '@happier-dev/cli-common/agents';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -95,6 +95,24 @@ export function isAgentInstallTargetInUse(target: Readonly<{ agentId: string; de
   return false;
 }
 
+async function removeManagedAcpProviderInstall(
+  runtimeSpec: Pick<ManagedUvAgentSpec, 'id'>, env: NodeJS.ProcessEnv | undefined, signal: AbortSignal | undefined, uninstallUv: boolean,
+) {
+  if (uninstallUv) await uninstallManagedUvAgent(runtimeSpec, env ?? process.env, signal, executeInstallCommand);
+  return await removeAgentCliManagedInstallForRuntime({ runtimeSpec, env, signal });
+}
+
+/** An interrupted uv install can leave its exact pin on disk before inventory can see it. */
+export async function removeManagedUvInstallForRepair(params: Readonly<{
+  runtimeSpec: ManagedUvAgentSpec; env: NodeJS.ProcessEnv; signal: AbortSignal; isTargetInUse: () => boolean;
+}>): Promise<Readonly<{ ok: true } | { ok: false; code: 'not_managed' | 'in_use' }>> {
+  const { runtimeSpec, env, signal, isTargetInUse } = params;
+  const receipt = await readManagedUvAgentMetadata(runtimeSpec, env);
+  signal.throwIfAborted();
+  if (isTargetInUse()) return { ok: false, code: 'in_use' };
+  return await removeManagedAcpProviderInstall(runtimeSpec, env, signal, receipt !== null);
+}
+
 export async function removeManagedAcpInstall(params: Readonly<{
   accountId?: string; accountNamespace?: string; version?: string; installKind?: ManagedAcpInstall['kind'];
   definitionId: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal;
@@ -114,9 +132,7 @@ export async function removeManagedAcpInstall(params: Readonly<{
     if (install.kind === 'archive') {
       await removePinnedArchiveManagedInstall({ installId: install.installId, env: params.env, signal: params.signal });
     } else {
-      if (install.kind === 'uv') await uninstallManagedUvAgent({ id: install.installId }, params.env ?? process.env, params.signal, executeInstallCommand);
-      await removeAgentCliManagedInstallForRuntime({ runtimeSpec: { id: install.installId },
-        env: params.env, signal: params.signal });
+      await removeManagedAcpProviderInstall({ id: install.installId }, params.env, params.signal, install.kind === 'uv');
     }
   }
   return { ok: true };

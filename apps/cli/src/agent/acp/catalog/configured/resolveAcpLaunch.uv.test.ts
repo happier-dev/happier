@@ -58,7 +58,23 @@ if(process.env.UV_FIXTURE_PYTHON==='1') { fs.mkdirSync(process.env.UV_PYTHON_INS
       expect(await resolveAcpLaunch(params)).toMatchObject({ kind: 'ready', command: old.command });
       expect(DaemonAgentInstallStartResponseSchema.parse(owner.start({ agentId: 'custom-acp', definitionId: definition.id,
         intent: 'uninstall', consent: { vendorRecipe: false } }))).toMatchObject({ ok: false, errorCode: 'in_use' });
+      // The final uv environment already exists when a process is interrupted before writing its receipt.
+      const current = dirname(dirname(old.command));
+      await rm(join(current, 'uv.json'));
+      const residue = join(current, 'tools', 'interrupted');
+      await writeFile(residue, 'unfinished installation');
+      await expect(resolveAcpLaunch(params)).resolves.toMatchObject({ kind: 'needs_install' });
+      expect(await run('install')).toMatchObject({ outcome: { kind: 'failed', code: 'in_use' } });
+      await expect(readFile(residue, 'utf8')).resolves.toBe('unfinished installation');
       inUse = false;
+      expect(await run('install')).toMatchObject({ outcome: { kind: 'succeeded', version: '1.0' } });
+      await expect(ensureAcpLaunchForSession({ ...params, settings: accountSettingsParse({}), machineId: 'fixture' }))
+        .resolves.toMatchObject({ command: old.command });
+      await expect(promisify(execFile)(old.command, [...old.args], { env: { ...env, ...old.runtimeEnv } }))
+        .resolves.toMatchObject({ stdout: '' });
+      await expect(readFile(residue)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(resolveAcpLaunch({ ...params, definition: nextDefinition })).resolves.toMatchObject({ kind: 'ready', command: next.command });
+      await expect(resolveAcpLaunch({ ...params, accountId: 'bob' })).resolves.toMatchObject({ kind: 'ready', command: foreign.command });
       expect(await run('uninstall')).toMatchObject({ outcome: { kind: 'succeeded' } });
       expect(await resolveAcpLaunch(params)).toMatchObject({ kind: 'needs_install' });
       expect(await resolveAcpLaunch({ ...params, accountId: 'bob' })).toMatchObject({ kind: 'ready', command: foreign.command });
