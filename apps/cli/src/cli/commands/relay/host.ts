@@ -73,13 +73,16 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
   configuredWebappUrl: string;
   defaultNameFromUrl: (url: string) => string;
   defaultWebappUrlFromServerUrl: (url: string) => string;
+  isEligibleHomeUrl: (url: string) => boolean;
 }>): Readonly<{
   name: string;
   serverUrl: string;
   localServerUrl?: string;
   webappUrl: string;
-}> {
+}> | null {
   const relayUrl = params.relayUrl;
+  // Sign-in checks this address as well, so a plain LAN address can't be a Home's local one either.
+  const localServerUrl = params.isEligibleHomeUrl(relayUrl) ? { localServerUrl: relayUrl } : {};
   const configuredServerUrl = params.configuredServerUrl;
   const configuredApiServerUrl = params.configuredApiServerUrl;
   const configuredWebappUrl = params.configuredWebappUrl;
@@ -98,7 +101,7 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
     return {
       name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(configuredServerUrl),
       serverUrl: configuredServerUrl,
-      localServerUrl: relayUrl,
+      ...localServerUrl,
       webappUrl: configuredWebappUrl || params.defaultWebappUrlFromServerUrl(configuredServerUrl),
     };
   }
@@ -107,7 +110,7 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
     return {
       name: active.name,
       serverUrl: active.serverUrl,
-      localServerUrl: relayUrl,
+      ...localServerUrl,
       webappUrl: active.webappUrl,
     };
   }
@@ -117,11 +120,12 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
     return {
       name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(reachableServerUrl),
       serverUrl: reachableServerUrl,
-      localServerUrl: relayUrl,
+      ...localServerUrl,
       webappUrl: params.defaultWebappUrlFromServerUrl(reachableServerUrl),
     };
   }
 
+  if (!params.isEligibleHomeUrl(relayUrl)) return null;
   return {
     name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(relayUrl),
     serverUrl: relayUrl,
@@ -848,6 +852,7 @@ export async function runRelayHostSubcommand(
     // use. `--json` callers (including the SSH installer, which drives a remote
     // `relay host install --json`) are left exactly as they were: probing this
     // machine's interfaces would be answering the wrong question for them.
+    const { isEligibleHomeUrl, resolveRelayHostReachableServerUrl } = await import('./hostReachability');
     const configuredProfile = resolveInstalledRelayProfileTarget({
       relayUrl: payload.relayUrl,
       activeProfileBeforeInstall,
@@ -856,11 +861,12 @@ export async function runRelayHostSubcommand(
       configuredWebappUrl: configMod.configuration.webappUrl,
       defaultNameFromUrl,
       defaultWebappUrlFromServerUrl,
+      isEligibleHomeUrl,
     });
     const shouldResolveReachableUrl =
-      !json && !ssh && relayUrlsMatch(configuredProfile.serverUrl, payload.relayUrl);
+      !json && !ssh && (!configuredProfile || relayUrlsMatch(configuredProfile.serverUrl, payload.relayUrl));
     const reachable = shouldResolveReachableUrl
-      ? await (await import('./hostReachability')).resolveRelayHostReachableServerUrl({
+      ? await resolveRelayHostReachableServerUrl({
           relayUrl: payload.relayUrl,
           interactive: isInteractiveTerminal() && !yesFlag.present,
         })
@@ -868,30 +874,22 @@ export async function runRelayHostSubcommand(
 
     if (reachable?.rejectedAnswer) {
       console.log(chalk.yellow(`  Not a usable Home address: ${reachable.rejectedAnswer}`));
+      console.log(chalk.yellow('  Other devices need an HTTPS address.'));
     }
     if (reachable?.kind === 'localOnly') {
       for (const line of buildServerUrlReachabilityHintLines(payload.relayUrl)) {
         console.log(chalk.gray(`  ${line}`));
       }
     } else if (reachable) {
-      const showCandidates = reachable.kind === 'ambiguous' || reachable.chosenBy === 'default';
+      const showCandidates = reachable.chosenBy === 'default';
       if (showCandidates) {
-        const heading = reachable.kind === 'ambiguous'
-          ? '  Candidate addresses for other devices:'
-          : '  Reachable from other devices at:';
-        console.log(chalk.gray(heading));
+        console.log(chalk.gray('  Reachable from other devices at:'));
         for (const candidate of reachable.candidates) {
           console.log(chalk.gray(`    ${candidate.url} (${candidate.label})`));
         }
       }
-      if (reachable.kind === 'selected') {
-        console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
-      }
-      if (showCandidates) {
-        console.log(chalk.gray(reachable.kind === 'ambiguous'
-          ? '  Run `happier server add` with the one your other devices can reach.'
-          : '  Run `happier server add` to use a different address.'));
-      }
+      console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
+      if (showCandidates) console.log(chalk.gray('  Run `happier server add` to use a different address.'));
     }
 
     const installedProfile = resolveInstalledRelayProfileTarget({
@@ -903,11 +901,15 @@ export async function runRelayHostSubcommand(
       configuredWebappUrl: configMod.configuration.webappUrl,
       defaultNameFromUrl,
       defaultWebappUrlFromServerUrl,
+      isEligibleHomeUrl,
     });
-    const activeProfileAfterInstall = await selectServerProfileByUrl({
-      ...installedProfile,
-      use: !preserveActiveServer,
-    });
+    const activeProfileAfterInstall = installedProfile
+      ? await selectServerProfileByUrl({ ...installedProfile, use: !preserveActiveServer })
+      : activeProfileBeforeInstall;
+    if (!installedProfile && !json) {
+      console.log(chalk.yellow('  You can’t sign in to this Home at its plain HTTP address, so it was not selected.'));
+      console.log(chalk.yellow('  Put HTTPS in front of it, then run `happier server add` with that address.'));
+    }
     configMod.reloadConfiguration();
 
     if (json) {
@@ -924,6 +926,7 @@ export async function runRelayHostSubcommand(
     // keeps talking to the previous relay while the install reports success.
     if (
       !preserveActiveServer
+      && activeProfileAfterInstall
       && relayProfileConnectionIdentity(activeProfileBeforeInstall)
         !== relayProfileConnectionIdentity(activeProfileAfterInstall)
     ) {

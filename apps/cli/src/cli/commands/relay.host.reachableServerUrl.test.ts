@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CurrentMachineReachableServerUrlCandidateDeps } from '@/server/reachability/currentMachineReachableServerUrlCandidates';
 
 import { reloadConfiguration } from '../../configuration';
 import { readStoredCredentials, writeStoredCredentialsForServerId } from '../../persistence';
@@ -14,6 +13,7 @@ import {
     getActiveServerProfile,
     listServerProfiles,
 } from '../../server/serverProfiles';
+import { resolveTerminalAuthHomeTarget } from '../../ui/authHomeTarget';
 import { commandRegistry } from '../commandRegistry';
 
 type ReachableCandidate = Readonly<{
@@ -28,22 +28,7 @@ let mockedPreparedPayloadRoot = '';
 let mockedRelayUrl = 'http://127.0.0.1:3005';
 let mockedCandidates: readonly ReachableCandidate[] = [];
 let mockedInteractive = false;
-let defaultRouteTable = '';
-let networkInterfacesFixture: Record<string, Array<{ address: string; family: 'IPv4'; internal: false }>> | undefined;
 
-vi.mock('node:fs/promises', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return {
-        ...actual,
-        readFile: (...args: Parameters<typeof actual.readFile>) =>
-            args[0] === '/proc/net/route' ? Promise.resolve(defaultRouteTable) : actual.readFile(...args),
-    };
-});
-
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, default: { ...actual, networkInterfaces: () => networkInterfacesFixture ?? actual.networkInterfaces() } };
-});
 let collectCandidatesCalls = 0;
 let promptAnswers: string[] = [];
 let promptedQuestions: string[] = [];
@@ -85,18 +70,9 @@ vi.mock('@/server/reachability/currentMachineReachableServerUrlCandidates', asyn
     const actual = await importOriginal<typeof import('@/server/reachability/currentMachineReachableServerUrlCandidates')>();
     return {
         ...actual,
-        collectCurrentMachineReachableServerUrlCandidates: async (
-            params: Parameters<typeof actual.collectCurrentMachineReachableServerUrlCandidates>[0],
-        ) => {
+        collectCurrentMachineReachableServerUrlCandidates: async () => {
             collectCandidatesCalls += 1;
-            if (!networkInterfacesFixture) return mockedCandidates;
-            const deps: CurrentMachineReachableServerUrlCandidateDeps = {
-                getNetworkInterfaces: () => networkInterfacesFixture ?? {},
-                resolveTailscaleServeUrl: async () => null,
-                resolveTailscaleIps: async () => [],
-                canConnectToTcpEndpoint: async () => true,
-            };
-            return await actual.collectCurrentMachineReachableServerUrlCandidates(params, deps);
+            return mockedCandidates;
         },
     };
 });
@@ -151,24 +127,23 @@ async function runInstall(extraArgs: readonly string[] = []): Promise<string[]> 
 describe('happier relay host install reachable relay URL selection', () => {
     let home = '';
     let preparedPayloadRoot = '';
-    let envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    let envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
 
     beforeEach(async () => {
         mockedRelayUrl = 'http://127.0.0.1:3005';
         mockedCandidates = [];
         mockedInteractive = false;
-        defaultRouteTable = '';
-        networkInterfacesFixture = undefined;
         collectCandidatesCalls = 0;
         promptAnswers = [];
         promptedQuestions = [];
-        envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+        envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
         home = await createTempDir('happier-relay-reachable-home-');
         preparedPayloadRoot = await createTempDir('happier-relay-reachable-prepared-');
         writeFileSync(join(preparedPayloadRoot, 'happier-server'), '#!/usr/bin/env bash\nexit 0\n', 'utf8');
         chmodSync(join(preparedPayloadRoot, 'happier-server'), 0o755);
         mockedPreparedPayloadRoot = preparedPayloadRoot;
-        envScope.patch({ HAPPIER_HOME_DIR: home });
+        // The test setup presets a server address, which would hide the Home that was saved.
+        envScope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
         reloadConfiguration();
     });
 
@@ -181,14 +156,14 @@ describe('happier relay host install reachable relay URL selection', () => {
     });
 
     it('binds the relay profile to a reachable address instead of the loopback bind URL', { timeout: 120_000 }, async () => {
-        mockedCandidates = [LAN_CANDIDATE];
+        mockedCandidates = [TAILSCALE_SERVE_CANDIDATE, LAN_CANDIDATE];
 
         const logs = await runInstall();
 
         const active = await getActiveServerProfile();
-        expect(active.serverUrl).toBe('http://192.168.1.20:3005');
+        expect(active.serverUrl).toBe(TAILSCALE_SERVE_CANDIDATE.url);
         expect(active.localServerUrl).toBe('http://127.0.0.1:3005');
-        expect(logs.join('\n')).toContain('http://192.168.1.20:3005');
+        expect(logs.join('\n')).toContain(TAILSCALE_SERVE_CANDIDATE.url);
         expect(promptedQuestions).toEqual([]);
         // The download and install are steps, so a long install never looks like a hang.
         expect(logs.join('\n')).toContain('- [✓] Downloading relay');
@@ -196,30 +171,45 @@ describe('happier relay host install reachable relay URL selection', () => {
     });
 
     it.each([
-        { route: 'en0', expected: LAN_CANDIDATE.url },
-        { route: null, expected: 'http://127.0.0.1:3005' },
-    ])('resolves two dialable LAN addresses with default interface $route', async ({ route, expected }) => {
-        const bridgeUrl = 'http://172.17.0.1:3005';
-        networkInterfacesFixture = {
-            docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
-            en0: [{ address: '192.168.1.20', family: 'IPv4', internal: false }],
-        };
-        if (route) {
-            defaultRouteTable = [
-                'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask',
-                `${route}\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000`,
-            ].join('\n');
-        }
+        { scenario: 'a LAN address was found', args: [], answers: null },
+        { scenario: 'every interface is open', args: ['--expose'], answers: null },
+        { scenario: 'a plain LAN address is typed', args: [], answers: ['http://192.168.1.20:3005'] },
+    ])('leaves a Home the terminal can sign in to when $scenario', { timeout: 120_000 }, async ({ args, answers }) => {
+        mockedCandidates = [LAN_CANDIDATE];
+        mockedInteractive = answers !== null;
+        promptAnswers = answers ?? [];
 
-        const output = (await runInstall(['--expose'])).join('\n');
+        const output = (await runInstall(args)).join('\n');
 
-        const active = await getActiveServerProfile();
-        expect(active.serverUrl).toBe(expected);
-        expect(active.localServerUrl ?? active.serverUrl).toBe(mockedRelayUrl);
-        expect(output).toContain(bridgeUrl);
-        expect(output).toContain(LAN_CANDIDATE.url);
-        if (route) expect(output).toContain(`Using ${expected}`);
-        else expect(output).not.toContain('Using http://');
+        const target = await resolveTerminalAuthHomeTarget();
+        expect(target?.applicationUrl).toBe('http://127.0.0.1:3005');
+        expect(target?.canonicalAuthUrl).toBe('http://127.0.0.1:3005');
+        expect(output).toContain('HTTPS');
+        if (answers) expect(output).toContain('Not a usable Home address: http://192.168.1.20:3005');
+    });
+
+    it('uses the HTTPS address alone when the Home listens only on a LAN address', { timeout: 120_000 }, async () => {
+        mockedRelayUrl = LAN_CANDIDATE.url;
+        mockedCandidates = [TAILSCALE_SERVE_CANDIDATE, LAN_CANDIDATE];
+
+        await runInstall(['--host', '192.168.1.20']);
+
+        const target = await resolveTerminalAuthHomeTarget();
+        expect(target?.applicationUrl).toBe(TAILSCALE_SERVE_CANDIDATE.url);
+        expect((await getActiveServerProfile()).localServerUrl).toBeFalsy();
+    });
+
+    it.each([{ args: [] }, { args: ['--json'] }])('keeps the active Home when the new one has only a plain LAN address $args', { timeout: 120_000 }, async ({ args }) => {
+        await addServerProfile({ name: 'Chosen Home', serverUrl: 'https://chosen.example.test', webappUrl: 'https://chosen.example.test', use: true });
+        reloadConfiguration();
+        mockedRelayUrl = LAN_CANDIDATE.url;
+        mockedCandidates = [LAN_CANDIDATE];
+
+        const output = (await runInstall(['--host', '192.168.1.20', ...args])).join('\n');
+
+        expect((await resolveTerminalAuthHomeTarget())?.applicationUrl).toBe('https://chosen.example.test');
+        expect((await listServerProfiles()).map(profile => profile.serverUrl)).not.toContain(LAN_CANDIDATE.url);
+        if (!args.length) expect(output).toContain('happier server add');
     });
 
     const savedHomeIdentity = 'srv_original_home';
@@ -353,26 +343,15 @@ describe('happier relay host install reachable relay URL selection', () => {
     it('uses the address the user picked at the prompt', { timeout: 120_000 }, async () => {
         mockedInteractive = true;
         mockedCandidates = [TAILSCALE_SERVE_CANDIDATE, LAN_CANDIDATE];
-        promptAnswers = ['2'];
+        promptAnswers = ['1'];
 
         await runInstall();
 
         const active = await getActiveServerProfile();
-        expect(promptedQuestions.length).toBeGreaterThan(0);
-        expect(active.serverUrl).toBe('http://192.168.1.20:3005');
+        // Only addresses the sign-in accepts are offered.
+        expect(promptedQuestions.join('\n')).not.toContain(LAN_CANDIDATE.url);
+        expect(active.serverUrl).toBe(TAILSCALE_SERVE_CANDIDATE.url);
         expect(active.localServerUrl).toBe('http://127.0.0.1:3005');
-    });
-
-    it('keeps an already-reachable bind address when nobody can be asked', { timeout: 120_000 }, async () => {
-        mockedRelayUrl = 'http://192.168.1.20:3005';
-        mockedCandidates = [TAILSCALE_SERVE_CANDIDATE, LAN_CANDIDATE];
-
-        await runInstall(['--host', '192.168.1.20']);
-
-        const active = await getActiveServerProfile();
-        expect(active.serverUrl).toBe('http://192.168.1.20:3005');
-        expect(active.localServerUrl).toBeFalsy();
-        expect(promptedQuestions).toEqual([]);
     });
 
     it('leaves --json installs alone, including the one the SSH installer drives', { timeout: 120_000 }, async () => {
