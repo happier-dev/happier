@@ -2882,6 +2882,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 flowProjection={announcementProjection}
                 resultReview={resultReview}
                 finalOutputInvocationId={visibleFinalOutputInvocationId}
+                finalOutputSource={contentBelongsToActiveScope ? detail?.finalOutputSource : undefined}
                 firstFailedInvocationId={visibleFirstFailedInvocation?.id ?? null}
                 firstFailedInvocationResolution={firstFailedInvocationResolution}
                 failurePresentation={failurePresentation}

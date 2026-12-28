@@ -495,6 +495,7 @@ async function renderRunScreen(overrides: Readonly<{
     result?: unknown;
     usage?: Readonly<{ inputTokens?: number; outputTokens?: number; costUsd?: number }>;
     finalOutputInvocationId?: string;
+    finalOutputSource?: WorkflowRunGetResultV1['finalOutputSource'];
     executionSeed?: WorkflowRunExecutionSeedV1;
     historyNextCursor?: string;
     historyContinuation?: () => Promise<ReturnType<typeof invocationPage> & Readonly<{ invocationDetails: readonly WorkflowInvocationGetResultV1['invocation'][] }>>;
@@ -542,6 +543,7 @@ async function renderRunScreen(overrides: Readonly<{
         ...(overrides.finalOutputInvocationId === undefined
             ? {}
             : { finalOutputInvocationId: overrides.finalOutputInvocationId }),
+        ...(overrides.finalOutputSource === undefined ? {} : { finalOutputSource: overrides.finalOutputSource }),
     };
     // Home has the Run and its progress before any of the independent reads.
     storedRunDetails.set(run.id, detail);
@@ -636,6 +638,25 @@ describe('wide Run opening selection', () => {
             result: 'The analysis is ready', finalOutputInvocationId: final.id });
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-report')).toBeTruthy());
         expect(readContentProps()?.selectedInvocationId).toBeNull();
+    });
+
+    it('shows a repeated Run’s Report and opens the producing step in the source Run', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const source = { runId: '22222222-2222-4222-8222-222222222222', recordId: '66666666-6666-4666-8666-666666666666' };
+        const screen = await renderRunScreen({
+            definition: { ...DEFINITION, finalOutput: { kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [] } },
+            result: 'The source analysis is ready',
+            finalOutputSource: source,
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-report')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('The source analysis is ready');
+        expect(readContentProps()?.selectedInvocationId).toBeNull();
+
+        await screen.pressByTestIdAsync('workflow-run-open-result');
+        expect(routerSpy.push).toHaveBeenCalledWith(
+            `/workflows/runs/${source.runId}?invocationId=${source.recordId}&serverId=srv_workflow_run_screen`,
+        );
+        expect(detailActions.getInvocation).not.toHaveBeenCalled();
     });
 
     it('moves the opening selection from a resolved hold to the final output when the Run completes (A7)', async () => {
@@ -970,7 +991,8 @@ async function acceptedStorage(value: unknown) {
         checkpointEnvelope: null, resultEnvelope: detail.result === undefined ? null : serializeWorkflowStoredContentEnvelopeV1(
             sealWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId: run.ownerAccountId, runId: run.id },
                 finalResult: WorkflowFinalResultV1Schema.parse({ kind: 'happier.workflow-final-result.v1', result: { kind: typeof detail.result === 'string' ? 'text' : 'json', value: detail.result },
-                    producerInvocation: { recordId: detail.finalOutputInvocationId } }) })),
+                    ...(detail.finalOutputSource ? { producerRunId: detail.finalOutputSource.runId } : {}),
+                    producerInvocation: { recordId: detail.finalOutputSource?.recordId ?? detail.finalOutputInvocationId } }) })),
         keyCensus: runKeyCensus(run.id, detail.callerAccess.canEdit, run.ownerAccountId),
     };
 }

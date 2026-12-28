@@ -5605,7 +5605,7 @@ describe('WorkflowRunContent', () => {
     expect(screen.findByTestId('workflow-run-run-again')).not.toBeNull();
   });
 
-  it('opens the document a Run saved instead of the step that saved it', async () => {
+  it.each([undefined, { runId: '22222222-2222-4222-8222-222222222222', recordId: 'learn-result' }])('opens the document a Run saved instead of the step that saved it (source Run: %s)', async finalOutputSource => {
     const definition = createWorkflowDefinitionFixture({
       blocks: [{ kind: 'action', id: 'learn', name: 'Write takeaways', actionId: 'artifact.create', input: {} }],
       finalOutput: { kind: 'result', producer: { blockId: 'learn', scope: { kind: 'current' } }, path: [] },
@@ -5616,6 +5616,7 @@ describe('WorkflowRunContent', () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'succeeded' }), definition, invocations: [invocation],
       finalOutputInvocationId: invocation.id, result, resultLabel: JSON.stringify(result), onSelectInvocation,
+      ...(finalOutputSource === undefined ? {} : { finalOutputSource }),
     });
     expect(screen.getTextContent()).not.toContain('artifact-7');
     await screen.pressByTestIdAsync('workflow-run-open-result');

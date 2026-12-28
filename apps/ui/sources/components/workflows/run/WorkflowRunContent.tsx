@@ -1,4 +1,4 @@
-import type { WorkflowRunReplayV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunGetResultV1, WorkflowRunReplayV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import * as React from 'react';
 import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
@@ -131,6 +131,7 @@ import { resolveWorkflowRunReport } from './workflowRunReport';
 import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { workflowStepResultShownByRunReview, projectWorkflowReviewerStatuses } from './workflowRunReviewResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -312,6 +313,7 @@ export type WorkflowRunContentProps = Readonly<{
     resultReview?: WorkflowRunResultReview | null;
     /** Exact final-output producer from the encrypted terminal result owner. */
     finalOutputInvocationId?: string | null;
+    finalOutputSource?: WorkflowRunGetResultV1['finalOutputSource'];
     /** Earliest failed row from the lifecycle-indexed query owner. */
     firstFailedInvocationId: string | null;
     /** Whether the authoritative lifecycle-indexed failure query has settled. */
@@ -937,7 +939,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const hasSettledOutcome = isTerminalWorkflowRunState(props.run.state)
         && !stopPending && props.firstFailedInvocationResolution === 'resolved';
     const terminalOutcome = React.useMemo((): Readonly<{
-        kind: 'open_result'; invocationId: string;
+        kind: 'open_result'; invocationId: string; sourceRunId?: string;
     } | {
         kind: 'see_failures'; invocationId: string;
     } | {
@@ -962,10 +964,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         // would pick an attempt nobody selected — a retried step has several
         // completed rows for one block — so its absence leaves the outcome
         // without a navigation action rather than pointing somewhere plausible.
+        if (props.finalOutputSource) return { kind: 'open_result', invocationId: props.finalOutputSource.recordId,
+            sourceRunId: props.finalOutputSource.runId };
         return props.finalOutputInvocationId === undefined || props.finalOutputInvocationId === null
             ? null
             : { kind: 'open_result', invocationId: props.finalOutputInvocationId };
-    }, [derivedStructure, hasSettledOutcome, props.definition, props.failurePresentation, props.finalOutputInvocationId, props.firstFailedInvocationId, props.invocations, props.resultLabel, props.run.state]);
+    }, [derivedStructure, hasSettledOutcome, props.definition, props.failurePresentation, props.finalOutputInvocationId, props.finalOutputSource, props.firstFailedInvocationId, props.invocations, props.resultLabel, props.run.state]);
     // A finished Run's Report reads its authored final output under the outcome (Plan D UD4); a Run whose answer
     // is a Review keeps WorkflowRunReview in that place. It reads only the Run's own result, never a step body.
     const runReport = React.useMemo(() => (
@@ -1428,13 +1432,21 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             label={t('workflows.run.inspectSteps')}
             size="md"
         />
-    // The Report on this page is the result; only a document it saved is still somewhere else to open.
-    ) : terminalOutcome?.kind === 'open_result' && (runReport === null || runReport.savedArtifactId !== undefined) ? (
+    // A Report can link to its producer in another Run or to the document it saved.
+    ) : terminalOutcome?.kind === 'open_result' && (terminalOutcome.sourceRunId !== undefined
+        || runReport === null || runReport.savedArtifactId !== undefined) ? (
         <ToolbarButton
             key="open-result"
             testID={`${testIDPrefix}-open-result`}
-            onPress={(event) => (runReport?.savedArtifactId === undefined
-                ? selectInvocation(terminalOutcome.invocationId, event) : openArtifact(runReport.savedArtifactId))}
+            onPress={(event) => {
+                if (runReport?.savedArtifactId !== undefined) {
+                    openArtifact(runReport.savedArtifactId);
+                } else if (terminalOutcome.sourceRunId !== undefined) {
+                    router.push(createWorkflowInvocationRoute(terminalOutcome.sourceRunId, terminalOutcome.invocationId, navigationScope?.serverId) as never);
+                } else {
+                    selectInvocation(terminalOutcome.invocationId, event);
+                }
+            }}
             label={t('workflows.run.openResult')}
             tone="primary"
             size="md"
