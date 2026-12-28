@@ -67,8 +67,13 @@ func normalizeMuseResponseIntegers(next http.RoundTripper) http.RoundTripper {
 			return response, err
 		}
 		// The pinned Muse executor uses SSE upstream for both streaming and
-		// non-streaming Responses. GetBody exposes the schema after SDK shaping.
-		if schemas := responseIntegerSchemas(request); schemas != nil {
+		// non-streaming Responses. Use the actual dispatched tool catalog,
+		// including functions promoted from the input history.
+		sent := request
+		if response.Request != nil && response.Request.GetBody != nil {
+			sent = response.Request
+		}
+		if schemas := responseIntegerSchemas(sent); schemas != nil {
 			response.Body = &integerArgumentStream{
 				ReadCloser: response.Body,
 				source:     bufio.NewReader(response.Body),
