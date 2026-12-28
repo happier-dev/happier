@@ -488,7 +488,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const lifted = ready || (resetElapsed && !waiting && !poolRecovery && (primaryMode === 'enable' || Boolean(keptWait)));
     const mode = lifted && !ready ? 'enable' : primaryMode;
     const mayAct = mayViewerAct(params.guest, mode) && !((params.keepsNoWait || resetsNever) && mode === 'enable');
-    const title = poolRecovery ? params.translate(poolRecovery.titleKey) : lifted
+    const title = checking && !lifted ? params.translate('session.usageLimitRecovery.status.checking')
+        : poolRecovery ? params.translate(poolRecovery.titleKey) : lifted
         ? params.translate('session.usageLimitRecovery.banner.readyTitle')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditExhausted')
         : poolWaitTitle ? poolWaitTitle
