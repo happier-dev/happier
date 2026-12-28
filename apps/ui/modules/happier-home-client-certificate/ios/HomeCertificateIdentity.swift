@@ -45,11 +45,15 @@ struct HomeCertificateIdentity {
     guard dates.notBefore <= Date() else { throw HomeCertificateFailure.unavailable }
     self.identity = identity
     self.chain = chainData.filter { $0 != leafData }
-    self.fingerprint = SHA256.hash(data: leafData).map { String(format: "%02x", $0) }.joined()
+    self.fingerprint = Self.fingerprint(of: leafData)
     self.label = (SecCertificateCopySubjectSummary(leaf) as String?) ?? "Certificate"
     self.issuer = self.chain.first.flatMap { SecCertificateCreateWithData(nil, $0 as CFData) }
       .flatMap { SecCertificateCopySubjectSummary($0) as String? }
     self.expiresAt = dates.notAfter
+  }
+
+  static func fingerprint(of leafData: Data) -> String {
+    SHA256.hash(data: leafData).map { String(format: "%02x", $0) }.joined()
   }
 
   static func managed(_ identity: SecIdentity) throws -> Self {

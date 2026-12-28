@@ -333,6 +333,12 @@ the listed links first.
 
 In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests in the iOS simulator and the Android emulator reached a certificate-enforcing gateway over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. iOS also follows the system's proxy, proxy script and exceptions, and never goes around a proxy it can't use. That was tested with the iOS simulator's network system, not yet in the app on a network that requires a proxy. SOCKS proxies aren't supported. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
 
+On iPhone, the app verifies that it can reopen an imported certificate before
+replacing the Home's saved certificate. If the import fails, the previous
+certificate stays selected. When the app first loads its device certificate
+settings, it removes recognizable personal imports without a saved Home.
+Organization-managed certificates are kept.
+
 Use **Remove** on the saved Home's device certificate card to clear its certificate association. When signed in, your Action policy controls approval. When signed out, the App asks before removing the certificate.
 
 On releases that use the system browser for certificate sign-in, the browser presents its own certificate. If the gateway requires a certificate on every connection, serve the Happier web app and API from the same HTTPS origin and open the web app in a browser configured with the certificate. With separate origins, a browser's CORS preflight can fail before the API request reaches Happier.
