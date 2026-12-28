@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.deepseek/deepseek",
-  "reviewedAt": "2026-12-14",
+  "reviewedAt": "2026-12-28",
   "sources": [
     { "id": "balance-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/get-user-balance/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
     { "id": "models-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/list-models/", "accessedAt": "2026-12-09", "revision": "current-2026-12-09" },
@@ -17,6 +17,7 @@
     { "id": "pro-tokenizer", "kind": "official-doc", "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/tokenizer.json", "accessedAt": "2026-10-23", "revision": "current-2026-10-23" },
     { "id": "responses-guide", "kind": "official-doc", "url": "https://api-docs.deepseek.com/guides/responses_api/", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
     { "id": "responses-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/create-response/", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "thinking-mode", "kind": "official-doc", "url": "https://api-docs.deepseek.com/guides/thinking_mode/", "accessedAt": "2026-12-28", "revision": "current-2026-12-28" },
     { "id": "cg-124", "kind": "repository-history", "locator": "packages/plugins/deepseek/src/provider/contribution.test.ts", "accessedAt": "2026-12-09", "revision": "eff13aa4e6101df2d8ed3fca5b5343962ea0eb55" }
   ],
   "facts": [
@@ -31,6 +32,7 @@
     { "path": "credential.transports.deepseek-anthropic-x-api-key", "sourceIds": ["anthropic-api"], "status": "verified" },
     { "path": "credential.transports.deepseek-openai-bearer", "sourceIds": ["api-reference", "fim-guide"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-anthropic.baseUrl", "sourceIds": ["anthropic-api"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-anthropic.capabilities.reasoningControls", "sourceIds": ["thinking-mode"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-anthropic.capabilities.streaming", "sourceIds": ["anthropic-api"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-anthropic.capabilities.toolRoundTrips", "sourceIds": ["anthropic-api"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-anthropic.protocol", "sourceIds": ["anthropic-api"], "status": "verified" },
@@ -41,6 +43,7 @@
     { "path": "endpointTemplates.deepseek-fim.capabilities.toolRoundTrips", "sourceIds": ["fim-api"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-fim.protocol", "sourceIds": ["fim-guide", "fim-api"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-openai-chat.baseUrl", "sourceIds": ["v4-release", "api-reference"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-openai-chat.capabilities.reasoningControls", "sourceIds": ["thinking-mode"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-openai-chat.capabilities.streaming", "sourceIds": ["api-reference"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-openai-chat.capabilities.toolRoundTrips", "sourceIds": ["api-reference"], "status": "verified" },
     { "path": "endpointTemplates.deepseek-openai-chat.protocol", "sourceIds": ["v4-release"], "status": "verified" },
