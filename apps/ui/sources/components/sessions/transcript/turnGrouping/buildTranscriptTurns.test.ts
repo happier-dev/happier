@@ -1257,6 +1257,31 @@ describe('buildTranscriptTurns by_plan_step', () => {
             .toEqual(['w-todo+t3+w-acp+t5+w-tasks', 'a7']);
     });
 
+    it('keeps a failed checklist write visible on initial grouping and incremental append', () => {
+        const accepted = seqd(toolMessage({
+            id: 'checklist-saved', createdAt: 4, name: 'mcp__happier__session_tasks_set',
+            state: 'completed', result: { ok: true },
+        }), 4);
+        const rejected = seqd(toolMessage({
+            id: 'checklist-rejected', createdAt: 5, name: 'mcp__happier__session_tasks_set',
+            state: 'completed', result: { ok: false, errorCode: 'metadata_update_failed', error: 'metadata_update_failed' },
+        }), 5);
+        const user = seqd(userMessage('u1', 1), 1);
+        const initial = { messageIdsOldestFirst: [user.id, accepted.id], messagesById: { [user.id]: user, [accepted.id]: accepted },
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step' as const, planSteps };
+        const before = buildTranscriptTurnsCached({ ...initial, cache: null });
+        const next = {
+            ...initial,
+            messageIdsOldestFirst: [...initial.messageIdsOldestFirst, rejected.id],
+            messagesById: { ...initial.messagesById, [rejected.id]: rejected },
+        };
+        const rows = (turns: ReturnType<typeof buildTranscriptTurns>) => turns[0]?.content.flatMap(
+            content => content.kind === 'message' ? [content.messageId] : content.toolMessageIds,
+        );
+        expect(rows(buildTranscriptTurns(next))).toEqual([rejected.id]);
+        expect(rows(buildTranscriptTurnsCached({ ...next, cache: before }).turns)).toEqual([rejected.id]);
+    });
+
     it('keeps inherited replies and plan writes outside the fork’s plan, including during cached updates', () => {
         const parentReply = seqd(agentMessage('parent-reply', 1), 4);
         const parentWrite = seqd(toolMessage({
