@@ -51,6 +51,7 @@ export type NormalizedSharedListProps<T> = Readonly<{
     onEndReached?: VirtualizedListProps<T>['onEndReached'];
     onEndReachedThreshold?: number;
     initialScrollIndex?: number;
+    initialScrollAtEnd?: boolean;
     initialScrollOffset?: number;
     initialNumToRender?: number;
     maxToRenderPerBatch?: number;
@@ -73,6 +74,7 @@ export type NormalizedSharedListProps<T> = Readonly<{
  */
 export type NormalizedVirtualizationProps<T> = Readonly<{
     estimatedItemSize: number;
+    maintainScrollAtEnd?: VirtualizedListProps<T>['maintainScrollAtEnd'];
     getItemType?: (item: T, index: number) => string | number | undefined;
     getFixedItemSize?: VirtualizedListProps<T>['getFixedItemSize'];
     getEstimatedItemSize?: VirtualizedListProps<T>['getEstimatedItemSize'];
@@ -131,6 +133,7 @@ export function normalizeVirtualizedListProps<T>(
             onEndReached: props.onEndReached,
             onEndReachedThreshold: props.onEndReachedThreshold,
             initialScrollIndex: props.initialScrollIndex,
+            initialScrollAtEnd: props.initialScrollAtEnd,
             initialScrollOffset: props.initialScrollOffset,
             initialNumToRender: props.initialNumToRender,
             maxToRenderPerBatch: props.maxToRenderPerBatch,
@@ -146,6 +149,7 @@ export function normalizeVirtualizedListProps<T>(
             extraData: props.extraData,
         },
         virtualization: {
+            maintainScrollAtEnd: props.maintainScrollAtEnd,
             // Where a backend places a cell it has not measured yet. Legend's own default (100) left arriving
             // rows in tall empty slots until they measured; a list that knows its rows passes their size.
             estimatedItemSize: props.estimatedItemSize ?? HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight,

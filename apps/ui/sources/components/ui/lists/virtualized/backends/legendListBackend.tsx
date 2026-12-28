@@ -261,6 +261,10 @@ function LegendListBackendInner<T>(
     // supersets of our neutral contract, mapped in one place here.
     const legendProps = {
         ...legendShared,
+        ...(virtualization.maintainScrollAtEnd ? {
+            maintainScrollAtEnd: { animated: false, isMaintainingScrollAtEnd: virtualization.maintainScrollAtEnd },
+            maintainScrollAtEndThreshold: 0,
+        } : {}),
         ...(webInitialOffset === undefined ? {} : {
             initialScrollOffset: undefined,
             onLoad: () => {

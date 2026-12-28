@@ -324,6 +324,8 @@ describe('native log viewer authority withdrawal', () => {
             let current: ManagedServiceNativeLogResultV1 = page;
             let terminal = false;
             let transportUnavailable = false;
+            let holdRefresh = false;
+            let finishRefresh: (() => void) | undefined;
             let freshAdmission = false;
             let firstReads = 0;
             let pendingReplacementReads = 0;
@@ -397,7 +399,9 @@ describe('native log viewer authority withdrawal', () => {
                         if (request.signal?.aborted) aborted();
                     });
                 }
-                return reply({ ok: true, resource: continuation.params.resource, ...content() });
+                const refreshed = reply({ ok: true, resource: continuation.params.resource, ...content() });
+                if (!holdRefresh) return refreshed;
+                return new Promise<HomeDomainAnswer>(resolve => { finishRefresh = () => resolve(refreshed); });
             } });
             installHostResourceWatchSocket(() => ({
                 actionId,
@@ -466,12 +470,40 @@ describe('native log viewer authority withdrawal', () => {
             await hook.getCurrent().followed?.refresh();
             await vi.waitFor(() => expect(hook.getCurrent().projection?.kind).toBe('index'));
             await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
+            if (reason === 'expired_resource') {
+                holdRefresh = true;
+                current = { kind: 'page', page: { ...page.page, text: 'updated live log' } };
+                deliver!();
+                await vi.waitFor(() => expect(finishRefresh).toBeTypeOf('function'));
+                expect(hook.getCurrent().followed?.pending).toBe('refresh');
+                expect(hook.getCurrent().index?.plainText).toBe('bounded redacted log sentinel');
+                expect(hook.getCurrent().stale).toBe(false);
+                finishRefresh!();
+                await vi.waitFor(() => expect(hook.getCurrent().index?.plainText).toBe('updated live log'));
+                expect(hook.getCurrent().stale).toBe(false);
+                holdRefresh = false;
+            }
+            const lastGood = hook.getCurrent().index?.plainText;
             transportUnavailable = true;
             deliver!();
             await vi.waitFor(() => expect(hook.getCurrent().followed?.error).toBeDefined());
-            expect(hook.getCurrent().index?.plainText).toBe('bounded redacted log sentinel');
+            expect(hook.getCurrent().stale).toBe(true);
+            expect(hook.getCurrent().index?.plainText).toBe(lastGood);
             transportUnavailable = false;
-            await hook.getCurrent().followed?.refresh();
+            current = page;
+            holdRefresh = reason === 'expired_resource';
+            finishRefresh = undefined;
+            const recovery = hook.getCurrent().followed?.refresh();
+            if (holdRefresh) {
+                await vi.waitFor(() => expect(finishRefresh).toBeTypeOf('function'));
+                expect(hook.getCurrent().followed?.pending).toBe('refresh');
+                expect(hook.getCurrent().stale).toBe(true);
+                expect(hook.getCurrent().index?.plainText).toBe(lastGood);
+                holdRefresh = false;
+                finishRefresh!();
+            }
+            await recovery;
+            await vi.waitFor(() => expect(hook.getCurrent().stale).toBe(false));
             await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
             current = { kind: 'unavailable', reason: 'unavailable' };
             deliver!();
@@ -560,8 +592,14 @@ describe('native log viewport (#9)', () => {
             expect(screen.findByTestId('log-unseen')).toBeNull();
             // The reader scrolls up: the viewport reports it, and pushed lines keep arriving.
             const scroller = screen.root.findAll(node => typeof node.props.onScroll === 'function')[0]!;
-            await act(async () => { (scroller.props.onScroll as (event: unknown) => void)({ nativeEvent: {
-                contentOffset: { x: 0, y: 0 }, layoutMeasurement: { width: 300, height: 100 }, contentSize: { width: 300, height: 1000 } } }); });
+            await act(async () => {
+                const scroll = (y: number) => scroller.props.onScroll({ nativeEvent: {
+                    contentOffset: { x: 0, y }, layoutMeasurement: { width: 300, height: 100 },
+                    contentSize: { width: 300, height: 1000 },
+                } });
+                scroll(900);
+                scroll(0);
+            });
             await screen.update(React.createElement(Surface, { text: 'one\ntwo\nthree\nfour\nfive' }));
             await flushHookEffects();
             expect(screen.findByTestId('log-unseen')).not.toBeNull();

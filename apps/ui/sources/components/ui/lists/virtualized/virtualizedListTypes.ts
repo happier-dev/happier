@@ -102,6 +102,10 @@ export type VirtualizedListProps<T> = Readonly<{
     onStartReachedThreshold?: number;
 
     initialScrollIndex?: number;
+    /** Open at the measured end of the content. */
+    initialScrollAtEnd?: boolean;
+    /** Keep layout and data updates at the end while the caller still owns that intent. */
+    maintainScrollAtEnd?: () => boolean;
     /** Where a newly mounted list starts, in pixels: a remounted list resumes the reader's place in its first layout. */
     initialScrollOffset?: number;
     initialNumToRender?: number;
