@@ -15,7 +15,8 @@ import * as comparisonOccurrences from '@happier-dev/protocol/scm/comparisonOccu
 import { prepareDiscardAgainstComparison } from '@/scm/actions/discard/discardAgainstComparison';
 import * as captureScmComparisonModule from '@/scm/comparisons/captureScmComparison';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { createGitBackend } from '../../../../packages/plugins/scm-git/src/backend';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { createGitScmBackendRuntimeRegistration } from '../../../../packages/plugins/scm-git/src/backend';
 
 describe('W31-V SCM storage, checkpoint materialization, discard, and command runtime cost contracts', () => {
   it('writes comparison paths in one packed buffer and reads comparison files in <= N + 6 handle.read calls with bounded concurrency', async () => {
@@ -188,10 +189,15 @@ describe('W31-V SCM storage, checkpoint materialization, discard, and command ru
         const locateSpy = vi.spyOn(comparisonOccurrences, 'locateComparisonOccurrences');
         const keysSpy = vi.spyOn(comparisonOccurrences, 'buildScmChangeKeys');
         try {
+          const registration = createGitScmBackendRuntimeRegistration();
+          const backend = createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.backend.git/git',
+            executableDefinition: registration.runtime!, registration,
+          });
           const prepared = await prepareDiscardAgainstComparison({
             entry: { path, kind: 'comparison', against: { source, comparisonId }, changeRefs },
             context: { cwd: root, projectKey: root, detection: { isRepo: true, rootPath: root, mode: '.git' } },
-            backend: createGitBackend(),
+            backend,
           });
           expect(prepared.result).toMatchObject({ status: 'reverted' });
           expect(locateSpy).toHaveBeenCalledTimes(1);
