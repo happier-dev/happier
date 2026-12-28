@@ -176,7 +176,7 @@
   "plugins.database.readSetup.nativeBody": "Set up a read-only login so you can browse this database’s tables.",
   "plugins.database.readSetup.nativeCreate": "Set up read-only login",
   "plugins.database.connect.section": "Connection",
-  "plugins.database.connect.sectionDescription": "Share it with a Team, or remove it from Happier. Sharing and stopping work only on a computer signed in to your Account.",
+  "plugins.database.connect.sectionDescription": "Share it with a Team, or remove it from Happier. Sharing it or stopping sharing works only on a computer signed in to your Account.",
   "plugins.database.connect.shareWithTeam": "Share with Team",
   "plugins.database.connect.teamGets": "What the Team gets",
   "plugins.database.connect.teamReadOnly": "A read-only login",

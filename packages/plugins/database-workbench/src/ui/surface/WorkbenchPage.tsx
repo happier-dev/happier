@@ -84,7 +84,7 @@ function ConnectionSection({ target, onForgot }: Readonly<{ target: DatabaseTarg
     || (viewer !== undefined && viewer !== target.ownerAccountId)) return null;
   return (
     <ItemGroup surface="none" title={t('plugins.database.connect.section', 'Connection')}
-      description={t('plugins.database.connect.sectionDescription', 'Share it with a Team, or remove it from Happier. Sharing and stopping work only on a computer signed in to your Account.')}>
+      description={t('plugins.database.connect.sectionDescription', 'Share it with a Team, or remove it from Happier. Sharing it or stopping sharing works only on a computer signed in to your Account.')}>
       <Row align="flex-start"><SaveDatabaseForTeam target={target} /><DatabaseForget target={target} onForgot={onForgot} /></Row>
     </ItemGroup>
   );
