@@ -1532,6 +1532,63 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
     });
 
+    it.each(['occurrence', 'managed'] as const)('offers repair for locked Event payloads in the addressed %s view', async view => {
+        const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { AutomationStoredContentEnvelopeV1ReadSchema } = await import('@happier-dev/protocol/automations/automationStoredContentEnvelopeV1');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { default: sodium } = await import('@/encryption/libsodium.lib');
+        const { WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
+        const accountId = 'repair-reader';
+        const device = sodium.crypto_box_seed_keypair(new Uint8Array(32).fill(4));
+        const addressedHome = await harness.addHome({ name: 'Addressed Home', serverUrl: 'https://run-detail-b.test',
+            accountId, active: false, accountEncryptionMode: 'e2ee', credentials: {
+                token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                encryption: { publicKey: encodeBase64(device.publicKey), machineKey: encodeBase64(device.privateKey) },
+            },
+        });
+        const secret = new Uint8Array(32).fill(7);
+        harness.answer(addressedHome, '/v1/account/encryption/currentness', {
+            body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+        });
+        const retained = privateDetail();
+        const envelope = AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(retained.triggerEvidenceEnvelope!));
+        if (envelope.t !== 'plain') throw new Error('Expected produced Event evidence');
+        const ciphertext = sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: 'automation_trigger_evidence', material: { type: 'legacy', secret }, payload: envelope.v,
+            randomBytes: length => new Uint8Array(length).fill(5),
+        });
+        const target = { kind: 'occurrence' as const, automationId: retained.automationId, runId: retained.id };
+        const props = { target, serverId: addressedHome, active: true };
+        const answer = (triggerEvidenceEnvelope: string) => harness.answer(addressedHome, DETAIL_PATH, {
+            body: detail(run({ cause: retained.cause, triggerId: retained.triggerId }), { triggerEvidenceEnvelope }),
+        });
+        const mount = () => renderScreen(view === 'managed'
+            ? <WorkflowOccurrenceRunDetails {...props} />
+            : <WorkflowOccurrenceRunContent {...props} renderManagedRun={() => { throw new Error('Expected occurrence view'); }} />);
+
+        answer(retained.triggerEvidenceEnvelope!);
+        const invalid = await mount();
+        await waitForHomeGovernance(() => expect(invalid.findByTestId('automation-run-event-payload.header')).toBeTruthy());
+        await invalid.pressByTestIdAsync('automation-run-event-payload.header');
+        await waitForHomeGovernance(() => expect(invalid.getTextContent()).toContain('Retained private detail uses a different Account encryption mode.'));
+        expect(invalid.findByTestId('workflow-event-payload-relink')).toBeNull();
+        await invalid.unmount();
+
+        answer(JSON.stringify({ t: 'encrypted', c: ciphertext }));
+        const locked = await mount();
+        await waitForHomeGovernance(() => expect(locked.findByTestId('automation-run-event-payload.header')).toBeTruthy());
+        await locked.pressByTestIdAsync('automation-run-event-payload.header');
+        await waitForHomeGovernance(() => expect(locked.getTextContent()).toContain('This device does not have the current Account encryption key.'));
+        await waitForHomeGovernance(() => expect(locked.findByTestId('workflow-event-payload-relink')).toBeTruthy());
+        await locked.pressByTestIdAsync('workflow-event-payload-relink');
+        expect(routerPushSpy).toHaveBeenLastCalledWith({ pathname: '/restore/show-qr', params: {
+            serverId: addressedHome, repairAccountId: accountId,
+        } });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('account-a');
+    });
+
     it('links a locked Event to device repair on its exact Home and Account', async () => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { AutomationStoredContentEnvelopeV1ReadSchema } = await import('@happier-dev/protocol/automations/automationStoredContentEnvelopeV1');

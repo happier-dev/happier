@@ -490,13 +490,14 @@ function joinRunFactLines(lines: readonly (string | null)[]): string | undefined
     return present.length > 0 ? present.join('\n') : undefined;
 }
 
-function WorkflowOccurrenceEventPayload({ event }: Readonly<{
+function WorkflowOccurrenceEventPayload({ event, scope }: Readonly<{
     event: AutomationRunDetailPrivateContentInspection['event'];
+    scope: ServerAccountScopeLifetime['scope'] | undefined;
 }>): React.ReactElement | null {
     if (!event) return null;
     return (
         <CountedDisclosureItem testID="automation-run-event-payload" title={t('automations.detail.runDetail.payload')}>
-            <WorkflowEventPayload event={event} />
+            <WorkflowEventPayload event={event} scope={scope} />
         </CountedDisclosureItem>
     );
 }
@@ -508,7 +509,7 @@ function AutomationRunDetailPrivateContent(props: Readonly<{
     return (
         <ItemGroup title={t('automations.detail.runDetail.title')}>
             <AutomationRunDetailRecipeItems recipe={props.content.recipe} accountLifetime={props.accountLifetime} />
-            <WorkflowOccurrenceEventPayload event={props.content.event} />
+            <WorkflowOccurrenceEventPayload event={props.content.event} scope={props.accountLifetime?.scope} />
             <AutomationRunDetailResultItems result={props.content.result} />
             <AutomationRunDetailFailureDetailItems failureDetail={props.content.failureDetail} />
         </ItemGroup>
@@ -1095,7 +1096,7 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, showsPres
                 failureMessage={detail.runProblem?.message} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
-                    <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />
+                    <WorkflowOccurrenceEventPayload event={detail.privateContent.event} scope={accountLifetime?.scope} />
                 </ItemGroup>
             ) : null}
         </>}
