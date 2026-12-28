@@ -301,7 +301,7 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                         <Text
                             testID="scm-commit-selection-lines"
                             numberOfLines={1}
-                            style={{ flexShrink: 1, ...Typography.variant('meta'), color: props.theme.colors.text.tertiary,  ...Typography.tabular() }}
+                            style={{ flex: 1, minWidth: 0, ...Typography.variant('meta'), color: props.theme.colors.text.tertiary,  ...Typography.tabular() }}
                         >
                             {t('files.commitMessageEditor.selectionMeta', {
                                 count: props.selectionSummary.fileCount,
@@ -309,8 +309,7 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                                 removed: props.selectionSummary.linesRemoved,
                             })}
                         </Text>
-                    ) : null}
-                    <View style={{ flex: 1 }} />
+                    ) : <View style={{ flex: 1 }} />}
                     {props.pushShortcut ? (
                         <IconButton
                             variant="plain"
@@ -344,8 +343,8 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                             ? <ActivitySpinner size={iconMatchedSpinnerSize(COMPOSER_GLYPH_SIZE_PX)} color={props.theme.colors.text.secondary} />
                             : undefined}
                         onPress={() => onCommit(trimmedMessage)}
-                        // In a narrow pane the branch in the label shortens; the button stays whole.
-                        style={{ flexShrink: 1, minWidth: 0 }}
+                        // In a narrow pane the change count shortens first, then a branch in the label; the button stays whole.
+                        style={{ flexShrink: 1, minWidth: 0, maxWidth: '80%' }}
                     />
                 </View>
             </View>

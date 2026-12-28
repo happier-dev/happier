@@ -38,3 +38,24 @@ it('keeps the whole Commit button inside a narrow Git panel when the branch name
   expect(layout.rect('scm-commit-submit').right).toBeLessThanOrEqual(layout.rect('panel').right);
   expect(layout.rect('scm-commit-submit').width).toBeGreaterThan(150);
 });
+
+it('shortens the change count before the Commit button in a narrow card', async () => {
+  const { lightTheme } = await import('@/theme');
+  const { ScmCommitComposerCard } = await import('./ScmCommitComposerCard');
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const card = (summary: boolean) => (
+    <View style={{ width: 242 }}>
+      <ScmCommitComposerCard theme={lightTheme} commitActionLabel="Commit"
+        draftMessage="" onDraftMessageChange={() => {}} busy={false} status={null}
+        selectionSummary={summary ? { fileCount: 1234, linesAdded: 123456, linesRemoved: 123456 } : null}
+        commitAllowed commitBlockedMessage={null} onCommitFromMessage={() => {}} />
+    </View>
+  );
+  const buttonWidth = async () => (await measureWebLayout(host!, { viewport: { width: 400, height: 400 }, texts: [] })).rect('scm-commit-submit').width;
+  await act(async () => root!.render(card(false)));
+  const whole = await buttonWidth();
+  await act(async () => root!.render(card(true)));
+  expect(await buttonWidth()).toBeCloseTo(whole, 0);
+});
