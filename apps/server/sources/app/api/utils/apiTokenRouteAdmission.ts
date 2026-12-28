@@ -167,7 +167,9 @@ export async function admitRestrictedMachineActionRoute(
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
-        if (body?.managedCreation !== undefined) {
+        // Plain births keep the allocation ownership check at the signed Session writer.
+        // An encrypted birth can name only the computer enrolled for this pairing.
+        if (body?.managedCreation !== undefined && binding.accountEncryptionMode !== "plain") {
             const scope = installation?.restrictedMachine;
             const creation = SessionManagedCreationV1Schema.safeParse(body.managedCreation);
             if (!action.restrictedMachineSpawnPhysical || binding.accountEncryptionMode !== "e2ee"
@@ -178,7 +180,6 @@ export async function admitRestrictedMachineActionRoute(
         if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
             || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field) || stepRunId !== undefined
                     && (field === "originRunId" || field === "ownerRecipientContentPublicKeyFingerprint")
-                || field === "managedCreation"
                 // The person's device names an encrypted Session: it seals the owner record to that id.
                 || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee")
             || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none"
