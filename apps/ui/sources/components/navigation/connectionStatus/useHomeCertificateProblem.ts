@@ -33,7 +33,7 @@ export function useHomeCertificateProblem(
     profile: ServerProfile | null,
     reason: string | null | undefined,
     onRepaired: () => void,
-    lifetime: 'reason' | 'home' = 'reason',
+    lifetime: 'reason' | 'home' | 'saved' = 'reason',
     observedAddress?: string,
 ) {
     const originalFailure = readHomeClientCertificateFailureCode(reason ?? undefined);
@@ -58,19 +58,25 @@ export function useHomeCertificateProblem(
             trialController.current = null;
         };
     }, [target]);
-    const trialFailure = repair?.messageTarget === messageTarget ? repair.failure : null;
-    const checking = repair?.messageTarget.target === target && repair.checking;
-    const failure = readHomeClientCertificateFailureCode(trialFailure?.code) ?? originalFailure;
-    const repairAddress = failure ? address : '';
-    const { availability, locked } = useHomeClientCertificate({
-        address: repairAddress, mode: 'saved', enabled: repairAddress !== '', observeBinding: false,
+    const saved = lifetime === 'saved';
+    const transientFailure = repair?.messageTarget === messageTarget ? repair.failure : null;
+    const transientProblem = readHomeClientCertificateFailureCode(transientFailure?.code) ?? originalFailure;
+    const repairAddress = transientProblem || saved ? address : '';
+    const certificate = useHomeClientCertificate({
+        address: repairAddress, targetProfileId: profileId, mode: 'saved', enabled: repairAddress !== '', observeBinding: false,
     });
+    if (saved && !originalFailure) return null;
+    const { availability, locked } = certificate;
+    const trialFailure = saved ? certificate.failure : transientFailure;
+    const checking = saved ? certificate.phase !== 'idle' : repair?.messageTarget.target === target && repair.checking;
+    const failure = saved ? readHomeClientCertificateFailureCode(trialFailure?.code) ?? originalFailure : transientProblem;
     const remedy = resolveHomeCertificateRemedy(failure, availability, locked);
     const problem = describeHomeCertificateProblem(remedy);
     const trialCopy = trialFailure ? describeHomeCertificateChangeFailure(trialFailure, profile?.name || address, locked) : null;
     if (!failure || (!trialCopy && !problem && remedy?.action !== 'choose_certificate')) return null;
     return {
         hasTrialFailure: trialFailure !== null,
+        checking,
         retry() {
             trialController.current?.abort();
             setRepair(null);
@@ -80,7 +86,13 @@ export function useHomeCertificateProblem(
         title: checking ? t('homesJourneys.certificate.checking')
             : trialCopy?.title ?? problem?.title ?? t('welcome.homeUnreachableTitle', { home: address }),
         body: checking ? '' : trialCopy?.body ?? problem?.body ?? t('homesJourneys.homeUnreachable'),
-        action: problem?.action === null ? undefined : createHomeCertificateRepairAction({
+        action: saved ? (remedy?.action === 'choose_certificate' || remedy?.action === 'replace_certificate') ? {
+            testID: 'home-unreachable-certificate',
+            label: remedy.action === 'replace_certificate' ? t('homesJourneys.certificate.replace') : t('homesJourneys.certificate.use'),
+            async onPress() {
+                if (await certificate.choose() === 'selected') onRepaired();
+            },
+        } : undefined : problem?.action === null ? undefined : createHomeCertificateRepairAction({
             address, failure,
             async retryWithCertificate(attempt) {
                 let controller: AbortController | undefined;

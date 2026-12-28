@@ -38,7 +38,7 @@ export async function executeSavedHomeCertificateChange(
         throwIfAborted(signal);
         const currentAccount = await resolveServerCredentialAccountScope(active.serverId);
         throwIfAborted(signal);
-        return isCurrent() && currentAccount.kind === 'signed_out' ? removeSavedHomeCertificate(change.address) : unavailable;
+        return isCurrent() && currentAccount.kind === 'signed_out' ? removeSavedHomeCertificate(change.address, change.targetProfileId) : unavailable;
     }
     if (account.kind !== 'bound') return unavailable;
 

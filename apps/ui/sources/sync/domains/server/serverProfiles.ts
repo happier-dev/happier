@@ -5,6 +5,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { resolveHomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -24,7 +25,7 @@ import { ALL_HOMES_MINIMUM_HOME_COUNT, isAllHomesSelectionTargetId } from './sel
 import { normalizeStoredServerSelectionGroups } from './selection/serverSelectionMutations';
 import type { ServerSelectionGroup } from './selection/serverSelectionTypes';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMutationLock';
-import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from './homeAddressSelection';
+import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, resolveRetainedHomeAddresses, type HomeAddressSelection } from './homeAddressSelection';
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed, subscribeToMobileOrganizationHomeSelection } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
@@ -2269,6 +2270,23 @@ export function buildHomeConnectionDescriptorForProfile(profile: ServerProfile):
     if (profile.descriptorProvenance === 'advisory-only') return null;
     const parsed = StoredHomeConnectionDescriptorV1Schema.safeParse(profile.homeConnectionDescriptor);
     return parsed.success ? parsed.data : null;
+}
+
+/** The saved descriptor’s approved certificate gateway, if distinct from the chosen connection origin. */
+export function resolveAdditionalSavedHomeCertificateAddress(profile: ServerProfile): string | null {
+    const descriptor = buildHomeConnectionDescriptorForProfile(profile);
+    if (!descriptor || descriptor.homeServerIdentityId !== profile.serverIdentityId) return null;
+    const target = resolveHomeCertificateTarget({ descriptor });
+    if (target.status !== 'ready') return null;
+    const selected = resolveHomeClientCertificateOrigin(resolveHomeConnectionAddress(profile));
+    return resolveHomeClientCertificateOrigin(target.applicationUrl) === selected ? null : target.applicationUrl;
+}
+
+/** Origins still associated with a saved Home, even if a different address is in use. */
+export function resolveRetainedHomeCertificateAddresses(profile: ServerProfile): readonly string[] {
+    const addresses = resolveRetainedHomeAddresses(profile);
+    const gateway = resolveAdditionalSavedHomeCertificateAddress(profile);
+    return gateway ? [...addresses, gateway] : addresses;
 }
 
 /** The link of a Home known only from it, unless the person chose the address to use. Read from the profile alone. */

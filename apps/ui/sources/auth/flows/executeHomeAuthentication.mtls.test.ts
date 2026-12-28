@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { createElement } from 'react';
 import { act } from 'react-test-renderer';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { ModalProvider } from '@/modal';
 import type { ExecuteHomeAuthenticationOptions } from './executeHomeAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
@@ -300,7 +301,7 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
-    it.each(['accepted', 'refused', 'cancelled', 'local cancellation', 'Welcome closes during save'] as const)(
+    it.each(['accepted', 'refused', 'cancelled', 'local cancellation', 'Welcome closes during save', 'saving the certificate fails'] as const)(
         'uses the new gateway certificate for the intended Home login and settles it when %s', async decision => {
             const gateway = 'https://edge.example.test';
             boundary.approvedCertificateOrigin.current = gateway;
@@ -311,11 +312,14 @@ describe('executeHomeAuthentication native mTLS', () => {
             const releaseSave = createDeferred<void>();
             const onAuthenticated = vi.fn();
             const closesDuringSave = decision === 'Welcome closes during save';
-            const accepted = decision === 'accepted' || closesDuringSave;
-            if (closesDuringSave) {
+            retirePresentationNotice();
+            const saveFailed = decision === 'saving the certificate fails';
+            const accepted = decision === 'accepted' || closesDuringSave || saveFailed;
+            if (closesDuringSave || saveFailed) {
                 boundary.trial.beforeSave = async () => {
                     saveStarted.resolve();
                     await releaseSave.promise;
+                    if (saveFailed) throw new Error('Secure storage unavailable');
                 };
             }
             const login = vi.fn(async () => {
@@ -351,7 +355,7 @@ describe('executeHomeAuthentication native mTLS', () => {
                     controller.abort();
                     releaseRequest.resolve();
                 });
-                if (closesDuringSave) {
+                if (closesDuringSave || saveFailed) {
                     await saveStarted.promise;
                     expect(boundary.trial.saved).toBe('original');
                     controller.abort();
@@ -361,8 +365,11 @@ describe('executeHomeAuthentication native mTLS', () => {
                 expect(presented).toEqual(['staged']);
                 expect(boundary.startEndpoint).toHaveBeenCalledWith(gateway, 'staged');
                 expect(boundary.trial.chosen).not.toBe('');
-                expect(boundary.trial.saved).toBe(accepted ? boundary.trial.chosen : 'original');
-                expect(boundary.trial.cancelled).toEqual(accepted ? [] : [boundary.trial.chosen]);
+                expect(boundary.trial.saved).toBe(accepted && !saveFailed ? boundary.trial.chosen : 'original');
+                expect(boundary.trial.cancelled).toEqual(accepted && !saveFailed ? [] : [boundary.trial.chosen]);
+                expect(readPresentationNotice()).toEqual(saveFailed
+                    ? expect.objectContaining({ key: 'home-sign-in-certificate-save', severity: 'warning' })
+                    : null);
                 expect(login).toHaveBeenCalledTimes(accepted || decision === 'local cancellation' ? 1 : 0);
                 if (accepted) expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith({
                     homeServerIdentityId: 'srv_home_team', credentials: { token: 'fixture-token' },
@@ -374,6 +381,7 @@ describe('executeHomeAuthentication native mTLS', () => {
                 releaseSave.resolve();
                 await ongoing;
                 await screen.unmount();
+                retirePresentationNotice();
             }
         },
     );

@@ -72,7 +72,8 @@ export type UiHomeAddressDelivery = Pick<ConnectHomeAtAddressInput,
 /** Local intent held by the client that presented the certificate control. */
 export type UiHomeCertificateDelivery = Readonly<{
     address: string;
-}> & ({ operation: 'replace'; attempt: HomeCertificateAttempt; targetProfileId?: string } | { operation: 'remove' });
+    targetProfileId?: string;
+}> & ({ operation: 'replace'; attempt: HomeCertificateAttempt } | { operation: 'remove' });
 
 // Address the issuing client's existing live lifecycle without retaining its link or QR secret here.
 const livePairingCancels = new Map<string, Readonly<{
@@ -111,7 +112,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
             if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             const failure = delivery.operation === 'replace'
                 ? await replaceSavedHomeCertificate(input.address, delivery.attempt, context.signal, delivery.targetProfileId)
-                : await removeSavedHomeCertificate(input.address);
+                : await removeSavedHomeCertificate(input.address, delivery.targetProfileId);
             return failure ? { ok: false, errorCode: failure.code, error: failure.code } : { status: 'done' };
         },
         homeClientSelection: async (request, context) => {

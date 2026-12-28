@@ -47,6 +47,7 @@ import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { resolveAppUrlScheme } from '@/utils/url/appScheme';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -949,11 +950,19 @@ async function runExecutableHomeAuthentication(
             if (!trial || options.signal?.aborted) return;
             try {
                 const failure = await commitVerifiedHomeClientCertificate(trial.address, trial.attempt);
-                if (failure) log.log(`[homeAuthentication] Could not save the certificate used for sign-in: ${failure.code}`);
-                else trial = undefined;
+                if (!failure) {
+                    trial = undefined;
+                    return;
+                }
+                log.log(`[homeAuthentication] Could not save the certificate used for sign-in: ${failure.code}`);
             } catch {
                 log.log('[homeAuthentication] Could not save the certificate used for sign-in');
             }
+            publishPresentationNotice({
+                key: 'home-sign-in-certificate-save',
+                severity: 'warning',
+                message: `${t('settingsAccount.certificateOnThisDevice')}. ${t('common.saveError')}`,
+            });
         };
         const complete = async () => {
             const save = saveCertificate();

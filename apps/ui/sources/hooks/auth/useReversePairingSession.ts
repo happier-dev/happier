@@ -20,7 +20,7 @@ import {
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
-import { readHomeClientCertificateFailure, type HomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeCertificateConnectionFailure, readHomeClientCertificateFailure, type HomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -59,6 +59,7 @@ type ReverseAttempt = {
     target: HomeQrEnrollmentTarget | null;
     authorityClaimed: boolean;
     presentationAttached: boolean;
+    resumeAfterRepair?: () => void;
 };
 
 type TargetFailure = Readonly<{ reason: ReversePairingHomeFailure; certificateFailure?: HomeClientCertificateFailure }>;
@@ -151,7 +152,11 @@ export function useReversePairingSession(params: Readonly<{
     }, [retire]);
 
     const start = React.useCallback(async () => {
-        if (!params.enabled || attemptRef.current) return;
+        if (!params.enabled) return;
+        if (attemptRef.current) {
+            attemptRef.current.resumeAfterRepair?.();
+            return;
+        }
         retainedAdoptionRef.current = null;
         const generation = generationRef.current + 1;
         generationRef.current = generation;
@@ -242,7 +247,7 @@ export function useReversePairingSession(params: Readonly<{
                     : { phase: 'retryable_error', descriptor, partialCommit: null });
                 return;
             }
-            const target: HomeQrEnrollmentTarget = { ...transportResolution.transport, serverId: profile.id };
+            let target: HomeQrEnrollmentTarget = { ...transportResolution.transport, serverId: profile.id };
             attempt.target = target;
             const featureSnapshot = publicDiscovery ?? await probeServerFeaturesAtUrl({
                 endpointUrl: target.endpointUrl,
@@ -307,13 +312,14 @@ export function useReversePairingSession(params: Readonly<{
                 publish(attempt, { phase: 'invalid', descriptor });
                 return;
             }
-            publish(attempt, {
+            const ready = {
                 phase: 'ready',
                 invite: material.invite,
                 link: renderable.link,
                 qrAvailable: renderable.ok,
                 descriptor,
-            });
+            } as const;
+            publish(attempt, ready);
 
             const bindingProof = computeHomeQrBindingProofV2({
                 direction: material.invite.direction,
@@ -334,6 +340,56 @@ export function useReversePairingSession(params: Readonly<{
             let failures = 0;
             const { expiresAtMs } = material.invite;
             const { signal } = attempt.controller;
+            // Keep the accepted invitation and the original deadline while its exact gateway is repaired.
+            const repairTransport = async (initialFailure: HomeClientCertificateFailure): Promise<boolean> => {
+                const destination = target.authenticatedCredentialDestination;
+                const address = destination?.kind === 'https' ? destination.applicationUrl : null;
+                let failure = initialFailure;
+                const showFailure = () => publish(attempt, {
+                    phase: 'target_failure', reason: 'network', descriptor, certificateFailure: failure,
+                    ...(address ? { certificateRepair: { address, failure } } : {}),
+                });
+                while (isCurrent(attempt) && Date.now() < expiresAtMs) {
+                    if (!isRuntimeActive()) {
+                        if (!await waitForQrPollOrVisibilityChange(false, 0, signal)) return false;
+                        continue;
+                    }
+                    const resumed = await runVisibleQrPoll(repairSignal => new Promise<true>(resolve => {
+                        const finish = () => {
+                            attempt.resumeAfterRepair = undefined;
+                            repairSignal.removeEventListener('abort', finish);
+                            resolve(true);
+                        };
+                        attempt.resumeAfterRepair = finish;
+                        repairSignal.addEventListener('abort', finish, { once: true });
+                        showFailure();
+                    }), expiresAtMs, signal);
+                    if (!resumed || !isCurrent(attempt)) continue;
+                    if (address) {
+                        const replacement = await runVisibleQrPoll(repairSignal => resolveHomeEnrollmentTransport(descriptor, {
+                            runtimeOrigin: address, runtimeCarrier: 'https', certificate: { signal: repairSignal },
+                        }).then(async resolution => {
+                            if (resolution.ok && repairSignal.aborted) await resolution.transport.close().catch(() => {});
+                            return resolution;
+                        }), expiresAtMs, signal);
+                        if (!replacement || !isCurrent(attempt)) {
+                            if (replacement?.ok) await replacement.transport.close().catch(() => {});
+                            continue;
+                        }
+                        if (!replacement.ok) {
+                            failure = replacement.certificateRepair?.failure ?? failure;
+                            continue;
+                        }
+                        void target.close().catch(() => {});
+                        target = { ...replacement.transport, serverId: profile.id };
+                        attempt.target = target;
+                    }
+                    publish(attempt, ready);
+                    return true;
+                }
+                publish(attempt, { phase: 'expired', descriptor, renew: true });
+                return false;
+            };
             while (isCurrent(attempt)) {
                 if (Date.now() >= expiresAtMs) {
                     publish(attempt, { phase: 'expired', descriptor, renew: true });
@@ -347,7 +403,17 @@ export function useReversePairingSession(params: Readonly<{
                     requestSignal => pairingRequest(pairingParams, target, { signal: requestSignal }),
                     expiresAtMs,
                     signal,
-                );
+                ).catch(async (error: unknown) => {
+                    const failure = readHomeCertificateConnectionFailure(error);
+                    if (failure && !failure.retryable) {
+                        await repairTransport({ code: failure.code });
+                        return null;
+                    }
+                    if (failure?.retryable || error instanceof TypeError) {
+                        return { ok: false, reason: 'http_error', status: 0 } as const;
+                    }
+                    throw error;
+                });
                 if (!isCurrent(attempt)) return;
                 if (request === null) continue;
                 if (request.ok) break;
@@ -367,7 +433,7 @@ export function useReversePairingSession(params: Readonly<{
             if (!isCurrent(attempt)) return;
             // Requester registration is not trusted-device completion. Keep the exact
             // invite visible while the authenticated scanner verifies and commits the response.
-            const result = await authQRWait(keypair, target, {
+            const waitForApproval = () => authQRWait(keypair, target, {
                 signal: attempt.controller.signal,
                 expiresAtMs: material.invite.expiresAtMs,
                 v2Context: {
@@ -380,11 +446,14 @@ export function useReversePairingSession(params: Readonly<{
                     expiresAtMs: material.invite.expiresAtMs,
                 },
             });
+            let result = await waitForApproval();
+            while (isCurrent(attempt) && !result.ok && result.reason === 'client_certificate') {
+                if (!await repairTransport(result.failure)) return;
+                result = await waitForApproval();
+            }
             if (!isCurrent(attempt)) return;
             if (!result.ok) {
-                if (result.reason === 'client_certificate') {
-                    publish(attempt, { phase: 'target_failure', reason: 'network', certificateFailure: result.failure, descriptor });
-                } else if (result.reason === 'expired') {
+                if (result.reason === 'expired') {
                     // An early server refusal keeps the explicit recovery instead of registering in a loop.
                     publish(attempt, { phase: 'expired', descriptor, renew: Date.now() >= expiresAtMs });
                 } else if (result.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE || result.reason === 'update_required') {
@@ -536,7 +605,7 @@ export function useReversePairingSession(params: Readonly<{
         presentation,
         canCancel: attemptRef.current !== null
             && !attemptRef.current.authorityClaimed
-            && presentation.phase === 'ready',
+            && (presentation.phase === 'ready' || presentation.phase === 'target_failure'),
         canRetryRetainedHome: retainedAdoptionRef.current !== null,
         retryRetainedHome,
         start,

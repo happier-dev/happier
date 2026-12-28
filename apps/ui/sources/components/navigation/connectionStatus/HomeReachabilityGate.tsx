@@ -153,10 +153,10 @@ export function useScopedHomeEndpointStatus(serverId: string | null | undefined)
 }
 
 /** Why this saved Home's gateway turned this device's certificate away, while it is the Home in use. */
-export function useScopedHomeCertificateProblem(profile: ServerProfile) {
+export function useScopedHomeCertificateProblem(profile: ServerProfile, lifetime: 'reason' | 'saved' = 'reason') {
     const read = () => areServerProfileIdentifiersEquivalent(profile.id, getAppliedActiveServerSnapshot().serverId)
         ? readAppliedHomeEndpointReason() : null;
-    return useHomeCertificateProblem(profile, React.useSyncExternalStore(subscribeAppliedHomeSummary, read, read), retryHome);
+    return useHomeCertificateProblem(profile, React.useSyncExternalStore(subscribeAppliedHomeSummary, read, read), retryHome, lifetime);
 }
 
 /**

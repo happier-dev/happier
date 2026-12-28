@@ -2,6 +2,7 @@ import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrom
 import * as React from 'react';
 import { HomeDeviceApprovalProjectionProvider } from '../sections/homeDeviceApprovalProjection';
 import { HomeClientCertificateSavedSelectionProvider, useHomeClientCertificate } from '@/hooks/home/useHomeClientCertificate';
+import { resolveAdditionalSavedHomeCertificateAddress } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { Platform } from 'react-native';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -158,8 +159,12 @@ function HomeCollectionHomeRow(props: Omit<React.ComponentProps<typeof Item>, 's
     const certificate = useHomeClientCertificate({
         address: resolveHomeConnectionAddress(row.profile), mode: 'saved', enabled: true, observeBinding: false,
     });
+    const gateway = resolveAdditionalSavedHomeCertificateAddress(row.profile);
+    const gatewayCertificate = useHomeClientCertificate({
+        address: gateway ?? '', mode: 'saved', enabled: gateway !== null, observeBinding: false,
+    });
     const described = describeHomeRow(row);
-    const subtitle = certificate.phase === 'checking'
+    const subtitle = certificate.phase === 'checking' || gatewayCertificate.phase === 'checking'
         ? [described, t('homesJourneys.certificate.checking')].filter(Boolean).join(' · ')
         : described;
     return (

@@ -8,10 +8,10 @@ import {
     resolveHomeCarrierDescriptor,
     resolveServerProfileScopeId,
     type ServerProfile,
+    resolveRetainedHomeCertificateAddresses,
 } from '@/sync/domains/server/serverProfiles';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
-import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { forgetUnusedHomeClientCertificate, readSavedHomeClientCertificateBindingId } from '@/sync/runtime/homeClientCertificates/runtime';
 import { forgetSavedHomeCertificateSelection } from '@/hooks/home/useHomeClientCertificate';
@@ -114,7 +114,7 @@ async function removeStoppedServerProfile(
     homeIds: readonly string[],
 ): Promise<ServerProfileRemovalResult> {
 
-    const addresses = profile ? resolveRetainedHomeAddresses(profile) : [serverUrl];
+    const addresses = profile ? resolveRetainedHomeCertificateAddresses(profile) : [serverUrl];
     const origins = new Set(addresses.map(address => resolveHomeClientCertificateOrigin(address)).filter(origin => origin !== null));
     let bindingIds: (string | null)[] | undefined;
     const pushCleanupTargets: Array<Parameters<typeof unregisterPushTokenForHomeBestEffort>[0]> = [];
@@ -167,7 +167,7 @@ async function removeStoppedServerProfile(
         const unchanged = expectedIds && await Promise.all([...origins].map(async (origin, index) =>
             expectedIds[index] === await readSavedHomeClientCertificateBindingId(origin)));
         const remainingOrigins = new Set(listServerProfiles().flatMap(remaining =>
-            resolveRetainedHomeAddresses(remaining).map(address => resolveHomeClientCertificateOrigin(address))));
+            resolveRetainedHomeCertificateAddresses(remaining).map(address => resolveHomeClientCertificateOrigin(address))));
         await Promise.all([...origins].filter((origin, index) => !remainingOrigins.has(origin) && (!unchanged || unchanged[index])).map(origin => {
             forgetSavedHomeCertificateSelection(origin);
             return forgetUnusedHomeClientCertificate(origin);

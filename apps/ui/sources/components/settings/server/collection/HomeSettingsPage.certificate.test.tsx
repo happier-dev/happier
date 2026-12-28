@@ -140,6 +140,37 @@ describe('A saved Home’s certificate on this device', () => {
         await vi.waitFor(() => expect(screen.findByTestId(CARD)).toBeNull());
     });
 
+    it.each(['remove', 'forget'] as const)('can %s the certificate at the saved Home’s admitted gateway', async operation => {
+        const gateway = 'https://gateway.harbor.example.test';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({
+            descriptor: {
+                v: 1, revision: 1, homeServerIdentityId: 'srv_certificate_gateway',
+                canonicalServerUrl: ORIGIN, endpoints: [{ kind: 'https', url: gateway }],
+            },
+            source: 'qr', descriptorAuthority: 'current_connection_observation',
+        });
+        device.bindings.set(gateway, {
+            label: 'Harbor gateway certificate', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false,
+        });
+        const screen = await renderHome();
+        if (operation === 'remove') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Harbor gateway certificate'));
+            const remove = screen.findAll((node) => Array.isArray(node.props?.actions))
+                .flatMap((node) => node.props.actions as Array<{ id: string; onPress?: () => void }>)
+                .find(action => action.id === 'remove' && action.onPress);
+            expect(remove).toBeDefined();
+            act(() => { remove?.onPress?.(); });
+        } else {
+            const forget = screen.findAll((node) => Array.isArray(node.props?.actions))
+                .flatMap((node) => node.props.actions as Array<{ testID?: string; onSelect?: () => Promise<void> }>)
+                .find(action => action.testID === 'settings.homes.home.menu.remove');
+            expect(forget).toBeDefined();
+            await act(async () => { await forget?.onSelect?.(); });
+        }
+        await vi.waitFor(() => expect(device.removed).toContain(gateway));
+    });
+
     it.each([
         { others: 0, lands: '/' },
         { others: 1, lands: '/settings/server' },

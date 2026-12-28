@@ -97,7 +97,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         summaryKind: row.summary.kind,
     });
     const attention = row.current ? resolveCurrentHomeAttention(row.summary) : null;
-    const certificateProblem = useScopedHomeCertificateProblem(profile);
+    const certificateProblem = useScopedHomeCertificateProblem(profile, 'saved');
     const repairCertificate = certificateProblem?.action;
 
     const navigate = React.useCallback((href: Href, tag: string, replace = false) => {
@@ -176,10 +176,10 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
                     testID="settings.homes.home.attention"
                     title={certificateProblem.title}
                     description={certificateProblem.body}
-                    action={repairCertificate
+                    action={certificateProblem.checking ? undefined : repairCertificate
                         ? { label: repairCertificate.label, onPress: () => fireAndForget(repairCertificate.onPress(), { tag: 'HomeSettingsPage.certificate' }) }
                         : { label: t('common.retry'), onPress: retry }}
-                    secondaryAction={repairCertificate && certificateProblem.retryAlongsideRepair ? { label: t('common.retry'), onPress: retry } : undefined}
+                    secondaryAction={!certificateProblem.checking && repairCertificate && certificateProblem.retryAlongsideRepair ? { label: t('common.retry'), onPress: retry } : undefined}
                 />
             ) : attention ? (
                 <AttentionBanner

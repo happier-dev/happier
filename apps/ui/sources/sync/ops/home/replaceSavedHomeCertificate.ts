@@ -1,5 +1,5 @@
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { buildHomeConnectionDescriptorForProfile, getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { buildHomeConnectionDescriptorForProfile, getServerProfileById, listServerProfiles, resolveAdditionalSavedHomeCertificateAddress } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     commitVerifiedHomeClientCertificate,
@@ -13,7 +13,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import { observeHomeAddressReadiness } from './connectHomeAtAddress';
 
-function readHomeForCertificateChange(address: string, targetProfileId?: string) {
+function readHomeForCertificateChange(address: string, operation: 'replace' | 'remove', targetProfileId?: string) {
     const entered = canonicalizeServerUrl(address);
     if (!entered) return null;
     if (!targetProfileId) {
@@ -22,6 +22,10 @@ function readHomeForCertificateChange(address: string, targetProfileId?: string)
     const profile = getServerProfileById(targetProfileId);
     if (!profile) return null;
     if (canonicalizeServerUrl(resolveHomeConnectionAddress(profile)) === entered) return profile;
+    if (operation === 'remove') {
+        const gateway = resolveAdditionalSavedHomeCertificateAddress(profile);
+        return gateway && canonicalizeServerUrl(gateway) === entered ? profile : null;
+    }
     // Reverse pairing can take an HTTPS endpoint from the selected Home's admitted descriptor.
     const descriptor = buildHomeConnectionDescriptorForProfile(profile);
     return descriptor && descriptor.homeServerIdentityId === profile.serverIdentityId
@@ -29,8 +33,8 @@ function readHomeForCertificateChange(address: string, targetProfileId?: string)
         ? profile : null;
 }
 
-export async function removeSavedHomeCertificate(address: string): Promise<HomeClientCertificateFailure | null> {
-    if (!readHomeForCertificateChange(address)) return { code: 'client_certificate_unavailable' };
+export async function removeSavedHomeCertificate(address: string, targetProfileId?: string): Promise<HomeClientCertificateFailure | null> {
+    if (!readHomeForCertificateChange(address, 'remove', targetProfileId)) return { code: 'client_certificate_unavailable' };
     if (isManagedHomeClientCertificateLocked(address)) return { code: 'client_certificate_locked' };
     return await removeHomeClientCertificate(address);
 }
@@ -41,7 +45,7 @@ export async function replaceSavedHomeCertificate(
     signal?: AbortSignal,
     targetProfileId?: string,
 ): Promise<HomeCertificateChangeFailure | null> {
-    const profile = readHomeForCertificateChange(address, targetProfileId);
+    const profile = readHomeForCertificateChange(address, 'replace', targetProfileId);
     if (!profile) return { code: 'client_certificate_unavailable' };
     const entered = canonicalizeServerUrl(address);
 
@@ -65,7 +69,7 @@ export async function replaceSavedHomeCertificate(
                 return { code: 'home_identity_mismatch' };
             }
             throwIfAborted(signal);
-            if (readHomeForCertificateChange(entered, targetProfileId)?.id !== profile.id) {
+            if (readHomeForCertificateChange(entered, 'replace', targetProfileId)?.id !== profile.id) {
                 return { code: 'client_certificate_unavailable' };
             }
             return await commitVerifiedHomeClientCertificate(entered, attempt);
