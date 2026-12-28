@@ -281,6 +281,7 @@ async function callSessionMcpTool({ id: commandId, server = 'happier', name, arg
     phase = 'tool_call';
     const result = await client.callTool({ name, arguments: args });
     safeAppendJsonl(logPath, { ...observation, result });
+    return result;
   } catch (error) {
     safeAppendJsonl(logPath, { ...observation, failure: { phase,
       ...(typeof error?.code === 'number' ? { code: error.code } : {}) } });
@@ -746,7 +747,19 @@ async function runSdkStreamUntilEof() {
 
     const sessionTool = drivesSessionMcp ? readSessionMcpToolCommand(submittedPrompt) : undefined;
     if (sessionTool) {
-      await callSessionMcpTool(sessionTool);
+      const outcome = await callSessionMcpTool(sessionTool);
+      if (outcome) {
+        const toolUseId = `toolu_${randomUUID()}`;
+        const name = `mcp__${sessionTool.server ?? 'happier'}__${sessionTool.name}`;
+        const assistant = createAssistantMessage([
+          { type: 'tool_use', id: toolUseId, name, input: sessionTool.arguments ?? {} },
+        ]);
+        assistant.message.stop_reason = 'tool_use';
+        emitSdk(assistant);
+        emitSdk(createUserMessage([{
+          type: 'tool_result', tool_use_id: toolUseId, content: outcome.content, is_error: outcome.isError === true,
+        }]));
+      }
       emitSdk(createResultSuccess());
       continue;
     }

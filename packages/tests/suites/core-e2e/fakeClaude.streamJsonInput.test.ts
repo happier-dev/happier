@@ -62,6 +62,54 @@ describe('fake Claude CLI fixture', () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
+  it('shows a Session MCP refusal in the Claude SDK stream and saved transcript', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-mcp-refusal-'));
+    try {
+      const fixture = await createIsolatedFakeClaudeControlShim({
+        testDir: dir, captureEnvironmentKeys: [], logFullStdin: false, scenario: 'session-mcp-tool',
+      });
+      const refusal = {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'project_workspace_unavailable' }) }],
+      };
+      const relay = join(dir, 'relay.cjs');
+      await writeFile(relay, `
+        require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+          const { id, method } = JSON.parse(line);
+          if (id === undefined) return;
+          const result = method === 'initialize'
+            ? { protocolVersion: '2025-11-25', serverInfo: { name: 'test', version: '1' }, capabilities: { tools: {} } }
+            : ${JSON.stringify(refusal)};
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+        });
+      `);
+      const tool = { id: 'start-service', name: 'action_execute', arguments: { actionId: 'localServices.launcher.start' } };
+      const input = JSON.stringify({ type: 'user', message: { role: 'user', content: JSON.stringify(tool) } });
+      const mcpConfig = JSON.stringify({ mcpServers: { happier: { command: process.execPath, args: [relay] } } });
+      const run = spawnSync(process.execPath, [fixture.executablePath, '--input-format', 'stream-json',
+        '--output-format', 'stream-json', '--mcp-config', mcpConfig], {
+        cwd: dir, env: process.env, input: `${input}\n`, encoding: 'utf8',
+      });
+      expect(run.status, run.stderr).toBe(0);
+      expect(parseJsonLines(await readFile(fixture.logPath, 'utf8'))).toContainEqual(expect.objectContaining({
+        type: 'session_mcp_tool_outcome', commandId: tool.id, result: refusal,
+      }));
+      const conversation = parseJsonLines(run.stdout).filter(row => row.type === 'assistant' || row.type === 'user');
+      const toolUse = conversation.find(row => row.type === 'assistant')?.message.content[0];
+      expect(toolUse).toMatchObject({
+        type: 'tool_use', id: expect.any(String), name: 'mcp__happier__action_execute', input: tool.arguments,
+      });
+      expect(conversation.at(-1)?.message.content).toEqual([
+        { type: 'tool_result', tool_use_id: toolUse.id, content: refusal.content, is_error: true },
+      ]);
+      const transcripts = (await readdir(fixture.configDir, { recursive: true })).filter(file => file.endsWith('.jsonl'));
+      expect(transcripts).toHaveLength(1);
+      const transcript = parseJsonLines(await readFile(join(fixture.configDir, transcripts[0]!), 'utf8'));
+      expect(transcript.filter(row => row.type === 'assistant' || row.type === 'user').slice(-2))
+        .toEqual(conversation.slice(-2));
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('answers the legacy Claude launch-control probes without opening a conversation', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-probes-'));
     try {
