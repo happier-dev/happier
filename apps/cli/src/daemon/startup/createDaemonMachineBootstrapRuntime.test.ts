@@ -1711,7 +1711,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       api: { machineSyncClient: vi.fn(() => ({})) } as never,
       getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
-        features: { features: { workflows: { enabled: false } }, capabilities: {} } }),
+        features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: false } } }) }),
       createWorkflowRecoveryForMachine: async ({ machineId }) => {
         constructions++;
         return createWorkflowRunRecoveryReader({ accountId: 'account', machineId,
@@ -1770,7 +1770,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       credentials: { token: `e30.${Buffer.from(JSON.stringify(claimsOfToken)).toString('base64url')}.fixture`, encryption: null },
       api: { machineSyncClient: () => ({}) } as never, resolveCurrentServerIdentityId: () => homeId,
       // The Home answered, and said no.
-      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: { features: { workflows: { enabled: false } }, capabilities: {} } }),
+      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: false } } }) }),
       isShuttingDown: () => shuttingDown,
       createWorkflowRunCoordinatorForMachine: createCoordinator,
     }));

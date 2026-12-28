@@ -11,6 +11,7 @@ import { createSdkExecFixture, createPluginContextFixture, createTerminalHostFix
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, createActionExecutor, deriveSessionCreationTagV1, FeaturesResponseSchema, formatQualifiedPluginActionId, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-claude/manifest';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -122,7 +123,7 @@ describe('Claude native team Action surface parity', () => {
                             driveReach: { callerMachineId: machineId },
                         });
                         pendingResults.push(result);
-                        return result;
+                        return SessionPendingEnqueueByMachineResponseV1Schema.parse({ v: 1, result }).result;
                     },
                 },
             }));
