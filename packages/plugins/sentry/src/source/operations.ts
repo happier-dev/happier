@@ -22,6 +22,7 @@ import {
   TriageGetInputV1Schema,
   isTriageSourceConnectedAccountInstanceV1,
   TriageListInstancesInputV1Schema,
+  TriageSourceInstanceDraftV1Schema,
   TriageScanInputV1Schema,
   type TriageGetResultV1,
   type TriageListInstancesResultV1,
@@ -186,27 +187,27 @@ function buildDraft(input: Readonly<{
     organizationId: input.organization.organizationId,
   };
   try {
-    return Object.freeze({
-      v: 1 as const,
+    return Object.freeze(TriageSourceInstanceDraftV1Schema.parse({
+      v: 1,
       binding: input.binding,
       localInstanceKey: encodeSentryLocalInstanceKey(instance),
       // An explicit origin or region change is reconfiguration, never a hidden
       // alias migration, so this key is locator-derived rather than stable.
-      keyStability: 'locatorDerived' as const,
-      configuration: Object.freeze({
-        v: 1 as const,
+      keyStability: 'locatorDerived',
+      configuration: {
+        v: 1,
         token: encodeSentryInstanceConfiguration({
           v: 1,
           organizationId: input.organization.organizationId,
           projectScope: { kind: 'all' },
           environmentScope: { kind: 'all' },
         }),
-      }),
-      locator: Object.freeze({
-        v: 1 as const,
+      },
+      locator: {
+        v: 1,
         displayLabel: organizationDisplayLabel(input.organization),
-      }),
-    }) as TriageSourceInstanceDraftV1;
+      },
+    }));
   } catch {
     return null;
   }

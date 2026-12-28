@@ -482,6 +482,52 @@ describe('Sentry Triage source operations', () => {
     });
   });
 
+  it('keeps fitting organizations from both accounts when a self-hosted key exceeds the result schema', async () => {
+    const origin = `https://${'a'.repeat(60)}.${'b'.repeat(51)}.test`;
+    const cloudOrigin = 'https://us.sentry.io';
+    const cloudAccount = { ...ACCOUNT, accountId: 'account-2' };
+    const harness = host({
+      origins: [origin],
+      responses: [
+        {
+          status: 200,
+          headers: { link: `<${origin}/api/0/organizations/>; rel="next"; results="false"` },
+          body: [{ id: '42', slug: 'fitting', name: 'Fitting' }, { id: '123', slug: 'longer', name: 'Longer' }],
+        },
+        organizationsCloudPage,
+      ],
+    });
+    const listing = await harness.listAccounts();
+    const [selfHosted] = listing.accounts;
+    harness.listAccounts.mockResolvedValue({
+      ...listing,
+      accounts: [selfHosted!, {
+        ...selfHosted!,
+        account: cloudAccount,
+        connectedAccountOrigins: [cloudOrigin],
+        connectedAccountBases: [cloudOrigin],
+      }],
+    });
+    const kit = await createPluginTestkit({
+      manifest: SENTRY_PLUGIN.manifest,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount },
+      services: harness.context.services,
+    });
+    try {
+      const result = TriageListInstancesResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.listInstances, { v: 1 }));
+      const failure = { class: 'unsupportedContract', code: SENTRY_FAILURE_CODES.malformedOrganizationRow };
+      expect(result).toMatchObject({
+        kind: 'incomplete',
+        candidates: [
+          { binding: { account: ACCOUNT }, localInstanceKey: `${origin}${SENTRY_SCOPE_SEPARATOR}42` },
+          { binding: { account: cloudAccount }, localInstanceKey: `${cloudOrigin}${SENTRY_SCOPE_SEPARATOR}${ORGANIZATION_ID}` },
+        ],
+        failures: [{ binding: { account: ACCOUNT }, failure }],
+        failure,
+      });
+    } finally { await kit.dispose(); }
+  });
+
   it('carries every discovered organization instead of imposing a local thirty-two-instance ceiling', async () => {
     const recorded = onOrigin(organizationsCloudPage, 'https://de.sentry.io');
     const organization = (recorded.body as readonly Record<string, unknown>[])[0];
