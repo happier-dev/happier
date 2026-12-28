@@ -894,7 +894,7 @@ describe('workflow library page anatomy', () => {
                 const zeroRuns = t('workflows.destination.strip.labelPlain', { count: 0 });
                 expect.soft(strips(unread.definitionId), `${presentation}: unread history`).toHaveLength(0);
                 const accountRow = cases.find(({ id }) => id === accountId)!;
-                expect.soft(strips(accountRow.definitionId), `${presentation}: Account last run without a history read`).toHaveLength(0);
+                expect.soft(strips(accountRow.definitionId), `${presentation}: Account last run`).toHaveLength(1);
                 expect(strips(empty.definitionId).map(node => node.props.accessibilityLabel), `${presentation}: loaded empty history`)
                     .toEqual([zeroRuns]);
                 expect(strips(empty.definitionId)[0]!.children, `${presentation}: loaded empty places`).toHaveLength(8);
