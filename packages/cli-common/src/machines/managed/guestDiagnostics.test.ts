@@ -57,6 +57,23 @@ describe('managed guest diagnostic disclosure', () => {
         expect(commands[0]).not.toContain('start');
         expect(commands[0]).not.toContain('install');
     });
+    it('collects an enrolled alpha guest with the dedicated user’s alpha state and alpha shim', async () => {
+        const admitted = ManagedMachineFullV1Schema.parse({ ...machine,
+            guestCli: { source: 'public-release', line: '0.3', channel: 'alpha' },
+            enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+                role: 'server', adminAccessAtCreation: 'none' },
+        });
+        let command = '';
+        const result = await readManagedGuestDiagnostics({ machine: admitted, requesterAccountId: 'owner', transport,
+            native: { exec: async request => {
+                command = request.command;
+                return { status: 0, stdout: JSON.stringify(snapshot), stderr: '' };
+            } } });
+        expect(command).toContain('HAPPIER_HOME_DIR="$happier_home/.happier-alpha"');
+        expect(command).toContain('/opt/happier/bin/halpha');
+        expect(command).not.toContain('/opt/happier/bin/happier');
+        expect(result).toMatchObject({ status: 'collected', snapshot: { daemonState: { machineId: 'guest-machine' } } });
+    });
     it('does not execute before custody is established', async () => {
         const result = await readManagedGuestDiagnostics({ machine, requesterAccountId: 'creator',
             transport, native: { exec: async () => { throw new Error('Guest must not be contacted'); } } });

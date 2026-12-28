@@ -95,8 +95,10 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-preset', 'dedicated-preset-home-unavailable', 'dedicated-finished-policy-changed', 'substituted', 'browser', 'retained', 'registered'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
-    const retainedGuest = scenario === 'retained' || scenario === 'registered';
+it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-preset', 'dedicated-preset-home-unavailable', 'dedicated-finished-policy-changed', 'substituted', 'browser', 'retained', 'registered', 'stable-to-alpha', 'alpha-to-stable'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
+    const crossFolderUpdate = scenario === 'stable-to-alpha' ? { installed: 'stable', home: 'alpha' } as const
+        : scenario === 'alpha-to-stable' ? { installed: 'alpha', home: 'stable' } as const : undefined;
+    const retainedGuest = scenario === 'retained' || scenario === 'registered' || crossFolderUpdate !== undefined;
     const encryptedPreset = scenario === 'dedicated-encrypted-preset';
     const preset = scenario === 'dedicated-preset' || scenario === 'dedicated-preset-home-unavailable' || encryptedPreset;
     const presetMode = encryptedPreset ? 'e2ee' : 'plain';
@@ -349,7 +351,8 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             if (path.endsWith('/controller/current') || path.endsWith('/controller/enrollment-context')) return Response.json({ machine: managed });
             if (path.endsWith('/controller/context')) return Response.json({ machine: managed, requestId: 'native-managed-create',
                 ...(presetContent ? { presetContent } : {}),
-                enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } });
+                ...(crossFolderUpdate ? { guestCli: { source: 'public-release', line: '0.3', channel: crossFolderUpdate.home } }
+                    : { enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } }) });
             if (path === '/v1/auth/response') {
                 approvals++;
                 managed = ManagedMachineV1Schema.parse({ ...managed, enrolledMachineId: 'joined' });
@@ -523,6 +526,8 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             serverId, serverIdentityId: homeId, runtimeAccountId: accountId, actionRequestId: 'native-managed-create',
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
         let result;
+        const fetchCount = native.fetch.mock.calls.length;
+        const execCount = native.exec.mock.calls.length;
         if (retainedGuest) {
             const { generateKeyPairSync } = await import('node:crypto');
             retainedLoginKey = generateKeyPairSync('rsa', { modulusLength: 2048,
@@ -542,6 +547,8 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
                 desired: 'start', desiredWhen: 'now', intentRevision: 0, wakeOnAcceptedMessage: false,
                 resource: { contributionRef: { pluginId: PLUGIN_MANIFEST.id, localId: provisioner.id }, schemaVersion: 1, value: { id: 'guest-1' } },
                 bootstrapCredentialRef: { kind: 'shared_resource', resourceId },
+                ...(crossFolderUpdate ? { enrolledMachineId: 'joined',
+                    guestCli: { source: 'public-release', line: '0.3', channel: crossFolderUpdate.installed } } : {}),
                 ...(scenario === 'registered' ? { enrolledMachineId: 'joined', observation: { observedAt: 1,
                     availability: 'unavailable', reason: 'bootstrap.ssh_command_failed' } } : {}),
             });
@@ -552,7 +559,12 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             result = await executor.execute('machines.managed.acquire', input,
                 bindPresentUserActionConfirmation('machines.managed.acquire', input, context));
         }
-        if (scenario === 'browser') {
+        if (crossFolderUpdate) {
+            expect(result).toMatchObject({ ok: false, errorCode: 'guest_update_not_supported', error: expect.stringMatching(/Rebuild/) });
+            expect(native.fetch.mock.calls.slice(fetchCount).filter(([url]) => new URL(String(url)).origin === 'https://cloud-ssh.test')).toEqual([]);
+            expect(native.exec.mock.calls.slice(execCount)).toEqual([]);
+            expect({ admissions, allocations, approvals, machineRpcs }).toEqual({ admissions: 0, allocations: 0, approvals: 0, machineRpcs: 0 });
+        } else if (scenario === 'browser') {
             expect(result).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
             expect({ admissions, allocations, approvals, machineRpcs }).toEqual({ admissions: 0, allocations: 0, approvals: 0, machineRpcs: 0 });
             expect(verifications).toEqual([]);

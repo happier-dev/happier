@@ -664,6 +664,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
         requestId: params.options.requestId, signal: params.options.signal, home: params.client,
         ...(params.signInAgain ? { signInAgain: true as const } : {}),
         acquisitionMode: params.machine.acquisitionMode ?? params.options.acquisitionMode,
+        replacementGuestCli: params.guestCli,
         bootstrapRegistration: params.bootstrapRegistration,
         observationOnly: params.action === 'machines.managed.inspect' && params.options.policyPurpose !== undefined,
         provisioner: retainedProvisioner?.definition,

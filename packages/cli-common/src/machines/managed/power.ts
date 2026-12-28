@@ -63,10 +63,11 @@ export async function executeManagedMachinePowerIntent(input: Readonly<{
             if (carrier.kind !== 'native' || !sameStrictJsonValue(carrier.transport.contributionRef, machine.resource!.contributionRef)
                 || carrier.transport.schemaVersion !== machine.resource!.schemaVersion) throw new ManagedMachineControllerError('resource_mismatch');
             const native = createManagedNativeBootstrapIO({ resource: machine.resource! }, invoke);
-            const { home: guestHome } = await resolveManagedNativeGuestStartup(carrier, request => native.exec(request), io?.signal);
+            const channel = machine.guestCli?.channel;
+            const { home: guestHome } = await resolveManagedNativeGuestStartup(carrier, native.exec, io?.signal, channel);
             // Enrollment can fall back to the installed CLI's process when the
             // native guest has no service manager. The daemon owns start idempotency.
-            await startManagedNativeGuestDaemon({ native, guestHome, signal: io?.signal });
+            await startManagedNativeGuestDaemon({ native, guestHome, channel, signal: io?.signal });
             return power;
         } catch (error) {
             return { ...power, guestStartupError: error instanceof ManagedMachineControllerError ? error

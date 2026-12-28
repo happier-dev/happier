@@ -390,7 +390,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             descriptor: await options.resolveHomeConnectionDescriptor?.(), signal: request.signal });
         if (body.phase === 'preflight') return { status: 'ready' };
         const channel = normalizePublicReleaseRingLabel(body.channel);
-        if (!channel || channel === 'alpha') throw new ManagedMachineError('invalid_request');
+        if (!channel) throw new ManagedMachineError('invalid_request');
         reply.header('Cache-Control', 'no-store').header('X-Accel-Buffering', 'no');
         reply.type('application/x-ndjson');
         return streamHostedManagedSsh(reply, admitted, body.correlation, channel);

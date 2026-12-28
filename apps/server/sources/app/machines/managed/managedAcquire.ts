@@ -53,7 +53,7 @@ import { readManagedAcquireRunStartV1, type ManagedAcquireStartV1 } from '@happi
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { bindManagedCreationScopeRetentionInTx } from './managedCreationBirth';
 import { workerLeaseActiveWhere } from '@/app/workers/workerLeaseContract';
-import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
+import { readServerGuestCliChannel, readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 
 /** Admission evidence comes from the write owner, never an absent-row read. */
 export class ExternalActionAdmissionUnexpectedError extends Error {
@@ -274,9 +274,10 @@ Promise<ManagedAcquireAdmissionResult> {
             await requireManagedControllerInTx(tx, { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller });
             const existing = await existingAdmission(tx);
             if (existing) return existing;
-            // This enrolling admission captures Home's producer, never a
-            // requester descriptor. Retained admissions return above unchanged.
-            const guestCli = attaching || request.acquisitionMode === 'resource-bound' ? undefined : readServerGuestCliIdentity();
+            // Capture the Home's guest release for enrollment and for deferred alpha installs.
+            const guestCli = !attaching && (request.acquisitionMode !== 'resource-bound' || readServerGuestCliChannel() === 'alpha')
+                ? readServerGuestCliIdentity()
+                : undefined;
             if (isPresetAcquire(request.input)) {
                 const escrowCopy = await openHostedEscrowCopy(tx);
                 const reuse = !params.hostedPreset && params.input.input.selection.kind === 'preset' && 'reuse' in params.input.input;

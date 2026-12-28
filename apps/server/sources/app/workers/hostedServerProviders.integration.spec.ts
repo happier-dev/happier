@@ -17,7 +17,7 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_HOME_CREATION_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { formatSharedSavedSecretRefV1, type PluginJsonValueV2 } from '@happier-dev/protocol';
+import { encodePlainMachineStoredContent, formatSharedSavedSecretRefV1, type PluginJsonValueV2 } from '@happier-dev/protocol';
 import { ACCOUNT_ID, HETZNER_PLUGIN_ID } from '@happier-dev/plugins-machine-hetzner';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { promoteSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -37,7 +37,7 @@ import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests, pauseSqliteRequest, selectsField } from '@/testkit/observeSqliteRequests';
-import { updateHostedGuest } from './hostedGuestUpdate';
+import { startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
 import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { createHostedSshServers } from './hostedServerSsh.testkit';
 import { createCloudRunPreset } from './hostedServerProviders.testkit';
@@ -482,6 +482,114 @@ it('gives the next Run the server that is on and has nothing to do, and makes on
         await vi.waitFor(async () => { expect(await db.managedMachine.count({ where: { admittedActionRequestId: fifth.id } })).toBe(1); }, { timeout: 10_000 });
         await vi.waitFor(async () => { expect(await runState(fifth.id)).toMatchObject({ state: 'queued', errorCode: null }); });
         await placed(fifth.id);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+function expectHostedStartWithoutInstallation(
+    commands: readonly string[],
+    requests: ReadonlyArray<readonly [RequestInfo | URL, RequestInit?]>,
+) {
+    expect(requests.map(([url]) => String(url)).filter(url => url.startsWith('https://home.example.test/'))).toEqual([]);
+    expect(commands.filter(command => command === 'scp' || command.includes('__install-payload'))).toEqual([]);
+}
+
+const guestVersionChanges = [
+    { installed: 'stable', home: 'alpha' },
+    { installed: 'alpha', home: 'stable' },
+] as const;
+
+it.each(guestVersionChanges)('starts the retained $installed CLI from a $home Home', async ({ installed, home }) => {
+    vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', installed);
+    onTestFinished(() => vi.unstubAllGlobals());
+    const { ssh, request, worker, row } = await openServerAfterItsRun();
+    try {
+        await worker.stop();
+        const retained = await row();
+        expect(readManagedAdmissionState(retained.admittedInput).guestCli?.channel).toBe(installed);
+        vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', home);
+        ssh.commands.length = 0;
+        ssh.state.onCommand = () => ssh.commands.at(-1)!.includes('start') ? { status: 0, stdout: '{"ok":true}\n' } : undefined;
+        const fetch = vi.fn(request);
+        await startHostedGuest(retained, { env: process.env, fetch, signal: new AbortController().signal });
+        const command = ssh.commands.at(-1);
+        expect(command).toMatch(/service[^a-z]+start/u);
+        // The dedicated prefix is shared; both the public release and daemon state come from the retained install.
+        expect(command).toContain(installed === 'alpha' ? '/cli-alpha/current/happier' : '/cli/current/happier');
+        if (installed === 'alpha') expect(command).toContain('/.happier-alpha');
+        else expect(command).not.toContain('/.happier-alpha');
+        expectHostedStartWithoutInstallation(ssh.commands, fetch.mock.calls);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it('keeps the hosted installation fallback for an unpinned row', async () => {
+    const { ssh, request, worker, row } = await openServerAfterItsRun();
+    try {
+        await worker.stop();
+        const retained = await row();
+        const { guestCli: _pin, ...admission } = readManagedAdmissionState(retained.admittedInput);
+        const fetch = vi.fn(request);
+        ssh.commands.length = 0;
+        ssh.state.onCommand = () => ssh.commands.at(-1)!.includes('start') ? { status: 0, stdout: '{"ok":true}\n' } : undefined;
+        await startHostedGuest({ ...retained, admittedInput: admission }, { env: process.env, fetch, signal: new AbortController().signal });
+        expect(fetch.mock.calls.some(([url]) => String(url).startsWith('https://home.example.test/'))).toBe(true);
+        expect(ssh.commands).toContain('scp');
+        expect(ssh.commands.at(-1)).toMatch(/service[^a-z]+start/u);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it.each([
+    { home: 'preview', root: 'cli-preview' },
+    { home: 'publicdev', root: 'cli-dev' },
+] as const)('starts the $home CLI published after a hosted Update', async ({ home, root }) => {
+    vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', 'stable');
+    onTestFinished(() => vi.unstubAllGlobals());
+    const { ssh, request, worker, row, machineId } = await openServerAfterItsRun();
+    try {
+        await worker.stop();
+        const retained = await row();
+        expect(readManagedAdmissionState(retained.admittedInput).guestCli?.channel).toBe('stable');
+        vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', home);
+        const io = { env: process.env, fetch: request, signal: new AbortController().signal };
+        ssh.commands.length = 0;
+        ssh.state.onCommand = async () => {
+            const command = ssh.commands.at(-1)!;
+            if (!/service[^a-z]+restart/u.test(command)) return;
+            const installRoot = command.match(/\/opt\/happier\/[^/]+(?=\/current\/happier)/u)?.[0];
+            expect(installRoot).toBe(`/opt/happier/${root}`);
+            await db.machine.update({ where: { id: machineId }, data: { metadata: encodePlainMachineStoredContent({
+                host: 'guest', platform: 'linux', arch: 'x64', happyCliVersion: '0.3.0', homeDir: '/home/happier',
+                happyHomeDir: '/home/happier/.happier', happyLibDir: `${installRoot}/versions/home-package`,
+            }) } });
+            return { status: 0, stdout: '{"ok":true}\n' };
+        };
+        expect(await updateHostedGuest(retained, { ...io, mayRestart: async () => true })).toBe(true);
+        ssh.commands.length = 0;
+        ssh.state.onCommand = () => ssh.commands.at(-1)!.includes('start') ? { status: 0, stdout: '{"ok":true}\n' } : undefined;
+        const fetch = vi.fn(request);
+        await startHostedGuest(await row(), { ...io, fetch });
+        expect(ssh.commands.at(-1)).toContain(`/opt/happier/${root}/current/happier`);
+        expectHostedStartWithoutInstallation(ssh.commands, fetch.mock.calls);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it.each(guestVersionChanges)('refuses to update an installed $installed guest from a $home Home before SSH', async ({ installed, home }) => {
+    vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', installed);
+    onTestFinished(() => vi.unstubAllGlobals());
+    const { web, ssh, request, worker, row } = await openServerAfterItsRun();
+    try {
+        await worker.stop();
+        const retained = await row();
+        expect(readManagedAdmissionState(retained.admittedInput).guestCli?.channel).toBe(installed);
+        vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', home);
+        ssh.commands.length = 0;
+        const providerCalls = web.calls.length;
+        const mayRestart = vi.fn(async () => true);
+        ssh.state.onCommand = () => ssh.commands.at(-1)!.includes('restart') ? { status: 0, stdout: '{"ok":true}\n' } : undefined;
+        await expect(updateHostedGuest(retained, { env: process.env, fetch: request, signal: new AbortController().signal, mayRestart }))
+            .rejects.toMatchObject({ code: 'guest_update_not_supported', message: expect.stringMatching(/Rebuild/) });
+        expect(ssh.commands).toEqual([]);
+        expect(web.calls).toHaveLength(providerCalls);
+        expect(mayRestart).not.toHaveBeenCalled();
     } finally { await worker.stop(); await ssh.close(); }
 }, 120_000);
 

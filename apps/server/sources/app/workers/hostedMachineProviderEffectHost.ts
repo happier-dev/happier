@@ -28,7 +28,7 @@ import { buildManagedBootstrapInput } from '@happier-dev/cli-common/machines/man
 import { resolveManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 import { buildKeepUserServicesRunningCommand, buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, deliverManagedNativeArchive, installManagedGuestCliViaRemoteDownload,
     installRemoteCli, prepareDedicatedDaemonBootstrap, probeManagedNativeGuestPlatform, readManagedSshTrustedHostKey, resolveManagedGuestCliBuildIdentity, resolveManagedNativeGuestStartup,
-    resolveRemoteInstalledFirstPartyBinaryPath,
+    DEDICATED_DAEMON_INSTALL_HOME, resolveRemoteInstalledFirstPartyBinaryPath,
     SystemTaskExecutionError, type ManagedNativeBootstrapIO } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/capabilities/guestCliIdentityV1';
@@ -307,6 +307,13 @@ async function readPreparationGuest(input: SandboxProvisionInput, { provisioner,
     return projection.nativeFacts.preparationGuest;
 }
 
+function rethrowHostedGuestCliFailure(error: unknown): never {
+    if (error instanceof SystemTaskExecutionError && ['guest_payload_missing', 'guest_architecture_unsupported', 'remote_command_failed'].includes(error.code)) {
+        throw new ManagedMachineNativeRefusal(error.code, undefined, undefined, undefined, error);
+    }
+    throw error;
+}
+
 /** The choice a person's own device makes for the same preset: its prepared image when usable, otherwise the preset's own choices. */
 async function selectPreparedExecution(input: SandboxProvisionInput, guest: HostedGuest, opened: OpenedProvisioner):
     Promise<ManagedMachinePresetPreparationExecutionV1 | undefined> {
@@ -321,8 +328,9 @@ async function selectPreparedExecution(input: SandboxProvisionInput, guest: Host
                 const { source } = guest.guestCli;
                 return (await resolveManagedGuestCliBuildIdentity({ guestCli: guest.guestCli, target: (await readPreparationGuest(input, opened))?.target,
                     homeUrl: source === 'home-payload' ? await guest.readHomeUrl() : '', fetchImpl: input.fetch, signal: input.signal })).identity;
-            } catch {
+            } catch (error) {
                 input.signal.throwIfAborted();
+                if (guest.guestCli.channel === 'alpha') rethrowHostedGuestCliFailure(error);
                 // The image's own version still works when the current one cannot be named right now.
                 return prepared.binding.cliIdentity;
             }
@@ -352,7 +360,7 @@ async function openHostedGuestCli(input: Pick<SandboxProvisionInput, 'signal' | 
     const run: ManagedNativeBootstrapIO['exec'] = request => native.exec({ ...request, allowWake: false });
     const carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke(actions.bootstrap, buildManagedBootstrapInput({ resource })));
     if (carrier.kind !== 'native') throw new PluginError({ code: 'provider_unavailable' });
-    const startup = await resolveManagedNativeGuestStartup(carrier, run, signal);
+    const startup = await resolveManagedNativeGuestStartup(carrier, run, signal, guestCli.channel);
     const wrap = (command: string) => buildManagedNativeGuestCommand(command, startup.home);
     const exec: ManagedNativeBootstrapIO['exec'] = request => run({ ...request, command: wrap(request.command) });
     const install = async () => {
@@ -368,10 +376,7 @@ async function openHostedGuestCli(input: Pick<SandboxProvisionInput, 'signal' | 
         } catch (error) {
             signal.throwIfAborted();
             // Without the package, or when this computer cannot install it, the Run says so instead of waiting.
-            if (error instanceof SystemTaskExecutionError && ['guest_payload_missing', 'guest_architecture_unsupported', 'remote_command_failed'].includes(error.code)) {
-                throw new ManagedMachineNativeRefusal(error.code, undefined, undefined, undefined, error);
-            }
-            throw error;
+            rethrowHostedGuestCliFailure(error);
         }
     };
     const binaryPath = execution && !execution.updateCli ? execution.binaryPath : guest.installed
@@ -453,6 +458,12 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
         })];
         const ssh = await openHostedManagedSsh({ carrier, identities, channel, signal, homeFetchImpl: input.fetch });
         close = ssh.close;
+        if (guest.installed) {
+            const binaryPath = execution && !execution.updateCli ? execution.binaryPath
+                : resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: guestCli.channel,
+                    remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME });
+            return { nativeExecutor: ssh.createExecutor({ enrollmentIdentity, installedBinaryPath: binaryPath }), close };
+        }
         const { binaryPath } = await installRemoteCli({ channel, transport: ssh.transport, signal, bootstrap: {
             parsed: { relay: { relayUrl: homeTarget.applicationUrl }, homeTarget, managedEnrollment: correlation, enrollmentIdentity, guestCli },
             enrolledMachineId,

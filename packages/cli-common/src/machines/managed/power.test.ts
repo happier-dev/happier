@@ -146,6 +146,32 @@ describe('shared admitted native power', () => {
         expect(JSON.stringify(calls.at(-1)?.body)).not.toContain('auth');
     });
 
+    it('wakes an alpha guest using its installed CLI and process home', async () => {
+        const commands: unknown[] = [];
+        const outcome = await executeManagedMachinePowerIntent({
+            machine: { ...machine, enrolledMachineId: 'same-machine',
+                guestCli: { source: 'public-release', line: '0.3', channel: 'alpha' } },
+            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
+            invoke: async (role, body): Promise<JsonValue> => {
+                if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running' };
+                if (role === 'bootstrap') return { kind: 'native', transport: { contributionRef: machine.resource!.contributionRef, schemaVersion: 1 },
+                    guestHome: { homeDir: '/persistent/home', happyHomeDir: '/persistent/home/.happier', daemonStartup: 'native-process' } };
+                if (role !== 'exec') throw new Error(`Unexpected guest effect: ${role}`);
+                commands.push(body);
+                return { kind: 'process-configured' };
+            },
+        });
+        expect(outcome).toEqual({ result: { kind: 'confirmed' }, observation: { observedAt: 1, availability: 'present', power: 'running' } });
+        const binary = '/persistent/home/.happier-alpha/cli-alpha/current/happier';
+        expect(commands).toEqual([expect.objectContaining({
+            argv: ['sh', '-c', expect.stringContaining(`'${binary}' 'daemon' 'start-sync'`)],
+            processConfig: {
+                environment: { HOME: '/persistent/home', HAPPIER_HOME_DIR: '/persistent/home/.happier-alpha' },
+                detachedDaemonStartArgv: ['sh', '-c', expect.stringContaining(`'${binary}' 'daemon' 'start' '--json'`)],
+            },
+        })]);
+    });
+
     it.each(['native', 'systemTask'] as const)('keeps confirmed power and safe startup failure facts (%s)', async source => {
         const privateText = 'PRIVATE_NATIVE_STARTUP_OUTPUT';
         const native = Object.assign(new Error(privateText), { code: 'EACCES', status: 403 });
@@ -199,16 +225,24 @@ describe('shared admitted native power', () => {
         expect(command).not.toHaveProperty('processConfig');
     });
 
-    it.each([null, 'service_start_timeout'] as const)('follows the installed guest service owner and carries its failure (%s)', async serviceFailure => {
+    it.each([
+        { serviceFailure: null, channel: undefined },
+        { serviceFailure: 'service_start_timeout', channel: undefined },
+        { serviceFailure: null, channel: 'alpha' },
+    ] as const)('follows the installed guest service owner and carries its failure ($channel, $serviceFailure)', async ({ serviceFailure, channel }) => {
         let startedService = false;
+        const commands: string[] = [];
         const value = await executeManagedMachinePowerIntent({
-            machine: { ...machine, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'existingUser', role: 'personal' } },
+            machine: { ...machine, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
+                guestCli: channel ? { source: 'public-release', line: '0.3', channel } : undefined },
             guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
             invoke: async (role, body): Promise<JsonValue> => {
                 if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };
                 if (role === 'bootstrap') return { kind: 'native', transport: { contributionRef: machine.resource!.contributionRef, schemaVersion: 1 } };
                 expect(role).toBe('exec');
-                startedService = JSON.stringify(body).includes("'daemon' 'service' 'start'");
+                const command = (body as { argv: string[] }).argv[2];
+                commands.push(command);
+                startedService = command.includes("'daemon' 'service' 'start'");
                 const error = startedService ? serviceFailure : 'installed_background_service_conflict';
                 return { stdoutBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(error
                     ? { ok: false, error, message: 'PRIVATE_GUEST_OUTPUT' } : { ok: true }))),
@@ -217,6 +251,14 @@ describe('shared admitted native power', () => {
             },
         });
         expect(startedService).toBe(true);
+        if (channel === 'alpha') {
+            expect(commands).toHaveLength(2);
+            for (const command of commands) {
+                expect(command).toContain('/opt/happier/bin/halpha');
+                expect(command).toContain("HAPPIER_HOME_DIR=\"$HOME\"/'.happier-alpha'");
+                expect(command).not.toContain('/opt/happier/bin/happier');
+            }
+        }
         expect(value.observation).toMatchObject({ power: 'running' });
         const failure = value.guestStartupError?.toActionFailure('machines.managed.power.set');
         if (serviceFailure) {
@@ -319,7 +361,7 @@ describe('shared admitted native power', () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-guest-start-'));
         try {
             const homeDir = join(root, 'home');
-            const happyHomeDir = join(homeDir, '.happier');
+            const happyHomeDir = join(homeDir, channel === 'alpha' ? '.happier-alpha' : '.happier');
             const installHome = install === 'home' ? happyHomeDir : join(root, 'opt', 'happier');
             await mkdir(homeDir, { recursive: true });
             const binary = '#!/bin/sh\nprintf "%s|%s|%s\\n" "$HAPPIER_FIRST_PARTY_INSTALL_HOME" "$HAPPIER_MANAGED_GUEST_PROCESS" "$*"\n';
@@ -339,7 +381,8 @@ describe('shared admitted native power', () => {
                 return { stdout, stderr };
             };
             const value = await executeManagedMachinePowerIntent({
-                machine: { ...machine, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } },
+                machine: { ...machine, enrolledMachineId: 'same-machine', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+                    ...(channel === 'alpha' ? { guestCli: { source: 'public-release', line: '0.3', channel } } : {}) },
                 guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
                 invoke: async (role, body): Promise<JsonValue> => {
                     if (role === 'inspect') return { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' };

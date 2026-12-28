@@ -35,15 +35,17 @@ describe('Happier on a computer the Home makes', () => {
         binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, machineId: 'device', cliIdentity, credentialConfigurations: [] }),
         artifact: nativeRef({ launch: { templateId: 'built' } }), cliBinaryPath: preparedCli } });
 
-    async function make(preset: object, options: Readonly<{ retainedResult?: AcquireResultV1; archiveStatus?: number }> = {}) {
+    async function make(preset: object, options: Readonly<{ retainedResult?: AcquireResultV1; archiveStatus?: number; guestCli?: GuestCliIdentityV1 }> = {}) {
         const templates: unknown[] = [];
         const reports: unknown[] = [];
         const installed = new Set<string>();
+        const commands: string[] = [];
+        const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('archive', { status: options.archiveStatus ?? 200 }));
         const string: PluginJsonSchemaV2 = { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'], additionalProperties: false };
         const result = runManagedMachineProviderSandboxProvision({ ...policy,
             bindMaterializer: () => policy.materialize, choices: launch.choices, managedId: 'managed-1', retainedResult: options.retainedResult,
-            fetch: vi.fn<typeof globalThis.fetch>(async () => new Response('archive', { status: options.archiveStatus ?? 200 })),
-            guest: { preset: { v: 1, name: 'Cloud', launch, ...preset }, guestCli: releases, readHomeUrl: async () => 'https://home.example' },
+            fetch,
+            guest: { preset: { v: 1, name: 'Cloud', launch, ...preset }, guestCli: options.guestCli ?? releases, readHomeUrl: async () => 'https://home.example' },
             reportResult: async (native, execution) => { reports.push([native.kind, execution]); },
             plugin: { manifest: { id: policy.pluginId, contributes: { actions: [{ id: 'options', inputSchema: string }], machineProvisioners: [{
                 id: policy.localId, schemaVersion: 1, launchSchema: string,
@@ -66,10 +68,13 @@ describe('Happier on a computer the Home makes', () => {
                 api.actions.register('put-file', async () => ({ kind: 'confirmed' }));
                 // The computer's own shell is the boundary here; the always-on journey runs the same commands for real.
                 api.actions.register('exec', async ({ argv: [, , command = ''] }: { argv: string[] }) => {
+                    commands.push(command);
                     if (command.startsWith('uname')) return guestAnswer('Linux\nx86_64\n/home/user\n');
-                    if (command.includes('mktemp -d') && !command.includes('sha256')) return guestAnswer('/home/user/.happier/bootstrap-upload.one\n');
+                    const stage = command.match(/(\/home\/user\/[^'\s]+)\/bootstrap-upload\.XXXXXXXX/u);
+                    if (stage && !command.includes('sha256')) return guestAnswer(stage[1] + '/bootstrap-upload.one\nversions_absent\n');
                     if (!command.includes('installation-public-key')) {
-                        installed.add('/home/user/.happier/cli-dev/current/happier');
+                        const promoted = command.match(/\/home\/user\/[^'\s]+\/cli(?:-\w+)?\/current(?=['/])/u);
+                        if (promoted) installed.add(promoted[0] + '/happier');
                         return guestAnswer('');
                     }
                     const present = [...installed].some(path => command.includes(path));
@@ -77,7 +82,7 @@ describe('Happier on a computer the Home makes', () => {
                         : { ...guestAnswer(''), termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 127 } } };
                 });
             } } });
-        return { settled: await Promise.allSettled([result]), templates, reports, installed };
+        return { settled: await Promise.allSettled([result]), templates, reports, installed, fetch, commands };
     }
 
     it('starts from the prepared image and keeps that choice with the computer', async () => {
@@ -94,6 +99,14 @@ describe('Happier on a computer the Home makes', () => {
         expect(run.reports).toMatchObject([['bound', { updateCli: true }]]);
         expect(run.installed).toContain('/home/user/.happier/cli-dev/current/happier');
     });
+    it('refuses an older prepared CLI when the alpha Home has no matching guest payload', async () => {
+        const run = await make(prepared('home-payload:older'), {
+            guestCli: { source: 'home-payload', line: '0.3', channel: 'alpha' },
+        });
+        expect(run.settled).toMatchObject([{ status: 'rejected', reason: { code: 'guest_payload_missing' } }]);
+        expect(run.commands.find(command => command.includes('installation-public-key'))).toBeUndefined();
+    });
+
     it('installs Happier when nothing was prepared', async () => {
         const run = await make({});
         expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
@@ -101,6 +114,21 @@ describe('Happier on a computer the Home makes', () => {
         expect(run.reports).toEqual([['bound', undefined]]);
         expect([...run.installed]).toEqual(['/home/user/.happier/cli-dev/current/happier']);
     });
+    it.each([
+        { channel: 'stable', binary: '/home/user/.happier/cli/current/happier' },
+        { channel: 'preview', binary: '/home/user/.happier/cli-preview/current/happier' },
+        { channel: 'publicdev', binary: '/home/user/.happier/cli-dev/current/happier' },
+        { channel: 'alpha', binary: '/home/user/.happier-alpha/cli-alpha/current/happier' },
+    ] as const)('downloads the Home payload and calls the installed $channel CLI in the guest', async ({ channel, binary }) => {
+        const run = await make({}, { guestCli: { ...releases, channel } });
+        expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
+        expect(run.fetch.mock.calls.map(([url]) => String(url))).toContain('https://home.example/v1/cli.tar.gz');
+        expect([...run.installed]).toEqual([binary]);
+        const factsCommand = run.commands.find(command => command.includes('installation-public-key'));
+        expect(factsCommand).toContain(binary);
+        if (channel === 'alpha') expect(factsCommand).toContain("HAPPIER_HOME_DIR='/home/user/.happier-alpha'");
+    });
+
     it('finishes a computer made from the original choices without switching to a newer image', async () => {
         const run = await make(prepared(`home-payload:${'a'.repeat(64)}`), { retainedResult: { kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) } });
         expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);

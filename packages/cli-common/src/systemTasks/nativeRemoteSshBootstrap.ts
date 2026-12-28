@@ -33,6 +33,7 @@ export {
 export {
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
+  resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
 } from './ssh/remoteFirstPartyInstallPath.js';
 export {

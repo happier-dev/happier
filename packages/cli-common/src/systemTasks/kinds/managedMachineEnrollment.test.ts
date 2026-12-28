@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveHomeTargetFromDescriptor } from '../../homeTarget/homeTarget.js';
 import { buildEnsureCurrentUserLingerCommand } from '../../machineSetup/userLinger.js';
+import { installManagedGuestCliViaRemoteDownload } from '../ssh/managedGuestCliSupplier.js';
 import { runManagedMachineEnrollment, type ManagedNativeBootstrapIO } from './managedMachineEnrollment.js';
 import { GuestCliIdentityV1Schema } from '@happier-dev/protocol/features';
 import { CORE_MACHINE_ROLE_IDS_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
@@ -55,7 +56,98 @@ describe('portable managed enrollment', () => {
     expect(original.payloads?.[1]?.sha256).toBe('a'.repeat(64));
     expect(rowReads).toBe(1);
   });
-  it.each([false, true])('pins generated identity only when the provider installed it: %s', async generated => {
+  it.each([
+    { controller: 'stable', admitted: 'alpha', folder: '.happier-alpha/cli-alpha', replace: false },
+    { controller: 'alpha', admitted: 'stable', folder: '.happier/cli', replace: false },
+    { controller: 'alpha', admitted: 'preview', folder: '.happier/cli-preview', replace: false },
+    { controller: 'dev', admitted: 'publicdev', folder: '.happier/cli-dev', replace: false },
+    { controller: 'stable', admitted: 'alpha', folder: '.happier-alpha/cli-alpha', replace: true },
+    { controller: 'stable', admitted: 'publicdev', folder: '.happier/cli', replace: false },
+    { controller: 'dev', admitted: 'preview', folder: '.happier/cli-dev', replace: false },
+    { controller: 'preview', admitted: 'stable', folder: '.happier/cli-preview', replace: true },
+  ] as const)('downloads the $admitted Home archive into $folder from a $controller controller (Update=$replace)', async ({ controller, admitted, folder, replace }) => {
+    const pin = (channel: string, operation: string) => GuestCliIdentityV1Schema.parse({
+      source: 'home-payload', line: '0.3', channel, payloads: [{
+        target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: `/guest-cli/${channel}/${operation}/linux/x64`,
+      }],
+    });
+    const retained = replace ? pin(admitted === 'alpha' ? 'alpha' : 'preview', 'original') : pin(admitted, 'create');
+    const replacement = replace ? pin(admitted, 'update') : undefined;
+    const downloads: string[] = [];
+    const commands: string[] = [];
+    const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'same-machine',
+      services: [], service: { installed: true }, daemon: { running: true, healthy: true },
+      auth: { needsAuth: false, machineId: 'same-machine' }, server: { activeServerId: 'guest-home' } };
+    const result = await runManagedMachineEnrollment({
+      correlation, homeCorrelation: correlation, target, channel: controller, replacePayload: replace, guestCli: replacement,
+      carrier: { kind: 'native', transport: { contributionRef: resource.contributionRef, schemaVersion: 1 } },
+    }, {
+      readCurrentManagedRow: async () => ({ ...machine, enrollmentIdentity: undefined, guestCli: retained }),
+      createPromptId: () => 'prompt',
+      approveLocalAuthRequest: async () => { throw new Error('Retained enrollment must not ask for approval'); },
+      runTask: async () => { throw new Error('Retained enrollment must not pair again'); },
+      installNativePayload: async installation => installManagedGuestCliViaRemoteDownload({
+        ...installation,
+        runRemoteText: remoteCommand => installation.exec({ command: remoteCommand }),
+        homeFetchImpl: async url => {
+          downloads.push(String(url));
+          return new Response(new Uint8Array([1, 2, 3]));
+        },
+        transferArchive: async ({ path, chunks }) => {
+          for await (const bytes of chunks) await installation.putFile({ path, bytes });
+        },
+      }),
+      native: {
+        putFile: async () => {},
+        exec: async ({ command }) => {
+          const plain = command.replaceAll(/["']/gu, '');
+          commands.push(plain);
+          if (plain.includes('linger_not_applicable')) return { status: 0, stdout: 'linger_not_applicable\n', stderr: '' };
+          if (command.includes('uname -s;')) return { status: 0, stdout: 'Linux\nx86_64\n/home/guest\n', stderr: '' };
+          if (command.includes('mktemp -d') && command.includes('versions_absent')) {
+            return { status: 0, stdout: '/home/guest/bootstrap-upload.test\nversions_absent\n', stderr: '' };
+          }
+          if (plain.includes('daemon status')) {
+            return { status: 0, stdout: JSON.stringify({ ...status, v: 1, ok: true, kind: 'auth_status', data: status }), stderr: '' };
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      },
+    });
+
+    expect(result).toEqual({ machineId: 'same-machine' });
+    expect(downloads).toEqual([`https://home.example.test/guest-cli/${admitted}/${replace ? 'update' : 'create'}/linux/x64`]);
+    const promotion = commands.find(command => command.includes('promotion_status='));
+    expect(promotion).toContain(`$HOME/${folder}/versions/`);
+    const service = commands.find(command => command.includes('daemon service install'));
+    expect(service).toContain(`$HOME/${folder}/current/happier`);
+    expect(service).toContain(`HAPPIER_FIRST_PARTY_INSTALL_HOME=$HOME/${folder.split('/')[0]} `);
+    if (admitted === 'alpha') expect(service).toContain('HAPPIER_PUBLIC_RELEASE_CHANNEL=alpha');
+  });
+
+  it('starts the retained alpha native daemon from its own Home and binary after a retry', async () => {
+    const guestCli = GuestCliIdentityV1Schema.parse({ source: 'home-payload', line: '0.3', channel: 'alpha' });
+    const commands: Parameters<ManagedNativeBootstrapIO['exec']>[0][] = [];
+    await expect(runManagedMachineEnrollment({
+      correlation, homeCorrelation: correlation, target, channel: 'stable',
+      carrier: { kind: 'native', transport: { contributionRef: resource.contributionRef, schemaVersion: 1 },
+        guestHome: { homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier', daemonStartup: 'native-process' } },
+    }, {
+      readCurrentManagedRow: async () => ({ ...machine, guestCli }),
+      createPromptId: () => 'prompt',
+      approveLocalAuthRequest: async () => { throw new Error('Retry must not pair again'); },
+      runTask: async () => { throw new Error('Retry must only start the installed daemon'); },
+      native: { putFile: async () => { throw new Error('Retry must not install'); },
+        exec: async request => { commands.push(request); return { status: 0, stdout: '', stderr: '' }; } },
+    })).resolves.toEqual({ machineId: 'same-machine' });
+    expect(commands[0]?.processConfig?.environment).toMatchObject({ HAPPIER_HOME_DIR: '/home/guest/.happier-alpha' });
+    expect(commands[0]?.command).toContain('/home/guest/.happier-alpha/cli-alpha/current/happier');
+  });
+  it.each([
+    { generated: false, admittedAlpha: false },
+    { generated: true, admittedAlpha: false },
+    { generated: true, admittedAlpha: true },
+  ])('pins SSH host keys from provider installation and carries the admitted ring ($generated, alpha=$admittedAlpha)', async ({ generated, admittedAlpha }) => {
     const credentialRef = { kind: 'shared_resource' as const, resourceId: 'retained-key' };
     const publicKey = 'ssh-ed25519 AQIDBA== generated-comment';
     const carrier = { kind: 'ssh', address: 'guest.example', port: 2222, user: 'happier-bootstrap', credentialRef,
@@ -64,11 +156,13 @@ describe('portable managed enrollment', () => {
     const input = { correlation, homeCorrelation: correlation, target, channel: 'stable' as const, carrier,
       guestHostPublicKey: publicKey };
     await expect(runManagedMachineEnrollment(input, {
-      readCurrentManagedRow: async () => ({ ...machine, bootstrapCredentialRef: credentialRef }),
+      readCurrentManagedRow: async () => ({ ...machine, bootstrapCredentialRef: credentialRef,
+        ...(admittedAlpha ? { guestCli: GuestCliIdentityV1Schema.parse({ source: 'public-release', line: '0.3', channel: 'alpha' }) } : {}) }),
       createPromptId: () => 'prompt',
       runTask: async () => { throw new Error('Unexpected native path'); },
       approveLocalAuthRequest: async () => { throw new Error('Unexpected pairing before SSH'); },
       runSshTask: async request => {
+        expect(request.configuration.channel).toBe(admittedAlpha ? 'alpha' : 'stable');
         // The OS transport receives only custody-derived trust, not the vendor's observed key.
         expect(request).toMatchObject(generated ? { trustedHostKey: '[guest.example]:2222 ssh-ed25519 AQIDBA==' } : {});
         if (!generated) expect(request).not.toHaveProperty('trustedHostKey');
@@ -103,11 +197,13 @@ describe('portable managed enrollment', () => {
     { requesterEnrollment: false, dedicatedRetry: false, retainedEnrollment: false, adminAccessAtCreation: 'ask' as const, personalGuest: true, credentialBroker: true },
     { requesterEnrollment: true, dedicatedRetry: false, retainedEnrollment: false, adminAccessAtCreation: 'ask' as const },
     { requesterEnrollment: false, dedicatedRetry: true, retainedEnrollment: false, adminAccessAtCreation: 'ask' as const },
-    { requesterEnrollment: false, dedicatedRetry: true, retainedEnrollment: false, adminAccessAtCreation: 'preauthorized' as const },
+    { requesterEnrollment: false, dedicatedRetry: true, retainedEnrollment: false, adminAccessAtCreation: 'preauthorized' as const, alpha: true },
     { requesterEnrollment: false, dedicatedRetry: true, retainedEnrollment: true, adminAccessAtCreation: 'preauthorized' as const },
     { requesterEnrollment: false, dedicatedRetry: false, retainedEnrollment: false, adminAccessAtCreation: 'ask' as const, unreachable: true, bridge: true },
     { requesterEnrollment: false, dedicatedRetry: false, retainedEnrollment: false, adminAccessAtCreation: 'ask' as const, unreachable: true, bridge: false },
   ])('uses local Account pairing only for the custodian row (requester=$requesterEnrollment, dedicated retry=$dedicatedRetry, mode=$adminAccessAtCreation, retained=$retainedEnrollment, preset broker=$credentialBroker)', async ({ requesterEnrollment, dedicatedRetry, retainedEnrollment, adminAccessAtCreation, ...availability }) => {
+    const alpha = 'alpha' in availability && availability.alpha;
+    const guestCli = alpha ? GuestCliIdentityV1Schema.parse({ source: 'public-release', line: '0.3', channel: 'alpha' }) : undefined;
     const commands: string[] = [];
     const phases: string[] = [];
     const events: unknown[] = [];
@@ -134,7 +230,7 @@ describe('portable managed enrollment', () => {
       onInstalled: async () => { phases.push('installed'); },
       carrier: { kind: 'native', transport: { contributionRef: resource.contributionRef, schemaVersion: 1 },
         ...('bridge' in availability && availability.bridge ? { homeNetworkHint: 'authored_network' } : {}) } }, {
-      readCurrentManagedRow: async () => { rowReads++; return { ...machine, enrolledMachineId: retainedEnrollment ? 'joined' : undefined,
+      readCurrentManagedRow: async () => { rowReads++; return { ...machine, guestCli, enrolledMachineId: retainedEnrollment ? 'joined' : undefined,
         ...(personalGuest ? { resource: nativeCorrelation.resource, enrollmentIdentity: { kind: 'existingUser' as const, role: 'adopted' as const } } : {}),
         ...(dedicatedRetry ? { bootstrapInstalled: true as const, enrollmentIdentity: { kind: 'dedicatedDaemonUser' as const,
           username: 'happier' as const, serviceMode: 'user' as const, role: 'server' as const,
@@ -142,7 +238,7 @@ describe('portable managed enrollment', () => {
         ...(requesterEnrollment ? { enrollmentAccountId: 'requester-account' } : {}) }; },
       createPromptId: () => 'prompt',
       installNativePayload: async input => { phases.push('install'); expect(input).toMatchObject({ os: 'linux', arch: 'x64', home: '/home/guest', homeUrl: target.applicationUrl });
-        return { binaryPath: '/home/guest/.happier/cli/current/happier' }; },
+        return { binaryPath: alpha ? '/opt/happier/cli-alpha/current/happier' : '/home/guest/.happier/cli/current/happier' }; },
       native: { putFile: async () => {}, exec: async ({ command, input }) => {
         commands.push(command);
         const invocation = command.replaceAll(/["']/gu, '');
@@ -207,6 +303,13 @@ describe('portable managed enrollment', () => {
       return;
     }
     expect(await enrollment).toEqual({ machineId: 'joined' });
+    if (alpha) {
+      for (const step of ['auth request', 'service install', 'daemon status']) {
+        const command = commands.find(command => command.replaceAll(/["']/gu, '').includes(step));
+        expect(command).toContain('HAPPIER_HOME_DIR="$happier_home/.happier-alpha"');
+        expect(command).toContain('/opt/happier/cli-alpha/current/happier');
+      }
+    }
     expect(phases).toEqual(retainedEnrollment ? ['install', 'installed'] : ['install', 'installed', 'request', 'approve', 'wait']);
     expect(running).toBe(true);
     if ('noServiceManager' in availability) {

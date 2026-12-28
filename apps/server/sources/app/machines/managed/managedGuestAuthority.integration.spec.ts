@@ -2,7 +2,7 @@ import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { signPluginInstallationPublisherHeader } from '../../../../../cli/src/plugins/installations/publisherProof';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Server, type Socket } from 'socket.io';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
@@ -126,6 +126,10 @@ describe('managed guest grants and controller Manage', () => {
     });
 
     it.each(['keep', 'delete', 'refused'] as const)('links a worker-made Sandbox before provisioning and settles its Run (%s)', async outcome => {
+        if (outcome === 'keep') {
+            vi.stubGlobal('__HAPPIER_GUEST_CLI_CHANNEL__', 'alpha');
+            onTestFinished(() => { vi.unstubAllGlobals(); });
+        }
         const { homeId, creator, custodian, controller } = await createCreatorFixture();
         const keys = tweetnacl.sign.keyPair();
         await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: Buffer.from(keys.publicKey) } });
@@ -225,7 +229,13 @@ describe('managed guest grants and controller Manage', () => {
             await createDriver().recoverRunSandbox(managedId!, options);
             expect(provisioned).toEqual([managedId]);
             const readSandbox = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId! } }));
-            expect(await readSandbox()).toMatchObject({ allocation: 'bound', retention: { kind: 'until-delete' } });
+            const sandbox = await readSandbox();
+            expect(sandbox).toMatchObject({ allocation: 'bound', retention: { kind: 'until-delete' } });
+            if (outcome === 'keep') {
+                expect(sandbox.guestCli).toMatchObject({ channel: 'alpha', line: '0.3' });
+            } else {
+                expect(sandbox.guestCli).toBeUndefined();
+            }
 
             const { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx } = await import('./managedCreationBirth');
             const agentSession = { kind: 'session' as const, sessionId: randomUUID() };

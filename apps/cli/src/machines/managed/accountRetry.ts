@@ -69,6 +69,7 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
         return resolveHomeTargetFromDescriptor({ descriptor: observed.descriptor, authority: 'current_connection' });
     })();
     const result = await reconcileManagedMachine({ machine, action: MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, requestId, signal, provisioner, signInAgain,
+        replacementGuestCli: guestCli,
         home: { ...home, preparePendingAcquireBoundReport: async row => {
             const current = await home.row('current', home.correlation(row));
             const captured = captureManagedPendingNativeIdentity({ machine: hydrator.structural(row), privateMachine: row,

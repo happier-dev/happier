@@ -44,7 +44,9 @@ export async function logoutManagedDeleteGuest(machine: ManagedMachineFullV1,
     if (!machine.enrolledMachineId || !machine.resource) return;
     const { enrolledMachineId, resource } = machine;
     const { signal } = host;
-    const wrapCommand = machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand : undefined;
+    const wrapCommand = machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser'
+        ? (command: string) => buildDedicatedDaemonInvocationCommand(command, machine.guestCli?.channel)
+        : undefined;
     let node: string | null = null;
     let cleanup: (() => Promise<void>) | undefined;
     try {

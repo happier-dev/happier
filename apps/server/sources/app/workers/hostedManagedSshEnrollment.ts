@@ -74,14 +74,13 @@ export async function openHostedManagedSsh(input: Readonly<{
 
 /** Runs the ordinary managed SSH task with a per-invocation, provider-installed host pin. */
 export function createHostedManagedSshTask(input: Readonly<{
-    channel: PublicReleaseRingLabel;
     privateKey: string;
     signal: AbortSignal;
     onInstalled(): Promise<void>;
 }>): SshTask {
     return async task => {
-        const { channel, privateKey } = input;
-        const { carrier, trustedHostKey } = task;
+        const { privateKey } = input;
+        const { carrier, trustedHostKey, configuration: { channel } } = task;
         if (!trustedHostKey) throw new SystemTaskExecutionError('credential_unavailable', 'The retained guest host key is required.');
         const { ssh, transport, createExecutor, close } = await openHostedManagedSsh({ carrier,
             identities: [{ trustedHostKey, privateKey }], channel, signal: input.signal });

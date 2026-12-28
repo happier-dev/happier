@@ -124,7 +124,7 @@ export function streamHostedManagedSsh(reply: FastifyReply, admitted: Awaited<Re
                 },
                 runTask: async () => { throw new SystemTaskExecutionError('provider_unavailable', 'Hosted SSH requires its retained SSH task.'); },
                 runSshTask: createHostedManagedSshTask({
-                    channel, signal, privateKey: credential.bootstrapPrivateKey,
+                    signal, privateKey: credential.bootstrapPrivateKey,
                     async onInstalled() {
                         if (!machine.bootstrapInstalled) {
                             await reportManagedAcquire({ homeId: correlation.homeId, managedId: correlation.managedId,

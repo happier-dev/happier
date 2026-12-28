@@ -5,6 +5,7 @@ import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creat
 import type { ManagedWorkspaceLocatorV2, ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isManagedPowerAsleepV1, resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { managedMachineSetupHasWorkV1, prepareManagedOpaquePresetAcquireV1 } from '@happier-dev/cli-common/machines/managed';
+import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { projectManagedMachineRolePurposeBindingsV1 } from '@happier-dev/cli-common/machines/managed';
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
@@ -58,7 +59,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happie
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { computeManagedNativeResourceIdentityCommitmentV1 } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { ManagedBootstrapCarrierV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdentity, readManagedIssuedNativeFact,
+import { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdentity, normalizeRemoteFirstPartyHomeDir, readManagedIssuedNativeFact,
     type CapturedManagedNativeIdentity } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { createManagedNativeInvocation, reconcileManagedMachine, resolveManagedRoleCredentialAuthorizations, resolveManagedRoleRuntime, type WorkspaceTrustTask } from './reconcile';
 import { composeManagedNativeCredentials, applyManagedNativeCredentialPolicy } from './nativeCredentialComposer';
@@ -853,8 +854,9 @@ export type ManagedProjectWorkspaceTargetRequest = Readonly<{
     holder: ManagedSessionTargetRequest['holder'];
 }>;
 
-function readManagedGuestCommandWrapper(identity: ManagedMachineFullV1['enrollmentIdentity']) {
-    return identity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand : undefined;
+function readManagedGuestCommandWrapper(machine: Pick<ManagedMachineFullV1, 'enrollmentIdentity' | 'guestCli'>) {
+    if (machine.enrollmentIdentity?.kind !== 'dedicatedDaemonUser') return undefined;
+    return (command: string) => buildDedicatedDaemonInvocationCommand(command, machine.guestCli?.channel);
 }
 
 type TargetHolderPlacementScope = Pick<ManagedMachineFullV1,
@@ -1066,7 +1068,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             });
         });
         if (unsubscribe) observationLifetime.addEventListener('abort', () => unsubscribe(), { once: true });
-        const wrapCommand = readManagedGuestCommandWrapper(current.enrollmentIdentity);
+        const wrapCommand = readManagedGuestCommandWrapper(current);
         let io = createManagedNativeBootstrapIO(correlation, invoke, wrapCommand);
         let openChannel: ManagedSessionTarget['openChannel'] = (argv, signal) => openManagedNativeChannel(correlation, invoke, {
             argv: wrapCommand ? ['sh', '-c', wrapCommand(`exec ${argv.map(safeBashSingleQuote).join(' ')}`)] : argv,
@@ -1127,8 +1129,11 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             const setupRemaining = current.machineSetup?.state !== 'succeeded' && current.machineSetup?.state !== 'skipped'
                 && managedMachineSetupHasWorkV1(setup);
             const selectedExecution = hydrator.readPresetDefinition(current)?.preparationExecution;
-            const channel = resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label;
-            const remoteHomeDir = wrapCommand ? DEDICATED_DAEMON_INSTALL_HOME : `${placed.platform.home}/.happier`;
+            const guestCli = current.guestCli?.channel === 'alpha' ? current.guestCli : undefined;
+            const channel = guestCli ? resolvePublicReleaseRingLabelForId(guestCli.channel)
+                : resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label;
+            const remoteHomeDir = wrapCommand ? DEDICATED_DAEMON_INSTALL_HOME
+                : normalizeRemoteFirstPartyHomeDir(undefined, guestCli?.channel).replace(/^\$HOME/u, () => placed.platform.home);
             let setupBinaryPath = selectedExecution?.binaryPath ?? resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli',
                 remoteHomeDir, channel });
             const setupClient = () => createManagedMachineControllerClient(input, {
@@ -1145,7 +1150,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     let finishPhase: ReturnType<typeof startSessionLaunchPhase> | undefined;
                     let promotionMetadata: Parameters<ReturnType<typeof startSessionLaunchPhase>>[1];
                     const installed = await installManagedNativePayload({
-                        channel,
+                        channel, guestCli,
                         homeUrl: input.serverUrl, ...placed.platform, remoteHomeDir, dedicatedIdentity: false,
                         resource: correlation.resource.value, signal: finiteSignal,
                         exec: io.exec, putFile: io.putFile, bootstrapExec: io.exec, cleanupExec: io.exec,
@@ -1551,7 +1556,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     argv,
                 ].join('');
                 // Enrollment without an explicit identity uses the provider's guest user.
-                const wrapCommand = readManagedGuestCommandWrapper(machine.enrollmentIdentity);
+                const wrapCommand = readManagedGuestCommandWrapper(machine);
                 const script = wrapCommand?.(command) ?? command;
                 const result = MachineProvisionerNativeExecResultV1Schema.parse(await invoke('exec', {
                     resource: machine.resource.value, argv: ['sh', '-s'], allowWake: false,

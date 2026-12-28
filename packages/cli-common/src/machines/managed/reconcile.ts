@@ -12,6 +12,9 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
+import { normalizeRemoteFirstPartyHomeDir } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import { createManagedNativeBootstrapIO } from './nativeBootstrap.js';
@@ -22,6 +25,17 @@ export { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdent
     type CapturedManagedNativeIdentity } from './issuedNativeIdentity.js';
 export { bindManagedMachineRoleCredentials, captureManagedMachineRoleCredentialConfigurationsV1,
     projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCredentialConfigurationsV1 } from './roleCredentials.js';
+
+export { normalizeRemoteFirstPartyHomeDir };
+
+export function assertManagedGuestCliUpdateHome(installedChannel: PublicReleaseRingId | undefined, homeChannel: PublicReleaseRingId): void {
+    if (normalizeRemoteFirstPartyHomeDir(undefined, installedChannel) === normalizeRemoteFirstPartyHomeDir(undefined, homeChannel)) return;
+    const errorCode = 'guest_update_not_supported';
+    const message = 'This computer was made with another version line. Rebuild it or make a new one to change version lines.';
+    throw new SystemTaskExecutionError(errorCode, message, {
+        cause: { ok: false, errorCode, error: message, effectAttempted: false } satisfies ActionExecuteFailure,
+    });
+}
 
 type NativeIntentResult = ReturnType<typeof MachineProvisionerDestroyResultV1Schema.parse>
     | ReturnType<typeof MachineProvisionerRebuildResultV1Schema.parse>;
@@ -158,6 +172,8 @@ export type ManagedMachineReconciliation = Readonly<{
     signal?: AbortSignal;
     /** This Retry replaces the enrolled computer's sign-in through the same setup. */
     signInAgain?: true;
+    /** The Home's CLI identity admitted for an in-place Update. */
+    replacementGuestCli?: ManagedMachineFullV1['guestCli'];
     /** Local Session placement needs native custody, without enrolling a guest daemon. */
     acquisitionMode?: 'enrolled' | 'resource-bound';
     /** Passive controller refresh observes power without settling an admitted native operation. */
@@ -491,6 +507,10 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
             throw error.refusal;
         }
     };
+    if (retry && !resumeSetup && !resumePolicies && input.acquisitionMode !== 'resource-bound'
+        && (machine.enrolledMachineId || machine.bootstrapInstalled) && input.replacementGuestCli) {
+        assertManagedGuestCliUpdateHome(machine.guestCli?.channel, input.replacementGuestCli.channel);
+    }
     if (machine.enrolledMachineId && retry && !input.signInAgain && !resumeSetup && !resumePolicies && !provisioner?.bootstrapTransport) {
         throw new ManagedMachineControllerError(provisioner ? 'guest_update_not_supported' : 'provider_unavailable');
     }

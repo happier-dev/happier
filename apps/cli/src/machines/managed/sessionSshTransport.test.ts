@@ -58,7 +58,10 @@ it('ends an open holder carrier with the admitted Session lifetime', async () =>
     await expect(channel.completion).resolves.toEqual({ status: null, signal: 'SIGTERM' });
 });
 
-it('logs the enrolled guest out using the managed Machine’s retained SSH trust', async () => {
+it.each([
+    { channel: 'stable', stateDir: '.happier' },
+    { channel: 'alpha', stateDir: '.happier-alpha' },
+] as const)('logs the enrolled $channel guest out using retained SSH trust and daemon state', async ({ channel, stateDir }) => {
     await withTempDir('delete-guest-trust-', async root => {
         vi.stubEnv('HAPPIER_HOME_DIR', root);
         reloadConfiguration();
@@ -73,6 +76,9 @@ it('logs the enrolled guest out using the managed Machine’s retained SSH trust
                 resource: { contributionRef: provider, schemaVersion: 1, value: {} },
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
                 enrolledMachineId: 'enrolled-guest', bootstrapCredentialRef: credentialRef,
+                guestCli: { source: 'public-release', line: '0.3', channel },
+                enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+                    role: 'server', adminAccessAtCreation: 'none' },
             });
             const carrier = { kind: 'ssh', address: 'guest.example.test', user: 'guest', credentialRef } as const;
             const { knownHostsPath } = await prepareManagedSessionSshTrust({
@@ -92,7 +98,7 @@ it('logs the enrolled guest out using the managed Machine’s retained SSH trust
             spawn.mockImplementation((_command: string, args?: string[]) => {
                 const process = child();
                 queueMicrotask(() => {
-                    if (args?.includes(`UserKnownHostsFile=${knownHostsPath}`) && args.at(-1)?.includes("'logout'")) logout();
+                    if (args?.includes(`UserKnownHostsFile=${knownHostsPath}`) && args.at(-1)?.includes("logout")) logout(args.at(-1));
                     process.stdout.end(JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'guest.example.test.' } }));
                     process.stderr.end();
                     process.emit('close', 0, null);
@@ -104,7 +110,7 @@ it('logs the enrolled guest out using the managed Machine’s retained SSH trust
                 readBootstrapInput: async () => ({ resource: {} }),
                 materializeBootstrapCredential: async () => ({ path: join(root, 'key'), guestHostPublicKey: undefined, dispose: async () => {} }),
             }, async () => carrier, { credentials: { token: 'fixture', encryption: null }, serverUrl: 'https://home.test' });
-            expect(logout).toHaveBeenCalledOnce();
+            expect(logout).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`HAPPIER_HOME_DIR="$happier_home/${stateDir}"`));
         } finally {
             network.mockRestore();
             vi.unstubAllEnvs();

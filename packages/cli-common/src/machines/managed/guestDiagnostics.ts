@@ -22,10 +22,11 @@ export async function readManagedGuestDiagnostics(input: Readonly<{
     if (!input.machine.enrolledMachineId) return unavailable('guest_not_enrolled', 'guest_identity');
     if (!input.machine.resource || input.transport?.kind !== 'native' || !input.native) return unavailable('provider_unavailable', 'guest_transport');
     const dedicated = input.machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser';
-    const command = buildInstalledHappierInvocationCommand({ args: ['doctor', '--json', '--include-daemon-log'] });
+    const channel = input.machine.guestCli?.channel === 'alpha' ? input.machine.guestCli.channel : undefined;
+    const command = buildInstalledHappierInvocationCommand({ args: ['doctor', '--json', '--include-daemon-log'], channel });
     try {
         input.signal?.throwIfAborted();
-        const result = await input.native.exec({ command: dedicated ? buildDedicatedDaemonInvocationCommand(command) : command,
+        const result = await input.native.exec({ command: dedicated ? buildDedicatedDaemonInvocationCommand(command, channel) : command,
             allowWake: false, signal: input.signal });
         if (result.status !== 0) return unavailable('remote_command_failed', 'guest_collection', result.status);
         let value: unknown;

@@ -1030,6 +1030,21 @@ describe('portable managed reconciliation', () => {
         expect(run.roles).toEqual(['inspect', 'bootstrap', 'inspect']);
         expect(run.events).toEqual(['report', 'enroll', 'complete', 'report']);
     });
+    it.each([
+        { installed: 'alpha', home: 'stable' },
+        { installed: 'stable', home: 'alpha' },
+    ] as const)('refuses an Update from $installed to $home before any provider or Home effect', async ({ installed, home }) => {
+        const enrolled = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'bound', resource, enrolledMachineId: 'guest',
+            guestCli: { source: 'public-release', line: '0.3', channel: installed } });
+        const run = boundary(enrolled);
+        await expect(reconcileManagedMachine({ ...run.input, action: 'machines.managed.bootstrap.retry',
+            replacementGuestCli: { source: 'public-release', line: '0.3', channel: home },
+        })).rejects.toMatchObject({ code: 'guest_update_not_supported', message: expect.stringMatching(/Rebuild/),
+            cause: { ok: false, errorCode: 'guest_update_not_supported', error: expect.stringMatching(/Rebuild/), effectAttempted: false } });
+        expect(run.roles).toEqual([]);
+        expect(run.events).toEqual([]);
+        expect(run.read()).toEqual(enrolled);
+    });
     it('refuses an enrolled guest update without a native bootstrap transport before any provider or Home effect', async () => {
         const enrolled = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'bound', resource, enrolledMachineId: 'guest' });
         const run = boundary(enrolled);

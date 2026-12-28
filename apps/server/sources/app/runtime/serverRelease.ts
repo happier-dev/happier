@@ -8,6 +8,10 @@ declare const __HAPPIER_GUEST_CLI_CHANNEL__: GuestCliIdentityV1['channel'];
 /** The source program's line is explicit: unreleased package stamps can still say 0.2. */
 const GUEST_CLI_LINE = '0.3';
 
+export function readServerGuestCliChannel(): GuestCliIdentityV1['channel'] {
+    return typeof __HAPPIER_GUEST_CLI_CHANNEL__ === 'undefined' ? 'publicdev' : __HAPPIER_GUEST_CLI_CHANNEL__;
+}
+
 /** Build producers select the guest artifact family; direct source runs serve Home payloads. */
 export function readServerGuestCliIdentity(env: NodeJS.ProcessEnv = process.env): GuestCliIdentityV1 {
     const source = typeof __HAPPIER_GUEST_CLI_SOURCE__ === 'undefined' ? 'home-payload' : __HAPPIER_GUEST_CLI_SOURCE__;
@@ -15,7 +19,7 @@ export function readServerGuestCliIdentity(env: NodeJS.ProcessEnv = process.env)
     return {
         source,
         line: GUEST_CLI_LINE,
-        channel: typeof __HAPPIER_GUEST_CLI_CHANNEL__ === 'undefined' ? 'publicdev' : __HAPPIER_GUEST_CLI_CHANNEL__,
+        channel: readServerGuestCliChannel(),
         ...(payloads.length ? { payloads } : {}),
     };
 }

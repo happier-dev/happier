@@ -166,14 +166,16 @@ function harness(options: Readonly<{ streamRole?: boolean; holdStream?: boolean;
     return { calls, inputs, native, input };
 }
 
-async function installableGuestCliPayload() {
+async function installableGuestCliPayload(alpha = false) {
     const root = await mkdtemp(join(tmpdir(), 'bound-session-cli-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const guestHome = join(root, 'guest'), payload = join(root, 'payload');
-    const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', remoteHomeDir: join(guestHome, '.happier'),
-        channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label });
+    const version = alpha ? '0.3.0-alpha.218' : '0.3.0-dev';
+    const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli',
+        remoteHomeDir: join(guestHome, alpha ? '.happier-alpha' : '.happier'),
+        channel: alpha ? 'alpha' : resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label });
     await Promise.all([mkdir(guestHome), mkdir(payload)]);
-    await writeFile(join(payload, 'package.json'), JSON.stringify({ version: '0.3.0-dev' }));
+    await writeFile(join(payload, 'package.json'), JSON.stringify({ version }));
     // The guest executable is an explicit operator fixture. Its self-install
     // delegates to the canonical installation owner, rather than simulating promotion.
     const installer = `import { installVersionedPayload } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('@happier-dev/cli-common/firstPartyRuntime')).href)};
@@ -186,14 +188,14 @@ if [ "$1 $2" = 'self __install-payload' ]; then
     printf 'promoted\n' >> "$HOME/cli-promotions"
   exit $?
 fi
-if [ "$1" = '--version' ]; then printf '%s\n' '0.3.0-dev'; exit 0; fi
+if [ "$1" = '--version' ]; then printf '%s\n' '${version}'; exit 0; fi
 exit 91
 `);
     await chmod(join(payload, 'happier'), 0o755);
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload);
     vi.stubGlobal('fetch', async () => Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } } }));
     onTestFinished(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-    return { guestHome, binaryPath, guestEnvironment: createLinuxGuestEnvironment(guestHome) };
+    return { guestHome, binaryPath, version, guestEnvironment: createLinuxGuestEnvironment(guestHome) };
 }
 
 describe('Session-target authority for managed provider channel roles', () => {
@@ -783,8 +785,11 @@ describe('Session placement on a managed target (driver)', () => {
     const holder = { version: 'v1', resolveArtifacts: async () => ({ holder: { bytes: new Uint8Array([1]), sha256: 'a'.repeat(64) },
         helper: { bytes: new Uint8Array([2]), sha256: 'b'.repeat(64) } }) };
 
-    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-        'places, executes and opens the holder as the dedicated guest user on a Project attach', async () => {
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+        { channel: undefined, stateDir: '.happier' },
+        { channel: 'alpha', stateDir: '.happier-alpha' },
+    ] as const)(
+        'places, executes and opens the holder as the dedicated guest user on a Project attach ($stateDir)', async ({ channel, stateDir }) => {
             const root = await mkdtemp(join(tmpdir(), 'dedicated-project-holder-'));
             const bootstrapHome = join(root, 'happier-bootstrap');
             const dedicatedHome = join(root, 'happier');
@@ -842,9 +847,10 @@ describe('Session placement on a managed target (driver)', () => {
                 finally { await channel.dispose(); }
             } });
             const artifact = (bytes: Buffer) => ({ bytes, sha256: createHash('sha256').update(bytes).digest('hex') });
-            const holderArtifact = artifact(Buffer.from('#!/bin/sh\nprintf "%s:%s\\n" "$USER" "$HOME"\n'));
+            const holderArtifact = artifact(Buffer.from('#!/bin/sh\nprintf "%s:%s:%s\\n" "$USER" "$HOME" "$HAPPIER_HOME_DIR"\n'));
             const helperArtifact = artifact(Buffer.from([0, 0xff, 13, 10]));
             const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true,
+                ...(channel ? { guestCli: { source: 'public-release', line: '0.3', channel } } : {}),
                 enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
                     role: 'server', adminAccessAtCreation: 'none' } });
             const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => ({ machine: row, admitted: true }) });
@@ -857,7 +863,7 @@ describe('Session placement on a managed target (driver)', () => {
                 helperPath: join(placed, holder.version, 'happier-process-custody'), socketDirectory: join(placed, 'run') });
             expect(await readFile(target.helperPath!)).toEqual(helperArtifact.bytes);
             expect((await stat(target.socketDirectory!)).mode & 0o777).toBe(0o700);
-            const identity = `happier:${dedicatedHome}\n`;
+            const identity = `happier:${dedicatedHome}:${join(dedicatedHome, stateDir)}\n`;
             expect(await target.exec(`exec ${safeBashSingleQuote(target.holderPath!)}`, lifetime.signal)).toMatchObject({ status: 0, stdout: identity });
             const holderChannel = target.openChannel([target.holderPath!], lifetime.signal);
             holderChannel.end();
@@ -868,19 +874,24 @@ describe('Session placement on a managed target (driver)', () => {
     );
 
     it.each([
-        { name: 'returns a confirmed guest exit', termination: { observed: { kind: 'exit', exitCode: 7 }, requestedBy: { kind: 'none' } },
+        { name: 'returns a confirmed guest exit with alpha daemon state', alpha: true, termination: { observed: { kind: 'exit', exitCode: 7 }, requestedBy: { kind: 'none' } },
             result: { ok: true, result: { exitCode: 7, stdout: 'guest output', stderr: 'guest error', stdoutTruncated: true, stderrTruncated: false } } },
-        { name: 'keeps a stopped transport uncertain', termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } },
+        { name: 'keeps a stopped transport uncertain', alpha: false, termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } },
             result: { ok: false, errorCode: 'action_outcome_unknown' } },
-    ] as const)('$name through the finite managed command Action executor without starting a guest daemon', async ({ termination, result: expected }) => {
+    ] as const)('$name through the finite managed command Action executor without starting a guest daemon', async ({ alpha, termination, result: expected }) => {
         const h = harness({ targetExec: async () => ({
             termination,
             stdoutBase64: Buffer.from('guest output').toString('base64'),
             stderrBase64: Buffer.from('guest error').toString('base64'),
             stdoutTruncated: true, stderrTruncated: false,
         }) });
+        const row = alpha ? ManagedMachineFullV1Schema.parse({ ...machine,
+            guestCli: { source: 'public-release', line: '0.3', channel: 'alpha' },
+            enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+                role: 'server', adminAccessAtCreation: 'none' },
+        }) : machine;
         const driver = createManagedMachineAcquisitionDriver({ ...h.input,
-            readPolicyCurrent: async () => machine,
+            readPolicyCurrent: async () => row,
         });
         const executor = createActionExecutor({ managedMachineAction: async ({ actionId, input, context, signal }) =>
             driver.execute(actionId, input, { requestId: 'run-on-retained-target', context, signal }) });
@@ -902,6 +913,9 @@ describe('Session placement on a managed target (driver)', () => {
         expect(result, JSON.stringify(result)).toMatchObject(expected);
         expect(h.calls).toEqual(['exec']);
         expect(h.inputs).toEqual([expect.objectContaining({ resource: own, argv: ['sh', '-s'], allowWake: false, timeoutMs: null })]);
+        const script = Buffer.from((h.inputs[0] as { inputBase64: string }).inputBase64, 'base64').toString('utf8');
+        if (alpha) expect(script).toContain('HAPPIER_HOME_DIR="$happier_home/.happier-alpha"');
+        else expect(script).toBe("exec 'printf' '%s' 'literal $HOME'\n");
     });
 
     it.each([
@@ -1274,9 +1288,14 @@ describe('Session placement on a managed target (driver)', () => {
         await expect(target.exec('true', new AbortController().signal)).rejects.toMatchObject({ code: 'intent_changed' });
     });
 
-    it.skipIf(process.platform === 'win32').each(['reuse', 'required update', 'failed install', 'refused report'] as const)(
+    it.skipIf(process.platform === 'win32').each(['reuse', 'required update', 'failed install', 'refused report', 'alpha Home'] as const)(
       'settles verified Workspace Sync CLI installs across independent target admissions (%s)', async scenario => {
-        const { guestHome, binaryPath, guestEnvironment } = await installableGuestCliPayload();
+        const alpha = scenario === 'alpha Home';
+        const { guestHome, binaryPath, guestEnvironment, version } = await installableGuestCliPayload(alpha);
+        if (alpha) {
+            await mkdir(join(guestHome, '.happier'));
+            await writeFile(join(guestHome, '.happier', 'stable-data'), 'stable');
+        }
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
         const timing = vi.spyOn(logger, 'infoFile');
@@ -1305,7 +1324,7 @@ describe('Session placement on a managed target (driver)', () => {
         const launch = machine.launch!;
         const provisioner = h.native.manifest.contributes.machineProvisioners[0]!;
         const updateCli = scenario === 'required update';
-        const presetContent = scenario === 'reuse' || updateCli ? {
+        const presetContent = scenario === 'reuse' || updateCli || alpha ? {
             content: { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({
                 v: 1, name: launch.name, launch,
                 nativeResult: { kind: 'bound', resource: machine.resource },
@@ -1318,6 +1337,7 @@ describe('Session placement on a managed target (driver)', () => {
             ? ManagedOpaquePresetMachineV1Schema.parse({ ...machine,
                 preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
                 launch: undefined, resource: undefined, enrollmentIdentity: undefined, acquisitionMode: 'resource-bound',
+                ...(alpha ? { guestCli: { source: 'home-payload', line: '0.3', channel: 'alpha' } } : {}),
                 ...(updateCli ? { bootstrapInstalled: true } : {}) })
             : machine;
         const keys = nacl.sign.keyPair();
@@ -1355,11 +1375,15 @@ describe('Session placement on a managed target (driver)', () => {
             failDelivery = false;
         }
         const installed = await target.ensureWorkspaceRuntime();
+        if (alpha) {
+            expect(installed.binaryPath).toBe(binaryPath);
+            expect(await readFile(join(guestHome, '.happier', 'stable-data'), 'utf8')).toBe('stable');
+        }
         expect(await readFile(binaryPath, 'utf8')).toContain('self __install-payload');
         // The same positional shell invocation as the native workspace worker.
         await expect(promisify(execFile)('/bin/sh', ['-c', 'cd "$1" && exec "$2" --version',
             'workspace-sync', guestHome, installed.binaryPath], { env: { ...process.env, HOME: guestHome } }))
-            .resolves.toMatchObject({ stdout: '0.3.0-dev\n' });
+            .resolves.toMatchObject({ stdout: version + '\n' });
         await expect(open('denied-copy', 'stranger')).rejects.toMatchObject({ code: 'managed_target_access_unavailable' });
         const next = await open('another-copy', 'owner');
         await expect(next.ensureWorkspaceRuntime()).resolves.toEqual(installed);
