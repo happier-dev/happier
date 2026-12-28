@@ -83,7 +83,6 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const accessibilityLabel = multi.summaryDetail ? `${label} · ${multi.summaryDetail}` : label;
     const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.selectedIds) }), [multi.selectedIds]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
-    if (!props.onIntent && multi.targets.length === 0 && multi.selectedIds.length === 0) return null;
     return (
         <>
             <View ref={anchorRef} collapsable={false} style={stylesheet.anchor}>

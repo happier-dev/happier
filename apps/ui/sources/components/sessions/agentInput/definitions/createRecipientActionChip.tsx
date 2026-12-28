@@ -108,7 +108,7 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
     onIntent?: () => void;
 }>): AgentInputExtraActionChip | undefined {
     const { model } = params;
-    if (params.isReadOnly || (!params.onIntent && model.targets.length === 0 && model.selectedIds.length === 0)) return undefined;
+    if (params.isReadOnly || (!params.onIntent && model.targets.length === 0 && model.selectedIds.length === 0 && !model.skipped?.length)) return undefined;
     const label = resolveRecipientMultiSelectLabel(model);
     return {
         key: SESSION_RECIPIENT_CHIP_KEY,
@@ -116,7 +116,10 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
         onIntent: params.onIntent,
         // Every multi-recipient composer seats its To chip on the line above the input (owner 2026-11-17).
         placement: { ...getRecipientActionChipPlacement('discussion'), line: 'header', pending: model.selectedIds.length > 0 },
-        stabilityKey: JSON.stringify([model.selectedIds, model.targets.map((target) => [target.id, target.label, target.subtitle ?? null])]),
+        stabilityKey: JSON.stringify([model.selectedIds,
+            model.targets.map(target => [target.id, target.label, target.subtitle ?? null]),
+            model.skipped?.map(skipped => [skipped.id, skipped.label, skipped.reason]) ?? [],
+        ]),
         collapsedOptionsPopover: {
             presentation: 'list',
             title: t('session.participants.sendToTitle'),

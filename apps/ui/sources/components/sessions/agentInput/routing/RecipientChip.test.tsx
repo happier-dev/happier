@@ -326,6 +326,22 @@ describe('RecipientChip', () => {
         act(() => capturedSelectionListPopoverProps.onSelect('session:ui'));
         expect(capturedSelectionListPopoverProps?.open).toBe(true);
     });
+    it('opens the To list with the reasons when every chosen Session was skipped', async () => {
+        const { createRecipientMultiSelectActionChip } = await import('../definitions/createRecipientActionChip');
+        const ctx = { chipStyle: () => ({ padding: 4 }), iconColor: '#000', showLabel: true, textStyle: {}, popoverAnchorRef: null } as any;
+        const chip = createRecipientMultiSelectActionChip({ isReadOnly: false, model: {
+            targets: [], selectedIds: [], selectedRecipients: [], removedRecipients: [],
+            skipped: [{ id: 'remote', label: 'Remote review', reason: 'Machine offline' }],
+            toggle: vi.fn(), clear: vi.fn(),
+        } });
+        expect(chip).toBeDefined();
+        const screen = await renderScreen(<>{chip!.render!(ctx)}</>);
+        await screen.pressByTestIdAsync('agent-input-recipient-chip');
+        expect(capturedSelectionListPopoverProps?.open).toBe(true);
+        const skipped = { id: 'skipped:remote', label: 'Remote review', subtitle: 'Machine offline', disabled: true };
+        expect(capturedSelectionListPopoverProps.rootStep.sections[1].options).toContainEqual(skipped);
+        expect(chip?.collapsedOptionsPopover?.rootStep?.sections[1]).toMatchObject({ options: [skipped] });
+    });
     it('names nobody chosen as everyone, as the message reaches everyone here (lab compose-disc)', async () => {
         const { resolveRecipientMultiSelectLabel } = await import('./RecipientChip');
         expect(resolveRecipientMultiSelectLabel({ targets: [{ id: 'account:ana', label: 'Ana', recipient: {} }], selectedIds: [] }))
