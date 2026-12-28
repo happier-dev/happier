@@ -1,7 +1,8 @@
-import { ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { ExternalOAuthFinalizeAuthRequestSchema, ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { encodeBase64 } from '@/encryption/base64';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setOAuthRuntimeFetch as setRuntimeFetch, OAuthHarnessProvider, prepareOAuthHarness } from '@/auth/providers/github/test/oauthReturnHarness';
@@ -216,7 +217,7 @@ describe('oauth/[provider] return (provisioning choice)', () => {
 
   });
 
-  it('provisions real E2EE material only after the user explicitly chooses E2EE', async () => {
+  it.each(['received', 'lost'])('opens the Account with its original key after the encrypted signup answer is %s', async (answer) => {
     localSearchParamsMock.mockReturnValue({
       provider: 'github',
       flow: 'auth',
@@ -226,18 +227,22 @@ describe('oauth/[provider] return (provisioning choice)', () => {
     });
     setPendingExternalAuthState({ ...oauthDefaultHome, provider: 'github', proof: 'proof_5' });
 
-    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
-      const rawUrl = String(url);
-      if (isReachabilityProbeUrl(rawUrl)) {
-        return new Response('', { status: 200 });
+    const token = createAccountTokenForTests('tok_5');
+    let accountKey: string | undefined;
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/auth/external/github/finalize') {
+        expect(accountKey).toBeUndefined();
+        accountKey = ExternalOAuthFinalizeAuthRequestSchema.parse(JSON.parse(String(init?.body))).publicKey;
+        if (answer === 'lost') throw new TypeError('Network request failed');
+        return Response.json(ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token, accountCreated: true }));
       }
-      if (rawUrl.includes('/v1/auth/external/github/finalize')) {
-        return new Response(JSON.stringify(ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token: createAccountTokenForTests('tok_5') })), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+      if (path === '/v1/auth') {
+        const proof = JSON.parse(String(init?.body));
+        expect(proof).toMatchObject({ publicKey: accountKey, requireExistingAccount: true });
+        return Response.json({ success: true, token });
       }
-      return new Response(JSON.stringify({ error: 'unexpected' }), { status: 500 });
+      return Response.json({ error: 'unexpected' }, { status: 500 });
     });
     setRuntimeFetch(fetchMock);
 
@@ -261,8 +266,9 @@ describe('oauth/[provider] return (provisioning choice)', () => {
           : undefined;
         expect(encryptionOffAtMs).toBeGreaterThanOrEqual(provisioningStartedAt);
         expect(encryptionOffAtMs).toBeLessThanOrEqual(Date.now());
-        expect(credentials).toEqual({ token: createAccountTokenForTests('tok_5'),
-          secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), encryptionOffAtMs });
+        const secret = new Uint8Array(32).fill(9);
+        expect(credentials).toEqual({ token, secret: encodeBase64(secret, 'base64url'), encryptionOffAtMs });
+        expect(accountKey).toBe(encodeBase64(deriveAccountSigningPublicKey(secret)));
         expect(replaceSpy).toHaveBeenCalledWith('/');
       });
     } finally {

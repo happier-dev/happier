@@ -23,14 +23,13 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
-import { signInWithUnansweredKey } from '@/auth/flows/signInWithUnansweredKey';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
 import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { HappyError } from '@/utils/errors/errors';
-import { isExplicitlyRetryableError, isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict, readDirectoryAccountForSignIn } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { admitReportedAccountMode } from '@happier-dev/sync-client';
@@ -863,39 +862,25 @@ export const accountDirectoryAuthClient = {
                 if (!secret) return failed('invalid-pending');
                 try {
                     if (secret.length !== 32) return failed('invalid-pending');
-                    let finalizeIssued = false;
-                    try {
-                        response = await finalizeKeyedExternalOAuth({
-                            providerId: input.providerId,
-                            pending: {
-                                ...finalizePending,
-                                ...(provisionsE2ee ? await buildContentKeyBinding(secret) : {}),
+                    response = await finalizeKeyedExternalOAuth({
+                        providerId: input.providerId,
+                        pending: {
+                            ...finalizePending,
+                            ...(provisionsE2ee ? await buildContentKeyBinding(secret) : {}),
+                        },
+                        secret,
+                        expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },
+                        credentialKind: 'account_directory', bootstrapping: true,
+                        request, ownsCustody, signal: input.signal,
+                        provisioningFinalize: {
+                            request: createServerFetchAtEndpoint({ ...endpointContext, credentials: null }),
+                            endpoint: {
+                                ...endpointContext, addressAnchorUrl: canonicalServerUrl,
+                                serverIdentityId: pending.serverIdentityId, credentialTarget: 'account_directory',
                             },
-                            secret,
-                            expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },
-                            credentialKind: 'account_directory', bootstrapping: true,
-                            request, ownsCustody, signal: input.signal,
-                            provisioningFinalize: {
-                                request: createServerFetchAtEndpoint({ ...endpointContext, credentials: null }),
-                                onIssued: () => {
-                                    input.signal?.throwIfAborted();
-                                    finalizeIssued = true;
-                                },
-                            },
-                        });
-                        body = await response.json();
-                    } catch (error) {
-                        if (!finalizeIssued || response?.ok === false || !isTransientConnectivityError(error)) throw error;
-                        const token = await signInWithUnansweredKey({
-                            ...endpointContext,
-                            addressAnchorUrl: canonicalServerUrl,
-                            serverIdentityId: pending.serverIdentityId,
-                            credentialTarget: 'account_directory',
-                            confirmAlternateAddress: false,
-                        }, secret).catch(() => null);
-                        if (!token) throw error;
-                        body = { accountCreated: true, token };
-                    }
+                        },
+                    });
+                    body = await response.json();
                     // As with onAccountProvisioned for key signup, take custody before checking for cancellation or saving credentials.
                     if (response?.ok !== false && body && typeof body === 'object'
                         && 'accountCreated' in body && body.accountCreated === true) {

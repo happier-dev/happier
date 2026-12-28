@@ -214,7 +214,9 @@ export function setOAuthRuntimeFetch(request: RuntimeFetch): RuntimeFetch {
             return Response.json(AccountProfileSchema.parse({ id: token ? parseToken(token) : 'oauth-account' }));
         }
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
-            return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeIdentities.get(url.origin) ?? null } } }));
+            return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { auth: { keyChallenge: { v2: true } }, serverIdentity: { serverIdentityId: homeIdentities.get(url.origin) ?? null } },
+            }));
         }
         // A keyed finalize first proves the key against a challenge from the Home it goes to.
         if (url.pathname === '/v1/auth/challenge') {
