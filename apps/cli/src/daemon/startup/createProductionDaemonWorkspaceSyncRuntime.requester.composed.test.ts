@@ -48,6 +48,7 @@ import { dispatchOriginalAccountAction, prepareExternalActionHandoffPreflightAut
 import { createWorkspaceSyncRelationshipCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { recoverPrivateWorkspaceSyncExecutions } from './recoverPrivateWorkspaceSyncExecutions';
 import { workspaceCheckoutNativeBoundary as native } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
+import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { createRequesterWorkspaceSyncFixture } from './createRequesterWorkspaceSyncFixture.testkit';
 import { prepareProjectServiceMoveChildren } from '@/daemon/local/services/actions/projectServiceMoveChildren';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -170,6 +171,78 @@ async function startRetainedReturnGuest(setup: Awaited<ReturnType<typeof createR
 
 // Native and HTTP boundaries stay installed until every fixture's onTestFinished cleanup settles.
 beforeEach(() => { native.reset(); vi.restoreAllMocks(); executionBoundary.recovery = undefined; executionBoundary.denyWorkspacePromotion = false; });
+
+it.each(['Project files', 'Session move'] as const)(
+  'accepts the guest’s own source after preparing the shared target for %s', async flow => {
+    const guest = createRequesterHopAccount({ accountId: 'guest' });
+    const owner = createRequesterHopAccount({ accountId: 'owner' });
+    const readExpectedMachineEndpoint = vi.fn(async () => null);
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, withScmRuntime: true,
+      credentials: guest.credentials, targetCredentials: owner.credentials, ordinaryTarget: true, separateTargetParent: true,
+      withTargetChildRuntime: true, readExpectedMachineEndpoint });
+    const target = fixture.targetChild!;
+    await fixture.settleProjects();
+    await mkdir(fixture.targetPath, { recursive: true });
+
+    const source = fixture.controller;
+    const destination = { machineId: fixture.targetRef.machineId, installationId: fixture.targetChildInstallationId };
+    const sourceContext = { machineAdmission: { ...source, actorAccountId: 'guest', custodianAccountId: 'guest',
+      role: 'manage' as const, encryptionMode: 'plain' as const }, callerAuthority: 'present_user' as const,
+    workspaceWrites: 'allow' as const };
+    const targetAdmission = { ...sourceContext.machineAdmission, ...destination, custodianAccountId: 'owner' };
+    const requestId = 'guest-target-prepare';
+    const projectFiles = flow === 'Project files';
+    const operationId = projectFiles ? deriveWorkspaceSyncRelationshipId(requestId) : requestId;
+    const { contentPolicy } = fixture.prepareInput.action;
+    const relationship = { v: 1 as const, relationshipId: operationId, controllerMachineId: source.machineId,
+      alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id,
+      mode: 'keep_both_in_sync' as const, enabled: true, createdAtMs: 1, updatedAtMs: 1, contentPolicy };
+    const copy = { v: 1 as const, operationId, controllerMachineId: source.machineId,
+      alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id, contentPolicy };
+    const handoffAdmission = { sessionId: 'guest-session', sourceMachineId: source.machineId,
+      sourceInstallationId: source.installationId, targetMachineId: destination.machineId,
+      targetInstallationId: destination.installationId };
+    const originalActionEnvelope = { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: source.machineId },
+      input: projectFiles
+        ? { v: 1, sourceWorkspaceRefId: fixture.sourceRef.id, targetMachineId: destination.machineId,
+          targetPath: fixture.targetPath, mode: relationship.mode, contentPolicy, destinationIntent: 'use_existing' }
+        : { sessionId: handoffAdmission.sessionId, sourceMachineId: source.machineId,
+          targetMachineId: destination.machineId, targetPath: fixture.targetPath, workspaceAction: fixture.prepareInput.action },
+      ...(!projectFiles ? { handoffAdmission: { sessionId: handoffAdmission.sessionId,
+        sourceMachineId: source.machineId, targetMachineId: destination.machineId } } : {}) };
+    const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-action', binding: {
+      accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      custodianAccountId: 'guest', serverIdentityId: fixture.serverId, ...source, requestId,
+      actionId: projectFiles ? 'workspace.sync.relationship.create' : 'session.handoff',
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+      target: originalActionEnvelope.target, ...(!projectFiles ? { handoffAdmission } : {}),
+    } });
+    const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1, sourceWriter: source,
+      source: { v: 1, phase: 'prepare', operationId, accountServerId: fixture.serverId,
+        sourceMachineId: source.machineId, sourceRootPath: fixture.sourcePath, sourceContext,
+        ...(!projectFiles ? { sourceSessionId: handoffAdmission.sessionId, originalActionEnvelope } : {}) },
+      target: { v: 1, phase: 'prepare', operationId, accountServerId: fixture.serverId,
+        targetMachineId: destination.machineId, targetRootPath: fixture.targetPath } });
+    const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse({ v: 1, bootstrapOperationId: operationId,
+      targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
+      targetBootstrap: 'use_existing', createIfMissing: !projectFiles, ...(projectFiles
+        ? { owner: { kind: 'relationship', relationshipId: operationId }, transientRelationship: relationship }
+        : { owner: { kind: 'copy_once', operation: copy } }) });
+    // The target receives Home-admitted context here. It must prepare and retain
+    // the real folder before the authenticated carrier attaches.
+    const signal = new AbortController().signal;
+    expect(await target.workspaceSync.prepareBootstrapAtTarget(request, signal, { signal,
+      machineAdmission: targetAdmission, callerAuthority: 'present_user', callerInputAuthorization,
+      verifyMachineAdmissionCurrent: async () => true, workspaceSyncSourceWriterTargetRouting: routing }))
+      .toMatchObject({ state: 'ready' });
+    expect(target.handoffAdapter.resolvePrivateExecution?.({ operationId })).toBeNull();
+    expect(target.handoffAdapter.resolvePrivateExecution?.({ relationshipId: operationId })).toBeNull();
+
+    const ingress = await target.acquireWorkspaceSyncMachineIngress({ operationId, sourceMachineId: source.machineId,
+      targetMachineId: destination.machineId, actorAccountId: 'guest', authenticatedRemoteEndpointId: 'a'.repeat(64), signal });
+    await ingress.close();
+    expect(readExpectedMachineEndpoint).not.toHaveBeenCalled();
+  });
 
 it.skipIf(process.platform !== 'linux')('captures only a retained Session into the requester member and releases SOURCE custody after failed TARGET preparation', async () => {
   executionBoundary.member = true;

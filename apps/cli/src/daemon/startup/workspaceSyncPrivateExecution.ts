@@ -24,6 +24,7 @@ type PrivateExecutionDependencies = Readonly<{
   openMachineCarrierTunnel?: WorkspaceSyncMachineTunnelOpen;
   callWorkspaceSeedExport?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceSeedExport'];
   readChildMachineFacts: NonNullable<PrivateProjectSyncNetwork['readChildMachineFacts']>;
+  readExpectedMachineEndpoint?: PrivateProjectSyncNetwork['readExpectedMachineEndpoint'];
 }>;
 
 const unavailable = (): Error =>
@@ -142,6 +143,7 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
       return snapshot;
     },
     readChildMachineFacts: dependencies.readChildMachineFacts,
+    ...(dependencies.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: dependencies.readExpectedMachineEndpoint } : {}),
     callMachineRpc: async call => dependencies.callMachineRpc({ credentials: request.credentials,
       machineId: call.machineId, method: call.method, request: call.request, timeoutMs: null,
       ...(call.signal ? { signal: call.signal } : {}) }),

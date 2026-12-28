@@ -1902,6 +1902,8 @@ resume and cancellation.
 
 ## Machine metadata + daemon state
 
+In 0.3 development, Workspace Sync carriers and private service forwards check the peer EndpointId against opened Machine daemon state, which must name an endpoint for the acting encrypted Account’s own computers.
+
 The 0.3 Machine data-key reader dispatches by the exact stored envelope tag
 and byte length. It opens released NaCl-box envelopes (tag `00`, 105 bytes),
 Machine-purpose SELF envelopes under the Account content root (tag `01`, 73

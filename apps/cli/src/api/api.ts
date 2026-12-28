@@ -251,6 +251,15 @@ import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/a
 
 type PublishedMachineRow = import('@happier-dev/protocol/machines/machineContentKeyTransitionV1').MachinePublishedRowV1;
 
+export type MachineCarrierPublication = Readonly<{
+  id: string;
+  accountMode: ConnectedServiceAccountEncryptionMode;
+  access: PublishedMachineRow['access'];
+  operationProtocolCapabilities: PublishedMachineRow['operationProtocolCapabilities'];
+  operationProtocolCapabilitiesRevision: PublishedMachineRow['operationProtocolCapabilitiesRevision'];
+  opened: Pick<Machine, 'encryptionMode' | 'daemonState'> | null;
+}>;
+
 export class MachineContentKeyOutcomeUnknownError extends Error {
   readonly code = 'machine_content_key_outcome_unknown' as const;
   constructor(readonly machineId: string) {
@@ -1214,9 +1223,34 @@ export class ApiClient {
    * Register or update machine with the server
    * Returns the current machine state from the server with decrypted metadata and daemonState
    */
+  async getMachine(machineId: string, options: Readonly<{ signal?: AbortSignal; carrierPublication: true }>): Promise<MachineCarrierPublication | null>;
   async getMachine(machineId: string, options?: Readonly<{ signal?: AbortSignal;
     authorization?: ExternalActionExecutionAuthorizationV1;
-    effectActionId?: string }>): Promise<Machine | null> {
+    effectActionId?: string }>): Promise<Machine | null>;
+  async getMachine(machineId: string, options?: Readonly<{ signal?: AbortSignal;
+    authorization?: ExternalActionExecutionAuthorizationV1;
+    effectActionId?: string;
+    carrierPublication?: true }>): Promise<Machine | MachineCarrierPublication | null> {
+    if (options?.carrierPublication) {
+      const accountMode = await this.getAccountEncryptionMode({ signal: options.signal });
+      const row = await this.readPublishedMachineRow(machineId, options);
+      if (!row || row.id !== machineId) return null;
+      let opened: MachineCarrierPublication['opened'] = null;
+      if (accountMode !== 'plain' && (row.access?.resourceMode ?? row.storageMode) !== 'plain') {
+        try {
+          const { encryptionMode, daemonState } = await this.decodePublishedMachine(machineId, row, accountMode);
+          opened = { encryptionMode, daemonState };
+        } catch (error) {
+          if (!(error instanceof MachineContentKeyUnavailableError)) throw error;
+        }
+      }
+      options.signal?.throwIfAborted();
+      return {
+        id: row.id, accountMode, access: row.access, opened,
+        operationProtocolCapabilities: row.operationProtocolCapabilities,
+        operationProtocolCapabilitiesRevision: row.operationProtocolCapabilitiesRevision,
+      };
+    }
     if (options?.authorization) return ApiClient.getRequesterMachine(machineId, { ...options, authorization: options.authorization });
     return this.getOwnMachine(machineId, options);
   }

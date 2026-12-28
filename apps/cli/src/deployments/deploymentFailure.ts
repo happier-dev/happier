@@ -61,7 +61,7 @@ export function refuseDeploymentArtifactRead(failure: DeploymentArtifactReadFail
  * are not reclassified as service-forward failures. */
 export function privateServiceForwardAcquisitionError(error: unknown): Error & { code: string } {
     const original = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
-    const code = original === 'machine_carrier_unavailable' ? original
+    const code = original === 'machine_carrier_unavailable' || original === 'transport_identity_mismatch' ? original
         : original === 'tcp_connect_failed' || original === 'ECONNREFUSED' || original === 'ENETUNREACH'
             || original === 'EHOSTUNREACH' || original === 'ETIMEDOUT' ? 'private_service_destination_unreachable'
         : error instanceof MachineCarrierError ? 'private_service_forward_refused' : original ?? 'private_service_destination_unreachable';

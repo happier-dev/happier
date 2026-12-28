@@ -339,6 +339,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   handleAdditionalSocketAck?: (payload: unknown, token?: string) => Promise<unknown | undefined>;
   targetMachineRpcContent?: SocketRpcContent;
   callWorkspaceTargetPhase?: (descriptor: WorkspaceSyncTargetPhaseDescriptor, context: RpcHandlerContext) => Promise<unknown>;
+  readExpectedMachineEndpoint?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['readExpectedMachineEndpoint'];
   callWorkspacePrepareBetween?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspacePrepareBetween'];
   requesterMachineAdmissionBoundary?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['requesterMachineAdmissionBoundary'];
   callWorkspaceSeedExport?: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceSeedExport'];
@@ -940,6 +941,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       ...(machineId === sourceRef.machineId && options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
       ...(localHomeTarget ? { homeTarget: localHomeTarget } : {}),
       ...(options.callWorkspaceTargetPhase ? { callWorkspaceTargetPhase: options.callWorkspaceTargetPhase } : {}),
+      ...(options.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: options.readExpectedMachineEndpoint } : {}),
       ...(options.callWorkspacePrepareBetween ? { callWorkspacePrepareBetween: options.callWorkspacePrepareBetween } : {}),
       ...(options.callWorkspaceSeedExport ? { callWorkspaceSeedExport: options.callWorkspaceSeedExport } : {}),
       ...(options.nativeCarrierHome ? { createRequesterMachineCarrierTunnel: ({ accountId }: Readonly<{ accountId: string }>) =>

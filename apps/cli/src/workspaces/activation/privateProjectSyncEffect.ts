@@ -81,7 +81,7 @@ export type PrivateProjectSyncEffectConfiguration = Readonly<{
 }>;
 
 export type PrivateProjectSyncNetwork = Pick<WorkspaceSyncTargetAuthorityDependencies,
-  'refreshProjectSnapshot' | 'readChildMachineFacts' | 'callWorkspaceTargetPhase' | 'callMachineRpc' | 'assertConflictResolutionAuthorized' | 'requestResolutionExport' | 'assertTargetReplacementAuthorized'> & Readonly<{
+  'refreshProjectSnapshot' | 'readChildMachineFacts' | 'readExpectedMachineEndpoint' | 'callWorkspaceTargetPhase' | 'callMachineRpc' | 'assertConflictResolutionAuthorized' | 'requestResolutionExport' | 'assertTargetReplacementAuthorized'> & Readonly<{
   /** Location facts come from the controller's SCM owner over the admitted target transport. */
   inspectNativeWorkspaceLocation?(input: Readonly<{ signal?: AbortSignal }>): ReturnType<typeof inspectWorkspaceLocationWithScmWorkspace>;
   /** The admitted controller owns SCM integration over its exact target transport. */
@@ -227,6 +227,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
       return next;
     } } : {}),
     ...(network.readChildMachineFacts ? { readChildMachineFacts: network.readChildMachineFacts } : {}),
+    ...(network.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: network.readExpectedMachineEndpoint } : {}),
     ...(network.callWorkspaceTargetPhase ? { callWorkspaceTargetPhase: network.callWorkspaceTargetPhase } : {}),
     callMachineRpc: network.callMachineRpc,
     resolutionMaterialDirectory: join(stateDirectory, 'resolution'),

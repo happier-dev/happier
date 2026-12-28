@@ -51,6 +51,7 @@ describe('Machine service export forward', () => {
     let target = await startTarget();
     let carrierClosed = 0;
     let carrierEndpoint = targetEndpoint;
+    let expectedRemoteEndpointId: string | null | undefined;
     let grantAccountId = accountId;
     let grants = 0;
     let homeRequest = "";
@@ -59,7 +60,7 @@ describe('Machine service export forward', () => {
         // Native Iroh is the external boundary. The real inner HTTP/WebSocket server and frame owners remain live.
         openHttpTunnel: async () => ({ localPort: Number(new URL(target.url).port), localCapability: 'c'.repeat(64),
           remoteEndpointId: carrierEndpoint, observedPath: 'relay', close: async () => { carrierClosed++; } }) },
-      readTargetMachine: async () => ({ id: targetId, operationProtocolCapabilitiesRevision: 1,
+      readTargetMachine: async () => ({ id: targetId, expectedRemoteEndpointId, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: targetEndpoint } } }),
       mintGrant: async (request: DirectRouteGrantRequestV2) => {
         grants++;
@@ -158,6 +159,14 @@ describe('Machine service export forward', () => {
       await expect(acquire({ targetMachineId: targetId, serviceExport: binding })).rejects.toMatchObject({ code: 'handshake_account_mismatch' });
       expect(carrierClosed).toBe(2);
       grantAccountId = accountId;
+      for (const publishedEndpoint of ['c'.repeat(64), null]) {
+        expectedRemoteEndpointId = publishedEndpoint;
+        await expect(acquire({ targetMachineId: targetId, serviceExport: binding }).then(async created => {
+          await created.close();
+        })).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+        expect(carrierClosed).toBe(2);
+      }
+      expectedRemoteEndpointId = targetEndpoint;
       const recovered = await acquire({ targetMachineId: targetId, serviceExport: binding, preferredListenPort: forward.port });
       try {
         expect(recovered.port).toBe(forward.port);

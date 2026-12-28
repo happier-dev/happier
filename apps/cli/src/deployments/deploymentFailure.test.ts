@@ -177,6 +177,7 @@ describe('deployment failure diagnostics', () => {
         [new MachineCarrierError('service_export_unavailable', 'private-export'), 'private_service_forward_refused'],
         [Object.assign(new Error('private-destination'), { code: 'ECONNREFUSED' }), 'private_service_destination_unreachable'],
         [new MachineCarrierError('machine_carrier_unavailable', 'private-carrier'), 'machine_carrier_unavailable'],
+        [new MachineCarrierError('transport_identity_mismatch', 'private-carrier'), 'transport_identity_mismatch'],
     ])('publishes the private forward failure without exposing transport error text', (error, code) => {
         const failure = privateServiceForwardAcquisitionError(error);
         const result = projectDeploymentFailure(failure.code, failure);

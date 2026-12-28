@@ -31,6 +31,7 @@ export function createServiceExportMachineForward(input: Readonly<{
   resolveTrustRoots(): readonly DirectRouteGrantTrustRoot[];
   readTargetMachine(machineId: string, signal?: AbortSignal): Promise<Readonly<{
     id: string; operationProtocolCapabilities?: unknown; operationProtocolCapabilitiesRevision?: unknown;
+    expectedRemoteEndpointId?: string | null;
   }> | null>;
   mintGrant(request: DirectRouteGrantRequestV2, signal?: AbortSignal): Promise<unknown>;
   nowMs?: () => number;
@@ -96,7 +97,8 @@ export function createServiceExportMachineForward(input: Readonly<{
         const handshake = IrohMachineHandshakeV1Schema.parse({ v: 1, accountId: grant.payload.accountId, flow: 'tcp_tunnel',
           initiator: grant.payload.iroh?.initiator, target: grant.payload.iroh?.target, grant, proof });
         const verified = verifyMachineCarrierHandshakeV1({ handshake, accountId: input.accountId, machineId: input.localMachineId,
-          localEndpointId: input.runtime.endpoint.endpointId, role: 'initiator', trustRoots: input.resolveTrustRoots(), nowMs: (input.nowMs ?? Date.now)() });
+          localEndpointId: input.runtime.endpoint.endpointId, role: 'initiator', trustRoots: input.resolveTrustRoots(),
+          nowMs: (input.nowMs ?? Date.now)(), expectedRemoteEndpointId: target.expectedRemoteEndpointId });
         const descriptor: IrohEndpointDescriptorV1 = { endpointId: endpoint.endpointId,
           ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),
           ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}) };

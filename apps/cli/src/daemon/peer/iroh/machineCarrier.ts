@@ -1,3 +1,4 @@
+import type { MachineCarrierPublication } from '@/api/api';
 import type { SessionRuntimeCarrierFailureV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PeerTcpTunnelStreamConnection } from '@happier-dev/peer-transport';
 import { MACHINE_ALPN, type IrohNodeMachineHttpHandshakeRefusal, type IrohNodeStartMachineHttpTunnelRequest } from '@happier-dev/iroh-native/node';
@@ -18,6 +19,32 @@ export const MACHINE_CARRIER_ROUTE_MISMATCH_CODE = 'machine_carrier_route_mismat
 export class MachineCarrierError extends Error {
     constructor(readonly code: string, message: string, readonly httpRefusal?: IrohNodeMachineHttpHandshakeRefusal) {
         super(message); this.name = 'MachineCarrierError';
+    }
+}
+
+/** Retained source custody takes precedence when the ingress owner has it. */
+export function readExpectedMachineEndpoint(
+    publication: MachineCarrierPublication | null,
+    actingAccountId: string,
+    retainedSourceCustodianAccountId?: string,
+): string | null | undefined {
+    if (publication?.accountMode === 'plain') return undefined;
+    const custodian = retainedSourceCustodianAccountId ?? publication?.access?.custodian.accountId;
+    const own = custodian === undefined || custodian === actingAccountId;
+    const opened = publication?.opened;
+    const endpointId = opened?.encryptionMode === 'e2ee' ? opened.daemonState?.peerMediation?.iroh?.endpoint.endpointId : undefined;
+    return endpointId ?? (own ? null : undefined);
+}
+
+export function assertMachineCarrierEndpointIdentity(
+    remoteEndpointId: string,
+    expectedRemoteEndpointId: string | null | undefined,
+): void {
+    if (expectedRemoteEndpointId !== undefined && expectedRemoteEndpointId !== remoteEndpointId) {
+        throw new MachineCarrierError(
+            'transport_identity_mismatch',
+            'Authenticated transport endpoint identity does not match the machine handshake.',
+        );
     }
 }
 
@@ -189,6 +216,8 @@ export type MachineCarrierHandshakeVerificationInput = Readonly<{
     nowMs: number;
     /** Authenticated Iroh peer identity from the transport/header, when already available. */
     authenticatedRemoteEndpointId?: string;
+    /** Endpoint from opened daemon state. Null means the required publication could not supply one. */
+    expectedRemoteEndpointId?: string | null;
 }>;
 
 export type MachineCarrierVerifiedHandshake = Readonly<{
@@ -256,14 +285,7 @@ export function verifyMachineCarrierHandshakeV1(
     if (!verification.valid) {
         throw new MachineCarrierError(verification.reasonCode, `Machine route grant rejected: ${verification.reasonCode}.`);
     }
-    if (
-        input.authenticatedRemoteEndpointId !== undefined
-        && input.authenticatedRemoteEndpointId !== remoteEndpointId
-    ) {
-        throw new MachineCarrierError(
-            'transport_identity_mismatch',
-            'Authenticated transport endpoint identity does not match the machine handshake.',
-        );
-    }
+    assertMachineCarrierEndpointIdentity(remoteEndpointId, input.authenticatedRemoteEndpointId);
+    assertMachineCarrierEndpointIdentity(remoteEndpointId, input.expectedRemoteEndpointId);
     return { handshake, remoteEndpointId };
 }

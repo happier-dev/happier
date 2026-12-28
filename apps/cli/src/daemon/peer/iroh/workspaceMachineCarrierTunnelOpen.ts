@@ -30,6 +30,7 @@ type TargetMachineCarrierSnapshot = Readonly<{
   id: string;
   operationProtocolCapabilities?: unknown;
   operationProtocolCapabilitiesRevision?: unknown;
+  expectedRemoteEndpointId?: string | null;
 }>;
 
 async function requireExpectedRemoteEndpoint<T extends Readonly<{
@@ -71,6 +72,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
   resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
   resolveVerifiedHomeId: () => Promise<string | undefined>;
   readTargetMachine: (machineId: string, signal?: AbortSignal) => Promise<TargetMachineCarrierSnapshot | null>;
+  readWorkspaceSyncTargetMachine?: (machineId: string, signal?: AbortSignal) => Promise<TargetMachineCarrierSnapshot | null>;
   mintGrant: (request: ReturnType<typeof DirectRouteGrantRequestV2Schema.parse>, signal?: AbortSignal) => Promise<unknown>;
   nowMs?: () => number;
 }>): WorkspaceSyncMachineTunnelOpen {
@@ -109,7 +111,8 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
     const runtime = input.runtime;
     const readEndpointAuthority = async () => {
       const { signal, targetMachineId } = request;
-      const readTarget = signal ? input.readTargetMachine(targetMachineId, signal) : input.readTargetMachine(targetMachineId);
+      const reader = request.flow === 'workspace_sync' ? input.readWorkspaceSyncTargetMachine ?? input.readTargetMachine : input.readTargetMachine;
+      const readTarget = signal ? reader(targetMachineId, signal) : reader(targetMachineId);
       const target = await awaitMachineCarrierControlPlane(readTarget, signal);
       const endpoint = readMachineIrohEndpointAuthorityV1({
         capabilities: target?.operationProtocolCapabilities,
@@ -120,11 +123,15 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
           ? new MachineCarrierError('endpoint_unavailable', 'The remote Machine has no current endpoint authority.')
           : machineCarrierUnavailableError('target_endpoint_unavailable');
       }
-      return endpoint;
+      return {
+        endpoint,
+        expectedRemoteEndpointId: request.flow === 'workspace_sync' ? target?.expectedRemoteEndpointId : undefined,
+      };
     };
     const resolveOrdinaryCarrier = async (publicKey: string) => {
       if (!runtime) throw machineCarrierUnavailableError('local_runtime_unavailable');
-      const targetEndpoint = await runStage('target_read', readEndpointAuthority);
+      const target = await runStage('target_read', readEndpointAuthority);
+      const targetEndpoint = target.endpoint;
       const grantRequest = DirectRouteGrantRequestV2Schema.parse({
         v: 2,
         kind: 'ephemeral_ed25519',
@@ -178,19 +185,19 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
           parsedTargetEndpoint.success
           && parsedTargetEndpoint.data.endpointId === grant.payload.iroh?.target.endpointId
         ) {
-          return { endpoint: parsedTargetEndpoint.data, grant };
+          return { endpoint: parsedTargetEndpoint.data, grant, expectedRemoteEndpointId: target.expectedRemoteEndpointId };
         }
       }
-      const endpoint = await runStage('endpoint_revalidation', async () => {
-        const { revision: _revision, ...currentDescriptor } = await readEndpointAuthority();
+      const current = await runStage('endpoint_revalidation', async () => {
+        const { endpoint: { revision: _revision, ...currentDescriptor }, expectedRemoteEndpointId } = await readEndpointAuthority();
         if (currentDescriptor.endpointId !== grant.payload.iroh?.target.endpointId) {
           throw request.flow === 'file_transfer'
             ? new MachineCarrierError('grant_endpoint_mismatch', 'The granted endpoint no longer matches the remote Machine.')
             : machineCarrierUnavailableError('target_endpoint_changed');
         }
-        return IrohEndpointDescriptorV1Schema.parse(currentDescriptor);
+        return { endpoint: IrohEndpointDescriptorV1Schema.parse(currentDescriptor), expectedRemoteEndpointId };
       });
-      return { endpoint, grant };
+      return { ...current, grant };
     };
     const prepareAdmittedFiniteTransfer = request.flow === 'file_transfer' ? request.prepareAdmittedFiniteTransfer : undefined;
     const proofHandle = createEphemeralPeerRouteProofHandleV2({
@@ -226,6 +233,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
           machineId: input.localMachineId,
           localEndpointId: runtime.endpoint.endpointId,
           role: 'initiator',
+          expectedRemoteEndpointId: 'expectedRemoteEndpointId' in carrier ? carrier.expectedRemoteEndpointId : undefined,
           trustRoots: input.resolveTrustRoots(),
           nowMs: (input.nowMs ?? Date.now)(),
         });

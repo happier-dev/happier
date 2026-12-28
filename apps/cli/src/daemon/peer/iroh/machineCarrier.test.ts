@@ -142,10 +142,12 @@ describe('machine/1 carrier lifecycle', () => {
             'MACHINE_CARRIER_UNAVAILABLE_CODE',
             'MACHINES_UNREACHABLE_CODES',
             'MachineCarrierError',
+            'assertMachineCarrierEndpointIdentity',
             'awaitMachineCarrierControlPlane',
             'awaitMachineCarrierTunnelOpen',
             'machineCarrierRouteMismatchError',
             'machineCarrierUnavailableError',
+            'readExpectedMachineEndpoint',
             'readMachinesUnreachableCode',
             'verifyMachineCarrierHandshakeV1',
         ].sort());

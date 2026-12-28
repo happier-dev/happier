@@ -1,3 +1,4 @@
+import { assertMachineCarrierEndpointIdentity } from '@/daemon/peer/iroh/machineCarrier';
 import { areWorkspaceSyncRelationshipDefinitionsEqual, deriveWorkspaceSyncConflictOperationId, HandoffTargetReplacementPreflightResultV1Schema, HandoffTargetReplacementPreflightV1Schema, ReadWorkspaceSyncFileResultV1Schema, WorkspaceSyncEntryExpectationV1Schema, WorkspaceSyncTargetEntryObserveV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapReleaseResultV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema, WorkspaceSyncTargetConflictStageV1Schema, WorkspaceSyncConflictCaptureReleaseV1Schema, WorkspaceSyncTargetConflictApplyV1Schema, WorkspaceSyncTargetConflictApplyResultV1Schema, WorkspaceSyncTargetConflictRecoverV1Schema, WorkspaceSyncTargetConflictRecoverResultV1Schema, WorkspaceSyncTargetFileReadV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncRelationshipEndpointRoles, resolveWorkspaceSyncRelationshipTransferDirection } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
@@ -153,6 +154,7 @@ export type WorkspaceSyncMachineAgentDescriptor = Readonly<{
 }>;
 
 export type AcquireWorkspaceSyncMachineIngressRequest = Readonly<{
+  authenticatedRemoteEndpointId?: string;
   /** Home-verified native carrier actor; retained target authority owns admission. */
   actorAccountId?: string;
   operationId: string;
@@ -325,6 +327,8 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
   localWorkspaceRefId?: string;
   readScmRegistry?(): Promise<ScmBackendRegistry>;
   getProjectSnapshot?: (operationId?: string) => ActiveProjectAccountRowsSnapshot | null;
+  readExpectedMachineEndpoint?(input: Readonly<{ operationId: string; sourceMachineId: string; actorAccountId: string;
+    sourceCustodianAccountId?: string; signal?: AbortSignal }>): Promise<string | null | undefined>;
   /** Passive preview reads current Home rows, never the daemon's retained row cache. */
   refreshProjectSnapshot?(signal?: AbortSignal, context?: RpcHandlerContext): Promise<ActiveProjectAccountRowsSnapshot>;
   /** Whether this computer's own Sync controller still runs the link. Its engine writes into the target until it lets go. */
@@ -2642,9 +2646,19 @@ export function createWorkspaceSyncTargetAuthority(
         return await consume({ ...descriptor, authorityKey, nativeTarget: entry.workspace, assertCurrent });
       }
       const actorAccountId = entry.targetRouting?.targetContext.machineAdmission.actorAccountId
+        ?? entry.sourceWriterTargetRouting?.source.sourceContext.machineAdmission.actorAccountId
         ?? dependencies.localAccountId;
       if (request.actorAccountId !== undefined && request.actorAccountId !== actorAccountId) {
         throw authorityError('peer_unavailable', 'Workspace sync machine ingress belongs to another Account', 'retained_actor_mismatch');
+      }
+      if (request.authenticatedRemoteEndpointId !== undefined && actorAccountId && dependencies.readExpectedMachineEndpoint) {
+        const expected = await dependencies.readExpectedMachineEndpoint({
+          operationId: entry.operationId, sourceMachineId: entry.sourceMachineId, actorAccountId,
+          sourceCustodianAccountId: entry.sourceWriterTargetRouting?.source.sourceContext.machineAdmission.custodianAccountId,
+          signal: request.signal,
+        });
+        request.signal?.throwIfAborted();
+        assertMachineCarrierEndpointIdentity(request.authenticatedRemoteEndpointId, expected);
       }
       // A signed SOURCE preparation lends this endpoint to its requester.
       // The custodian's Account graph does not contain that requester's ref;

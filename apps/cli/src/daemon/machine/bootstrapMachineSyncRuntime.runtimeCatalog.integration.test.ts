@@ -3179,6 +3179,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         await expect(admission.resolveApplicationTarget({
             handshake: {
                 flow: 'workspace_sync',
+                accountId: 'account-1',
                 operationId: 'operation-1',
                 grant: { payload: { exp: 301_000 } },
                 initiator: {
@@ -3194,6 +3195,8 @@ describe('bootstrapMachineSyncRuntime', () => {
         expect(admission.resolveProviderBrokerApplicationTarget).toBe(resolveProviderBrokerApplicationTarget);
         expect(admission.resolveRunnerBrokerReadinessApplicationTarget).toBe(resolveRunnerBrokerReadinessApplicationTarget);
         expect(acquireWorkspaceSyncMachineIngress).toHaveBeenCalledWith({
+            actorAccountId: 'account-1',
+            authenticatedRemoteEndpointId: 'b'.repeat(64),
             operationId: 'operation-1',
             sourceMachineId: 'machine-source',
             targetMachineId: 'machine-1',

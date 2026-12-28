@@ -78,7 +78,10 @@ it.each([
       }, target: { ...routing.target, phase } },
     });
     const read = { relationshipId, workspaceRefId: targetWorkspace.id, path: 'payload.txt', maxBytes: 128 };
+    let publishedEndpointId = 'a'.repeat(64);
+    const readExpectedMachineEndpoint = vi.fn(async () => sourceCustodian === 'owner' ? publishedEndpointId : undefined);
     const createTarget = () => createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: target.machineId,
+      readExpectedMachineEndpoint,
       localAccountId: 'owner', readScmRegistry: async () => createScmBackendRegistry([]), getProjectSnapshot: () => rows, callMachineRpc: async () => { throw new Error('Unexpected remote effect'); },
       resolutionMaterialDirectory: join(fixture, 'resolution'), bootstrap: {
         materializationDirectory: join(fixture, 'materialization'),
@@ -109,8 +112,21 @@ it.each([
       }
       await restarted.reconcileRetainedBootstraps();
       await expect(restarted.prepareBootstrapHere(prepare)).resolves.toMatchObject(recovered);
-      const ingress = { operationId: relationshipId, sourceMachineId: source.machineId, targetMachineId: target.machineId, actorAccountId: 'owner' };
+      const ingress = { operationId: relationshipId, sourceMachineId: source.machineId, targetMachineId: target.machineId,
+        actorAccountId: 'owner', authenticatedRemoteEndpointId: publishedEndpointId };
       await expect(restarted.authorizeWorkspaceSyncMachineAgent(ingress)).resolves.toMatchObject({ workspaceRefId: targetWorkspace.id });
+      readExpectedMachineEndpoint.mockClear();
+      await expect(restarted.authorizeWorkspaceSyncMachineAgent({ ...ingress, actorAccountId: 'unrelated' }))
+        .rejects.toMatchObject({ code: 'peer_unavailable' });
+      expect(readExpectedMachineEndpoint).not.toHaveBeenCalled();
+      publishedEndpointId = 'b'.repeat(64);
+      if (sourceCustodian === 'owner') {
+        await expect(restarted.authorizeWorkspaceSyncMachineAgent(ingress)).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+      } else {
+        await expect(restarted.authorizeWorkspaceSyncMachineAgent(ingress)).resolves.toMatchObject({ workspaceRefId: targetWorkspace.id });
+      }
+      await expect(restarted.authorizeWorkspaceSyncMachineAgent({ ...ingress, authenticatedRemoteEndpointId: publishedEndpointId }))
+        .resolves.toMatchObject({ workspaceRefId: targetWorkspace.id });
       await expect(restarted.readFileHere(read, undefined, writerContext('inspect')))
         .resolves.toMatchObject({ status: 'text', text: 'existing copy' });
       await expect(restarted.readFileHere(read, undefined, writerContext('inspect', 'unrelated')))

@@ -22,6 +22,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 import { ApiClient } from './api';
+import { readExpectedMachineEndpoint } from '@/daemon/peer/iroh/machineCarrier';
 import { createInstalledMachineKeyAdmission } from './machine/installedMachineKey';
 import { readHttpStatus } from './client/httpStatusError';
 import { consumeMachineReplacementCandidateAfterRegistration, readMachineReplacementCandidateForActiveServer,
@@ -197,6 +198,24 @@ it.each([
   expect(readHttpStatus(refusal)).toBe(400);
   if (older) expect(refusal).toMatchObject({ code: 'home_too_old', message: 'This Home is older than this Happier. Update the Home first, then try again.' });
   else expect(refusal).not.toMatchObject({ code: 'home_too_old' });
+});
+
+it.each(['plain', 'e2ee'] as const)('uses the %s Account mode when a Machine publication is plain', async mode => {
+  const f = await fixture(mode);
+  const endpointId = 'c'.repeat(64);
+  f.publish({
+    storageMode: 'plain',
+    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    metadata: encodePlainMachineStoredContent(f.metadata),
+    daemonState: encodePlainMachineStoredContent({ peerMediation: { iroh: { endpoint: { endpointId } } } }),
+    daemonStateVersion: 1,
+  });
+  const machineRead = vi.fn();
+  f.afterMachine(machineRead);
+  const publication = await f.run(() => f.api.getMachine('machine', { carrierPublication: true }));
+  expect(publication?.accountMode).toBe(mode);
+  expect(readExpectedMachineEndpoint(publication, f.accountId)).toBe(mode === 'plain' ? undefined : null);
+  expect(machineRead).toHaveBeenCalledTimes(1);
 });
 
 it('publishes the registered installation key in the first encrypted Machine row', async () => {

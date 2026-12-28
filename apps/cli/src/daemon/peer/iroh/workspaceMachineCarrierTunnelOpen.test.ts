@@ -512,12 +512,13 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     );
   });
 
-  function createDialFixture(openTunnel: () => Promise<unknown>, relayUrls?: readonly string[]) {
+  function createDialFixture(openTunnel: () => Promise<unknown>, relayUrls?: readonly string[], expectedRemoteEndpointId?: string | null) {
     const signingKeyPair = tweetnacl.sign.keyPair();
     const localEndpointId = 'a'.repeat(64);
     const targetEndpointId = 'b'.repeat(64);
     const target = {
       id: 'machine-target',
+      expectedRemoteEndpointId,
       operationProtocolCapabilitiesRevision: 7,
       operationProtocolCapabilities: { irohMachineEndpoint: {
         protocolVersions: [1], endpointId: targetEndpointId, ...(relayUrls ? { relayUrls } : {}),
@@ -552,6 +553,17 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     });
     return { open, targetEndpointId };
   }
+
+  it('waits for its own encrypted destination to publish an endpoint before dialing', async () => {
+    const openTunnel = vi.fn(async () => ({
+      localPort: 48123, localCapability: 'd'.repeat(64), remoteEndpointId: 'b'.repeat(64),
+      observedPath: 'direct' as const, close: async () => undefined,
+    }));
+    const { open } = createDialFixture(openTunnel, undefined, null);
+    await expect(open({ operationId: 'operation-dial', sourceMachineId: 'machine-source',
+      targetMachineId: 'machine-target', flow: 'workspace_sync' })).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+    expect(openTunnel).not.toHaveBeenCalled();
+  });
 
   it('settles promptly on cancellation while a native dial is pending and closes a late tunnel handle', async () => {
     let settleDial!: (value: {

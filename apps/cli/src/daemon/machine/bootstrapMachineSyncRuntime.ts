@@ -441,7 +441,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
         // readiness branches are admitted by their own resolvers below.
         allowedFlows: ['finite_transfer', 'workspace_sync', 'tcp_tunnel'] as const,
         resolveTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
-        resolveApplicationTarget: async ({ handshake, signal }) => {
+        resolveApplicationTarget: async ({ handshake, authenticatedRemoteEndpointId, signal }) => {
           if (handshake.flow === 'tcp_tunnel') {
             // The outer carrier always reaches the canonical tunnel listener.
             // Signed destination/port admission and grant consumption stay in
@@ -460,6 +460,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
           if (handshake.initiator.kind !== 'machine') return null;
           const ingress = await params.acquireWorkspaceSyncMachineIngress({
             actorAccountId: handshake.accountId,
+            authenticatedRemoteEndpointId,
             operationId: handshake.operationId,
             sourceMachineId: handshake.initiator.machineId,
             targetMachineId: handshake.target.machineId,

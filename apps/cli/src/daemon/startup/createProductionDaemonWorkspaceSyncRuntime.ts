@@ -606,6 +606,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     readProjectWorkerDependencies?: (workspaceRefId: string, relationshipId?: string) => readonly ProjectWorkerDependencyV1[];
     readTrackedSessionDirectories?: () => Iterable<string>;
     openMachineCarrierTunnel?: WorkspaceSyncMachineTunnelOpen;
+    readExpectedMachineEndpoint?(request: Parameters<NonNullable<Parameters<typeof createWorkspaceSyncTargetAuthority>[0]['readExpectedMachineEndpoint']>>[0],
+      credentials: StoredCredentials): Promise<string | null | undefined>;
     createRequesterMachineCarrierTunnel?: (request: Readonly<{ credentials: StoredCredentials; accountId: string }>) => WorkspaceSyncMachineTunnelOpen | undefined;
     privateCheckout?: PrivateProjectCheckoutOpenRuntime;
     openManagedProjectWorkspace?: Parameters<typeof ensureAcceptedManagedWorkspaceTarget>[0]['openTarget'];
@@ -848,6 +850,14 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     localServerId: semanticServerId,
     localMachineId: input.localMachineId,
     localAccountId: readAccountIdFromToken(input.credentials.token) ?? undefined,
+    ...(input.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: async request => {
+      if (request.actorAccountId === installedAccountId) return input.readExpectedMachineEndpoint!(request, input.credentials);
+      const capture = resolvePrivateExecutionByOperationOrRelationship(request.operationId)?.execution;
+      if (capture?.accountRowsCustody.accountId === request.actorAccountId && capture.accountRowsCustody.serverId === semanticServerId) {
+        return input.readExpectedMachineEndpoint!(request, capture.credentials);
+      }
+      return undefined;
+    } } : {}),
     ...(input.resolveProjectRuntime ? { resolveProjectRuntime: input.resolveProjectRuntime } : {}),
     getProjectSnapshot: operationId => {
       const retained = operationId ? executionRegistry()?.findByOperationOrRelationship(operationId) : null;
@@ -1351,6 +1361,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           return { ...target, holderPath: target.holderPath, helperPath: target.helperPath };
         };
         const network: PrivateProjectSyncNetwork = {
+          ...(input.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: pin =>
+            input.readExpectedMachineEndpoint!(pin, request.credentials) } : {}),
           inspectNativeWorkspaceLocation: async ({ signal }) =>
             runWithHolderWorkspaceSource({ target: nativeScmTarget(), rootPath: request.target.rootPath, signal: signal ?? lifetime.signal }, () =>
               inspectWorkspaceLocationWithScmWorkspace({ candidatePath: request.target.rootPath, signal: signal ?? lifetime.signal })),
@@ -2566,6 +2578,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         callMachineRpc: factories.callMachineRpc,
         ...(input.callWorkspaceSeedExport ? { callWorkspaceSeedExport: input.callWorkspaceSeedExport } : {}),
         ...(openMachineCarrierTunnel ? { openMachineCarrierTunnel } : {}),
+        ...(input.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: pin =>
+          input.readExpectedMachineEndpoint!(pin, request.credentials) } : {}),
         readChildMachineFacts: async (machineIds, signal) => readWorkspaceSyncChildMachineFacts({
           credentials: request.credentials, serverId: semanticServerId,
           serverHttpBaseUrl: request.accountRowsCustody.serverHttpBaseUrl,

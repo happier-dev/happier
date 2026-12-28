@@ -20,6 +20,7 @@ import { publishDaemonHostEvent } from './events/publishDaemonHostEvent';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { readRequesterAccountActionContext } from './sessionEncryption/requesterAccountActionContext';
 import { enableLocalSessionRpcCalls } from '@/session/transport/rpc/localSessionRpcChannel';
+import { readExpectedMachineEndpoint } from './peer/iroh/machineCarrier';
 import { createServiceExportMachineForward } from './peer/iroh/serviceExportMachineForward';
 import { observeSourceRuntimeDependencies } from '@happier-dev/cli-common/sourceRuntimeEntries';
 import { combineRecordingStorageOwners, type RecordingStorageOwner } from './recording/service';
@@ -2086,6 +2087,16 @@ export async function startDaemon(
       resolveRequesterWorkFolder({ machineId, custodianAccountId: externalActionAccountId, agentIsolation,
         resolveCurrentMachineExecutionOriginContext }, requester, work, homeTransportCancellation.signal, signal);
     const deploymentAccountHomeServerId = configuration.activeServerId;
+    const readMachineCarrierTarget = async (client: typeof api, accountId: string, targetMachineId: string, signal?: AbortSignal) => {
+      const publication = await client.getMachine(targetMachineId, { carrierPublication: true, signal });
+      if (!publication) return null;
+      return {
+        id: publication.id,
+        operationProtocolCapabilities: publication.operationProtocolCapabilities,
+        operationProtocolCapabilitiesRevision: publication.operationProtocolCapabilitiesRevision,
+        expectedRemoteEndpointId: readExpectedMachineEndpoint(publication, accountId),
+      };
+    };
     const acquireServiceExportForward: NonNullable<ApiMachineClientLifecycleDependencies['acquireServiceExportForward']> = async input => {
         const runtime = machineIrohRuntime;
         const authorization = input.context.externalActionExecutionAuthorization;
@@ -2098,7 +2109,7 @@ export async function startDaemon(
         const nativeForward = await createServiceExportMachineForward({ accountId, localMachineId: machineId, runtime,
           resolveTrustRoots: resolvePeerMediationTrustRoots,
           readTargetMachine: (targetMachineId, signal) => runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(),
-            () => requesterApi.getMachine(targetMachineId, { signal })),
+            () => readMachineCarrierTarget(requesterApi, accountId, targetMachineId, signal)),
           mintGrant: (request, signal) => runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(),
             () => requesterApi.mintPeerMediationRouteGrant(request, { signal })),
         })({ targetMachineId: input.targetMachineId, serviceExport: input.serviceExport, signal: input.signal,
@@ -4761,7 +4772,9 @@ export async function startDaemon(
                 runtime: machineIrohRuntime,
                 resolveTrustRoots: resolvePeerMediationTrustRoots,
                 resolveVerifiedHomeId,
-                readTargetMachine: async (targetMachineId, signal) => await api.getMachineOperationCapabilities(targetMachineId, { signal }),
+                readTargetMachine: (targetMachineId, signal) => api.getMachineOperationCapabilities(targetMachineId, { signal }),
+                readWorkspaceSyncTargetMachine: (targetMachineId, signal) =>
+                  readMachineCarrierTarget(api, externalActionAccountId, targetMachineId, signal),
                 mintGrant: async (request, signal) => await api.mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
               })
               : undefined;
@@ -4779,6 +4792,12 @@ export async function startDaemon(
               localMachineId: registeredMachineId,
               releaseChannel: configuration.publicReleaseRing,
               credentials,
+              readExpectedMachineEndpoint: (request, actorCredentials) => runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(), async () => {
+                const client = await api.forCredentials(actorCredentials);
+                const publication = await client.getMachine(request.sourceMachineId, { carrierPublication: true, signal: request.signal });
+                if (!publication && await client.getAccountEncryptionMode({ signal: request.signal }) === 'plain') return undefined;
+                return readExpectedMachineEndpoint(publication, request.actorAccountId, request.sourceCustodianAccountId);
+              }),
               openManagedProjectWorkspace,
               openManagedWorkspaceTarget: ({ workspace, relationshipId, requesterAccountId, lifetime }) =>
                 managedMachinePolicyAdapter.openWorkspaceSyncTarget({ managedId: workspace.managedId,
@@ -4831,6 +4850,8 @@ export async function startDaemon(
                   return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: registeredMachineId,
                     runtime: workspaceMachineIrohRuntime, resolveTrustRoots: resolvePeerMediationTrustRoots, resolveVerifiedHomeId,
                     readTargetMachine: async (machineId, signal) => (await requesterApi).getMachineOperationCapabilities(machineId, { signal }),
+                    readWorkspaceSyncTargetMachine: async (machineId, signal) =>
+                      readMachineCarrierTarget(await requesterApi, accountId, machineId, signal),
                     mintGrant: async (request, signal) => (await requesterApi).mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
                   });
                 },
