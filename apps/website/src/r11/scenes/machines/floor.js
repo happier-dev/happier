@@ -8,7 +8,7 @@ import { AX, AY, pen, placeOf } from './iso.js';
 const PLACES = [
   { kind: 'laptop', name: 'maya-mbp', what: 'Your laptop', at: 'on your laptop', u: -430, v: 240, pu: -0.25, pv: 128 },
   { kind: 'rack', name: 'shop-box', what: 'A rented server', at: 'on your rented server', u: -88, v: 204, pu: 0.25, pv: 160 },
-  { kind: 'box', name: 'Sandbox', what: 'Lives for one job', at: 'in a fresh sandbox', u: 246, v: 254, pu: -0.25, pv: 280 },
+  { kind: 'box', name: 'Sandbox', what: 'Room for a few agents', at: 'in a cloud sandbox', u: 246, v: 254, pu: -0.25, pv: 280 },
   { kind: 'cloud', name: 'Cloud computer', what: 'Started from your phone', at: 'on a cloud computer', u: 566, v: 190, pu: 0.25, pv: 310 },
   { kind: 'home', name: 'home-server', what: 'Under the stairs', at: 'on your home server', u: -722, v: 160, pu: 0.02, pv: 430 },
 ];

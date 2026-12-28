@@ -1,0 +1,35 @@
+/* The car park (src/r11/scenes/parking.js): a computer's memory from above, on its own dark ground in both themes. Machines and Monitoring show it. */
+.ed--scenes .ed-sec:has(.pk) { overflow: clip; margin-top: clamp(104px, 12.5vw, 184px); padding-block: clamp(76px, 7.4vw, 120px) clamp(56px, 5.4vw, 84px); background: #1d2026; color: #fff; --fg: #fff; --fg-2: rgba(255, 255, 255, .72); --line: rgba(255, 255, 255, .16); --line-2: rgba(255, 255, 255, .3); }
+.ed--scenes .ed-sec:has(.pk) + .ed-sec { padding-top: clamp(104px, 11vw, 168px); }
+.ed--scenes .ed-sec:has(.pk) :is(h2, .ed-lede) { color: #fff; }
+.ed--scenes .ed-sec:has(.pk) .ed-lede { opacity: .84; }
+.ed--scenes .ed-sec:has(.pk) .ed-head { margin-bottom: 30px; }
+.ed--scenes .pk :is(p, ul) { margin: 0; padding: 0; list-style: none; }
+.ed--scenes .pk i { font-style: normal; }
+.ed--scenes .pk > canvas { display: block; width: 100%; height: 372px; margin-top: 22px; }
+.ed--scenes .pk__s { display: grid; justify-items: center; gap: 3px; padding: 0 var(--gutter) !important; text-align: center; font-size: 16.5px; line-height: 1.45; color: rgba(255, 255, 255, .78); }
+.ed--scenes .pk__s b { font-size: var(--t3); font-weight: 400; letter-spacing: -.02em; }
+.ed--scenes .pk__s b i { font-weight: 500; font-variant-numeric: tabular-nums; color: #8fe3b5; transition: color .4s; }
+.ed--scenes .pk__s[data-s="bad"] b i { color: #ffa08f; }
+.ed--scenes .pk .pk__l { display: grid; grid-template-columns: repeat(5, auto); justify-content: center; gap: 14px clamp(24px, 3.4vw, 60px); padding: 26px var(--gutter) 0; font-size: 14px; line-height: 1.4; }
+.ed--scenes .pk__l li { position: relative; display: grid; align-content: start; gap: 2px; padding-left: 26px; color: rgba(255, 255, 255, .68); }
+.ed--scenes .pk__l li::before { content: ""; position: absolute; left: 0; top: 1px; width: 12px; height: 20px; border-radius: 4px; background: var(--hue); transition: transform .5s, opacity .5s; }
+.ed--scenes .pk__l li[data-on]::before { opacity: .3; transform: translateX(6px); }
+.ed--scenes .pk__l b { font-size: 15px; font-weight: 500; letter-spacing: -.012em; color: #fff; }
+.ed--scenes .pk__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; padding: 28px var(--gutter) 0; }
+.ed--scenes .pk__k button { display: flex; align-items: center; gap: 12px; height: 46px; padding: 0 20px; border-radius: 14px; font-size: 15.5px; font-weight: 500; color: #fff; background: rgba(255, 255, 255, .12); transition: opacity .3s; }
+.ed--scenes .pk__k button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.ed--scenes .pk__k button:disabled { opacity: .4; }
+.ed--scenes .pk__k i { position: relative; width: 38px; height: 22px; border-radius: 11px; background: rgba(255, 255, 255, .26); transition: background .25s; }
+.ed--scenes .pk__k i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .25s; }
+.ed--scenes .pk__k [aria-checked="true"] i { background: #3fa873; }
+.ed--scenes .pk__k [aria-checked="true"] i::after { transform: translateX(16px); }
+@media (max-width: 1000px) { .ed--scenes .pk .pk__l { grid-template-columns: repeat(3, auto); } }
+@media (max-width: 819px) {
+  .ed--scenes .ed-sec:has(.pk) .ed-head { margin-bottom: 26px; }
+  .ed--scenes .pk > canvas { height: 326px; }
+  .ed--scenes .pk__s { min-height: 78px; align-content: end; }
+  .ed--scenes .pk__s span { text-wrap: balance; }
+  .ed--scenes .pk .pk__l { grid-template-columns: repeat(2, auto); }
+}
+@media (prefers-reduced-motion: reduce) { .ed--scenes .pk * { transition: none !important; } }

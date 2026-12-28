@@ -122,3 +122,8 @@
   .ed--scenes .ed-tabs__rail { gap: 0; }
   .ed--scenes .ed-tabs__tab { padding: 0 12px; font-size: 14.5px; }
 }
+/* Facts under a scene (facts() in markup.js). The scene has the stage: they start well below it, behind a thin line, in small quiet columns. */
+.ed--scenes .sc-facts { list-style: none; box-sizing: border-box; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 24px 44px; width: min(1040px, 100% - 2 * var(--gutter)); margin: clamp(64px, 6.4vw, 104px) auto 0; padding: 28px 0 0; border-top: 1px solid var(--line); font-size: 14.5px; line-height: 1.5; color: var(--fg-2); }
+.ed--scenes .sc-facts b { display: block; margin-bottom: 4px; font-size: 15.5px; font-weight: 500; line-height: 1.35; letter-spacing: -.01em; color: var(--fg); }
+.ed--scenes .sc-facts a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+@media (max-width: 819px) { .ed--scenes .sc-facts { gap: 18px; margin-top: 52px; } }
