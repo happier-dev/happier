@@ -39,6 +39,7 @@ import { resolveNotificationSavedHome as findSavedServerProfile } from '../resol
 import type { ActivityInteractionCommand } from '@/activity/actions/resolveActivityInteractionCommand';
 import { executeGuardStopWarningAction, reconcileGuardStopWarningNotifications } from '../guardStopWarningLifecycle';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { claimNotificationNavigationIntent, navigateWithNotificationAccount, type NotificationAccountNavigationTarget, type NotificationNavigationIntent } from './navigateWithNotificationAccount';
 import { usePluginNotificationCategories } from './usePluginNotificationCategories';
 import { subscribeDesktopNotificationResponses } from '../channels/tauriNotificationPlugin';
@@ -164,10 +165,31 @@ export function useNotificationResponseRouting(params: Readonly<{
     const [handledNavigationResponsesSet] = React.useState(() => new Set<string>());
     const handledNavigationResponses = React.useRef(handledNavigationResponsesSet);
     const refreshAuthRef = React.useRef(params.refreshAuth);
+    const supportsNotificationResponses = Platform.OS !== 'web' || (isDesktopHost() && desktopHostKind() === 'tauri');
+    const activeAccount = useActiveServerAccountScopeLifetime(params.enabled && supportsNotificationResponses);
 
     React.useEffect(() => {
         refreshAuthRef.current = params.refreshAuth;
     }, [params.refreshAuth]);
+
+    const restorePendingNavigation = React.useCallback((isDisposed: () => boolean, requireBoundRecord: boolean): boolean => {
+        if (isDisposed()) return false;
+        const pending = getPendingNotificationNav();
+        if (!pending || (requireBoundRecord && !pending.accountId) || !isNotificationServerActive(pending)) return false;
+
+        clearPendingNotificationNav();
+        const admittedServerId = resolveAdmittedNotificationServerId(pending.serverId);
+        const route = admittedServerId
+            ? withInternalRouteQueryParams(pending.route, { serverId: admittedServerId })
+            : pending.route;
+        fireAndForget(navigateWithNotificationAccount({
+            target: { ...pending, route },
+            navigate: () => { navigateExplicit(route); },
+            refreshAuth: refreshAuthRef.current,
+            isDisposed,
+        }), { tag: 'notificationSessionNavigation' });
+        return true;
+    }, [navigateExplicit]);
 
     React.useEffect(() => {
         if (!params.enabled) {
@@ -273,16 +295,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                 route: createActivitySurfaceSessionRoute(pendingAction.sessionId, pendingAction.serverId) });
         }
 
-        const pending = getPendingNotificationNav();
-        const restoredSavedNavigation = pending && isNotificationServerActive(pending);
-        if (restoredSavedNavigation) {
-            clearPendingNotificationNav();
-            const admittedServerId = resolveAdmittedNotificationServerId(pending.serverId);
-            const route = admittedServerId
-                ? withInternalRouteQueryParams(pending.route, { serverId: admittedServerId })
-                : pending.route;
-            navigateToNotificationAccount({ ...pending, route }, () => { navigateExplicit(route); });
-        }
+        const restoredSavedNavigation = restorePendingNavigation(() => cancellation.signal.aborted, false);
 
         const maybeRedirectFromResponse = (response: unknown, defaultActionIdentifier: string, allowExecution = true, expectedAccountId?: string) => {
             const parsed = parseNotificationTap({
@@ -491,5 +504,12 @@ export function useNotificationResponseRouting(params: Readonly<{
             subscription?.remove();
             recoverySubscription?.();
         };
-    }, [params.enabled]);
+    }, [params.enabled, restorePendingNavigation]);
+
+    React.useEffect(() => {
+        if (!activeAccount) return;
+        let disposed = false;
+        restorePendingNavigation(() => disposed || !activeAccount.isCurrent(), true);
+        return () => { disposed = true; };
+    }, [activeAccount, restorePendingNavigation]);
 }
