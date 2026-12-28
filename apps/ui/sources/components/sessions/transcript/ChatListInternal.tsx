@@ -165,6 +165,7 @@ import {
     type TranscriptNavigationRuntimeAnchor,
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationRuntimeAnchors';
 import { clearTranscriptNavigationVisibilityStore } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore';
+import { readRendererVisibleSourceIndexRange } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityPublish';
 import { clearTranscriptLeadingRowStore } from '@/components/sessions/transcript/viewport/visibility/transcriptLeadingRowStore';
 import { TranscriptPlanStepPin } from '@/components/sessions/transcript/planSteps/TranscriptPlanStepPin';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
@@ -464,6 +465,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const resetOlderPaginationRef = React.useRef<() => void>(() => {});
     const observeCommittedProjectionLayoutRef = React.useRef<() => void>(() => {});
     const wantsPinnedRef = React.useRef(true);
+    const foldBodyHeadersRef = React.useRef<ReadonlyMap<string, TranscriptPlanStepUnitItem> | null>(null);
     const pinThresholdPxRef = React.useRef(72);
     const lastExplicitWebScrollIntentAtMsRef = React.useRef(Number.NEGATIVE_INFINITY);
     const nativeTranscriptTouchStartYRef = React.useRef<number | null>(null);
@@ -689,6 +691,23 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const recordLocalTranscriptInteractionIntent = React.useCallback(() => {
         recordLocalTranscriptInteractionIntentRef.current();
     }, []);
+    const readPlanStepViewport = React.useCallback(() => {
+        const headers = foldBodyHeadersRef.current;
+        if (!headers?.size || wantsPinnedRef.current) return null;
+        const range = readRendererVisibleSourceIndexRange(listRef.current);
+        return range ? { range, headers, rows: listDataRef.current } : null;
+    }, []);
+    const readVisiblePlanSteps = React.useCallback(() => {
+        const viewport = readPlanStepViewport();
+        if (!viewport) return null;
+        const { range, headers, rows } = viewport;
+        const stepIds = new Set<string>();
+        for (let index = range.startIndex; index <= range.endIndex; index += 1) {
+            const step = headers.get(rows[index]?.id ?? '');
+            if (step) stepIds.add(step.stepId);
+        }
+        return stepIds;
+    }, [readPlanStepViewport]);
     const prepareLocalHeightChange = React.useCallback((
         mutation: TranscriptRowLayoutMutation,
     ): 'anchor' | 'bottom' | 'none' => {
@@ -714,6 +733,8 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         showToolSteps,
     } = useTranscriptExpansionState({
         showToolCalls: props.toolChromeCommon.showToolCalls,
+        planSteps: props.planSteps,
+        readVisiblePlanSteps,
         recordLocalTranscriptInteractionIntent,
         prepareLocalHeightChange,
     });
@@ -1103,6 +1124,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     });
     const {
         buildRowShellSignature,
+        foldBodyHeaders,
         decomposedItems,
         displayItems,
         getItemType,
@@ -1126,6 +1148,25 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         targetWindowActive,
         targetWindowHostFacts,
     } = itemsPipeline;
+    // Legend keeps a surviving key in place. If a fold removes it, place its surviving header through the
+    // renderer's keyed placement, using the previous committed window before Legend receives the new rows.
+    const foldedAnchorIndex = React.useMemo(() => {
+        const viewport = readPlanStepViewport();
+        if (!viewport) return -1;
+        const { range, headers, rows } = viewport;
+        const anchor = rows[range.newestFirst ? range.endIndex : range.startIndex];
+        if (!anchor) return -1;
+        const header = headers.get(anchor.id);
+        if (!header || foldBodyHeaders.has(anchor.id)) return -1;
+        const index = listData.findIndex(item =>
+            item.id === header.id && item.kind === 'transcript-plan-step' && !item.expanded);
+        return index >= 0 && !listData.some(item => item.id === anchor.id) ? index : -1;
+    }, [foldBodyHeaders, listData, readPlanStepViewport]);
+    useCommittedTranscriptRef(foldBodyHeadersRef, foldBodyHeaders);
+    React.useLayoutEffect(() => {
+        if (foldedAnchorIndex < 0 || !viewportCommandController.canWrite('follow')) return;
+        listRef.current?.scrollToIndex({ index: foldedAnchorIndex, viewPosition: 0, animated: false });
+    }, [foldedAnchorIndex, listData, viewportCommandController]);
     const { commitExplicitReturnToLiveTailState, handleRendererAtEndChange } = useTranscriptLiveTailIntentHost({
         commitBottomFollowModeState,
         commitJumpToBottomDistanceForVisibilityRef,

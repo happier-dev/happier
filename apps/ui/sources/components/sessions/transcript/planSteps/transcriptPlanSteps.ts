@@ -29,6 +29,10 @@ export type TranscriptPlanStep = Readonly<{
     completedSeq: number | null;
 }>;
 
+export function isTranscriptPlanStepActive(step: TranscriptPlanStep): boolean {
+    return step.status !== 'complete' && step.status !== 'cancelled';
+}
+
 export type TranscriptPlanSteps = Readonly<{
     /** Started steps, in plan order. */
     steps: readonly TranscriptPlanStep[];

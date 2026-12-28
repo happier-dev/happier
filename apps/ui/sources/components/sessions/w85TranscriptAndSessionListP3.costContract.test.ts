@@ -5,9 +5,9 @@ import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDi
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { NormalizedSessionOrganizationState } from '@/sync/domains/session/organization/types';
 
-import { buildChatListItems, buildChatListItemsCached } from './chatListItems';
+import { buildChatListItems, buildChatListItemsCached, type ChatListItem } from './chatListItems';
 import {
-    buildTranscriptFoldBodyRowIds,
+    buildTranscriptFoldBodyHeaders,
     buildTranscriptRunRowTrailingGaps,
 } from './transcript/rowHost/transcriptRowRhythm';
 import {
@@ -159,19 +159,19 @@ describe('W85 Transcript, Markdown & Session List Pass 3 cost contracts', () => 
         expect(appended.items[0]?.kind === 'tool-calls-group' && appended.items[0].toolMessageIds).toEqual(ids);
     });
 
-    it('transcriptRowRhythm keeps empty Set/Map identities stable and reads each message at most once per pass', () => {
+    it('transcriptRowRhythm keeps empty Map identities stable and reads each message at most once per pass', () => {
         const messagesById: Record<string, Message> = {};
-        const items: Array<{ id: string; kind: string; messageId?: string }> = [];
+        const items: Array<Extract<ChatListItem, { kind: 'message' }>> = [];
         for (let i = 0; i < 100; i += 1) {
             const id = `m-${i}`;
             messagesById[id] = i % 3 === 0
                 ? makeToolCallMessage(id, 1000 + i, i + 1)
                 : { kind: 'agent-text', id, localId: null, createdAt: 1000 + i, text: `reply ${i}`, isThinking: i % 3 === 1 };
-            items.push({ id: `row:${id}`, kind: 'message', messageId: id });
+            items.push({ id: `row:${id}`, kind: 'message', messageId: id, createdAt: 1000 + i, seq: i + 1 });
         }
 
-        const fold1 = buildTranscriptFoldBodyRowIds(items);
-        const fold2 = buildTranscriptFoldBodyRowIds([...items]);
+        const fold1 = buildTranscriptFoldBodyHeaders(items);
+        const fold2 = buildTranscriptFoldBodyHeaders([...items]);
         expect(fold1.size).toBe(0);
         expect(fold1).toBe(fold2);
 

@@ -8,7 +8,7 @@ import type { TranscriptListOrientation } from '@/components/sessions/transcript
 import type { ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 import { buildTranscriptTurnUnits } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import { useUnistyles } from 'react-native-unistyles';
-import { buildTranscriptFoldBodyRowIds, buildTranscriptRunRowTrailingGaps } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
+import { buildTranscriptFoldBodyHeaders, buildTranscriptRunRowTrailingGaps } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
 import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { useQuietWorkflowTurnIds } from './useQuietWorkflowTurnIds';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
@@ -68,6 +68,7 @@ import { useCommittedTranscriptProjectionSnapshot } from '@/components/sessions/
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { insertTranscriptMarkers, type TranscriptMarkerInputs } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import {
+    isTranscriptPlanStepActive,
     toolMessageAwaitsApproval,
     type TranscriptPlanSteps,
 } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
@@ -246,7 +247,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             steps: planSteps,
             runningTurnId,
             resolveDisclosure: ({ step, memberMessageIds, toolMessageIds }) => resolvePlanStepDisclosure(step.id, {
-                active: step.status !== 'complete' && step.status !== 'cancelled',
+                active: isTranscriptPlanStepActive(step),
                 holdsUnread: memberMessageIds.some(isUnread),
                 awaitsApproval: (hasPendingToolApproval ? memberMessageIds : toolMessageIds).some((messageId) => {
                     const message = getTurnMessageById(messageId);
@@ -405,8 +406,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         [runRowTrailingGaps],
     );
     // The rows an open plan step holds draw indented under its title (`TranscriptFoldBody`), decided over the list once.
-    const foldBodyRowIds = React.useMemo(() => buildTranscriptFoldBodyRowIds(listData), [listData]);
-    const resolveRowInFoldBody = React.useCallback((itemId: string): boolean => foldBodyRowIds.has(itemId), [foldBodyRowIds]);
+    const foldBodyHeaders = React.useMemo(() => buildTranscriptFoldBodyHeaders(listData), [listData]);
+    const resolveRowInFoldBody = React.useCallback((itemId: string): boolean => foldBodyHeaders.has(itemId), [foldBodyHeaders]);
 
     useCommittedTranscriptProjectionSnapshot({
         canonicalWindowedItems,
@@ -503,7 +504,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             fontScaleKey: rowFontScaleKey,
         }),
         runRowTrailingGaps.get(item.id),
-        foldBodyRowIds.has(item.id),
+        foldBodyHeaders.has(item.id),
     ), [
         activeThinkingMessageId,
         expandedToolCallsAnchorMessageIds,
@@ -517,7 +518,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         rowFontScaleKey,
         rowWidthBucket,
         runRowTrailingGaps,
-        foldBodyRowIds,
+        foldBodyHeaders,
         sessionActive,
     ]);
 
@@ -630,6 +631,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
 
     return React.useMemo(() => ({
         activePlanStepPin,
+        foldBodyHeaders,
         buildRowShellSignature,
         resolveRunRowTrailingGapPx,
         resolveRowInFoldBody,
@@ -661,6 +663,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         targetWindowHostFacts,
     }), [
         activePlanStepPin,
+        foldBodyHeaders,
         buildRowShellSignature,
         canonicalWindowedItems,
         decomposedItems,

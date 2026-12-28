@@ -100,7 +100,7 @@ export type TranscriptItemRendererDeps = Readonly<{
     props: ChatListInternalProps;
     /** The space after a run row, decided from its neighbour; `null` for a row that draws its own band. */
     resolveRunRowTrailingGapPx: (itemId: string) => number | null;
-    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyRowIds`). */
+    /** The row sits in an open plan step's body (`buildTranscriptFoldBodyHeaders`). */
     resolveRowInFoldBody?: (itemId: string) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     /** Stable, mounted transcript viewport target for operation cards that retire themselves. */

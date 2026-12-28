@@ -69,7 +69,7 @@ export const TranscriptFoldHeader = React.memo(function TranscriptFoldHeader(pro
 /**
  * An open fold's body: the rows a plan step holds, indented to the fold's title beside the fold's gutter line (the
  * Tool calls scaffold's 2px line, 10% event ink), on the transcript's one centred column. One rule for every kind of
- * row the row host places in a body (`buildTranscriptFoldBodyRowIds`); each row keeps its own frame inside it. It
+ * row the row host places in a body (`buildTranscriptFoldBodyHeaders`); each row keeps its own frame inside it. It
  * adds no height, so a row's estimate is unchanged; its narrower width is part of the row's measured identity.
  */
 export function TranscriptFoldBody(props: Readonly<{ children: React.ReactNode }>) {
