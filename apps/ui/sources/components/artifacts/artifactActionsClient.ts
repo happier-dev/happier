@@ -43,7 +43,9 @@ type SurfaceActionId = 'artifact.get' | 'artifact.export' | 'artifact.revisions.
 const SURFACE_OUTPUT_SCHEMAS = { ...ArtifactActionOutputSchemasV1, ...DocCollaborationActionOutputSchemasV1,
     ...ArtifactAccessActionOutputSchemasV1, 'widgets.area.layout.delete': WidgetInstanceActionOutputSchemasV1['widgets.area.layout.delete'] };
 type SurfaceActionResult<Id extends SurfaceActionId> = z.infer<(typeof SURFACE_OUTPUT_SCHEMAS)[Id]>;
-type ArtifactActionOperation = Pick<UiActionOperation, 'confirmed' | 'defaultSessionId' | 'signal'>;
+type ArtifactActionOperation = Pick<UiActionOperation, 'confirmed' | 'defaultSessionId' | 'signal' | 'deliverArtifactRevisionHead'>;
+type ArtifactRevisionHead = Parameters<NonNullable<UiActionOperation['deliverArtifactRevisionHead']>>[1];
+type ArtifactHistoryRead = SurfaceActionResult<'artifact.revisions.list'> & Readonly<{ currentRevision?: ArtifactRevisionHead }>;
 
 function readRecord(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -72,6 +74,7 @@ export function createMountedArtifactActionExecute(execute: ReturnType<typeof us
     const dispatch = (confirmed?: true): FrontDoorActionExecute['confirmed'] => (actionId, input, context) => execute(actionId, input, {
         ...(context?.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
         ...(context?.signal ? { signal: context.signal } : {}),
+        ...(context?.deliverArtifactRevisionHead ? { deliverArtifactRevisionHead: context.deliverArtifactRevisionHead } : {}),
         ...(confirmed ? { confirmed } : {}),
     });
     return Object.assign(dispatch(), { confirmed: dispatch(true) });
@@ -83,6 +86,7 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
         ...(operation?.defaultSessionId ? { defaultSessionId: operation.defaultSessionId } : {}),
         ...(operation?.signal ? { signal: operation.signal } : {}),
+        ...(operation?.deliverArtifactRevisionHead ? { deliverArtifactRevisionHead: operation.deliverArtifactRevisionHead } : {}),
     }).catch((error: unknown) => parseActionExecuteFailure(error));
     const readOutcome = <Id extends SurfaceActionId>(actionId: Id, result: Awaited<ReturnType<typeof dispatch>>): ArtifactActionOutcome<SurfaceActionResult<Id>> => {
         if (!result) return { ok: false, failure: { code: 'artifact_action_failed' } };
@@ -105,10 +109,15 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
     };
     // Visible receipts for the same Doc share its in-flight history read. Settled results are not cached.
     const revisionReads = new Map<string, ReturnType<typeof listRevisions>>();
-    function listRevisions(artifactId: string): Promise<ArtifactActionOutcome<SurfaceActionResult<'artifact.revisions.list'>>> {
+    function listRevisions(artifactId: string): Promise<ArtifactActionOutcome<ArtifactHistoryRead>> {
         const pending = revisionReads.get(artifactId);
         if (pending) return pending;
-        const read = run('artifact.revisions.list', { artifactId });
+        let currentRevision: ArtifactRevisionHead | undefined;
+        const read = run('artifact.revisions.list', { artifactId }, {
+            deliverArtifactRevisionHead: (id, head) => { if (id === artifactId) currentRevision = head; },
+        }).then(outcome => outcome.ok && currentRevision
+            ? { ok: true as const, value: { ...outcome.value, currentRevision } }
+            : outcome);
         revisionReads.set(artifactId, read);
         void read.finally(() => { revisionReads.delete(artifactId); });
         return read;

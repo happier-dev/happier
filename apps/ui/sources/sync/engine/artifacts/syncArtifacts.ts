@@ -1767,6 +1767,7 @@ type ArtifactRevisionReadParams = Readonly<{
     artifactDataKeys: ArtifactDataKeyCache;
     signal?: AbortSignal;
     retained?: NonNullable<ActionExecutorContext['artifactBinaryTransfer']>['retained'];
+    deliverHead?: ActionExecutorContext['deliverArtifactRevisionHead'];
 }>;
 
 async function openRetainedArtifactBody(params: Readonly<{
@@ -1831,6 +1832,15 @@ async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, ar
         const reference = ArtifactBlobReferenceV1Schema.safeParse(selected?.body);
         if (reference.success && isAddressedArtifactReadAllowedV1({ header: opened.rawHeader, body: reference.data, access: opened.access })) {
             transfer(artifact.id, await openFetchedArtifactBinary({ ...params, reference: reference.data }, mode));
+        }
+    }
+    if (params.deliverHead && opened?.rawHeader && opened.bodyVersion !== undefined) {
+        const current = revisions.find(revision => revision.bodyVersion === opened.bodyVersion);
+        const body = current ? current.body
+            : (await decryptArtifactWithBody({ ...params, artifact, resolvedDataKey: key, resolvedProvenanceDataKey: provenanceDataKey }))?.body;
+        throwIfAborted(params.signal);
+        if (typeof body === 'string' && isAddressedArtifactReadAllowedV1({ header: opened.rawHeader, body, access: opened.access })) {
+            params.deliverHead(artifact.id, { bodyVersion: opened.bodyVersion, body });
         }
     }
     return { artifactId: artifact.id, revisions, retentionCount: inventory.retentionCount };

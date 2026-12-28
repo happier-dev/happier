@@ -654,7 +654,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.revisions.list': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    return await account.listArtifactRevisions(args, signal, context.artifactBinaryTransfer?.retained);
+                    return await account.listArtifactRevisions(args, signal, context.artifactBinaryTransfer?.retained, context.deliverArtifactRevisionHead);
                 }
                 case 'artifact.revisions.restore':
                     return await account.restoreArtifactRevision(ArtifactActionInputSchemasV1[actionId].parse(input), signal, savedBy);

@@ -174,37 +174,41 @@ describe('Artifact History continuity', () => {
         }
     });
 
-    it.each([900, 390])('explains unavailable comparison without reading a foreign Home current Doc (%s)', async width => {
+    it.each([900, 390])('compares a captured Home document while another Home has the same ID (%s)', async width => {
         vi.spyOn(ReactNative, 'useWindowDimensions').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         const served = await serveActionHomes({ homes: [
             { key: 'b', serverUrl: 'https://history-unavailable-b.test', accountId: 'reader-b', currentAccount: true },
             { key: 'a', serverUrl: 'https://history-unavailable-a.test', accountId: 'reader-a', currentAccount: true },
-        ], route: request => request.path.endsWith('/revisions') ? Response.json({ retentionCount: 10, revisions: [2, 1].map(bodyVersion => ({
+        ], route: withArtifactReads(request => request.path.endsWith('/revisions') ? Response.json({ retentionCount: 10, revisions: [2, 1].map(bodyVersion => ({
             bodyVersion, body: encodePlainArtifactStoredContent({ body: `B earlier prose ${bodyVersion}` }), createdAt: bodyVersion, sizeBytes: 20,
-        })) }) : request.path === '/v1/artifacts/document' ? Response.json(storedHead) : undefined });
+        })) }) : request.path === '/v1/artifacts/document' ? Response.json({ ...storedHead, ownerAccountId: `reader-${request.home}` }) : undefined) });
         disposeHome = served.dispose;
         await served.restoreActiveConnection();
         getStorage().getState().addArtifact({ ...artifact, title: 'Foreign A title', body: 'Foreign A body' });
         const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
-        await act(async () => showArtifactHistorySheet({ artifactId: 'document', name: 'B notes', canRestore: false,
-            compareFromBodyVersion: 1, client: createArtifactActionsClient({ serverId: served.homes.b!.id, accountId: 'reader-b' }) }));
-        await waitForHomeGovernance(() => {
-            expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'artifact-history:compare-unavailable')?.props)
-                .toMatchObject({ kind: 'unavailable', title: 'artifacts.browser.history.compareUnavailable',
-                    reason: 'artifacts.browser.history.compareCurrentUnavailable' });
-        });
-        expect(screen.findAllByType(ProseDiffViewer)).toHaveLength(0);
-        expect(screen.getTextContent()).toContain('B earlier prose 1');
-        expect(screen.getTextContent()).not.toContain('Foreign A');
-        // The Action's admission and retained-body reader each read B's head. History adds no Doc read.
-        const headReads = served.requests.filter(request => request.path === '/v1/artifacts/document');
-        expect(headReads.map(request => [request.home, request.accountId])).toEqual([['b', 'reader-b'], ['b', 'reader-b']]);
-        if (width === 390) await screen.pressByTestIdAsync('artifact-history:versions');
-        await screen.pressByTestIdAsync('artifact-history:version:2');
-        expect(screen.getTextContent()).toContain('B earlier prose 2');
-        expect(served.requests.filter(request => request.path === '/v1/artifacts/document')).toEqual(headReads);
-        expect(served.requests.filter(request => request.path.endsWith('/revisions')).map(request => [request.home, request.accountId]))
-            .toEqual([['b', 'reader-b']]);
+        try {
+            await act(async () => showArtifactHistorySheet({ artifactId: 'document', name: 'B notes', canRestore: false,
+                compareFromBodyVersion: 1, client: createArtifactActionsClient({ serverId: served.homes.b!.id, accountId: 'reader-b' }) }));
+            await waitForHomeGovernance(() => {
+                expect(screen.findAllByType(ProseDiffViewer)[0]?.props).toMatchObject({
+                    oldText: 'B earlier prose 1', newText: 'Current notes',
+                });
+            });
+            expect(screen.findByTestId('artifact-history:compare-unavailable')).toBeNull();
+            expect(screen.getTextContent()).not.toContain('Foreign A');
+            const headReads = () => served.requests.filter(request => request.path === '/v1/artifacts/document' || request.path === '/v1/artifacts/read');
+            expect(headReads().map(request => [request.home, request.accountId])).toEqual([['b', 'reader-b'], ['b', 'reader-b']]);
+            if (width === 390) await screen.pressByTestIdAsync('artifact-history:versions');
+            await screen.pressByTestIdAsync('artifact-history:version:2');
+            expect(screen.findAllByType(ProseDiffViewer)[0]?.props).toMatchObject({
+                oldText: 'B earlier prose 2', newText: 'Current notes',
+            });
+            expect(headReads()).toHaveLength(2);
+            expect(served.requests.filter(request => request.path.endsWith('/revisions')).map(request => [request.home, request.accountId]))
+                .toEqual([['b', 'reader-b']]);
+        } finally {
+            await screen.unmount();
+        }
     });
     it('does not fetch retained binary History from a different active Home', async () => {
         vi.spyOn(ReactNative, 'useWindowDimensions').mockReturnValue({ width: 900, height: 900, scale: 1, fontScale: 1 });

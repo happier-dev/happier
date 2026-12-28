@@ -89,7 +89,11 @@ function revisionSubtitle(createdAt: number, provenance: ArtifactRevisionProvena
     return labels.join(' · ');
 }
 
-type HistoryData = Readonly<{ revisions: readonly Revision[]; retentionCount: number }>;
+type HistoryData = Readonly<{
+    revisions: readonly Revision[];
+    retentionCount: number;
+    currentRevision?: Readonly<{ bodyVersion: number; body: string }>;
+}>;
 type HistoryState = Readonly<{
     client: ArtifactActionsClient;
     artifactId: string;
@@ -204,9 +208,10 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const [unreadableBodyVersion, setUnreadableBodyVersion] = React.useState<number | null>(null);
     const [refreshIntent, requestRefresh] = React.useReducer((intent: number) => intent + 1, 0);
     const artifactId = props.artifactId;
-    const current = artifact?.bodyVersion;
+    const cachedBodyVersion = artifact?.bodyVersion;
     const compareFrom = props.compareFromBodyVersion;
     const history = state?.client === client && state.artifactId === artifactId ? state : null;
+    const current = history?.data?.currentRevision?.bodyVersion ?? cachedBodyVersion;
     const historyFailure = history?.failure ?? null;
     const selected = selection?.client === client && selection.artifactId === artifactId ? selection.bodyVersion : null;
     const historyRevisions = history?.data?.revisions;
@@ -258,8 +263,9 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             const revisions: Revision[] = outcome.value.revisions
                 .map((row): Revision => ('body' in row ? row : { ...row, body: null }))
                 .sort((a, b) => b.bodyVersion - a.bodyVersion);
-            setState({ client, artifactId, data: { revisions, retentionCount: outcome.value.retentionCount }, loading: false, failure: null });
-            const earlier = revisions.filter(revision => revision.bodyVersion !== current);
+            const { currentRevision, retentionCount } = outcome.value;
+            setState({ client, artifactId, data: { revisions, retentionCount, currentRevision }, loading: false, failure: null });
+            const earlier = revisions.filter(revision => revision.bodyVersion !== (currentRevision?.bodyVersion ?? cachedBodyVersion));
             setSelection(previous => {
                 if (previous?.client === client && previous.artifactId === artifactId
                     && earlier.some(revision => revision.bodyVersion === previous.bodyVersion)) return previous;
@@ -270,7 +276,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             });
         });
         return () => { active = false; };
-    }, [client, artifactId, compareFrom, current, refreshIntent]);
+    }, [client, artifactId, compareFrom, cachedBodyVersion, refreshIntent]);
 
     const restore = React.useCallback(async (bodyVersion: number) => {
         if (!artifact || artifact.bodyVersion === undefined) return;
@@ -325,7 +331,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const earlier = derivedHistory.earlier;
     const chosen = earlier.find((revision) => revision.bodyVersion === selected) ?? (sideBySide ? earlier[0] ?? null : null);
     const versionNumber = (revision: Revision) => revision.bodyVersion;
-    const currentBody = derivedHistory.currentRevision?.body ?? artifact?.body ?? null;
+    const currentBody = history.data.currentRevision?.body ?? derivedHistory.currentRevision?.body ?? artifact?.body ?? null;
     const compareUnavailableReason = compareFrom === undefined ? null
         : currentBody === null ? 'artifacts.browser.history.compareCurrentUnavailable'
             : !derivedHistory.hasCompareFrom

@@ -1107,6 +1107,8 @@ export type ActionExecutorContext = Readonly<{
   projectSetupSetRootInput?: import('../../projects/projectSetupSetV1.js').ProjectSetupSetInputV1;
   /** A host child projecting protected content reads without publishing or preparing recipient keys. */
   artifactReadOnly?: true;
+  /** One History read's decoded prose head, delivered in-process alongside the retained revisions. */
+  deliverArtifactRevisionHead?: (artifactId: string, head: Readonly<{ bodyVersion: number; body: string }>) => void;
   /** One local Action effect. Function-only custody stays outside RPC, durable approval, and Action input. */
   artifactBinaryTransfer?: Readonly<{
     expectedHomeServerId?: string;

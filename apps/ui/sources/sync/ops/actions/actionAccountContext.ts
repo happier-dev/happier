@@ -1580,7 +1580,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             },
             workflowArtifacts, homeHubArtifactTransport, artifactAccessGrants, nameArtifact, encodeArtifactListCursor, listArtifacts, readOpenedArtifactListPage,
             listArtifactRevisions: async (input: ArtifactActionInputV1<'artifact.revisions.list'>, operationSignal?: AbortSignal,
-                retained?: NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext['artifactBinaryTransfer']>['retained']) => {
+                retained?: NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext['artifactBinaryTransfer']>['retained'],
+                deliverHead?: import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext['deliverArtifactRevisionHead']) => {
                 assertCurrent();
                 const { artifactId } = input;
                 if (input.projection === 'headers') {
@@ -1588,7 +1589,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     assertCurrent();
                     return { artifactId, ...result };
                 }
-                const result = await fetchArtifactBodyRevisionsFromApi({ ...await artifactParams(), artifactId, signal: operationSignal ?? signal, retained });
+                const result = await fetchArtifactBodyRevisionsFromApi({ ...await artifactParams(), artifactId, signal: operationSignal ?? signal, retained, deliverHead });
                 assertCurrent();
                 return result;
             },
