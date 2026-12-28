@@ -1573,7 +1573,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       localId, inputAdmissionReceipt, ...(again ? { sentAgainAfterRefusal: true } : {}),
       meta: withSessionInputAuthorityV1(model ? withSessionMessageModelSelectionV1({}, SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42,
         ref: 'source' in model ? model : { ...model, source: 'account_provider_connection' } })) : {}, authority) });
-    const delivered: Array<readonly [string[] | undefined, string]> = [];
+    const delivered: Array<readonly [readonly string[] | undefined, string]> = [];
     const run = async () => {
       const next = await queue.waitForMessagesAndGetAsString();
       const dispatch = async () => {
