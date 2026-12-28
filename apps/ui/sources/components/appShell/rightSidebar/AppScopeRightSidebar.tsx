@@ -244,8 +244,8 @@ function AppScopeRightSidebarContent(props: AppScopeRightSidebarProps): React.Re
     const activeInstanceKey = resolvedActiveTabId === model.selectedTabId ? model.activeInstanceKey : undefined;
     const activePaneLaunch = resolvedActiveTabId === model.selectedTabId ? model.activePaneLaunch : null;
     React.useEffect(() => {
-        const requested = props.requestedDestination;
-        if (!requested || !projection) return;
+        const requested = pendingRequestedDestination;
+        if (!requested) return;
         const exactTab = tabs.find((candidate) => (
             candidate.owner === 'plugin'
             && candidate.placement.binding.destination.pluginId === requested.pluginId
@@ -263,7 +263,7 @@ function AppScopeRightSidebarContent(props: AppScopeRightSidebarProps): React.Re
             return;
         }
         pane.selectRightDestination({ kind: 'plugin', destination: requested });
-    }, [pane, projection, props.requestedDestination, requestedDestinationKey, scopeState?.right.selectedDestination, tabs]);
+    }, [pane, pendingRequestedDestination, requestedDestinationKey, scopeState?.right.selectedDestination, tabs]);
     // The app shell owns every app-target navigation registration, including
     // this container's, so a plugin's first `openSurface` can reach the sidebar
     // before its route is entered. This leaf is presentation-only.
