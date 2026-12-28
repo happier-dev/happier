@@ -346,6 +346,8 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         // `ready`) and reset this flag on resetKey. The messenger owns only the
         // chunked transport + decode/dispatch (D8/R-A5).
         const readyRef = React.useRef(false);
+        const onAcceptSeedRef = React.useRef(props.onAcceptSeed);
+        onAcceptSeedRef.current = props.onAcceptSeed;
         const onReadyRef = React.useRef(props.onReady);
         onReadyRef.current = props.onReady;
         const findOpenRef = React.useRef(false);
@@ -480,6 +482,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 type: 'init',
                 payload: { doc, readOnly: latestReadOnlyRef.current },
             });
+            onAcceptSeedRef.current?.();
         }, [postEnvelope]);
 
         const requestDocumentSnapshot = React.useCallback(async (replacement?: EditorDocumentReplacement, beforePublish?: () => void): Promise<EditorDocumentReplacementResult | undefined> => {
@@ -764,7 +767,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         React.useEffect(() => {
             const previous = lastDocRef.current;
             if (previous === props.value) {
-                props.onAcceptSeed?.();
+                if (readyRef.current) props.onAcceptSeed?.();
                 return;
             }
             if (isExternalValueEligibleRef.current?.(props.value) === false) {
@@ -782,10 +785,10 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 }).catch(() => {});
                 return () => { cancelled = true; };
             }
-            props.onAcceptSeed?.();
             lastDocRef.current = props.value;
             if (readyRef.current) {
                 postEnvelope({ v: 1, type: 'setDoc', payload: { doc: props.value } });
+                props.onAcceptSeed?.();
             }
         }, [props.onAcceptSeed, props.resetKey, props.value, postEnvelope, requestDocumentSnapshot]);
 

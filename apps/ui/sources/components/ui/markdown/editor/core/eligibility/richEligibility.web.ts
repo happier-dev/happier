@@ -41,16 +41,18 @@ function loadRoundTrip(): Promise<RoundTripModule> {
 }
 
 /** Cheap gates stay synchronous; only HTML editing needs the web engine. */
-export function useRichEligibility(raw: string, opts: ResolveRichEligibilityOptions): MarkdownRichEligibility {
+export function useRichEligibility(raw: string, opts: ResolveRichEligibilityOptions): MarkdownRichEligibility;
+export function useRichEligibility(raw: string | null, opts: ResolveRichEligibilityOptions): MarkdownRichEligibility | null;
+export function useRichEligibility(raw: string | null, opts: ResolveRichEligibilityOptions): MarkdownRichEligibility | null {
     const cheap = React.useMemo(
-        () => evaluateMarkdownRichEligibility(raw, {
+        () => raw === null ? null : evaluateMarkdownRichEligibility(raw, {
             language: opts.language,
             maxBytes: opts.maxBytes,
             htmlRoundTripMaxBytes: opts.htmlRoundTripMaxBytes,
         }),
         [raw, opts.language, opts.maxBytes, opts.htmlRoundTripMaxBytes],
     );
-    const needsRoundTrip = cheap.reason === 'html-or-jsx';
+    const needsRoundTrip = cheap?.reason === 'html-or-jsx';
     const [module, setModule] = React.useState(() => loadedRoundTrip);
     const [failedText, setFailedText] = React.useState<string | null>(null);
 
@@ -68,7 +70,7 @@ export function useRichEligibility(raw: string, opts: ResolveRichEligibilityOpti
     }, [module, needsRoundTrip, raw]);
 
     return React.useMemo(() => {
-        if (!needsRoundTrip) return cheap;
+        if (raw === null || !cheap || !needsRoundTrip) return cheap;
         if (!module) return { ...cheap, pending: failedText !== raw };
         return evaluateMarkdownRichEligibility(raw, {
             language: opts.language,

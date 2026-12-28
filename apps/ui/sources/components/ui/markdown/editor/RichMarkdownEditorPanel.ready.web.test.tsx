@@ -17,6 +17,7 @@ import { useMarkdownEditMode, type MarkdownEditModeState } from './useMarkdownEd
 import { storage } from '@/sync/domains/state/storageStore';
 import { createEditorDocumentHistory } from '@/components/ui/code/editor/editorDocumentHistory';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor.web';
+import * as eligibility from './core/eligibility/markdownRichEligibility';
 import { MarkdownCodeEditorField } from './MarkdownCodeEditorField';
 import { buildMarkdownFormattingCommands } from '@/components/ui/markdown/editorChrome/markdownFormattingCommands';
 
@@ -26,7 +27,14 @@ import { buildMarkdownFormattingCommands } from '@/components/ui/markdown/editor
 // parser, store or formatting logic is replaced.
 vi.mock('react-native', async () => import('react-native-web'));
 vi.mock('@/components/ui/markdown/editor/MarkdownEditor', async () => import('./MarkdownEditor.web'));
-vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.web'));
+const rawResetKeys = vi.hoisted(() => [] as string[]);
+vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
+    const { CodeEditor: WebCodeEditor } = await import('@/components/ui/code/editor/CodeEditor.web');
+    return { CodeEditor: React.forwardRef<CodeEditorHandle, React.ComponentProps<typeof WebCodeEditor>>(function ObservedCodeEditor(props, ref) {
+        React.useLayoutEffect(() => { rawResetKeys.push(props.resetKey); }, [props.resetKey]);
+        return <WebCodeEditor {...props} ref={ref} />;
+    }) };
+});
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -35,7 +43,7 @@ vi.mock('react-native-unistyles', async () => {
 const engine = vi.hoisted(() => {
     let release: () => void = () => {};
     const pending = new Promise<void>((resolve) => { release = resolve; });
-    return { ready: false, pending, release, current: null as Editor | null, deferCreation: false, sawNull: false };
+    return { ready: false, pending, release, current: null as Editor | null, deferCreation: false, sawNull: false, hold: null as Promise<void> | null };
 });
 
 // Delay only the third-party engine boundary. Once admitted, its actual hook,
@@ -45,8 +53,12 @@ vi.mock('@tiptap/react', async (importOriginal) => {
     return {
         ...actual,
         useEditor(...args: Parameters<typeof actual.useEditor>) {
+            if (engine.hold) throw engine.hold;
             if (!engine.ready) throw engine.pending;
-            const editor = actual.useEditor({ ...args[0], ...(engine.deferCreation ? { immediatelyRender: false } : {}) }, args[1]);
+            const options = engine.deferCreation
+                ? Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(args[0]), immediatelyRender: { value: false, enumerable: true } })
+                : args[0];
+            const editor = actual.useEditor(options, args[1]);
             if (!editor) engine.sawNull = true;
             engine.current = editor;
             return editor;
@@ -271,6 +283,111 @@ describe('rich markdown ready-panel boundary (web)', () => {
             await act(async () => root.unmount());
             container.remove();
             storage.setState({ settings: originalSettings });
+        }
+    });
+
+    it('routes a same-key replacement into Raw while TipTap is still loading', async () => {
+        engine.ready = true;
+        let release!: () => void;
+        engine.hold = new Promise<void>(resolve => { release = resolve; });
+        const originalSettings = storage.getState().settings;
+        const editorRef = { current: null as TextEditorHandle | null };
+        const table = '| Fruit | Count |\n| --- | --- |\n| Pear | 2 |\n';
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const render = (value: string) => <KeyboardShortcutProvider handlers={{}}>
+            <MarkdownCodeEditorField value={value} onChange={() => {}} editorRef={editorRef} resetKey="doc" language="markdown" />
+        </KeyboardShortcutProvider>;
+        storage.setState({ settings: { ...originalSettings, experiments: true, markdownDefaultEditMode: 'rich',
+            featureToggles: { ...originalSettings.featureToggles, 'files.editor': true, 'files.markdownRichEditor': true } } });
+        try {
+            await act(async () => root.render(render('Original draft')));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(container.querySelector('.ProseMirror, textarea')).toBeNull();
+            await act(async () => root.render(render(table)));
+            await act(async () => { engine.hold = null; release(); });
+            expect(container.querySelector('textarea')?.value).toBe(table);
+            expect(editorRef.current?.getValue()).toBe(table);
+            expect(container.querySelector('.ProseMirror')).toBeNull();
+        } finally {
+            engine.hold = null;
+            release();
+            await act(async () => root.unmount());
+            container.remove();
+            storage.setState({ settings: originalSettings });
+        }
+    });
+
+    it('opens a table in Raw once and keeps its reset key', async () => {
+        const originalSettings = storage.getState().settings;
+        storage.setState({ settings: { ...originalSettings, experiments: true, markdownDefaultEditMode: 'rich',
+            featureToggles: { ...originalSettings.featureToggles, 'files.editor': true, 'files.markdownRichEditor': true } } });
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const table = '| Fruit | Count |\n| --- | --- |\n| Pear | 2 |';
+        const render = (value: string) => <KeyboardShortcutProvider handlers={{}}>
+            <MarkdownCodeEditorField value={value} onChange={() => {}} resetKey="doc" language="markdown" />
+        </KeyboardShortcutProvider>;
+        rawResetKeys.length = 0;
+        try {
+            await act(async () => root.render(render(table)));
+            expect(container.querySelector('textarea')?.value).toBe(table);
+            expect(rawResetKeys).toEqual(['doc:raw:0']);
+            await act(async () => root.render(render('# Draft without a table')));
+            expect(container.querySelector('textarea')?.value).toBe('# Draft without a table');
+            expect(rawResetKeys).toEqual(['doc:raw:0']);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            storage.setState({ settings: originalSettings });
+        }
+    });
+
+    it.each(['controlled', 'live store'] as const)('checks external seeds without rechecking Rich typing via %s', async (host) => {
+        engine.ready = true;
+        const originalSettings = storage.getState().settings;
+        storage.setState({ settings: { ...originalSettings, experiments: true, markdownDefaultEditMode: 'rich',
+            featureToggles: { ...originalSettings.featureToggles, 'files.editor': true, 'files.markdownRichEditor': true } } });
+        const evaluate = vi.spyOn(eligibility, 'evaluateMarkdownRichEligibility');
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const initial = 'Apples | pears.';
+        const external = initial + '\n\n| Fruit | Count |\n| --- | --- |\n| Pear | 2 |\n';
+        const listeners = new Set<() => void>();
+        let text = initial;
+        const liveValue = { get: () => text, subscribe: (listener: () => void) => {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        } };
+        function Field({ incoming }: { incoming?: string }) {
+            const [value, setValue] = React.useState(initial);
+            return <MarkdownCodeEditorField value={incoming ?? value} resetKey="doc" language="markdown" changeDebounceMs={0}
+                liveValue={host === 'live store' ? liveValue : undefined} onChange={(next) => {
+                    text = next;
+                    if (host === 'controlled') setValue(next);
+                    else listeners.forEach(listener => listener());
+                }} />;
+        }
+        const render = (incoming?: string) => <KeyboardShortcutProvider handlers={{}}><Field incoming={incoming} /></KeyboardShortcutProvider>;
+        try {
+            await act(async () => root.render(render()));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(container.querySelector('.ProseMirror[contenteditable]')).not.toBeNull();
+            expect(evaluate).toHaveBeenCalledWith(initial, expect.anything());
+            evaluate.mockClear();
+            for (const letter of ['A', 'B', 'C', 'D']) {
+                await act(async () => { engine.current!.commands.insertContentAt(1, letter); });
+                expect(text.startsWith(letter)).toBe(true);
+            }
+            expect(evaluate).not.toHaveBeenCalled();
+            await act(async () => root.render(render(external)));
+            expect(evaluate).toHaveBeenCalledWith(external, expect.anything());
+            expect(container.querySelector('textarea')?.value).toBe(external);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            storage.setState({ settings: originalSettings });
+            evaluate.mockRestore();
         }
     });
 

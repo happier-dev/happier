@@ -378,7 +378,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     onMenuTriggerChange: (state) => notifyMenuTriggerRef.current(state),
                     onMenuTriggerKeyDown: (event) => notifyMenuKeyDownRef.current(event),
                 }),
-                content: markdownToDoc(props.value),
+                // TipTap reads this option when it constructs an editor for a new dependency key.
+                get content() { return markdownToDoc(props.value); },
                 editable: !readOnly,
                 // Scope the prose stylesheet to THIS editor's contenteditable.
                 editorProps: {
@@ -595,6 +596,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     onUnavailable?.(props.value);
                     return;
                 }
+            } else {
+                props.onAcceptSeed?.();
             }
             seedRef.current = props.value;
             ignoreChangeRef.current = true;

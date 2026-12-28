@@ -179,10 +179,11 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
         resetKey,
         showToggle,
         onToggle,
+        onRichSeedAccepted,
         onUnavailable,
     } = useMarkdownEditMode({
         value: props.value,
-        language,
+        language: props.sourceOnly === true ? null : language,
         baseResetKey: props.resetKey,
         editorHandleRef,
         onValueChange: onChange,
@@ -353,6 +354,7 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                             onChange={onChange}
                             history={history}
                             onUnavailable={onUnavailable}
+                            onAcceptSeed={onRichSeedAccepted}
                             onReady={props.onReady}
                             readOnly={props.readOnly}
                             changeDebounceMs={props.changeDebounceMs}

@@ -807,10 +807,11 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         } finally { vi.useRealTimers(); }
     });
 
-    it('retains the active rich document when live eligibility changes', async () => {
+    it('retains the active rich document when its editor publishes unsupported text', async () => {
         vi.useFakeTimers();
         try {
             const tree = await mountView();
+            await act(async () => { webViewBoundary.onMessage!({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'ready', payload: { ok: true } }) } }); });
             const edited = 'A note[^1]\n\n[^1]: still in the rich buffer\n';
             await act(async () => {
                 webViewBoundary.onMessage!({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'docChanged', payload: { doc: edited } }) } });
@@ -818,7 +819,7 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             });
             expect(tree.findAllByType(RichMarkdownEditorPanel)).toHaveLength(1);
             expect(editorState.editorHandleRef.current?.getValue()).toBe(edited);
-            expect(tree.findByType(MarkdownEditModeMenu).props.richEligible).toBe(false);
+            expect(tree.findByType(MarkdownEditModeMenu).props.richEligible).toBe(true);
         } finally { vi.useRealTimers(); }
     });
 

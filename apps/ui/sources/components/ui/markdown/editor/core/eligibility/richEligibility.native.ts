@@ -25,12 +25,14 @@ export type ResolveRichEligibilityOptions = Readonly<{
 /**
  * Resolves rich-eligibility on native (no HTML round-trip adapter).
  */
+export function useRichEligibility(raw: string, opts: ResolveRichEligibilityOptions): MarkdownRichEligibility;
+export function useRichEligibility(raw: string | null, opts: ResolveRichEligibilityOptions): MarkdownRichEligibility | null;
 export function useRichEligibility(
-    raw: string,
+    raw: string | null,
     opts: ResolveRichEligibilityOptions,
-): MarkdownRichEligibility {
+): MarkdownRichEligibility | null {
     return React.useMemo(
-        () => evaluateMarkdownRichEligibility(raw, {
+        () => raw === null ? null : evaluateMarkdownRichEligibility(raw, {
             language: opts.language,
             maxBytes: opts.maxBytes,
             htmlRoundTripMaxBytes: opts.htmlRoundTripMaxBytes,

@@ -88,6 +88,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     accessibilityLabel?: string;
     onChange: (next: string, change?: CodeEditorDocumentChange) => void;
     history?: EditorDocumentHistory;
+    onAcceptSeed?: () => void;
     onUnavailable?: (latestMarkdown: string, change?: CodeEditorDocumentChange) => void;
     onReady?: () => void;
     readOnly?: boolean;
@@ -138,7 +139,11 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         frontmatterRef.current = next;
         setFrontmatter(next);
     }, []);
-    const acceptSeed = React.useCallback(() => updateFrontmatter(seedFrontmatter), [seedFrontmatter, updateFrontmatter]);
+    const { onAcceptSeed } = props;
+    const acceptSeed = React.useCallback(() => {
+        updateFrontmatter(seedFrontmatter);
+        onAcceptSeed?.();
+    }, [onAcceptSeed, seedFrontmatter, updateFrontmatter]);
     const isExternalValueEligible = React.useCallback((next: string, htmlRoundTrip?: (body: string) => string | null) => {
         return evaluateMarkdownRichEligibility(reattachFrontMatter(frontmatterRef.current, next), {
             language: 'markdown',
