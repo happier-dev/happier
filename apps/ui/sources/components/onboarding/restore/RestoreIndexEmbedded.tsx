@@ -129,7 +129,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const router = useRouter();
     const moveToRoute = useFirstRunRouteMove();
     // The recovery key is its own step: the wizard's, or the standalone key route.
-    const openSecretKeyLogin = props.onOpenSecretKeyLogin ?? (() => moveToRoute(() => router.push('/restore/manual')));
+    const openSecretKeyLogin = props.onOpenSecretKeyLogin ?? (() => moveToRoute(() => router.push(
+        props.returnTo ? { pathname: '/restore/manual', params: { returnTo: props.returnTo } } : '/restore/manual',
+    )));
     const openScanner = canUseScanner ? () => openWay('scanner') : undefined;
     const openQr = reverseTargetProfileId ? () => openWay('qr') : undefined;
 
@@ -180,6 +182,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const renderScanner = (renderPairingLinkEntry?: RestoreScanComputerQrViewProps['renderPairingLinkEntry']) => (
         <RestoreScanComputerQrView
             entryIntent={props.entryIntent}
+            returnTo={props.returnTo}
             embedded
             initialPairingLink={ways.pastedLink ?? props.initialPairingLink}
             initialResult={props.initialResult}
@@ -187,7 +190,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
             onBack={onBack}
             onRequesterApproved={props.onBack}
             showBack={false}
-            onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
+            onOpenSecretKeyLogin={props.entryIntent === 'enter_home' ? openSecretKeyLogin : props.onOpenSecretKeyLogin}
             renderAdditionalSignInWays={props.renderAdditionalSignInWays}
             onOpenLostAccess={props.onOpenLostAccess}
             onHeadingChange={setScannerHeading}

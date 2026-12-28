@@ -96,6 +96,8 @@ export type AccountDirectoryKeyLoginInput = Readonly<{
     /** Present when the entered recovery key replaced an earlier one: it names the existing Account. */
     locator?: Uint8Array;
     signal?: AbortSignal;
+    /** Provisioning has issued an Account token. Local sign-in custody still has to finish. */
+    onAccountProvisioned?: () => void;
     verifiedServerFeaturesSnapshot: ServerFeaturesSnapshot & { status: 'ready' };
 }> & AccountDirectoryAuthTransport;
 
@@ -636,6 +638,7 @@ export const accountDirectoryAuthClient = {
             if (!isTokenOnlyAuthCredentials(credentials)) {
                 throw new Error('Account Service returned non-Directory credentials');
             }
+            if (input.action === 'provision') input.onAccountProvisioned?.();
             input.signal?.throwIfAborted();
             const account = await readDirectoryAccountForSignIn(createServerFetchAtEndpoint({
                 ...target, credentials, signal: input.signal,

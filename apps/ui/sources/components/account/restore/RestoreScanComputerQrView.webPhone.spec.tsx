@@ -130,11 +130,11 @@ async function mount(props: Partial<React.ComponentProps<typeof RestoreScanCompu
         <RestoreScanComputerQrView entryIntent="add_home" {...props} />
     </AuthProvider>);
 }
-async function mountRestoreRoute(href: string) {
+async function mountRestoreRoute(href: string, signedIn = true) {
     const url = new URL(href, 'https://app.test');
     expect(url.pathname).toBe('/restore');
     boundary.params = Object.fromEntries(url.searchParams);
-    return renderScreen(<AuthProvider initialCredentials={{ token: createAccountTokenForTests('approver') }}>
+    return renderScreen(<AuthProvider initialCredentials={signedIn ? { token: createAccountTokenForTests('approver') } : null}>
         <RestoreRoute />
     </AuthProvider>);
 }
@@ -997,6 +997,46 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(boundary.replace).toHaveBeenCalledWith('/');
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
     });
+    it.each(['scan', 'paste'] as const)('returns to the exact Team invitation after %s restores the Account', async (way) => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const returnTo = '/teams/team-1/sign-in?' + new URLSearchParams({
+            target: home.homeServerIdentityId,
+            postAuthInvitation: '1',
+        });
+        const params = new URLSearchParams({ returnTo });
+        if (way === 'paste') params.set('view', 'link');
+        const screen = await mountRestoreRoute('/restore?' + params, false);
+        if (way === 'scan') {
+            const openScanner = screen.findByTestId('restore-open-scan-qr');
+            if (openScanner) await screen.pressByTestIdAsync('restore-open-scan-qr');
+            await scan(screen);
+        } else {
+            const link = buildHomeQrInviteDeepLink({ invite: activeInvite });
+            await act(async () => screen.findByTestId('restore-pairing-link-input')!.props.onChangeText(link));
+        }
+
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(returnTo));
+        expect(await TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }))
+            .toEqual({ token: enrolledToken });
+    });
+
+    it.each(['scan', 'paste'] as const)('keeps the Team invitation when %s opens recovery-key entry', async (way) => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const returnTo = '/teams/team-1/sign-in?' + new URLSearchParams({
+            target: home.homeServerIdentityId,
+            postAuthInvitation: '1',
+        });
+        const params = new URLSearchParams({ returnTo });
+        if (way === 'paste') params.set('view', 'link');
+        const screen = await mountRestoreRoute('/restore?' + params, false);
+        if (way === 'scan' && screen.findByTestId('restore-open-scan-qr')) {
+            await screen.pressByTestIdAsync('restore-open-scan-qr');
+        }
+
+        await screen.pressByTestIdAsync('restore-open-manual');
+        expect(boundary.push).toHaveBeenCalledWith({ pathname: '/restore/manual', params: { returnTo } });
+    });
+
     it('leaves the root-owned protected destination available after a phone QR signs in', async () => {
         // The root gate supplied this entry to the embedded Welcome scanner.
         const returnTo = '/?' + new URLSearchParams({

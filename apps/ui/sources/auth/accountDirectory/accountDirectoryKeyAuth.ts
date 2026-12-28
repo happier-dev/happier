@@ -21,6 +21,7 @@ export async function authenticateSelectedAccountServiceWithKey(input: Readonly<
     secret: Uint8Array;
     locator?: Uint8Array;
     action?: 'login' | 'provision';
+    onAccountProvisioned?: () => void;
     signal?: AbortSignal;
     transport?: AccountDirectoryAuthTransport;
 }>): Promise<AccountServiceKeyAuthOutcome> {
@@ -36,6 +37,7 @@ export async function authenticateSelectedAccountServiceWithKey(input: Readonly<
             secret,
             locator: input.locator,
             action: input.action,
+            onAccountProvisioned: input.onAccountProvisioned,
             signal: input.signal,
             ...input.transport,
             verifiedServerFeaturesSnapshot: service.snapshot,
@@ -61,7 +63,7 @@ export async function authenticateSelectedAccountServiceWithKey(input: Readonly<
 }
 
 type GeneratedAccountServiceKeyAuthOutcome =
-    | Exclude<AccountServiceKeyAuthOutcome, { kind: 'authenticated' }>
+    | (Exclude<AccountServiceKeyAuthOutcome, { kind: 'authenticated' }> & Readonly<{ recoverySecret?: Uint8Array }>)
     | (Extract<AccountServiceKeyAuthOutcome, { kind: 'authenticated' }> & Readonly<{ recoverySecret: Uint8Array }>);
 
 export async function authenticateSelectedAccountServiceWithGeneratedKey(input: Readonly<{
@@ -73,14 +75,18 @@ export async function authenticateSelectedAccountServiceWithGeneratedKey(input: 
     const secret = await getRandomBytesAsync(32);
     try {
         if (input.signal?.aborted) return { kind: 'cancelled' };
+        let accountProvisioned = false;
         const outcome = await authenticateSelectedAccountServiceWithKey({
             service: input.service,
             secret,
             action: 'provision',
+            onAccountProvisioned: () => { accountProvisioned = true; },
             signal: input.signal,
             transport: input.transport,
         });
-        return outcome.kind === 'authenticated' ? { ...outcome, recoverySecret: secret.slice() } : outcome;
+        return outcome.kind === 'authenticated' || accountProvisioned
+            ? { ...outcome, recoverySecret: secret.slice() }
+            : outcome;
     } finally {
         secret.fill(0);
     }

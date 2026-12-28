@@ -207,16 +207,16 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                     if (!abortController.signal.aborted) props.onBack();
                     return;
                 }
-                const auth = await authenticateSelectedAccountServiceWithGeneratedKey({
+                const { recoverySecret, ...auth } = await authenticateSelectedAccountServiceWithGeneratedKey({
                     service: props.service,
                     signal: abortController.signal,
                     transport: props.transport,
                 });
-                if (auth.kind === 'authenticated') {
-                    // Sign-up is already saved. The backup must outlive the form that started it.
+                if (recoverySecret) {
+                    // The Account already exists. The backup must outlive local saving and the form.
                     const decision = await discloseProvisionedRecoveryKey(
-                        auth.recoverySecret,
-                        { kind: 'account_service', serverIdentityId: auth.service.serverIdentityId },
+                        recoverySecret,
+                        { kind: 'account_service', serverIdentityId: props.service.serverIdentityId },
                         true,
                     );
                     if (decision === 'interrupted') {
@@ -226,7 +226,7 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                         return;
                     }
                 }
-                const result = await completeAuthentication(auth);
+                const result = await completeAuthentication(abortController.signal.aborted ? { kind: 'cancelled' } : auth);
                 if (result.kind === 'cancelled' && !abortController.signal.aborted) props.onBack();
                 const failure = describeKeySignInFailure(result);
                 if (failure) setProvisionFailure(failure);

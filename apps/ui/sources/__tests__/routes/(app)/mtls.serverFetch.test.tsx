@@ -588,6 +588,87 @@ describe('MtlsCallbackScreen', () => {
         },
     );
 
+    it.each(['invitation write refused', 'attempt replaced', 'page left'] as const)(
+        'offers the confirmed encrypted Account key while its paid seat waits (%s)',
+        async (interruption) => {
+            const target = { serverId: 'srv_home_a', serverUrl: home.serverUrl };
+            const pending = await seedPending(true);
+            const signup = { ...pending, ...target, intent: 'signup' as const,
+                teamContinuation: { ...pending.teamContinuation!, homeServerIdentityId: target.serverId } };
+            expect(await TokenStorage.setPendingExternalAuth(signup, target)).toBe(true);
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            const committed = vi.fn();
+            const releaseAnswer = createDeferred<void>();
+            const invitation = { v: 1, kind: 'post_auth_invitation', reference: 'mtls_claim_mtls-admission-1', teamId: 'team-1' };
+            const respond = request.getMockImplementation()!;
+            const registered: Array<{ publicKey: string; contentPublicKey: string; contentPublicKeySig: string }> = [];
+            request.mockImplementation(async (input, init) => {
+                const { pathname } = new URL(String(input));
+                if (pathname === '/v1/auth/challenge') return json({
+                    challengeId: 'enrollment-challenge', nonce: 'nonce', audience: { origin: home.serverUrl, serverIdentityId: target.serverId },
+                    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                });
+                if (pathname === '/v1/auth/mtls/claim') {
+                    const body = JSON.parse(String(init?.body));
+                    if (!body.challengeId) return json({ success: true, pending: body.code, teamInvitation: true });
+                    registered.push(body);
+                    committed();
+                    await releaseAnswer.promise;
+                    return json({ success: true, token, teamId: null, teamInvitationContinuation: invitation });
+                }
+                return await respond(input, init);
+            });
+            const write = browser.setItemMock.getMockImplementation()!;
+            const refusedWrite = vi.fn();
+            if (interruption === 'invitation write refused') {
+                browser.setItemMock.mockImplementation((key, raw) => {
+                    if (raw.includes('"postAuthInvitation"') && raw.includes(invitation.reference)) {
+                        refusedWrite();
+                        throw new Error('Browser invitation write failed');
+                    }
+                    write(key, raw);
+                });
+            }
+            const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
+            await mountRoute();
+            const replacement = { ...signup, proof: 'replacement-attempt-proof' };
+            try {
+                await vi.waitFor(() => expect(committed).toHaveBeenCalledOnce());
+                expect(Modal.show).not.toHaveBeenCalled();
+                if (interruption === 'attempt replaced') {
+                    expect(await TokenStorage.setPendingExternalAuth(replacement, target)).toBe(true);
+                }
+                if (interruption === 'page left') {
+                    await screen!.unmount();
+                    screen = undefined;
+                }
+            } finally {
+                await act(async () => { releaseAnswer.resolve(); });
+            }
+
+            if (interruption === 'invitation write refused') await vi.waitFor(() => expect(refusedWrite).toHaveBeenCalled());
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+            const modal = vi.mocked(Modal.show).mock.calls[0]![0];
+            expect(modal.component).toBe(SecretKeyBackupModal);
+            const backup = modal.props as React.ComponentProps<typeof SecretKeyBackupModal>;
+            const secret = backup.secret as Uint8Array;
+            expect(registered).toHaveLength(1);
+            expect(registered[0]).toMatchObject({
+                publicKey: encodeBase64(deriveAccountSigningPublicKey(secret)),
+                ...await buildContentKeyBinding(secret),
+            });
+            await act(async () => { await backup.onSaved!(); });
+            expect(Modal.show).toHaveBeenCalledOnce();
+            expect(secret.every(byte => byte === 0)).toBe(true);
+            expect(login).not.toHaveBeenCalled();
+            expect(boundary.replace).not.toHaveBeenCalled();
+            expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, target)).toBeNull();
+            if (interruption === 'attempt replaced') {
+                expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual(replacement);
+            }
+        },
+    );
+
     it('checks a lost enrollment answer at the address the person kept without asking about the Home’s own address', async () => {
         const kept = 'https://kept.example.test';
         await adoptHomeProfile({ descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },

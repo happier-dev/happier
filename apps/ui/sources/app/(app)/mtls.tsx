@@ -4,11 +4,11 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useAuth } from '@/auth/context/AuthContext';
+import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
-import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
+import { completeHomeCredentialAuthentication, discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
 import { createAuthenticationFailure, isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
@@ -143,7 +143,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
         const controller = new AbortController();
         (async () => {
             let closeTransport = async () => {};
-            let recoverySecret: Uint8Array | undefined;
+            let committedRecovery: { secret: Uint8Array; target: HomeCredentialTarget } | undefined;
             let failureReturnTo = '/';
             let attemptedServerId: string | undefined;
             try {
@@ -336,7 +336,6 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         signal: controller.signal,
                     });
                     if (!completion) return;
-                    recoverySecret = completion.recoverySecret;
                     if ('response' in completion.answer) {
                         ({ response: res, json } = completion.answer);
                         // The answer is final here: an unreadable one was already followed by a sign-in with the new key.
@@ -344,6 +343,11 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     } else {
                         // This sign-in names no Team; the Team page that opens next reads the person's seat itself.
                         json = { token: completion.answer.token, teamId: null };
+                    }
+                    if (res.ok && typeof json?.token === 'string') {
+                        committedRecovery = { secret: completion.recoverySecret, target };
+                    } else {
+                        completion.recoverySecret.fill(0);
                     }
                 }
                 if (!res.ok || !json || typeof json.token !== 'string'
@@ -373,6 +377,8 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     retainPostAuthInvitation = true;
                 }
 
+                if (committedRecovery && (!await ownsContinuation() || currentProfileAddress() !== address)) return;
+                const recoverySecret = committedRecovery?.secret;
                 const credentials: AuthCredentials = recoverySecret
                     ? { token: json.token, secret: encodeBase64(recoverySecret, 'base64url') }
                     : { token: json.token };
@@ -420,7 +426,9 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     }
                     await continueToHome(serverId, arrive);
                 };
-                if (recoverySecret && enrollmentHome) {
+                if (recoverySecret) {
+                    // Credential completion now owns disclosure, including an adoption failure.
+                    committedRecovery = undefined;
                     await completeHomeCredentialAuthentication({
                         outcome: { credentials, recoverySecret },
                         signInMethodId: 'mtls',
@@ -455,8 +463,10 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     setFailure(code ? { ...destination, kind: 'unavailable', code } : { ...destination, kind: 'failed' });
                 }
             } finally {
-                recoverySecret?.fill(0);
                 fireAndForget(closeTransport(), { tag: 'mtls.closeTransport' });
+                if (committedRecovery) {
+                    await discloseProvisionedRecoveryKey(committedRecovery.secret, committedRecovery.target, true);
+                }
             }
         })();
         return () => {

@@ -283,6 +283,7 @@ function resolveDeviceLabel(): string | null {
 
 export type RestoreScanComputerQrViewProps = Readonly<{
     entryIntent: HomeQrEntryIntent;
+    returnTo?: string;
     embedded?: boolean;
     initialPairingLink?: string | null;
     renderPairingLinkEntry?: (submit: (link: string) => Promise<boolean>) => React.ReactNode;
@@ -535,8 +536,12 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     React.useEffect(() => {
         if (!shellNavigationRequested || navigationLocked) return;
         if (signInEntry && shellNavigationRequested === 'opened') return;
-        resolvePostAuthLanding({ replace: router.replace, resumePendingTerminal: shellNavigationRequested === 'opened' });
-    }, [navigationLocked, router, shellNavigationRequested, signInEntry]);
+        resolvePostAuthLanding({
+            replace: router.replace,
+            returnTo: props.returnTo,
+            resumePendingTerminal: shellNavigationRequested === 'opened',
+        });
+    }, [navigationLocked, props.returnTo, router, shellNavigationRequested, signInEntry]);
 
     /** Persist the enrollment result under the explicit target Home without touching focus. */
     const completeEnrollment = React.useCallback(async (

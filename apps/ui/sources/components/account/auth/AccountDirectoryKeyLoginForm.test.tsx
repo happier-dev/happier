@@ -2,22 +2,31 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeferred, createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
-import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { Platform } from 'react-native';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { cancelPendingDirectoryHomeEnrollment } from '@/sync/ops/accountDirectory/enrollDirectoryHome';
 
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY, TokenStorage } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
 import type { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-installTokenStorageWebPlatformMocks();
-installTokenStorageTestIsolation('account_directory_key_form');
+const secureStore = vi.hoisted(() => {
+    const values = new Map<string, string>();
+    return {
+        values,
+        getItemAsync: async (key: string) => values.get(key) ?? null,
+        setItemAsync: vi.fn(async (key: string, value: string) => { values.set(key, value); }),
+        deleteItemAsync: async (key: string) => { values.delete(key); },
+    };
+});
+vi.mock('expo-secure-store', () => secureStore);
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 const keyLoginSecret = new Uint8Array(32);
 const generatedSecret = vi.hoisted(() => new Uint8Array(32).fill(7));
 // Only generated key randomness is fixed; login, credential custody and label opening stay real.
@@ -37,6 +46,9 @@ vi.mock('@/modal', async () => {
 
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { AccountDirectoryKeyLoginForm } = await import('./AccountDirectoryKeyLoginForm');
+// Bind the app graph to the platform mocks above before loading the storage isolation helper.
+const { installTokenStorageTestIsolation } = await import('@/auth/storage/tokenStorage.testHelpers');
+installTokenStorageTestIsolation('account_directory_key_form');
 
 function renderForm(form: React.ReactElement) {
     return renderScreen(<AuthProvider initialCredentials={null}>{form}</AuthProvider>);
@@ -50,20 +62,23 @@ function directoryChallenge(origin: string, serverIdentityId: string) {
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
-let restore: () => void;
+let browser: ReturnType<typeof installLocalStorageMock>;
 let restoreLocks: () => void;
+let restorePlatform: (() => void) | undefined;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
-    restore = installLocalStorageMock().restore;
+    browser = installLocalStorageMock();
     restoreLocks = installWebLockManagerMock().restore;
     modalBoundary.show.mockClear();
+    secureStore.values.clear();
+    secureStore.setItemAsync.mockReset();
     boundary.request.mockReset();
     setRuntimeFetch((input, init) => {
         const url = new URL(String(input));
         return boundary.request(url.origin, `${url.pathname}${url.search}`, init);
     });
 });
-afterEach(async () => { await screen?.unmount(); screen = undefined; await cancelPendingDirectoryHomeEnrollment(); resetRuntimeFetch(); restoreLocks(); restore(); });
+afterEach(async () => { await screen?.unmount(); screen = undefined; await cancelPendingDirectoryHomeEnrollment(); resetRuntimeFetch(); restoreLocks(); browser.restore(); restorePlatform?.(); restorePlatform = undefined; });
 
 it.each(['login', 'provision'] as const)('keeps a reached service refusal distinct from unreachability during %s', async (mode) => {
     const fixture = createDirectoryHttpFixture();
@@ -82,6 +97,7 @@ it.each(['login', 'provision'] as const)('keeps a reached service refusal distin
     expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.invalid.title'));
     expect(screen.getTextContent()).not.toContain(t('welcome.serverUnavailableTitle'));
     expect(screen.getTextContent()).not.toContain(t('welcome.signInServiceUnavailableTitle'));
+    expect(modalBoundary.show).not.toHaveBeenCalled();
     if (mode === 'provision') {
         expect(screen.findByType(SurfaceStateCard).props.reason).toBe(t('settingsAccount.accountServiceOAuth.errors.invalid.body'));
     }
@@ -332,4 +348,82 @@ it.each(['onSaved', 'onDefer'] as const)('shows the generated key when the form 
 
     expect(onResult.mock.calls).toEqual([[{ kind: 'cancelled' }]]);
     expect(fixture.state.calls.some(({ path }) => path === '/v1/account-directory/homes')).toBe(false);
+});
+
+it.each(['leave during save', 'save fails'] as const)('offers the confirmed Account Service key when %s', async (interruption) => {
+    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: generatedSecret });
+    let registeredPublicKey: unknown;
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        if (path === '/v1/auth/account-directory') {
+            const body = JSON.parse(String(init?.body));
+            if (body.requireExistingAccount) {
+                if (body.publicKey !== registeredPublicKey) return Response.json({ error: 'invalid_request' }, { status: 409 });
+            } else {
+                expect(registeredPublicKey).toBeUndefined();
+                registeredPublicKey = body.publicKey;
+            }
+            return Response.json({ token: fixture.directoryToken });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+
+    const saving = vi.fn();
+    const releaseSave = createDeferred<void>();
+    const previousPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { ...previousPlatform, value: 'ios' });
+    restorePlatform = () => Object.defineProperty(Platform, 'OS', previousPlatform);
+    secureStore.setItemAsync.mockImplementation(async (key, value) => {
+        if (key.startsWith(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY) && saving.mock.calls.length === 0) {
+            saving();
+            await releaseSave.promise;
+            if (interruption === 'save fails') throw new Error('Account Service credential write failed');
+        }
+        secureStore.values.set(key, value);
+    });
+    const onResult = vi.fn();
+    try {
+        screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+            mode="provision" intent={{ kind: 'enter', target: { kind: 'automatic' } }} onBack={vi.fn()} onResult={onResult} />);
+        await vi.waitFor(() => expect({
+            startedSaving: saving.mock.calls.length > 0,
+            disposition: onResult.mock.calls[0]?.[0]?.kind ?? null,
+            disclosureAlreadyShown: modalBoundary.show.mock.calls.length > 0,
+        }).toEqual({ startedSaving: true, disposition: null, disclosureAlreadyShown: false }));
+        expect(typeof registeredPublicKey).toBe('string');
+        expect(modalBoundary.show).not.toHaveBeenCalled();
+        if (interruption === 'leave during save') {
+            await screen.unmount();
+            screen = undefined;
+        }
+    } finally {
+        await act(async () => { releaseSave.resolve(); });
+    }
+
+    await vi.waitFor(() => expect(modalBoundary.show).toHaveBeenCalledOnce());
+    expect(onResult).not.toHaveBeenCalled();
+    const backup = modalBoundary.show.mock.calls[0]![0].props as React.ComponentProps<typeof SecretKeyBackupModal>;
+    const secret = backup.secret as Uint8Array;
+    const recoveryKey = formatRecoveryKey(secret);
+    const target = { endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+    if (interruption === 'leave during save') {
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toEqual({ token: fixture.directoryToken });
+    }
+    await act(async () => { await backup.onSaved!(); });
+    expect(secret.every(byte => byte === 0)).toBe(true);
+    expect(fixture.state.calls.some(({ path }) => path === '/v1/account-directory/homes')).toBe(false);
+
+    if (interruption === 'leave during save') {
+        expect(onResult).toHaveBeenCalledExactlyOnceWith({ kind: 'cancelled' });
+        expect(await TokenStorage.accountDirectoryAuthCredentials.remove(target)).toBe(true);
+        const returned = vi.fn();
+        screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+            mode="login" intent={{ kind: 'refresh' }} onBack={vi.fn()} onResult={returned} />);
+        await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', recoveryKey); });
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        await vi.waitFor(() => expect(returned).toHaveBeenCalledWith(expect.objectContaining({ kind: 'account_connected' })));
+    } else {
+        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ kind: 'failed' }));
+    }
+    expect(modalBoundary.show).toHaveBeenCalledOnce();
 });
