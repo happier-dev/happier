@@ -76,7 +76,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     onSaved: (provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => Promise<ManagedIdentityProviderSaveResult> | ManagedIdentityProviderSaveResult;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
     additionalDirty?: boolean;
-    additionalFields?: React.ReactNode;
+    additionalFields?: (editable: boolean) => React.ReactNode;
     testIdPrefix?: string;
     saveTestId?: string;
 }>) {
@@ -362,6 +362,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             onApprovalFailed: reportSaveApprovalFailure,
         });
         if (secret.kind === 'failed') {
+            setCommitPending(false);
             if (secret.failure.code === 'identity_provider_revision_conflict') {
                 setRevisionConflict(true);
                 props.onRefreshRequested?.();
@@ -522,6 +523,8 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         />
     ) : null;
     const refreshRetryable = props.refreshFailure?.retryable;
+    // A finished save replaces the draft, so nothing can be typed that it would drop.
+    const fieldsEditable = props.mutationsAvailable && !saving && !commitPending;
     return (
         <>
             {props.refreshFailure ? <AttentionBanner
@@ -533,7 +536,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                 announce="alert"
                 action={props.onRefreshRequested && refreshRetryable ? { label: t('common.retry'), onPress: props.onRefreshRequested, testID: `${props.testIdPrefix ?? 'identity-provider'}-refresh-retry`, loading: props.refreshing, disabled: props.refreshing } : null}
             /> : null}
-            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} advanced={advanced} editable={props.mutationsAvailable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
+            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} advanced={advanced} editable={fieldsEditable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
             {callbackUrl ? (
                 <ItemGroup description={t('identityAdministration.callbackUrlHint')}>
                     <SettingRow
@@ -546,7 +549,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                     />
                 </ItemGroup>
             ) : null}
-            {props.additionalFields}
+            {props.additionalFields?.(fieldsEditable)}
             {revisionConflict && provider ? <ItemGroup description={t('identityAdministration.settingsChangedElsewhere')}>{draftOrigin?.resourceId !== provider.id || provider.revision > draftOrigin.revision ? <Item testID="identity-provider-reload-conflict" title={t('common.refresh')} onPress={reloadConflictedProvider} showChevron={false} /> : props.onRefreshRequested ? <Item testID="identity-provider-refresh-conflict" title={t('common.refresh')} onPress={props.onRefreshRequested} showChevron={false} /> : null}</ItemGroup> : null}
             <ItemGroup description={validationMessage ?? undefined}>
                 {validationRecovery}

@@ -91,12 +91,12 @@ describe('Team-managed provider editor observation', () => {
         const screen = await renderScreen(<TeamManagedIdentityProviderEditorScreen
             serverId={serverId} teamId="team-1" connectionId="connection-1" providerId="provider-1"
         />);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-client-secret')?.props.editable).toBe(true));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-name')?.props.value).toBe(provider().displayName));
         await act(async () => screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret'));
         await screen.pressByTestIdAsync('identity-provider-save');
+        await waitForHomeGovernance(() => expect(routerReplaceMock).toHaveBeenCalledOnce());
 
         expect(harness.requestsFor(providerUpdatePath)).toHaveLength(0);
-        await waitForHomeGovernance(() => expect(harness.requestsFor(providerSecretPath), screen.getTextContent()).toHaveLength(1));
         expect(harness.requestsFor(providerSecretPath).map((request) => request.input)).toEqual([
             { owner: { kind: 'team', teamId: 'team-1' }, id: 'provider-1', expectedRevision: 4, clientSecret: 'replacement-secret' },
         ]);
@@ -210,6 +210,19 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
         expect(screen.findByTestId('team-oidc-name')?.props.editable).toBe(false);
         expect(screen.findByTestId('team-oidc-allowed-users')?.props.editable).toBe(false);
         expect(screen.findByTestId('team-oidc-create')?.props.disabled).toBe(true);
+    });
+
+    it('closes every field, the Team restrictions included, while the provider is being created', async () => {
+        const held = createDeferred<void>();
+        harness.answer(serverId, providerCreatePath, { body: provider(), respondAfter: held.promise });
+        const screen = await renderSetup();
+        await fillOidc(screen);
+        const saving = screen.pressByTestIdAsync('team-oidc-create');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(providerCreatePath)).toHaveLength(1));
+        expect(screen.findByTestId('team-oidc-name')?.props.editable).toBe(false);
+        expect(screen.findByTestId('team-oidc-allowed-users')?.props.editable).toBe(false);
+        await act(async () => held.resolve());
+        await saving;
     });
 
     it('does not carry a provider draft across an exact Team route change', async () => {
