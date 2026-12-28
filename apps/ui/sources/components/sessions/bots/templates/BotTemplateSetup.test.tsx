@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { BotTemplateConnectionsSetup } from './BotTemplateSetup';
+import { BotTemplateConnectionsSetup, getBotTemplateSetupReadiness } from './BotTemplateSetup';
 
 const modal = vi.hoisted(() => ({ show: vi.fn() }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { show: modal.show } }).module);
@@ -56,6 +56,35 @@ describe('template setup connection bindings', () => {
         const screen = await renderScreen(<BotTemplateConnectionsSetup needs={needs} value={empty} onChange={onChange} scope={null} />);
         await act(async () => { screen.pressByTestId('bot-template-connect-issues'); });
         expect(onChange).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it.each(['optional', 'required'] as const)('handles skipping a partial %s MCP binding', async requirement => {
+        const fixture: BotTemplateContentV1['needs'] = { software: [], connectedAccounts: [], mcpServers: [{
+            ...needs.mcpServers[0]!, requirement, definition: { ...needs.mcpServers[0]!.definition,
+                inputs: [
+                    { key: 'token', label: 'Token', purpose: 'Authenticate search', secret: false, required: true },
+                    { key: 'index', label: 'Index', purpose: 'Choose the index', secret: false, required: true },
+                ] },
+        }] };
+        let selected = empty;
+        function Form() {
+            const [value, setValue] = React.useState(empty);
+            selected = value;
+            return <BotTemplateConnectionsSetup needs={fixture} value={value} onChange={setValue} scope={null} />;
+        }
+        const screen = await renderScreen(<Form />);
+        await act(async () => { screen.changeTextByTestId('bot-template-mcp-search-token', 'recipient input'); });
+        expect(getBotTemplateSetupReadiness(fixture, selected).ready).toBe(false);
+        const skip = 'bot-template-mcp-search-skip';
+        if (requirement === 'required') {
+            expect(screen.findByTestId(skip)).toBeNull();
+        } else {
+            await screen.pressByTestIdAsync(skip);
+            expect(selected.mcpServers).toEqual([{ key: 'search', selection: { action: 'skip' } }]);
+            expect(getBotTemplateSetupReadiness(fixture, selected).ready).toBe(true);
+            expect(screen.findByTestId('bot-template-mcp-search-token')?.props.value).toBe('');
+        }
         await screen.unmount();
     });
 

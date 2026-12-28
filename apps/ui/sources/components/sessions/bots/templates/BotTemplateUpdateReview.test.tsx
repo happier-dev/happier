@@ -20,6 +20,7 @@ import { registerCurrentUiContextActionPort } from '@/components/appShell/curren
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { BotTemplateUpdateForm } from './BotTemplateUpdateReview';
+import { BotTemplateConnectionsSetup, EMPTY_BOT_TEMPLATE_SETUP, getBotTemplateSetupReadiness } from './BotTemplateSetup';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -268,6 +269,37 @@ describe('template update review', () => {
         await screen.update(<BotTemplateUpdateForm review={review} update={update} ready setup={{ value, ready: true, content: null }} />);
         await screen.pressByTestIdAsync('bot-template-update:apply');
         expect(submitted?.setup).toEqual(value);
+        await screen.unmount();
+    });
+
+    it('can apply an update after walking back a partial optional MCP binding', async () => {
+        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(), needs: {
+            software: [], connectedAccounts: [], mcpServers: [{ key: 'search', name: 'Search', requirement: 'optional',
+                purpose: 'Find plants', skipConsequence: 'No search',
+                definition: { name: 'search', transport: 'stdio', stdio: { command: { kind: 'literal', value: 'search-mcp' }, args: [] },
+                    env: { INDEX: { kind: 'input', key: 'index' }, REGION: { kind: 'input', key: 'region' } },
+                    inputs: [
+                        { key: 'index', label: 'Index', purpose: 'Choose index', secret: false, required: true },
+                        { key: 'region', label: 'Region', purpose: 'Choose region', secret: false, required: true },
+                    ] },
+            }],
+        } });
+        let submitted: BotTemplateUpdateApplyInputV1 | undefined;
+        function Review() {
+            const [value, onChange] = React.useState(EMPTY_BOT_TEMPLATE_SETUP);
+            return <BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' }, errorCode: null,
+                reload: async () => {}, skip: async () => {}, stop: async () => {},
+                apply: async input => { submitted = BotTemplateUpdateApplyInputV1Schema.parse(input); } }}
+                setup={{ value, onChange, ready: getBotTemplateSetupReadiness(review.needs, value).ready,
+                    content: <BotTemplateConnectionsSetup needs={review.needs} value={value} onChange={onChange} scope={null} /> }} />;
+        }
+        const screen = await renderScreen(<Review />);
+        await act(async () => { screen.changeTextByTestId('bot-template-mcp-search-index', 'herbs'); });
+        expect(screen.findByTestId('bot-template-update:apply')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('bot-template-mcp-search-skip');
+        expect(screen.findByTestId('bot-template-update:apply')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('bot-template-update:apply');
+        expect(submitted?.setup?.mcpServers).toEqual([{ key: 'search', selection: { action: 'skip' } }]);
         await screen.unmount();
     });
 

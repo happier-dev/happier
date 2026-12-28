@@ -98,7 +98,10 @@ export function BotTemplateConnectionsSetup(props: ConnectionProps) {
                 return <React.Fragment key={need.key}>
                     <Item testID={`bot-template-mcp-${need.key}`} title={need.name} subtitle={botTemplateNeedLine(need)}
                         icon={<Icon name="plug" />} mode="info" showChevron={false}
-                        rightElement={!usable ? undefined : selected?.action === 'bind'
+                        rightElement={need.requirement === 'optional' && selected?.action === 'bind'
+                            ? <RoundButton testID={`bot-template-mcp-${need.key}-skip`} size="small" display="secondary"
+                                title={t('common.skip')} onPress={() => setMcp(need.key, { action: 'skip' })} />
+                            : !usable ? undefined : selected?.action === 'bind'
                             ? <Icon name="check-circle" size={16} />
                             : <RoundButton testID={`bot-template-mcp-${need.key}-use`} size="small" display="secondary"
                                 title={t('botTemplateRecipient.connect')} accessibilityLabel={t('botTemplateRecipient.useMcp')}

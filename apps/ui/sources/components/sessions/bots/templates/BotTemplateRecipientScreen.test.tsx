@@ -348,7 +348,11 @@ describe('recipient template page', () => {
                 memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [{
                     key: 'search', name: 'Search', requirement: 'optional', purpose: 'Find plants', skipConsequence: 'No search',
                     definition: { name: 'search', transport: 'stdio', stdio: { command: { kind: 'literal', value: 'search-mcp' }, args: [] },
-                        env: { INDEX: { kind: 'input', key: 'index' } }, inputs: [{ key: 'index', label: 'Index', purpose: 'Choose index', secret: false, required: true }] },
+                        env: { INDEX: { kind: 'input', key: 'index' }, REGION: { kind: 'input', key: 'region' } },
+                        inputs: [
+                            { key: 'index', label: 'Index', purpose: 'Choose index', secret: false, required: true },
+                            { key: 'region', label: 'Region', purpose: 'Choose region', secret: false, required: true },
+                        ] },
                 }] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         home.boundary.replaceStoredRow({ id: 'setup-template', ownerAccountId: 'artifact-account', access: 'owner',
@@ -393,6 +397,13 @@ describe('recipient template page', () => {
             selections: { software: [], accounts: [], mcpServers: [{ key: 'search',
                 selection: { action: 'bind', inputKeys: ['index'] } }] } } } });
         expect(JSON.stringify(agentEditedRead)).not.toContain('trees');
+        expect(screen.getTextContent()).toContain('botTemplateRecipient.setupIncomplete');
+        await screen.pressByTestIdAsync('bot-template-mcp-search-skip');
+        expect(screen.getTextContent()).not.toContain('botTemplateRecipient.setupIncomplete');
+        expect(screen.findByTestId('bot-template-mcp-search-index')?.props.value).toBe('');
+        expect(await invokeRead()).toMatchObject({ ok: true, result: { value: { selections: {
+            mcpServers: [{ key: 'search', selection: { action: 'skip' } }],
+        } } } });
         expect(screen.findByType(NewBotDraftFace).props.face).toMatchObject({ seed: 'template-face', body: 'tall' });
         onTestFinished(withPopoverWebGlobals());
         await screen.pressByTestIdAsync('new-bot-draft-face-button');
