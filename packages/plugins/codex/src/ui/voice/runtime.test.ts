@@ -422,46 +422,6 @@ describe('Codex Agent-session realtime Voice leaf', () => {
   });
 
   it.each([
-    'authentication_required',
-    'session_unavailable',
-    'unsupported_runtime',
-    'update_required',
-    'feature_unavailable',
-  ] as const)('preserves the typed %s readiness reason for the host policy owner', async (reason) => {
-    const runtime = createCodexRealtimeVoiceProviderRuntime();
-    const signal = new AbortController().signal;
-    const prepared = await preparedSession(runtime, signal, 2);
-    if (prepared.kind !== 'prepared') throw new Error('expected prepared');
-
-    await expect(runtime.createConnection({
-      session: prepared.session,
-      attemptId: 2,
-      mic: {} as never,
-      interruption: { duckGain: 0.2, retainedOutputMaxMs: 250 },
-      levels: { onOutputLevel: () => {} },
-      media: {} as never,
-      tools: [],
-      ui: {} as never,
-      signal,
-      credentials: credentialAccess('connection'),
-      execution: {
-        kind: 'experimental_agent_session_realtime',
-        agentSessionRealtime: {
-          inspect: vi.fn(async () => ({
-            status: 'unavailable' as const,
-            reason,
-            diagnostic: { code: 'fixture_diagnostic', severity: 'error' as const },
-          })),
-          start: vi.fn(),
-        },
-      },
-    })).rejects.toMatchObject({
-      code: reason,
-      message: `voice_agent_realtime_${reason}:fixture_diagnostic`,
-    });
-  });
-
-  it.each([
     {
       label: 'runtime-install remediation after readiness races',
       result: {

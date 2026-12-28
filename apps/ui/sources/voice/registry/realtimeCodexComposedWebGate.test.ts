@@ -571,17 +571,6 @@ describe('realtime_codex normal web composed gate', () => {
     });
     registerVoiceAdapters([runtime.adapter]);
 
-    const binding = await runtime.adapter.resolveConversationBinding?.({
-      controlSessionId: 'codex-direct-session',
-      requestedTargetSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
-      settings: storage.getState().settings,
-    });
-    expect(binding).toEqual({
-      conversationSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
-      transcriptMode: 'native_session',
-      targetSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
-    });
-
     const starting = runtime.adapter.start({
       sessionId: 'codex-direct-session',
       requestedTargetSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
@@ -592,6 +581,17 @@ describe('realtime_codex normal web composed gate', () => {
     browser.peer.channel.open();
     await starting;
 
+    expect(voiceSessionBindingStore.getState().getByControlSessionId('codex-direct-session')).toMatchObject({
+      conversationSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
+      transcriptMode: 'native_session',
+      targetSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
+    });
+    expect(rpcBoundary.sessionRpc.mock.calls
+      .map(([input]) => (input as Readonly<{ method: string }>).method)
+      .filter((method) => method.endsWith('.inspect') || method.endsWith('.start'))).toEqual([
+      'session.agentRealtime.inspect',
+      'session.agentRealtime.start',
+    ]);
     expect(runtime.adapter.getSnapshot()).toMatchObject({
       adapterId: 'happier.agent.codex/realtime-codex',
       sessionId: 'codex-direct-session',
@@ -995,6 +995,45 @@ describe('realtime_codex normal web composed gate', () => {
       expect(methods.some((method) => method.includes('voice_media'))).toBe(false);
       expect(browser.peers).toHaveLength(0);
       expect(storage.getState().settings.voice.providerId).toBe('happier.agent.codex/realtime-codex');
+    } finally {
+      await runtime.dispose();
+      hostLease.revoke();
+      browser.restore();
+    }
+  });
+
+  it('preserves a typed readiness refusal before acquiring the microphone or opening WebRTC', async () => {
+    rpcBoundary.sessionRpc.mockResolvedValue({
+      ok: false,
+      status: 'unavailable',
+      reason: 'feature_unavailable',
+      code: 'codex_realtime_feature_disabled',
+      message: 'Realtime is disabled for this thread.',
+    });
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const hostLease = createBundledConversationRuntimeHostLease();
+    const host = Object.freeze({
+      ...hostLease.host,
+      getPlatform: () => 'web' as const,
+      createMicSession: browser.createMicSession,
+    });
+    const runtime = await activateCodexEntry({ host, authorityHost: hostLease.host });
+    registerVoiceAdapters([runtime.adapter]);
+
+    try {
+      await expect(runtime.adapter.start({
+        sessionId: 'codex-direct-session',
+        requestedTargetSessionAddress: { serverId: activeServerId, sessionId: 'codex-direct-session' },
+      })).rejects.toMatchObject({ code: 'feature_unavailable' });
+
+      expect(runtime.adapter.getSnapshot()).toMatchObject({
+        status: 'error',
+        errorCode: 'feature_unavailable',
+      });
+      expect(rpcBoundary.sessionRpc.mock.calls.map(([input]) => (input as { method: string }).method))
+        .toEqual(['session.agentRealtime.inspect']);
+      expect(browser.micSession.ensureActive).not.toHaveBeenCalled();
+      expect(browser.peers).toHaveLength(0);
     } finally {
       await runtime.dispose();
       hostLease.revoke();
