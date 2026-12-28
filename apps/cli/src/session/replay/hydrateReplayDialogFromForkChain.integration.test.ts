@@ -1569,19 +1569,41 @@ describe('hydrateReplayDialogFromForkChain — character-budget window', () => {
     expect(complete.result!.reachedSourceStart).toBe(true);
   });
 
-  it('collapses an adjacent duplicate turn instead of spending the budget on it twice', async () => {
+  it('keeps distinct user rows across pages while collapsing progressive agent output', async () => {
     const rows = [
-      textRow(1, 'user', 'do the thing'),
-      textRow(2, 'agent', 'Working on it'),
-      textRow(3, 'agent', 'Working on it, and here is the rest of the answer'),
-      textRow(4, 'agent', 'Something else entirely'),
+      textRow(1, 'user', 'Check v1'),
+      textRow(2, 'user', 'Check v10'),
+      textRow(3, 'user', 'Check v10'),
+      textRow(4, 'agent', 'Working on it'),
+      textRow(5, 'agent', 'Working on it, and here is the rest of the answer'),
+      textRow(6, 'agent', 'Something else entirely'),
     ];
     const { result } = await run({ rows, charBudget: 100_000 });
     expect(result!.dialog.map((item) => item.text)).toEqual([
-      'do the thing',
+      'Check v1',
+      'Check v10',
+      'Check v10',
       'Working on it, and here is the rest of the answer',
       'Something else entirely',
     ]);
+  });
+
+  it.each([
+    { afterSeqExclusive: 0, expected: 'Keep this delivered instruction' },
+    { afterSeqExclusive: 1, expected: null },
+  ])('looks past withdrawn instructions within the replay window ($afterSeqExclusive)', async ({
+    afterSeqExclusive,
+    expected,
+  }) => {
+    const rows = [
+      textRow(1, 'user', 'Keep this delivered instruction'),
+      { ...textRow(2, 'user', 'First withdrawn instruction'), notDelivered: {} },
+      { ...textRow(3, 'user', 'Second withdrawn instruction'), notDelivered: {} },
+      textRow(4, 'agent', 'Newest agent output'),
+    ];
+    const { result } = await run({ rows, charBudget: 1, afterSeqExclusive });
+    expect(result!.dialog.map((item) => item.text)).toEqual(['Newest agent output']);
+    expect(result!.lastUserDialogItem?.text ?? null).toBe(expected);
   });
 
   it('carries the newest user turn even when the window is entirely agent output', async () => {
@@ -1601,6 +1623,7 @@ describe('hydrateReplayDialogFromForkChain — character-budget window', () => {
       charBudget: 100_000,
     });
     expect(inWindow.result!.lastUserDialogItem?.text).toBe('recent instruction');
+    expect(inWindow.requests.some(request => request.roles === 'user')).toBe(false);
   });
 
   it('reports the Session title so the seed can state what the Session is for', async () => {
@@ -1686,11 +1709,13 @@ describe('hydrateReplayDialogFromForkChain — character-budget window', () => {
           const rows = (params.messages.get(messagesMatch[1]!) ?? [])
             .filter((row) => row.seq < beforeSeq)
             .filter((row) => roles.length === 0 || roles.includes((row.content.v as { role: string }).role))
-            .sort((a, b) => b.seq - a.seq)
-            .slice(0, limit);
+            .sort((a, b) => b.seq - a.seq);
           res.statusCode = 200;
           res.setHeader('content-type', 'application/json');
-          res.end(JSON.stringify(createReplayMessagesPage({ hasMore: false, messages: rows })));
+          res.end(JSON.stringify(createReplayMessagesPage({
+            hasMore: rows.length > limit,
+            messages: rows.slice(0, limit),
+          })));
           return;
         }
         res.statusCode = 404;

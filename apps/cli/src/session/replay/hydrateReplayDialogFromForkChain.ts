@@ -91,19 +91,15 @@ function normalizeForDuplicateComparison(text: string): string | null {
 }
 
 /**
- * True when the OLDER turn says nothing the newer one does not already say at
- * its head.
- *
  * Streaming Agents publish progressive snapshots of the same turn, so the older
  * row is literally a prefix of the newer one: the observed window spent 101 of
- * its 165 lines on that. Prefix containment is deliberately the whole rule —
- * anything looser starts discarding content that only RESEMBLES what was kept.
+ * its 165 lines on that. User rows are independent instructions.
  */
 function isSupersededAdjacentDuplicate(
   older: Readonly<{ role: string; text: string }>,
   newer: Readonly<{ role: string; text: string }>,
 ): boolean {
-  if (older.role !== newer.role) return false;
+  if (older.role !== 'Assistant' || newer.role !== 'Assistant') return false;
   const olderText = normalizeForDuplicateComparison(older.text);
   const newerText = normalizeForDuplicateComparison(newer.text);
   if (olderText === null || newerText === null) return false;
@@ -622,17 +618,15 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   // truthful "nothing to carry over".
   if (accepted.length === 0 && segmentContentUnavailable) return null;
 
-  // The window is all agent output, so the instruction it is serving is outside
-  // it. One targeted lookup — the newest user row of the source, nothing else —
-  // is the whole cost of not handing the target Agent the work without the ask.
-  // A rolled-back user row is not the newest instruction: the lookup steps below
-  // its range and asks again, at most once per range.
+  // An all-Agent window needs the latest delivered instruction. Walk past
+  // withdrawn rows and rollback ranges using the original read deadline.
   const startingRollbackRanges = rollbackRangesBySegment.get(startingSegment) ?? [];
   let pinnedBeforeSeq = Math.max(0, sourceCutoffSeqInclusive + 1);
-  for (
-    let attempt = 0;
-    params.sourceKind !== 'side_question' && !lastUserDialogItem && startingCtx !== 'unavailable' && attempt <= startingRollbackRanges.length;
-    attempt += 1
+  while (
+    params.sourceKind !== 'side_question'
+    && !lastUserDialogItem
+    && startingCtx !== 'unavailable'
+    && pinnedBeforeSeq > (afterSeqExclusive ?? 0) + 1
   ) {
     const pinnedPage = await fetchEncryptedTranscriptMessagesPage({
       token: params.credentials.token,
@@ -646,28 +640,24 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       if (isAuthenticationError(error)) throw error;
       return null;
     });
-    const pinnedRolledBackRange = findSessionRollbackRange(
-      (pinnedPage?.messages[0] as RawTranscriptRow | undefined)?.seq,
-      startingRollbackRanges,
-    );
-    if (pinnedRolledBackRange) {
-      pinnedBeforeSeq = pinnedRolledBackRange.startSeqInclusive;
-      continue;
-    }
     if (!pinnedPage) break;
-    const pinnedSlice = decryptTranscriptReplaySlice({
-      // Bounded the same way as the walk, and for the same reason it cannot be
-      // an `afterSeq`: a user turn from BEFORE the returning Agent left is
-      // already in that Agent's own conversation, and pinning it as "the
-      // latest instruction" would restate an ask it has already served.
-      rows: withinDepartureBound(pinnedPage.messages as readonly RawTranscriptRow[]),
-      crypto: startingCtx,
-      maxTextChars: params.maxTextChars,
-      maxDialogItems: 1,
-    });
-    const pinned = pinnedSlice.dialog.find((item) => item.role === 'User');
-    lastUserDialogItem = pinned ? { ...pinned, sessionId: startingSegment.sessionId } : null;
-    break;
+    const rolledBackRange = findSessionRollbackRange(pinnedPage.messages[0]?.seq, startingRollbackRanges);
+    if (!rolledBackRange) {
+      const { dialog: pinnedDialog } = decryptTranscriptReplaySlice({
+        rows: withinDepartureBound(pinnedPage.messages),
+        crypto: startingCtx,
+        maxTextChars: params.maxTextChars,
+        maxDialogItems: 1,
+      });
+      const pinned = pinnedDialog.find((item) => item.role === 'User');
+      if (pinned) {
+        lastUserDialogItem = { ...pinned, sessionId: startingSegment.sessionId };
+        break;
+      }
+    }
+    const nextCursor = rolledBackRange?.startSeqInclusive ?? pinnedPage.nextBeforeSeq;
+    if (!pinnedPage.hasMore || nextCursor === null || nextCursor >= pinnedBeforeSeq) break;
+    pinnedBeforeSeq = nextCursor;
   }
 
   /**
