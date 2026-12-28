@@ -1,7 +1,7 @@
 import { readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import { readTriageAdmittedSourceIndexV1 } from '../actions/accountDataSources.js';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 import {
@@ -259,7 +259,19 @@ export function createTriageSourceSessionRelations(
                     // A previously persisted duplicate is removed explicitly through
                     // its relation owner after the authoritative source commit.
                     const reconciled = await unlinkEntryFromSession({ collections, entryRef: input.entryRef, sessionId: input.sessionId, signal: context.signal });
-                    return reconciled.status === 'unlinked' ? { status: input.linked ? 'linked' : 'unlinked' }
+                    if (input.linked) {
+                        if (reconciled.status !== 'unlinked') {
+                            const failure = reconciled.status === 'failed' ? reconciled.failure : undefined;
+                            const requestId = readPluginErrorRequestIdV1(failure);
+                            console.warn('Triage retained link cleanup failed after linking', {
+                                status: reconciled.status,
+                                ...(failure === undefined ? {} : { code: failure.code }),
+                                ...(requestId === undefined ? {} : { requestId }),
+                            });
+                        }
+                        return { status: 'linked' };
+                    }
+                    return reconciled.status === 'unlinked' ? { status: 'unlinked' }
                         : failedRelationWrite(reconciled.status === 'failed' ? reconciled.failure ?? 'sessionLinksCorpusWriteNotApplied'
                             : 'sessionLinksCorpusWriteNotApplied');
                 }
