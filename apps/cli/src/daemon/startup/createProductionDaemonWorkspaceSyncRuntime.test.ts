@@ -3747,8 +3747,8 @@ describe('recovered requester cleanup target phase routing', () => {
     // 1. 'dependencies' via relationshipDependencyReader -> callRetainedCopyPhase('dependencies')
     //    must route through installed sourceWriter without a prior prepare endpoint.
     await expect(capturedReadRelationshipDependencies!(relationship, snapshot, {
-      workspaceRefId: relationship.betaWorkspaceRefId,
-      rootFingerprint,
+      expectedRelationship: relationship,
+      removeTargetCopy: { workspaceRefId: relationship.betaWorkspaceRefId, rootFingerprint },
     })).resolves.toEqual({
       dependencies: [],
     });
