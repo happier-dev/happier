@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 
+import { projectGithubPrimaryWriteFactsV1 } from '../../../../scm-github/src/triage/pullRequestOperations.js';
+
 import { presentTriageMergeReadinessV1 } from './mergeReadiness.js';
 import { operationOffers } from '../../sessions/testkit/sessionPullRequestOperations.test-support.js';
 
@@ -76,6 +78,63 @@ function write(
 
 const present = (w: TriageDetailPrimaryWriteV1) =>
   presentTriageMergeReadinessV1(w, text, count, 'GitHub');
+
+function presentGithub(value: TriagePullRequestStatusV1) {
+  const projection = projectGithubPrimaryWriteFactsV1({
+    kindId: 'pull-request',
+    state: { presentation: 'active' },
+    headRevision: value.branch?.headRevision,
+    overview: { kindId: 'pull-request', pullRequestStatus: value },
+    capabilities: null,
+    failed: false,
+  });
+  if (projection === null) throw new Error('Expected GitHub merge projection');
+  return present(write({
+    ...value,
+    operations: { ...operationOffers, readiness: projection.readiness },
+  }, { unmetRequirements: projection.unmetRequirements }));
+}
+
+function blockerIds(view: ReturnType<typeof present>) {
+  return view?.rows.filter(({ state }) => state === 'needed' || state === 'failed').map(({ id }) => id);
+}
+
+describe('GitHub merge requirements beside Merge', () => {
+  it.each([true, false])('shows a behind branch as a single blocker only when required (strict=%s)', (strict) => {
+    const view = presentGithub(status({
+      merge: { state: strict ? 'blocked' : 'mergeable', blocker: null, nativeState: 'BEHIND', upToDateRequired: strict },
+    }));
+    expect(blockerIds(view)).toEqual(strict ? ['upToDate'] : []);
+  });
+
+  it('uses the waiting summary when the required check explains the block', () => {
+    const view = presentGithub(status({
+      merge: { state: 'blocked', blocker: null, nativeState: 'BLOCKED' },
+      checks: {
+        state: 'complete', passed: 0, failed: 0, pending: 1, total: 1, incomplete: false,
+        rows: [{ id: 'build', name: 'Build', state: 'pending', required: true }],
+      },
+    }));
+    expect(blockerIds(view)).toEqual([]);
+    expect(view?.line?.words).toBe('Waiting on 1 check');
+    // GitHub names no other cause while the check runs, so nothing says the rest is done.
+    expect(view?.sub).toBeNull();
+  });
+
+  it('keeps the merge queue alongside the strict branch requirement', () => {
+    const view = presentGithub(status({
+      merge: { state: 'blocked', blocker: null, nativeState: 'BEHIND', upToDateRequired: true, queueRequired: true },
+    }));
+    expect(blockerIds(view)).toEqual(['upToDate', 'queue:github:merge-queue']);
+  });
+
+  it('shows a provider policy row for an otherwise unexplained block', () => {
+    const view = presentGithub(status({
+      merge: { state: 'blocked', blocker: null, nativeState: 'BLOCKED' },
+    }));
+    expect(blockerIds(view)).toEqual(['policy:github:merge-state:BLOCKED']);
+  });
+});
 
 describe('merge readiness beside Merge', () => {
   it('reads Ready only when every reported requirement is met', () => {
