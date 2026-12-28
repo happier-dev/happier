@@ -7,20 +7,15 @@ import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/avail
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS, PLUGIN_UI_SECTIONS, pluginUiSections, REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useAllMachines } from '@/sync/store/hooks';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { AppShellPluginProjectionTarget } from '@/components/appShell/plugins/appShellPluginUiProjectionPublication';
 
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
+import { usePluginSurfaceExecutionOrigin, useSharedPluginExecutionOriginMachineIds } from './pluginSurfaceExecutionOrigin';
 import type { PluginExecutionOriginContextualTarget } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 
 const NO_TARGETS: readonly AppShellPluginProjectionTarget[] = Object.freeze([]);
-const readReadySharedMachineIds = (machines: readonly Machine[]): readonly string[] => machines
-    .filter(machine => machine.isShared === true && machine.access?.accessState === 'ready').map(machine => machine.id).sort();
-const readNoMachineIds = (): readonly string[] => [];
 
 /**
  * An opened Machine-backed surface needs discovery before Administration can
@@ -84,7 +79,7 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     // The Account's installations leave out other people's Machines. Before one is chosen, each shared Machine is
     // asked only what it has installed, so Administration can offer or select it.
     const asksSharedMachines = selectedOrigin && presented && props.contextualTarget === undefined;
-    const sharedMachineIds = useAllMachines(asksSharedMachines ? readReadySharedMachineIds : readNoMachineIds);
+    const sharedMachineIds = useSharedPluginExecutionOriginMachineIds(asksSharedMachines);
     const sharedTargets = React.useMemo(() => {
         const serverIdentityId = props.accountScope ? resolvePortableServerIdentityForRoutingId(props.accountScope.serverId) : null;
         return serverIdentityId ? sharedMachineIds.map(machineId =>

@@ -28,6 +28,7 @@ import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plu
 import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
 import {
   useHostDatabaseWorkbench,
+  usePluginHostReadiness,
   usePluginSurfaceActivity,
 } from '@happier-dev/plugin-ui/hostApi';
 import {
@@ -245,14 +246,15 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
     } };
   }, [client, teamId]);
   useTeamCatalogueRefresh(teamId, DATABASE_CONNECTION_COLLECTION_ID_V1, resource.refresh);
-  const { data: page, error: readError } = useResource(resource);
+  const { pending, revision } = usePluginHostReadiness();
+  const { data: page, error: readError } = useResource(resource, { demand: !pending, readmissionRevision: revision });
   const nextCursor = page?.nextCursor;
   const discoveryUnavailable = page?.completeness.complete === false && page.completeness.reason === 'transport_unproven';
   const [openError, setOpenError] = React.useState<unknown>();
   const [connecting, setConnecting] = React.useState(false);
   const canConnect = accountScope !== undefined && teamId === undefined;
   const connectTitle = t('plugins.database.connect.open', 'Connect a database');
-  const error = openError ?? readError;
+  const error = openError ?? (pending ? undefined : readError);
   React.useEffect(() => () => resource.cancel(), [resource]);
   const retry = () => {
     setOpenError(undefined);

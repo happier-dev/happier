@@ -12,7 +12,7 @@ export function useResource<T>(resource: WorkbenchResource<T> | null, options: R
     observeWithoutDemand?: boolean;
     readmissionRevision?: number;
 }> = {}) {
-    const { demand = true, observeWithoutDemand = false, readmissionRevision = 0 } = options;
+    const { demand = true, observeWithoutDemand = false, readmissionRevision } = options;
     const { active } = usePluginSurfaceActivity();
     const canDemand = active && demand;
     const observe = active && (canDemand || observeWithoutDemand);
@@ -22,7 +22,7 @@ export function useResource<T>(resource: WorkbenchResource<T> | null, options: R
     const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     useEffect(() => {
         if (!resource || !canDemand) return;
-        if (readmissionRevision > 0 && resource.get().status === 'failed') resource.invalidate();
+        if (readmissionRevision !== undefined && resource.get().status === 'failed') resource.invalidate(true);
         else void resource.demand({ borrow: false });
     }, [resource, canDemand, readmissionRevision]);
     return snapshot;

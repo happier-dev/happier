@@ -2552,6 +2552,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     const mountedTargetFallback = mountedTargetRead.phase === 'failed'
         ? resolveMountedTargetProjectionFallback(mountedTargetRead) : null;
     const mountedTargetRetryable = isRetryableMountedTargetFailure(mountedTargetRead);
+    const sharedPackagesRefusal = needsMachineExecution && !homeMachineOutage && pluginExecution.selection.state.kind === 'unavailable'
+        ? pluginExecution.sharedPackagesRefusal : null;
     const daemonConnectionFailure = mountedTargetFallback?.state === 'unavailable'
         ? { code: mountedTargetRead.failure?.reason === 'timeout' ? 'timeout' as const : 'unavailable' as const,
             reasonCode: mountedTargetFallback.reasonCode }
@@ -3115,9 +3117,12 @@ function PluginSurfaceHostMount(props: Readonly<(
         daemonConnectionFailure: contextualTargetRefusal
             ? { code: contextualTargetRefusal.code, reasonCode: contextualTargetRefusal.code, layer: 'executionSelection',
                 phase: 'admission', retryable: contextualTargetRefusal.retryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']>
-            : !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
-                ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
-                    retryable: mountedTargetRetryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
+            : sharedPackagesRefusal
+                ? { code: 'unavailable', reasonCode: sharedPackagesRefusal, layer: 'executionSelection', phase: 'admission',
+                    retryable: sharedPackagesRefusal === 'plugin_daemon_unavailable' } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']>
+                : !needsMachineExecution || pluginExecution.selection.state.kind === 'selected'
+                    ? daemonConnectionFailure && { ...daemonConnectionFailure, layer: 'target', phase: 'admission',
+                        retryable: mountedTargetRetryable } satisfies NonNullable<BoundPluginSurfaceFacts['daemonConnectionFailure']> : undefined,
         resolveContributedAction,
         ...(currentUiContextReader
             ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }

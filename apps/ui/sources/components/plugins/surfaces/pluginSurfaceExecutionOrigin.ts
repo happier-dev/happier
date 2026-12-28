@@ -26,6 +26,8 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 import { readRequiredPluginSurfaceHostMethods } from './boundPluginSurfaceController';
 import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useAllMachines } from '@/sync/store/hooks';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -172,6 +174,14 @@ export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDeman
     // supplier has granted the mounted transport that capability (no Machine yet).
     if (Array.isArray(params.surface.resources) && params.surface.resources.length > 0) return 'data';
     return runsDaemonActions ? 'actions' : 'contributionPoints';
+}
+
+const readReadySharedMachineIds = (machines: readonly Machine[]): readonly string[] => machines
+    .filter(machine => machine.isShared === true && machine.access?.accessState === 'ready').map(machine => machine.id).sort();
+const readNoMachineIds = (): readonly string[] => [];
+
+export function useSharedPluginExecutionOriginMachineIds(enabled: boolean): readonly string[] {
+    return useAllMachines(enabled ? readReadySharedMachineIds : readNoMachineIds, enabled);
 }
 
 /** Presentation adapts producer custody; Administration remains the sole selector. */
@@ -391,7 +401,29 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         && checkoutProjection?.surfacePlacementsById[params.entry.id]
         && checkoutSource.serverIdentityId === projectTarget.serverIdentityId
         && getPluginMachineExecutionOriginRef(checkoutSource).machineId === projectTarget.machineId);
-    const loading = selection.loading || projectionDemand.phase === 'loading' || awaitingCheckoutSupplier
+    // The Account census leaves shared installations to the Machine's package
+    // projection. It is not a negative answer while that projection is arriving.
+    const sharedMachineIds = useSharedPluginExecutionOriginMachineIds(active && !addressed && !selection.selectedOrigin
+        && contextualTarget === undefined && !selection.storedTarget);
+    const sharedMachineIdSet = React.useMemo(() => new Set(sharedMachineIds), [sharedMachineIds]);
+    const readSharedPackagesReadiness = React.useCallback(() => {
+        if (!publication || !sharedMachineIdSet.size || !accountLifetime?.isCurrent()) return null;
+        const snapshot = publication.getSnapshot();
+        if (snapshot.accountLifetime !== accountLifetime) return null;
+        let refusal: string | null = null;
+        for (const { machineId } of snapshot.projectionTargets) {
+            if (!sharedMachineIdSet.has(machineId)) continue;
+            const report = snapshot.currentnessForActiveAccountByMachineId.get(machineId);
+            if (report?.installedPackagesProjection) continue;
+            if (!report || report.phase === 'establishing') return 'pending';
+            refusal ??= report.unavailableReasonCode ?? null;
+        }
+        return refusal;
+    }, [accountLifetime, publication, sharedMachineIdSet]);
+    const subscribePackages = React.useCallback((listener: () => void) =>
+        publication && sharedMachineIds.length ? publication.subscribe(listener) : () => {}, [publication, sharedMachineIds]);
+    const sharedPackagesReadiness = React.useSyncExternalStore(subscribePackages, readSharedPackagesReadiness, readSharedPackagesReadiness);
+    const loading = selection.loading || sharedPackagesReadiness === 'pending' || projectionDemand.phase === 'loading' || awaitingCheckoutSupplier
         || (selection.state.kind === 'selected' && selectedSupply?.phase === 'establishing');
     const retry = React.useCallback(async () => {
         const machineIdsByHome = new Map<string, Set<string>>();
@@ -438,18 +470,19 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         const actionTarget = readTarget();
         if (actionTarget || !publication || !fleet || contextualTarget === null) return actionTarget;
         // Availability can finish before a newly visible Machine answers its first catalogue.
-        // Wait only on catalogues already owed by these Machines. Administration still chooses the target.
+        // Join the package and registry reads already demanded by this page. Administration still chooses the target.
         const pinnedMachineId = (contextualTarget ?? selection.storedTarget)?.machineId;
         const fleetIds = new Set(fleet.filter(machine => !pinnedMachineId || machine.id === pinnedMachineId).map(machine => machine.id));
         const getPendingMachines = () => {
             const snapshot = publication.getSnapshot();
             return snapshot.accountLifetime === accountLifetime ? snapshot.registrySourcesPendingTargets : [];
         };
-        const pendingIds = new Set(getPendingMachines().filter(machine => fleetIds.has(machine.machineId)).map(machine => machine.machineId));
-        if (pendingIds.size === 0) return undefined;
+        const pendingIds = new Set(getPendingMachines().filter(machine => fleetIds.has(machine.machineId) && !sharedMachineIdSet.has(machine.machineId)).map(machine => machine.machineId));
+        if (pendingIds.size === 0 && readSharedPackagesReadiness() !== 'pending') return undefined;
         const settlement = createPluginConnectionSettlement();
         const pending = settlement.wait({ signal, isCurrent,
-            isPending: () => getPendingMachines().some(machine => pendingIds.has(machine.machineId)) && !readTarget(),
+            isPending: () => (readSharedPackagesReadiness() === 'pending'
+                || getPendingMachines().some(machine => pendingIds.has(machine.machineId))) && !readTarget(),
         });
         const unsubscribe = publication.subscribe(settlement.notify);
         const retirement = accountLifetime.onRetire(settlement.notify);
@@ -465,6 +498,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     };
     return { selection, selectedSupply, machinePresentationOrigin, loading, unverified, retry, isExecutionOriginCurrent,
         resolveMountedActionTarget,
+        sharedPackagesRefusal: sharedPackagesReadiness === 'pending' ? null : sharedPackagesReadiness,
         machineProjection,
         canChooseMachine: addressed === null,
         machineActionsById: projectionDemand.phase === 'ready' ? projectionDemand.inputs?.pluginUiProjection?.actionsById ?? null : null };

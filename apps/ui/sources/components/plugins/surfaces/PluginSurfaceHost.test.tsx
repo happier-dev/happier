@@ -20269,6 +20269,177 @@ describe('installed Session widget through the mounted plugin controller', () =>
         await screen.unmount();
     });
 
+    it.each(['shared', 'shared with two restarts', 'without Database', 'with a refused catalogue'] as const)(
+        'settles the mounted Databases page on real Machine publications (%s)', async (kind) => {
+        const { plugin } = await import('@happier-dev/plugins-database-workbench/manifest');
+        const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
+        const { createDatabaseDescriptorV1Fixture } = await import('@happier-dev/database-protocol/testing/v1');
+        const { renderSurface } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/WorkbenchPage');
+        const ui = plugin.manifest.contributes.ui;
+        const view = ui?.views?.find(view => view.container === 'appPage' && view.placement?.kind === 'rail');
+        const renderer = ui?.renderers?.find(renderer => renderer.id === view?.renderer);
+        if (!ui || !view || renderer?.kind !== 'reactNative') throw new Error('Expected the Databases rail page');
+        const localId = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        const { artifactGraph, manifest, rawProjection } = await mountedCiReadFixture('app', localId, {
+            // This harness mounts the catalogue directly, outside the route and its navigation bindings.
+            manifest: { ...plugin.manifest, contributes: { ...plugin.manifest.contributes,
+                ui: { ...ui, renderers: ui.renderers?.map(item => item === renderer
+                    ? { ...renderer, requiredHostMethods: ['executeAction'] } : item) } } },
+            artifactId: renderer.artifact, rendererId: renderer.id,
+        });
+        const { readDeclaredPackageAssetsV1 } = await import('@happier-dev/protocol/plugins/availability');
+        const normalizedManifest = PluginPortableReleaseManifestV1Schema.parse(manifest);
+        const pluginId = normalizedManifest.id;
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+            hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+            intent: { pluginId, desiredVersion: normalizedManifest.version, enabled: true, offlineUiHosting: 'enabled',
+                writableCollections: [], revision: 'databases-intent' },
+            release: { ref: { pluginId, version: normalizedManifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                normalizedManifest, collectionContracts: [],
+                uiSlots: [{ contributionId: renderer.id, artifactId: artifactGraph.artifactId,
+                    tier: 'reactNative', platform: 'web', artifactDigest: artifactGraph.digest, hostUiApiRange: '^1.0.0', artifactGraph }],
+                packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`,
+                    resources: readDeclaredPackageAssetsV1(normalizedManifest)?.map(asset => ({
+                        ...asset, byteSize: 1, digestSha256: `sha256:${'c'.repeat(64)}`,
+                    })) ?? [] } },
+            packageAssets: [], uiArtifacts: [] });
+        const intentReads = [{ pluginId, response }];
+        const machineId = 'machine_1';
+        const scope = { serverId: 'server-a', accountId: 'account-a' };
+        const custodianAccountId = 'account-b';
+        function row(active: boolean) {
+            const machine = createMachineFixture({ id: machineId, active, activeAt: Date.now(), presenceProtocolVersion: 1 });
+            return createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId, machine });
+        }
+        let census: ReturnType<typeof row>[] = [];
+        const target = rawProjection(machineId);
+        let registry = createDeferred<void>();
+        onTestFinished(() => registry.resolve());
+        const registryReads = vi.fn();
+        const respond = realResourceTransport.request!;
+        realResourceTransport.request = async (method, payload) => {
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                if (!payload || typeof payload !== 'object' || !('selection' in payload)) {
+                    registryReads();
+                    await registry.promise;
+                }
+                if (kind === 'with a refused catalogue') return {};
+                if (kind === 'without Database') {
+                    return { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: target.generation, familiesById: {} }) };
+                }
+            }
+            return respond(method, payload);
+        };
+        await pluginSurfaceAccountLifetime.setScope(scope, (path, init) => {
+            if (path === '/v1/machines') return Response.json(census);
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
+                id => census.find(machine => machine.id === id) ?? null);
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                return Response.json({ availabilityCursor: 1, pluginIds: [pluginId], intentReads, failedPluginIds: [] });
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init) ?? undefined;
+        });
+        const lifetime = pluginSurfaceAccountLifetime.value!;
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads, inventoryComplete: true,
+        } });
+        const { AppShellPluginUiProjectionProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { PluginSurfaceProjectionDemand } = await import('./PluginSurfaceProjectionDemand');
+        const { mountedPluginUiSections } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const { sync } = await import('@/sync/sync');
+        const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjection');
+        const database = { ...createDatabaseDescriptorV1Fixture(), label: 'Database on the late machine' };
+        const success = { supported: true, result: { ok: true, result: {
+            targets: [database], dotenvFilesRead: [], completeness: { complete: true },
+        } } };
+        const disconnected = { supported: false, reason: 'unavailable' };
+        const attempts = [createDeferred<typeof disconnected>(), createDeferred<typeof disconnected>()];
+        onTestFinished(() => attempts.forEach(attempt => attempt.resolve(disconnected)));
+        const read = vi.fn(async (): Promise<typeof disconnected | typeof success> => kind === 'shared with two restarts'
+            ? attempts[read.mock.calls.length - 1]?.promise ?? success : success);
+        declarativeActionExecuteMock.mockImplementation(async (id: string, request: { qualifiedActionId: string }) =>
+            id === machineId && request.qualifiedActionId === `${plugin.manifest.id}/${localId}`
+                ? read()
+                : { supported: true, result: { ok: true, result: { queries: [] } } });
+        let latestContext: RenderContext | undefined;
+        function MountedDatabases(context: RenderContext) {
+            latestContext = context;
+            return renderSurface(context);
+        }
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(MountedDatabases) };
+        const mountPage = vi.fn();
+        function Page() {
+            React.useEffect(() => { mountPage(); }, []);
+            const { pluginUiProjection } = useAppShellPluginUiProjection(value => value);
+            const placement = pluginUiProjection?.surfacePlacementsById[`surfacePlacement:${plugin.manifest.id}:${view!.id}`];
+            return <>
+                <PluginSurfaceProjectionDemand pluginId={pluginId} accountScope={lifetime.scope}
+                    sections={mountedPluginUiSections(pluginId)} />
+                {placement ? <PluginSurfacePlacementHost placement={placement} pluginUiProjection={pluginUiProjection}
+                    platform="web" /> : null}
+            </>;
+        }
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><Page /></AppShellPluginUiProjectionProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent(), screen.getTextContent()).toContain('Connections'));
+            const initialSignal = latestContext?.signal;
+            expect(read).not.toHaveBeenCalled();
+            census = [row(true)];
+            await act(async () => { await sync.refreshMachines({ serverId: scope.serverId }); });
+            await vi.waitFor(() => expect(registryReads, screen.getTextContent()).toHaveBeenCalledTimes(1));
+            const noInstallation = t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin: 'Database' });
+            await flushHookEffects();
+            expect.soft(screen.getTextContent()).not.toContain(noInstallation);
+            expect.soft(latestContext?.surface.machineConnectionPending, screen.getTextContent()).toBe(true);
+            expect(read).not.toHaveBeenCalled();
+            expect(registryReads).toHaveBeenCalledTimes(1);
+            await act(async () => { registry.resolve(); });
+            if (kind === 'without Database') {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(noInstallation));
+                expect(read).not.toHaveBeenCalled();
+            } else if (kind === 'with a refused catalogue') {
+                const { resolveReasonCopy } = await import('@/sync/domains/surfaces/copy/resolveReasonCopy');
+                const unavailable = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'plugin_daemon_invalid_response' }).body;
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(unavailable));
+                expect(screen.getTextContent()).not.toContain(noInstallation);
+                expect(read).not.toHaveBeenCalled();
+            } else {
+                if (kind === 'shared with two restarts') {
+                    for (const [index, attempt] of attempts.entries()) {
+                        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(index + 1));
+                        census = [row(false)];
+                        await act(async () => { await sync.refreshMachines({ serverId: scope.serverId }); });
+                        await act(async () => { attempt.resolve(disconnected); });
+                        await flushHookEffects();
+                        expect(screen.getTextContent()).toContain('widgetGlances.appUnlistedOffline');
+                        expect(screen.getTextContent()).not.toContain(noInstallation);
+                        expect(read).toHaveBeenCalledTimes(index + 1);
+                        registry = createDeferred<void>();
+                        census = [row(true)];
+                        await act(async () => {
+                            publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: scope.serverId }, 'authority');
+                            await sync.refreshMachines({ serverId: scope.serverId });
+                        });
+                        await vi.waitFor(() => expect(registryReads).toHaveBeenCalledTimes(index + 2));
+                        await flushHookEffects();
+                        expect(screen.getTextContent()).not.toContain(noInstallation);
+                        expect(read).toHaveBeenCalledTimes(index + 1);
+                        await act(async () => { registry.resolve(); });
+                    }
+                }
+                await vi.waitFor(() => expect(screen.getTextContent(), screen.getTextContent()).toContain(database.label));
+                expect(read).toHaveBeenCalledTimes(kind === 'shared with two restarts' ? 3 : 1);
+            }
+            await flushHookEffects();
+            expect(registryReads).toHaveBeenCalledTimes(kind === 'shared with two restarts' ? 3 : 1);
+            expect(mountPage).toHaveBeenCalledTimes(1);
+            if (kind === 'without Database') expect(screen.getTextContent()).toContain(noInstallation);
+            if (kind !== 'shared with two restarts') expect(latestContext?.signal).toBe(initialSignal);
+        } finally { await screen.unmount(); }
+    });
+
     it('shares mounted Action demand across surfaces until revision, with no idle or abort reissue', async () => {
         const { render } = await mountedCiReadFixture();
         const respond = realResourceTransport.request!;

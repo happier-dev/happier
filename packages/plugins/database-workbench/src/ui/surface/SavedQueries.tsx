@@ -714,8 +714,8 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     const page = await listSavedQueries(host, selection, signal);
     return { ...page, queries: listedSavedQueryRevisions(page.queries) };
   }), [host, selection]);
-  const { revision: readmissionRevision } = usePluginHostReadiness();
-  const snapshot = useResource(resource, { demand: enabled, readmissionRevision });
+  const { pending: machinePending, revision: readmissionRevision } = usePluginHostReadiness();
+  const snapshot = useResource(resource, { demand: enabled && !machinePending, readmissionRevision });
   const pending = React.useRef<AbortController | null>(null);
   const [more, setMore] = React.useState<{ page: typeof snapshot.data; state: QueryListContinuation }>();
   const cancelMore = React.useCallback(() => {
@@ -738,7 +738,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     retry();
   }, [listRevision, retry]);
 
-  if (snapshot.status === 'failed') return { status: 'unavailable' as const, error: snapshot.error, retry };
+  if (!machinePending && snapshot.status === 'failed') return { status: 'unavailable' as const, error: snapshot.error, retry };
   if (!snapshot.data) return { status: 'loading' as const, retry };
   const page = snapshot.data;
   const loadMore = async () => {
