@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useWorkspaceRouterOperations } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
 import { Item } from '@/components/ui/lists/Item';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
@@ -39,23 +40,27 @@ export function useSettingsSearch(options: Readonly<{
     | { clearOnOpen: false; queryState: SettingsPageSearchQuery }
 )>) {
     const router = useRouter();
+    const workspace = useWorkspaceRouterOperations();
     const railQuery = React.useState('');
     const queryState = options.clearOnOpen ? railQuery : options.queryState;
     const [query, setQuery] = queryState;
     const normalizedQuery = query.trim();
     const { clearOnOpen, tag } = options;
     const openRoute = React.useCallback((route: string) => {
+        const clearQuery = clearOnOpen || settingsRoutePathname(route) === SETTINGS_ROUTES.general;
+        const destination = clearQuery ? route
+            : `${route}${route.includes('?') ? '&' : '?'}${SETTINGS_SEARCH_RETURN_QUERY_PARAM}=1`;
+        const onOpened = clearQuery ? () => setQuery('') : undefined;
+        if (workspace?.openHref(destination, { onOpened })) return;
+        if (workspace?.read().inputPending) return;
         const outcome = runGuardedNavigation(() => {
-            const clearQuery = clearOnOpen || settingsRoutePathname(route) === SETTINGS_ROUTES.general;
-            if (clearQuery) setQuery('');
-            const destination = clearQuery ? route
-                : `${route}${route.includes('?') ? '&' : '?'}${SETTINGS_SEARCH_RETURN_QUERY_PARAM}=1`;
+            onOpened?.();
             router.navigate(destination as never);
         });
         if (outcome !== true) {
             fireAndForget(outcome, { tag });
         }
-    }, [clearOnOpen, router, setQuery, tag]);
+    }, [clearOnOpen, router, setQuery, tag, workspace]);
     return { query, setQuery, normalizedQuery, active: normalizedQuery.length > 0, openRoute };
 }
 

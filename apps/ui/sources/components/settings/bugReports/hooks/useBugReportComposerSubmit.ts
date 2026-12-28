@@ -30,6 +30,7 @@ export function useBugReportComposerSubmit(input: Readonly<{
   pastedCliDoctorSnapshotJson?: string;
   sessionTarget?: BugReportSessionTarget | null;
   reportServerId?: string;
+  onSubmitted?: () => void;
   collectDiagnosticsArtifacts?: () => Promise<Pick<Awaited<ReturnType<typeof collectBugReportDiagnosticsArtifacts>>, 'artifacts' | 'environment'>>;
   buildDraftInput: (input: Readonly<{
     includeDiagnostics: boolean;
@@ -53,7 +54,7 @@ export function useBugReportComposerSubmit(input: Readonly<{
     existingIssueNumber,
     openFallbackIssue,
     pastedCliDoctorSnapshotJson,
-    sessionTarget, reportServerId, collectDiagnosticsArtifacts,
+    sessionTarget, reportServerId, collectDiagnosticsArtifacts, onSubmitted,
     buildDraftInput,
   } = input;
 
@@ -114,6 +115,7 @@ export function useBugReportComposerSubmit(input: Readonly<{
         return;
       }
 
+      onSubmitted?.();
       const submittedMessage = existingIssueNumber
         ? t('bugReports.composer.alerts.submittedExistingIssueBody', { issueNumber: result.issueNumber, reportId: result.reportId })
         : t('bugReports.composer.alerts.submittedNewIssueBody', { issueNumber: result.issueNumber, reportId: result.reportId });
@@ -175,7 +177,7 @@ export function useBugReportComposerSubmit(input: Readonly<{
     router,
     submitting,
     pastedCliDoctorSnapshotJson,
-    sessionTarget, reportServerId, collectDiagnosticsArtifacts,
+    sessionTarget, reportServerId, collectDiagnosticsArtifacts, onSubmitted,
     execute,
   ]);
 

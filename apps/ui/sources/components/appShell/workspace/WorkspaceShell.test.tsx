@@ -254,11 +254,12 @@ async function measureContentSlots(screen: Awaited<ReturnType<typeof renderScree
 
 async function renderWorkspace(initial: WorkspaceState, horizontalArea?: HorizontalSafeArea, scale?: Readonly<{
     seed: (serverId: string) => void;
+    route?: Parameters<typeof serveActionHomes>[0]['route'];
 }>, additionalDestinations: readonly CompactAppDestination[] = [], renderOptions?: Parameters<typeof renderScreen>[1]) {
     restoreLocks = installBrowserStorageLockBoundary();
     installDisconnectedServerSocketBoundary();
     fixture = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-shell.test', accountId: 'alice', currentAccount: true,
-        settings: {} }], route: () => undefined });
+        settings: {} }], route: scale?.route ?? (() => undefined) });
     disconnect = await fixture.restoreActiveConnection();
     const { storage } = production[7];
     const scope = storage.getState().profileScope;
@@ -315,6 +316,106 @@ function measureCanvas(screen: Awaited<ReturnType<typeof renderScreen>>, width: 
 }
 
 describe('WorkspaceShell issue reports', () => {
+    it('asks before closing a report with a typed title and keeps it available to continue editing', async () => {
+        const { persistPreRestartBugReportSnapshot, clearPreRestartBugReportSnapshot } =
+            await import('@/utils/system/preRestartBugReportSnapshot');
+        onTestFinished(async () => { await clearPreRestartBugReportSnapshot(); });
+        await persistPreRestartBugReportSnapshot({
+            v: 1, createdAtMs: Date.now(), reason: 'crash', platform: 'web', origin: null,
+            isSecureContext: null, errorDetails: 'Fixture crash', appLogs: '', userActions: [],
+        });
+        const screen = await renderWorkspace(initialState(), undefined, { seed: () => {} });
+        const reportEntry = 'settings-sidebar.item.reportIssue';
+        await settle(() => expect(screen.findByTestId(reportEntry)).not.toBeNull());
+        await screen.pressByTestIdAsync(reportEntry);
+        await settle(() => expect(screen.findByTestId('bug-report-title')?.props.value).toBe('appCrash.title'));
+        const reportTabId = stateOf(screen).groups['group:1'].activeTabId;
+        const close = `workspace-tab-close-${reportTabId}`;
+        const alert = vi.mocked(production[8].Modal.alert);
+        alert.mockClear();
+
+        await act(async () => screen.changeTextByTestId('bug-report-title', 'Typed report title'));
+        await screen.pressByTestIdAsync(close);
+        await settle(() => expect(alert).toHaveBeenCalledTimes(1));
+        expect(stateOf(screen).groups['group:1'].activeTabId).toBe(reportTabId);
+
+        await act(async () => alert.mock.lastCall?.[2]?.find(button => button.style === 'cancel')?.onPress?.());
+        expect(screen.findByTestId('bug-report-title')?.props.value).toBe('Typed report title');
+
+        await screen.pressByTestIdAsync(close);
+        await settle(() => expect(alert).toHaveBeenCalledTimes(2));
+        await act(async () => alert.mock.lastCall?.[2]?.find(button => button.style === 'destructive')?.onPress?.());
+        await settle(() => expect(stateOf(screen).tabs[reportTabId]).toBeUndefined());
+
+        await screen.pressByTestIdAsync(reportEntry);
+        await settle(() => expect(screen.findByTestId('bug-report-title')?.props.value).toBe('appCrash.title'));
+        const untouchedTabId = stateOf(screen).groups['group:1'].activeTabId;
+        await screen.pressByTestIdAsync(`workspace-tab-close-${untouchedTabId}`);
+        await settle(() => expect(stateOf(screen).tabs[untouchedTabId]).toBeUndefined());
+        expect(alert).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns from a successfully submitted typed report without asking to discard', async () => {
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { DEFAULT_BUG_REPORT_CAPABILITIES } = await import('@/components/settings/bugReports/bugReportFeatureDefaults');
+        const providerUrl = 'https://reports.example.test';
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: { bugReports: { ...DEFAULT_BUG_REPORT_CAPABILITIES, providerUrl, defaultIncludeDiagnostics: false } },
+        });
+        const screen = await renderWorkspace(initialState(), undefined, {
+            seed: serverId => primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } }),
+            route: ({ path }) => path === '/v1/features' || path === '/v1/features/authenticated' ? Response.json(features) : undefined,
+        });
+        const fetch = globalThis.fetch;
+        const submittedTitle = 'Typed title for submission';
+        const postedTitles: string[] = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== providerUrl) return fetch(input, init);
+            if (url.pathname === '/v1/issues/similar') return Response.json({ issues: [] });
+            if (url.pathname === '/v1/reports/session') {
+                postedTitles.push(JSON.parse(String(init?.body)).form.title);
+                return Response.json({ reportId: 'report-1', uploadTargets: [] });
+            }
+            if (url.pathname === '/v1/reports/submit') {
+                return Response.json({ reportId: 'report-1', issueNumber: 123, issueUrl: `${providerUrl}/issues/123` });
+            }
+            throw new Error(`Unexpected report service request: ${url.pathname}`);
+        });
+        const { Linking } = await import('react-native');
+        vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const originalTabId = stateOf(screen).groups['group:1'].activeTabId;
+        const originalTarget = stateOf(screen).tabs[originalTabId].target;
+        const reportEntry = 'settings-sidebar.item.reportIssue';
+        await settle(() => expect(screen.findByTestId(reportEntry)).not.toBeNull());
+        await screen.pressByTestIdAsync(reportEntry);
+        await settle(() => expect(screen.findByTestId('bug-report-title')).not.toBeNull());
+        await act(async () => {
+            screen.changeTextByTestId('bug-report-title', submittedTitle);
+            screen.changeTextByTestId('bug-report-summary', 'Typed summary for submission');
+        });
+        const alert = vi.mocked(production[8].Modal.alert);
+        alert.mockClear();
+
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const confirmation = holdNativeConfirmation();
+        const submit = screen.findByTestId('bug-report-submit')!;
+        let submitting!: Promise<void>;
+        await act(async () => { submitting = submit.props.onPress(); });
+        await settle(() => {
+            expect(alert.mock.calls).toEqual([]);
+            expect(confirmation.presented).toHaveLength(1);
+        });
+        await act(async () => { confirmation.settle(true); await submitting; });
+        expect(alert.mock.calls.map(([title]) => title)).toEqual(['bugReports.composer.alerts.submittedTitle']);
+        expect(postedTitles).toEqual([submittedTitle]);
+        await settle(() => {
+            const state = stateOf(screen);
+            expect(state.tabs[state.groups['group:1'].activeTabId].target).toEqual(originalTarget);
+        });
+    });
+
     it.each(['rail', 'search'] as const)('clears Session diagnostics when the Settings %s opens a general report', async entry => {
         ({ SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu'));
         const sessionId = 'report-session-a';
@@ -359,6 +460,8 @@ describe('WorkspaceShell issue reports', () => {
         }
         const generalReport = `settings-sidebar.${entry === 'search' ? 'searchResult' : 'item'}.reportIssue`;
         await settle(() => expect(screen.findByTestId(generalReport)).not.toBeNull());
+        const alert = vi.mocked(production[8].Modal.alert);
+        alert.mockClear();
         await screen.pressByTestIdAsync(generalReport);
         await settle(() => {
             const state = stateOf(screen);
@@ -366,6 +469,7 @@ describe('WorkspaceShell issue reports', () => {
             expect(state.tabs[reportTabId].target.params.sessionId).toBeUndefined();
         });
         expect(screen.findByTestId('bug-report-title')?.props.value).toBe('Retained report draft');
+        expect(alert).not.toHaveBeenCalled();
         const generalArtifacts = await preview();
         expect(generalArtifacts.map(artifact => artifact.filename)).toContain('app-context.json');
         expect.soft(generalArtifacts.map(artifact => artifact.filename)).not.toContain(sessionSummary);

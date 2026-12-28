@@ -7,6 +7,7 @@ export { sameDestinationRef } from './workspaceState';
 import { isWorkflowDraftDestination, isWorkspaceSingletonDestination, resolveWorkspaceDestinationScope, workspaceDestinationNavigationIdentity } from './workspaceDestinationPolicy';
 import { createWorkspaceDestinationSplit, createWorkspaceSplit } from './workspaceSplit';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { SETTINGS_ROUTES, settingsRoutePathname } from '@/components/settings/catalog/routes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 import { parseSessionPaneUrlState, serializeSessionPaneUrlState, SESSION_PANE_URL_PARAM_KEYS } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -160,7 +161,17 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     const moved = move({ ...copy, openHref: (href, options, ...rest) => copy.openHref(href, { ...options, onOpened: undefined }, ...rest) }, () => state);
     if (moved === false) return 'unavailable';
     const kept = state.tabs[tabId];
-    return kept && sameDestinationRef(kept.target, before.tabs[tabId].target) ? 'kept' : 'departed';
+    if (!kept) return 'departed';
+    const previous = before.tabs[tabId].target;
+    if (sameDestinationRef(kept.target, previous)) return 'kept';
+    // The report keeps its composer in this tab when its diagnostic target changes.
+    if (previous.kind === 'settings' && kept.target.kind === 'settings') {
+        const catalog = input.getCatalog();
+        const isReport = (target: DestinationRef) =>
+            settingsRoutePathname(hrefForDestinationRef(catalog, target) ?? '') === SETTINGS_ROUTES.reportIssue;
+        if (isReport(previous) && isReport(kept.target)) return 'kept';
+    }
+    return 'departed';
 }
 
 export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapterInput) {
