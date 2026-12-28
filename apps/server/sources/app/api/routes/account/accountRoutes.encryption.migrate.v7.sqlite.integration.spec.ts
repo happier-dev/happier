@@ -435,12 +435,19 @@ async function installSessionBeforeAccountModeTrigger(params: Readonly<{
 
 describe("account encryption migration .7 SQLite matrix", () => {
     let harness: LightSqliteHarness;
+    let discussionRecipientReadinessQueries = 0;
     let ioTo: ReturnType<typeof vi.fn>;
     let socketEmit: ReturnType<typeof vi.fn>;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-account-encryption-migrate-v7-",
+            onSqliteStatementAttempt: (sql) => {
+                const columns = /^SELECT (.*?) FROM .*?\bAccount\b.*? WHERE .*?\bid\b[^a-z]*IN\s*\(/is.exec(sql)?.[1]?.split(',');
+                if (columns?.length === 5 && columns.some(column => /\bcontentPublicKeySig\b/.test(column))) {
+                    discussionRecipientReadinessQueries += 1;
+                }
+            },
             initEncrypt: true,
             initFiles: true,
             env: { HAPPIER_SQLITE_CONNECTION_LIMIT: "2", HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test' },
@@ -669,8 +676,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).encryptionMode).toBe('plain');
                     } finally { await db.account.update({ where: { id: recipient.id }, data: recipient.identity }); }
                 }
+                discussionRecipientReadinessQueries = 0;
                 const response = await app.inject(options);
                 expect(response.statusCode, response.body).toBe(200);
+                if (toMode === 'plain') expect(discussionRecipientReadinessQueries).toBe(0);
                 const acknowledged = AccountEncryptionMigrateSuccessResponseSchema.parse(response.json());
                 expect(acknowledged.mode).toBe(toMode);
                 const committedReaction = await db.messageReaction.findFirstOrThrow({ where: reactionIdentity });

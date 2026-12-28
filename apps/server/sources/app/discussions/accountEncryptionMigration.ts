@@ -4,16 +4,14 @@ import * as privacyKit from 'privacy-kit';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionWrappedKeyV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { AccountEncryptionMigrateDiscussionsDirectiveV1, DiscussionAccountEncryptionInventoryV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
-import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
-import { canWriteClassicalRecipientEnvelopeSetInTx, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { classifyReactionRepresentation, readMessageReactionsForTargetsInTx, readPublicShareGuestReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
-import { projectResourceRecipientEnvelope, validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
+import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMigration';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
@@ -329,55 +327,6 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                 recipientKeyEnvelopes: [{ recipientAccountId: input.accountId, encryptedDataKey: item.dataEncryptionKey,
                     recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, ...item.recipientKeyEnvelopes],
             })) return { status: 'migration_incomplete' };
-        }
-    } else if (nonTaskRows.length > 0) {
-        const uniqueOtherRecipientIds = new Set<string>();
-        for (const row of nonTaskRows) {
-            for (const accountId of audiences.get(row.id) ?? []) {
-                if (accountId !== input.accountId) uniqueOtherRecipientIds.add(accountId);
-            }
-        }
-        const readRecipientChunk = (ids: readonly string[]) =>
-            tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT });
-        type RecipientReadinessAccount = Awaited<ReturnType<typeof readRecipientChunk>>[number];
-        const byAccountId = new Map<string, RecipientReadinessAccount>();
-        const readinessByAccountId = new Map<string, ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>>();
-        if (uniqueOtherRecipientIds.size > 0) {
-            for (const ids of portableQueryChunks({ values: [...uniqueOtherRecipientIds], bindingsPerValue: 1 })) {
-                const accounts = await readRecipientChunk(ids);
-                for (const account of accounts) {
-                    byAccountId.set(account.id, account);
-                    readinessByAccountId.set(account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account));
-                }
-            }
-        }
-        const allEnvelopeRecipientIds = new Set<string>();
-        for (const row of nonTaskRows) {
-            const item = items.get(row.id)!;
-            const audience = audiences.get(row.id) ?? [];
-            const audienceSet = new Set(audience);
-            if (input.toMode === 'e2ee') {
-                let readyRecipientCount = 0;
-                for (const accountId of audienceSet) {
-                    if (accountId !== input.accountId && readinessByAccountId.get(accountId)?.status === 'available') {
-                        readyRecipientCount += 1;
-                    }
-                }
-                if (readyRecipientCount !== item.recipientKeyEnvelopes.length) return { status: 'migration_incomplete' };
-            }
-            const recipientIds = new Set<string>();
-            for (const envelope of item.recipientKeyEnvelopes) {
-                const account = byAccountId.get(envelope.recipientAccountId);
-                const encryptedDataKey = privacyKit.decodeBase64(envelope.encryptedDataKey);
-                if (!isLegacyEncryptedDataKeyEnvelopeV1(encryptedDataKey) || recipientIds.has(envelope.recipientAccountId) || envelope.recipientAccountId === input.accountId
-                    || !audienceSet.has(envelope.recipientAccountId) || !account
-                    || !projectResourceRecipientEnvelope(account, { ...envelope, encryptedDataKey })) return { status: 'migration_incomplete' };
-                recipientIds.add(envelope.recipientAccountId);
-                allEnvelopeRecipientIds.add(envelope.recipientAccountId);
-            }
-        }
-        if (allEnvelopeRecipientIds.size > 0 && !await canWriteClassicalRecipientEnvelopeSetInTx(tx, allEnvelopeRecipientIds)) {
-            return { status: 'migration_incomplete' };
         }
     }
     const existingUploadReuseKeyByPath = new Map<string, string | null>();

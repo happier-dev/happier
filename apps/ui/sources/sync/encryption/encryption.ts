@@ -1149,7 +1149,7 @@ export class Encryption {
             const historicalKey = material.type === 'dataKey' ? material.machineKey
                 : material.type === 'legacy' ? material.secret : null;
             return await prepareMachineContentKeyV1<Opened>({ ...params, targetMode, material,
-                ...(material.type === 'dataKey' ? { dataKeyPublicKey: this.contentDataKey } : {}), randomBytes: getRandomBytes,
+                randomBytes: getRandomBytes,
                 open: async row => {
                     const openedKey = row.dataEncryptionKey ? await this.decryptEncryptionKey(row.dataEncryptionKey,
                         { ...scope, dataKeyPurpose: 'machine', workClass: 'interactive' }) : null;

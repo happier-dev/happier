@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
+import { mtlsAuthMethodModule } from "@/app/auth/methods/modules/mtlsAuthMethodModule";
+
 import {
     findEffectiveAuthMethodDecision,
+    createProviderAuthMethodActionTable,
     applyHomePolicyToAuthMethodDecision,
     isEffectiveAuthMethodActionEnabled,
     resolveEffectiveAuthMethodDecisions,
@@ -22,6 +26,52 @@ function emailPasswordOptedOutEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.Pro
 }
 
 describe("effective auth method decisions", () => {
+    it.each([
+        { storagePolicy: "optional", oauthAutoProvision: "1", certificateAutoProvision: "0" },
+        { storagePolicy: "optional", oauthAutoProvision: "0", certificateAutoProvision: "1" },
+        { storagePolicy: "required_e2ee", oauthAutoProvision: "1", certificateAutoProvision: "1" },
+    ])("decides Plain login and provisioning once per method ($storagePolicy, OAuth $oauthAutoProvision, Certificate $certificateAutoProvision)", ({
+        storagePolicy, oauthAutoProvision, certificateAutoProvision,
+    }) => {
+        let reads = 0;
+        const env: NodeJS.ProcessEnv = {
+            ...baseEnv(),
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            get HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY() {
+                reads++;
+                return storagePolicy;
+            },
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: oauthAutoProvision,
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: certificateAutoProvision,
+        };
+        const policy = resolveAuthPolicyFromEnv(env);
+        const beforeOauth = reads;
+        const oauth = createProviderAuthMethodActionTable(env)({
+            id: "github", enabled: true, configured: true, keyedProvision: { enabled: true },
+        });
+        const oauthReads = reads - beforeOauth;
+        const beforeCertificate = reads;
+        const certificate = mtlsAuthMethodModule.resolveAuthMethod({ env, policy }).actions;
+        const certificateReads = reads - beforeCertificate;
+        const plainAllowed = storagePolicy === "optional";
+
+        expect(oauth.filter((action) => action.mode === "keyless")).toEqual([
+            { id: "login", mode: "keyless", enabled: plainAllowed },
+            { id: "provision", mode: "keyless", enabled: plainAllowed && oauthAutoProvision === "1" },
+        ]);
+        expect(certificate.filter((action) => action.mode === "keyless")).toEqual([
+            { id: "login", mode: "keyless", enabled: plainAllowed },
+            { id: "provision", mode: "keyless", enabled: plainAllowed && certificateAutoProvision === "1" },
+        ]);
+        expect({ oauthReads, certificateReads }).toEqual({ oauthReads: 1, certificateReads: 1 });
+    });
+
     it("only offers keyed certificate provisioning while the resulting Account can sign in by Device key", () => {
         const env = baseEnv({
             HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",

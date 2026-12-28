@@ -32,7 +32,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
 import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { resealAccountSettingsSecretsForWrite } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
 import type { StoredCredentials } from '@/persistence';
@@ -78,10 +78,9 @@ describe('plugin resource custody through real Account and resource wiring', () 
         } : enrollment;
         const randomBytes = (length: number) => new Uint8Array(length).fill(8);
         const settingsWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: rotated ? 1 : null });
-        const retainedSecret = rotated && material ? {
-            _isSecretValue: true as const,
-            encryptedValue: encryptSecretStringForAccount('retained-current-value', { material, writePolicy: settingsWritePolicy, randomBytes }),
-        } : null;
+        const retainedSecret = rotated && material ? resealAccountSettingsSecretsForWrite({
+            _isSecretValue: true, value: 'retained-current-value',
+        }, undefined, { material, writePolicy: settingsWritePolicy, randomBytes })! : null;
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };
         let version = 4;

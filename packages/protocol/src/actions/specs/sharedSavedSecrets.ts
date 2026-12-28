@@ -145,7 +145,8 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       if (!parsed.success) return {};
       const projection = projectReviewOperands(parsed.data, observationSchema.shape);
       if (id === 'secrets.shared.promote') {
-        const promotion = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id].parse(input);
+        // The selected schema parsed this promotion above.
+        const promotion = parsed.data as SharedSavedSecretPromoteInputV1;
         if (promotion.additionalSavedSecretResources) projection.additionalSavedSecretResources = promotion.additionalSavedSecretResources
           .map(resource => projectReviewOperands(resource, createReviewSchema.shape));
         const changes = namePromotionChanges(promotion);

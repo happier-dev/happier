@@ -1505,7 +1505,6 @@ export class ApiClient {
         } } } : {}),
         custodianAccountId, targetMode: accountMode, material, ...(options?.replaceKey ? { replaceKey: true as const } : {}),
         onKeyProposed: options?.onKeyProposed,
-        ...(this.credential.encryption?.type === 'dataKey' ? { dataKeyPublicKey: this.credential.encryption.publicKey } : {}),
         randomBytes: getRandomBytes, observe, signal: options?.signal, isCurrent: options?.isCurrent,
         open: async raw => {
           const mode = raw.access?.resourceMode ?? raw.storageMode ?? accountMode;

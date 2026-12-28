@@ -9,7 +9,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { eventRouter } from "@/app/events/eventRouter";
 import { deriveAccountRemoteAlertPolicyV1 } from "@happier-dev/protocol";
 import { prepareAccountSettingsReseal } from '@happier-dev/protocol/account/settings/accountSettingsReseal';
-import { decryptSecretValueForAccount, encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { decryptSecretValueForAccount, deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
@@ -89,9 +89,8 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         const switchedAt = new Date('2026-12-05T21:40:00Z');
         const policy = { material, randomBytes,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime() }) };
-        const nested = { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('stored secret', { material, randomBytes,
-            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-        }) };
+        const nested = { _isSecretValue: true as const,
+            encryptedValue: encryptSecretStringV1('stored secret', deriveSettingsSecretsKeySetV1(material).writeKey, randomBytes) };
         const original = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, randomBytes,
             payload: { retained: { extension: [['settings value']] }, nested } });
         const account = await db.account.create({ data: {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   decodePluginCollectionLogicalRowV1,
@@ -22,6 +22,7 @@ import {
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealCollectionResourceKeyCiphertext } from '../../crypto/accountScopedCipher.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from './collectionLimitsV1.js';
+import * as collectionRow from './collectionRowV1.js';
 
 /**
  * `bindingId` is deliberately server-readable and NOT required: it is the exact
@@ -293,6 +294,32 @@ describe('plugin Collection logical row codec', () => {
     expect(prepared.measurement).toEqual(
       measurePluginCollectionMutationRequestDecompositionV1(prepared.request),
     );
+  });
+
+  it.each([1, 3])('measures %i escaped multibyte operations with one full request measurement', count => {
+    const measure = vi.spyOn(collectionRow, 'measurePluginCollectionValueEncodedBytesV1');
+    try {
+      const prepared = preparePluginCollectionLogicalMutationRequestV1({
+        contract,
+        isValidLogicalValue,
+        operations: Array.from({ length: count }, (_, index) => ({
+          kind: 'put' as const,
+          expectedRevision: 'absent' as const,
+          value: { id: `delivery-${index}`, connectionId: '東京 "🧪"\n\\', attention: true },
+        })),
+        encryptionMode: 'plain',
+        material: null,
+        writePolicy: null,
+        randomBytes,
+        absenceEpoch: 0,
+      });
+      if (prepared.status !== 'prepared') throw new Error(prepared.reason);
+      expect(prepared.encodedBytes).toBe(Buffer.byteLength(JSON.stringify(prepared.request), 'utf8'));
+      const fullMeasurements = measure.mock.calls.filter(([value]) =>
+        value !== null && typeof value === 'object' && 'operations' in value
+        && Array.isArray(value.operations) && value.operations.length === count);
+      expect(fullMeasurements).toHaveLength(1);
+    } finally { measure.mockRestore(); }
   });
 
   it('projects an absent optional server-readable field as null and restores it as absent', () => {

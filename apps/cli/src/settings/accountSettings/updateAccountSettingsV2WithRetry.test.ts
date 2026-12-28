@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { resealAccountSettingsSecretsForWrite } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { decryptAccountSettingsCiphertext } from '@/settings/accountSettingsClient';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -143,8 +143,9 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const randomBytes = (length: number) => new Uint8Array(length).fill(95);
     const accountScopedWriteV2At = 101;
     const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At });
-    const preservedSecret = encryptSecretStringForAccount('kept sealed', { material, randomBytes, writePolicy });
-    const raw = { analyticsOptOut: false, other: { token: { _isSecretValue: true, encryptedValue: preservedSecret } } };
+    const token = resealAccountSettingsSecretsForWrite({ _isSecretValue: true, value: 'kept sealed' },
+      undefined, { material, randomBytes, writePolicy })!;
+    const raw = { analyticsOptOut: false, other: { token } };
     const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
       kind: 'account_settings', material, payload: raw, randomBytes, writePolicy,
     }) };
@@ -393,8 +394,8 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const otherOwner = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(91) };
     const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
     const randomBytes = (length: number) => new Uint8Array(length).fill(3);
-    const older = (value: string) => ({ _isSecretValue: true as const,
-      encryptedValue: encryptSecretStringForAccount(value, { material: otherOwner, writePolicy, randomBytes }) });
+    const older = (value: string) => resealAccountSettingsSecretsForWrite({ _isSecretValue: true, value },
+      undefined, { material: otherOwner, writePolicy, randomBytes })!;
     const stored = { customSecret: older('first-fixture'), opaque: { kept: false } };
     const input = { credentials, raw: { ...stored, opaque: { kept: true } }, stored, envelopeKind: 'encrypted' as const,
       writePolicy, randomBytes };

@@ -172,6 +172,10 @@ describe('private-label recipient census route authentication', () => {
                     request('/v1/account-directory/private-labels/recipient-census', 'account_directory', { kind: 'team', teamId: 'team-1' }),
                 ]);
 
+                const malformed = await request('/v1/account-directory/private-labels/recipient-census', 'account_directory', { kind: 'account' });
+                expect(malformed.statusCode).toBe(400);
+                expect(malformed.json()).toMatchObject({ error: 'invalid-params' });
+
                 expect(normalAccount.statusCode).toBe(200);
                 expect(normalTerminal.statusCode).toBe(200);
                 expect(normalDirectory.statusCode).toBe(403);

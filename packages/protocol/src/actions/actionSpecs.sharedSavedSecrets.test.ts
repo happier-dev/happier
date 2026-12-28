@@ -343,6 +343,14 @@ describe('Shared Saved Secret Action contracts', () => {
       expect(JSON.stringify(projected)).not.toContain(keyEnvelope.encryptedDataKey);
     }
 
+    expect(getActionSpec('secrets.shared.promote').projectObservationInput?.({
+      ...common,
+      expectedSettingsVersion: 7,
+      nextSettings: { t: 'encrypted' },
+      referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 0, rows: [] } },
+      profileMutations: [],
+    })).toEqual({});
+
     expect(getActionSpec('secrets.shared.create').projectObservationInput?.({
       ...common,
       unknownSecretField: 'must-not-pass-through',

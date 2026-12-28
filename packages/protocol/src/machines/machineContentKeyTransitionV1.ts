@@ -15,7 +15,7 @@ import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFi
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineInstallationKeySelfBindingV1Schema, MachineInstallationStoredBindingSchema } from './identity/machineInstallationBindingV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
+import { type createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
 import { DevcontainerChildProjectionV1Schema } from './managed/devcontainerV1.js';
 import { DeploymentAppMachineAssociationV1Schema } from './enrollmentV1.js';
 import { ManagedMachineRefV1Schema, ManagedMachineRefReadV1Schema, ManagedMachineInputRuntimeV1Schema } from './managed/managedMachineV1.js';
@@ -150,7 +150,6 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   replaceKey?: true;
   /** The installed daemon records its own replacement before publishing it. */
   onKeyProposed?: (key: Uint8Array) => Promise<void>;
-  dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
   transition: (input: MachineContentKeyTransitionInputV1, signal?: AbortSignal) => Promise<MachineContentKeyTransitionResultV1<MachinePublishedRowV1>>;
@@ -192,9 +191,6 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   let recipientContentPublicKeyFingerprint: string | undefined;
   if (!toPlain) {
     const refusal = () => new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
-    const produce = (create: () => ReturnType<typeof createMachineDataEncryptionKeyV1>) => {
-      try { return create(); } catch { throw refusal(); }
-    };
     {
       const { contentRoot } = material;
       const input = params.accountRecipient;

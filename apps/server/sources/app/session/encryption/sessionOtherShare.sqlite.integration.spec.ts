@@ -18,7 +18,7 @@ import { createAccountKvCipher } from "@happier-dev/protocol/crypto/accountKvCip
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { ACCOUNT_SCOPED_KIND_BYTE, ACCOUNT_SCOPED_BLOB_V2_PREFIX } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
 import { openSessionDataKeyBundle, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
-import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
+import { decryptSecretValueForAccount, resealAccountSettingsSecretsForWrite, type SecretStringV1 } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -873,11 +873,13 @@ describe("protected Session share", () => {
             }
             expect(() => sealLegacyQuotaSnapshotAccountScopedCiphertext({ material: rotatedMaterial, payload, randomBytes }))
                 .toThrow(expect.objectContaining({ code: "re_link_required" }));
-            const nestedSettingsSecret = encryptSecretStringForAccount("current nested Settings secret", {
+            const nestedSettingsSecret = resealAccountSettingsSecretsForWrite<SecretStringV1>({
+                _isSecretValue: true, value: "current nested Settings secret",
+            }, undefined, {
                 ...activated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: activated.accountScopedWriteV2At ?? null }),
-            });
-            expect(nestedSettingsSecret.t).toBe("enc-v2");
-            expect(decryptSecretValueForAccount({ _isSecretValue: true, encryptedValue: nestedSettingsSecret }, currentMaterial))
+            })!;
+            expect(nestedSettingsSecret.encryptedValue?.t).toBe("enc-v2");
+            expect(decryptSecretValueForAccount(nestedSettingsSecret, currentMaterial))
                 .toBe("current nested Settings secret");
             const rawKv = { mode: "e2ee" as const, randomBytes, dataKeyCipher: (key: Uint8Array) => ({
                 seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),

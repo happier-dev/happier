@@ -29,7 +29,6 @@ import {
   assertPluginCollectionContentEnvelopeForModeV1,
   createPluginCollectionPrivatePayloadReaderV1,
   measurePluginCollectionMutationRequestDecompositionV1,
-  measurePluginCollectionMutationRequestEncodedBytesV1,
   openPluginCollectionPrivatePayloadV1,
   openPluginCollectionResourcePayloadV1,
   sealPluginCollectionPrivatePayloadV1,
@@ -354,12 +353,12 @@ export function preparePluginCollectionLogicalMutationRequestV1<
     operations,
   });
   if (!request.success) return { status: 'failed', reason: 'mutation-request-invalid' };
-  return Object.freeze({
-    status: 'prepared',
-    request: request.data,
-    encodedBytes: measurePluginCollectionMutationRequestEncodedBytesV1(request.data),
-    measurement: measurePluginCollectionMutationRequestDecompositionV1(request.data),
-  });
+  const measurement = measurePluginCollectionMutationRequestDecompositionV1(request.data);
+  const encodedBytes = measurement.operationEncodedBytes.reduce(
+    (bytes, operationBytes) => bytes + operationBytes,
+    measurement.overheadEncodedBytes - 1, // The schema admits at least one operation, which has no leading comma.
+  );
+  return Object.freeze({ status: 'prepared', request: request.data, encodedBytes, measurement });
 }
 
 type DecodePluginCollectionLogicalRowInputV1<TValue extends PluginCollectionLogicalValueV1> = Readonly<{

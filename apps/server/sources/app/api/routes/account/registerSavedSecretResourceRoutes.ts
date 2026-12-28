@@ -274,13 +274,12 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const parsed = SavedSecretResourceEnvelopeCensusRequestV1Schema.safeParse(request.query);
-        if (!parsed.success) return reply.code(400).send({ error: "invalid_cursor" });
+        const query = request.query;
         const result = await inReadSnapshot((tx) => listSavedSecretResourceEnvelopeCensusInTx(tx, {
             accountId: request.userId,
-            resourceId: parsed.data.resourceId,
-            cursor: parsed.data.cursor,
-            limit: parsed.data.limit,
+            resourceId: query.resourceId,
+            cursor: query.cursor,
+            limit: query.limit,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) {
@@ -305,14 +304,13 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const parsed = SavedSecretResourceEnvelopeRepairInputV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
-        const keyEnvelopes = decodeEnvelopes(parsed.data.keyEnvelopes);
+        const body = request.body;
+        const keyEnvelopes = decodeEnvelopes(body.keyEnvelopes);
         if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const result = await inTx((tx) => repairSavedSecretResourceKeyEnvelopesInTx(tx, {
             accountId: request.userId,
-            resourceId: parsed.data.resourceId,
-            expectedRevision: parsed.data.expectedRevision,
+            resourceId: body.resourceId,
+            expectedRevision: body.expectedRevision,
             keyEnvelopes,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
@@ -335,9 +333,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const parsed = SharedSavedSecretCreateInputV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
-        const body = parsed.data;
+        const body = request.body;
         if (!isApiTokenSecretChangeAdmitted(request, createSavedSecretEffect, [body])) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         }
@@ -408,9 +404,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                 throw error;
             }
         }
-        const parsed = SharedSavedSecretPromoteInputV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
-        const body = parsed.data;
+        const body = request.body;
         if (request.externalActionOwnedPrivateCredentialPromotionAdmitted !== true
             && !isApiTokenSecretChangeAdmitted(request, "secrets.shared.promote", [body, ...(body.additionalSavedSecretResources ?? [])])) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
@@ -485,9 +479,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const parsed = SharedSavedSecretUpdateInputV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
-        const body = parsed.data;
+        const body = request.body;
         if (!isApiTokenSecretChangeAdmitted(request, "secrets.shared.update", [body])) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         }
@@ -536,13 +528,11 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const parsed = SharedSavedSecretGrantsSetInputV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
-        if (!isApiTokenSecretChangeAdmitted(request, "secrets.shared.grants.set", [parsed.data])) {
+        if (!isApiTokenSecretChangeAdmitted(request, "secrets.shared.grants.set", [request.body])) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         }
         const authentication = readTeamOperationAuthenticationFromRequest(request);
-        const { automationScope, keyEnvelopes: encodedEnvelopes, ...body } = parsed.data;
+        const { automationScope, keyEnvelopes: encodedEnvelopes, ...body } = request.body;
         if (automationScope !== undefined) {
             if (body.accountGrants.length || body.teamGrants.length || body.groupGrants.length || encodedEnvelopes !== undefined) {
                 return reply.code(400).send({ error: "invalid_resource" });
@@ -584,9 +574,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         if (request.authTokenKind === "api_token" && !isSignedByOwnComputer(request)) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         }
-        const parsed = SharedSavedSecretDeleteInputV1Schema.safeParse(request.body);
-        if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
-        const body = parsed.data;
+        const body = request.body;
         let result;
         try {
             result = await inTx((tx) => deleteSavedSecretResourceInTx(tx, {

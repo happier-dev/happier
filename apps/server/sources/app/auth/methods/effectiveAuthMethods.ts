@@ -16,7 +16,6 @@ import {
 } from "@/app/auth/methods/accountProvisionModes";
 import { resolveDeploymentAuthProviderFeatures } from "@/app/auth/providers/deploymentProviderFeatures";
 import type { AuthProviderFeatures } from "@/app/auth/providers/types";
-import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { applyHomeAuthenticationPolicyToEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
@@ -106,7 +105,6 @@ export function createProviderAuthMethodActionTable(
 ): (input: ProviderAuthMethodActionInput) => readonly EffectiveAuthMethodAction[] {
     const keyless = readAuthOauthKeylessFeatureEnv(env);
     const keylessAccountsEnabled = resolveKeylessAccountsEnabled(env);
-    const keylessAutoProvisionEligible = resolveKeylessAutoProvisionEligibility(env).ok;
     return (input) => {
         const available = input.enabled && input.configured;
         const keylessLoginEnabled = available
@@ -126,7 +124,7 @@ export function createProviderAuthMethodActionTable(
             { id: "login", enabled: keylessLoginEnabled, mode: "keyless" },
             {
                 id: "provision",
-                enabled: keylessLoginEnabled && keyless.autoProvision && keylessAutoProvisionEligible,
+                enabled: keylessLoginEnabled && keyless.autoProvision,
                 mode: "keyless",
             },
         ]);

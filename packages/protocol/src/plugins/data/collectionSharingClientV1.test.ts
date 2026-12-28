@@ -10,7 +10,7 @@ import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from './collecti
 import { normalizePluginAccountCollectionContractV1, type PluginCollectionMutationErrorV1 } from './collectionsV1.js';
 import { encodePluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from './collectionQueryWireV1.js';
-import { PluginCollectionSharingListRequestV1Schema, PluginCollectionSharingPutRequestV1Schema, PluginCollectionSharingSetGrantRequestV1Schema, type PluginCollectionSharingResourceV1 } from './collectionSharingV1.js';
+import { PluginCollectionSharingCommitKeysRequestV1Schema, PluginCollectionSharingListRequestV1Schema, PluginCollectionSharingPutRequestV1Schema, PluginCollectionSharingSetGrantRequestV1Schema, type PluginCollectionSharingResourceV1 } from './collectionSharingV1.js';
 import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
@@ -178,6 +178,8 @@ describe('Collection sharing client through authenticated transport', () => {
     const wraps = new Map<string, string>();
     const bodies: unknown[] = [];
     const historyReads: string[] = [];
+    const ownerOpenings: string[] = [];
+    let retiredOwner: { readonly key: (typeof recipients)[number]['key']; readonly envelope: string } | undefined;
     const historyRefusal = Object.assign(new Error('Account sign-in expired'), { code: 'not_authenticated' });
     let refuseHistory = false;
     const ownerRecord = shareRecord();
@@ -194,11 +196,14 @@ describe('Collection sharing client through authenticated transport', () => {
             : null;
         },
         readOwnXWingPublicKey: async () => recipients.find(({ row }) => row.recipientAccountId === accountId)?.key.publicKey,
-        openKey: async (envelope: string) => {
-          const recipient = recipients.find(({ row }) => row.recipientAccountId === accountId);
+        openKey: async (envelope: string, history?: unknown) => {
+          if (accountId === 'owner') ownerOpenings.push(envelope);
+          const historical = accountId === 'owner' && history ? retiredOwner : undefined;
+          const recipient = historical?.envelope === envelope
+            ? historical : recipients.find(({ row }) => row.recipientAccountId === accountId);
           const key = recipient ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
             purpose: 'collection', recipient: recipient.key, kem: await loadXWingDraft11() }) : null;
-          return key ? { dataKey: key } : null;
+          return key ? { dataKey: key, ...(recipient === historical ? { historical: true as const } : {}) } : null;
         } },
       request: async (path: string, body: unknown) => {
         if (accountId === 'peer' && revoked) return { status: 404, body: { error: 'collection_unavailable' } };
@@ -218,6 +223,14 @@ describe('Collection sharing client through authenticated transport', () => {
             for (const wrap of [parsed.promotion.ownerKeyEnvelope, ...parsed.promotion.recipientKeyEnvelopes]) wraps.set(wrap.recipientAccountId, wrap.encryptedDataKey);
           }
           return { status: 200, body: { changed: true } };
+        }
+        if (path.endsWith('/commit-keys')) {
+          const { recipientKeyEnvelopes } = PluginCollectionSharingCommitKeysRequestV1Schema.parse(body);
+          for (const wrap of recipientKeyEnvelopes) wraps.set(wrap.recipientAccountId, wrap.encryptedDataKey);
+          return { status: 200, body: {
+            appliedRecipientAccountIds: recipientKeyEnvelopes.map(wrap => wrap.recipientAccountId),
+            skippedRecipientAccountIds: [],
+          } };
         }
         if (path.endsWith('/revoke-grant')) { revoked = true; return { status: 200, body: { changed: true } }; }
         if (path.endsWith('/put')) {
@@ -251,6 +264,22 @@ describe('Collection sharing client through authenticated transport', () => {
       refuseHistory = false;
     }
     await expect(ownerClient.setGrant('document', grant)).resolves.toEqual({ changed: true });
+    const originalEnvelope = wraps.get('owner');
+    if (originalEnvelope) {
+      if (predecessor) {
+        retiredOwner = { key: recipients[0].key, envelope: originalEnvelope };
+        recipients[0] = await enrolledRecipient(homeId, 'owner', randomBytes(32));
+      }
+      const before = ownerOpenings.length;
+      await expect(ownerClient.setGrant('document', { ...grant, expectedRevision: resource.row.revision }))
+        .resolves.toEqual({ changed: true });
+      const currentEnvelope = wraps.get('owner');
+      if (predecessor) expect(currentEnvelope).not.toBe(originalEnvelope);
+      const openings = ownerOpenings.slice(before);
+      expect(openings).toHaveLength(predecessor ? 2 : 1);
+      expect(openings[0] === originalEnvelope).toBe(true);
+      if (predecessor) expect(openings[1] === currentEnvelope).toBe(true);
+    }
     const shared = await peerClient.get({ ownerAccountId: 'owner', rowId: 'document' });
     expect(shared).toMatchObject({ ownerAccountId: 'owner', access: 'edit', value });
     const executor = createActionExecutor({ pluginCollectionSharingAction: createPluginCollectionSharingActionExecuteV1({

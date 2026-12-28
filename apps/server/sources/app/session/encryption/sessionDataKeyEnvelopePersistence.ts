@@ -230,6 +230,15 @@ export async function writeSessionDataKeyEnvelopePageInTx(
         : page.sessions.some(session => session.accountId === page.recipientAccountId)) {
         return { ok: false, error: "recipient_changed" };
     }
+    const tuples = "sessionId" in page
+        ? page.entries.map(entry => ({ ...entry, sessionId: page.sessionId }))
+        : page.entries.map(entry => ({ ...entry, recipientAccountId: page.recipientAccountId }));
+    if (tuples.length === 0) return { ok: true, appliedCount: 0 };
+    if (tuples.length === 1) {
+        await persistSessionDataKeyEnvelopeInTx(tx, { ...tuples[0]!, markRecipientChanged: true });
+        return { ok: true, appliedCount: 1 };
+    }
+
     const preflight: readonly Prisma.SessionDataKeyEnvelopeWhereInput[] = "sessionId" in page
         ? [{ sessionId: page.sessionId, recipientAccountId: { in: [
             page.ownerAccountId, ...page.entries.map(entry => entry.recipientAccountId),
@@ -254,15 +263,6 @@ export async function writeSessionDataKeyEnvelopePageInTx(
         for (const row of existing) {
             existingKeys.add(`${row.sessionId}\u0000${row.recipientAccountId}`);
         }
-    }
-
-    const tuples = "sessionId" in page
-        ? page.entries.map(entry => ({ ...entry, sessionId: page.sessionId }))
-        : page.entries.map(entry => ({ ...entry, recipientAccountId: page.recipientAccountId }));
-    if (tuples.length === 0) return { ok: true, appliedCount: 0 };
-    if (tuples.length === 1) {
-        await persistSessionDataKeyEnvelopeInTx(tx, { ...tuples[0]!, markRecipientChanged: true });
-        return { ok: true, appliedCount: 1 };
     }
 
     const existingTuples = tuples.filter(tuple => existingKeys.has(`${tuple.sessionId}\u0000${tuple.recipientAccountId}`));

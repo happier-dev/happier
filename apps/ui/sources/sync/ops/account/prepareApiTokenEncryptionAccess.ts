@@ -1,6 +1,6 @@
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, issuesApiTokenContentRoot, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, issuesApiTokenContentRoot, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -97,21 +97,8 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
             encryptionAccess = await wrapApiTokenEncryptionAccessV2({
                 context: v2Context, wrappingSecret, contentPrivateKey, contentRoot, randomBytes: getRandomBytes,
             }).catch(() => { throw new Error('api_token_encryption_stale'); });
-            const opened = await openApiTokenEncryptionAccessV2({ context: v2Context, wrappingSecret, encryptionAccess });
-            try {
-                if (!opened || !tweetnacl.verify(opened.contentPrivateKey, contentPrivateKey) || !tweetnacl.verify(opened.contentRoot, contentRoot)) {
-                    throw new Error('api_token_encryption_not_ready');
-                }
-            } finally {
-                opened?.contentPrivateKey.fill(0);
-                opened?.contentRoot.fill(0);
-            }
         } else {
             encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey, randomBytes: getRandomBytes });
-            const opened = openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess });
-            try {
-                if (!opened || !tweetnacl.verify(opened, contentPrivateKey)) throw new Error('api_token_encryption_not_ready');
-            } finally { opened?.fill(0); }
         }
         params.signal?.throwIfAborted();
         transferred = true;

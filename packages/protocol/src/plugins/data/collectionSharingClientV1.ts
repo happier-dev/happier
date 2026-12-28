@@ -129,7 +129,12 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     try { return await use(history); }
     finally { history.dispose(); }
   };
-  const open = async (resource: PluginCollectionSharingResourceV1, resourceHistory?: ResourceKeyHistory, checkCurrent = true) => {
+  const open = async (
+    resource: PluginCollectionSharingResourceV1,
+    resourceHistory?: ResourceKeyHistory,
+    checkCurrent = true,
+    currentKeyOpening?: NonNullable<Awaited<ReturnType<typeof options.crypto.openKey>>>,
+  ) => {
     validateIdentity(resource);
     if (resource.row.rowId !== resource.rowId) throw error('collection_content_unavailable', 'failed');
     if (resource.ownerAccountId === options.accountId && options.accountMode === 'e2ee' && resource.encryptionMode === 'plain') throw error('collection_content_mode_mismatch');
@@ -141,7 +146,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     else if (resource.row.content.k === 'collection') {
       if (!resource.encryptedDataKey) throw error('collection_content_unavailable');
       let opened: Awaited<ReturnType<typeof options.crypto.openKey>>;
-      try { opened = await options.crypto.openKey(resource.encryptedDataKey, resourceHistory); }
+      try { opened = currentKeyOpening ?? await options.crypto.openKey(resource.encryptedDataKey, resourceHistory); }
       catch (cause) {
         if (checkCurrent) await options.requireCurrent();
         throw cause;
@@ -251,7 +256,10 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     const resource = await readResource(target);
     const { encryptedDataKey } = resource;
     const retained = history && resource.access === 'owner' && encryptedDataKey ? await options.crypto.openKey(encryptedDataKey, history) : null;
-    if (!encryptedDataKey || !retained?.historical) return open(resource);
+    if (!encryptedDataKey || !retained?.historical) {
+      const currentKeyOpening = retained?.dataKey.length === ENCRYPTED_DATA_KEY_V1_BYTES ? retained : undefined;
+      return open(resource, undefined, true, currentKeyOpening);
+    }
     try {
       const [homeId, xWingPublicKey, census] = await Promise.all([options.readHomeId?.(), options.crypto.readOwnXWingPublicKey?.(), readCensus(target)]);
       validateIdentity(census, target);
