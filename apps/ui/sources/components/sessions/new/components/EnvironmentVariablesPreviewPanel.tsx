@@ -10,9 +10,9 @@ import { useEnvironmentVariables } from '@/hooks/server/useEnvironmentVariables'
 import { t } from '@/text';
 import { formatEnvVarTemplate, parseEnvVarTemplate } from '@/utils/profiles/envVarTemplate';
 import { Text } from '@/components/ui/text/Text';
-import { useScrollViewWheelScrollTo } from '@/components/ui/scroll/useScrollViewWheelScrollTo';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ModalCardHeader } from '@/modal/components/card/ModalCardHeader';
+import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 
 export interface EnvironmentVariablesPreviewPanelProps {
     environmentVariables: Record<string, string>;
@@ -79,8 +79,11 @@ export function EnvironmentVariablesPreviewPanel(props: EnvironmentVariablesPrev
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { height: windowHeight } = useWindowDimensions();
-    const scrollRef = React.useRef<ScrollView>(null);
-    const wheelScrollHandlers = useScrollViewWheelScrollTo(scrollRef, { enabled: true });
+    const isInsideModalBoundary = useIsInsideModalBoundary();
+    // The browser scrolls this panel. Keep the modal's outer list from handling the same wheel event.
+    const wheelProps = Platform.OS === 'web' && isInsideModalBoundary
+        ? { onWheel: (event: React.WheelEvent) => event.stopPropagation() }
+        : {};
 
     const envVarEntries = React.useMemo(() => {
         return Object.entries(props.environmentVariables)
@@ -125,19 +128,16 @@ export function EnvironmentVariablesPreviewPanel(props: EnvironmentVariablesPrev
     return (
         <View
             style={[styles.container, { height: maxHeight, maxHeight }]}
-            {...(Platform.OS === 'web' ? ({ onWheel: wheelScrollHandlers.onWheel } as any) : {})}
+            {...wheelProps}
         >
             <ModalCardHeader title={title} onClose={props.onClose} />
 
             <ScrollView
-                ref={scrollRef}
                 style={styles.scroll}
                 contentContainerStyle={styles.scrollContent}
                 showsVerticalScrollIndicator
                 nestedScrollEnabled
                 keyboardShouldPersistTaps="handled"
-                onScroll={wheelScrollHandlers.onScroll}
-                scrollEventThrottle={16}
             >
                 <View style={styles.section}>
                     <Text style={styles.descriptionText}>
