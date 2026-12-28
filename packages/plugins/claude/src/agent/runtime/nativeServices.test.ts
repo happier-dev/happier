@@ -40,10 +40,11 @@ describe('createClaudeNativeAgentSdkContext', () => {
         const choiceId = selection === 'stop' ? 'stop' : `approve:${selection}`;
         const choice = request.nativeChoices?.choices.find((item) => item.id === choiceId);
         expect(choice).toMatchObject(selection === 'stop'
-          ? { decision: 'abort', scope: 'session', response: { decision: 'abort', mode: 'read-only' } }
+          ? { decision: 'abort', scope: 'once' }
           : { decision: 'approved', scope: 'session', response: { mode: selection,
               updatedPermissions: [{ type: 'setMode', mode: selection, destination: 'session' }] } });
         if (!choice || !request.nativeChoices) throw new Error('Expected offered native ExitPlan choice');
+        if (selection === 'stop') expect(choice.response).toEqual({ approved: false, decision: 'abort' });
         expect(request.nativeChoices.choices.some((item) => item.decision === 'approved_for_session'
           || item.response.updatedPermissions?.some((update) => update.type === 'addRules'))).toBe(false);
         const nativeChoice = { requirementId: request.nativeChoices.requirementId, choiceId };

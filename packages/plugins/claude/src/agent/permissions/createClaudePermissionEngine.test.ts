@@ -32,11 +32,16 @@ function createContextFixture(decision: 'approved' | 'denied' | 'abort') {
 
 describe('createClaudePermissionEngine', () => {
     it('offers the existing aborting Claude stop outcome', async () => {
-        const { ctx, requestDecision } = createContextFixture('approved');
-        await createClaudePermissionEngine(ctx).canCallTool('Bash', { command: 'pwd' }, { requestId: 'stop-native' });
-        expect(requestDecision.mock.calls[0]?.[0].nativeChoices.choices).toContainEqual(expect.objectContaining({
-            id: 'stop', decision: 'abort', response: { approved: false, decision: 'abort', mode: 'read-only' },
-        }));
+        const requestDecision = vi.fn(async (request: Parameters<ClaudePermissionContext['sessions']['current']['permissions']['requestDecision']>[0]) => {
+            const choices = request.nativeChoices!;
+            const stop = choices.choices.find(choice => choice.id === 'stop');
+            expect(stop).toMatchObject({ decision: 'abort', scope: 'once' });
+            expect(stop?.response).toEqual({ approved: false, decision: 'abort' });
+            return { decision: 'abort' as const, nativeChoice: { requirementId: choices.requirementId, choiceId: 'stop' } };
+        });
+        const result = await createClaudePermissionEngine(createContextWithRequestDecision(requestDecision))
+            .canCallTool('Bash', { command: 'pwd' }, { requestId: 'stop-native' });
+        expect(result).toEqual({ behavior: 'deny', interrupt: true, message: 'Permission denied' });
     });
     it('offers the existing plan approval modes and request-changes feedback from the producer', async () => {
         const { ctx, requestDecision } = createContextFixture('approved');
