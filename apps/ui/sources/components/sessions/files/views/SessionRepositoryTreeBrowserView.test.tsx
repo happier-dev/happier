@@ -122,6 +122,26 @@ describe('Session shared browser consumer', () => {
             payload: expect.objectContaining({ rootPath: fixture.scope.rootPath, path: fixture.scope.rootPath }),
         });
     });
+    it.each(['list', 'media'] as const)('keeps the open %s when the Session machine goes away', async (view) => {
+        const { installTransferProjection } = await import('../sessionFileTransferTestkit');
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        const publish = async (active: boolean) => {
+            installTransferProjection({ serverId: fixture.scope.serverId, session: fixture.session, machine: { ...machine, active } });
+            await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' }, [{ ...machine, active }]);
+        };
+        await publish(true);
+        const { screen } = await render();
+        await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-src')).toBeTruthy());
+        const { RepositoryTreeToolbar } = await import('@/components/workspaces/files/repositoryTree/RepositoryTreeToolbar');
+        if (view === 'media') await act(async () => { screen.findAllByType(RepositoryTreeToolbar)[0]!.props.media.onSelect(); });
+        const shown = view === 'media' ? 'session-media-pane' : 'repository-tree-row-src';
+        await vi.waitFor(() => expect(screen.findByTestId(shown)).toBeTruthy());
+
+        await act(async () => { await publish(false); });
+        expect(screen.findByTestId(shown)).toBeTruthy();
+        expect(screen.findByTestId('repository-tree-offline')).toBeTruthy();
+    });
+
     it('labels managed Session files only from the addressed Home', async () => {
         const session = { ...fixture.session, metadata: { ...fixture.session.metadata!, sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } };
         fixture.storage.getState().applySessions([session]);

@@ -103,7 +103,8 @@ export const SessionRepositoryTreeBrowserView = React.memo((props: SessionReposi
 
 function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowserViewProps) {
     const { machineRpcTargetAvailable } = useSessionMachineReachability(props.sessionId, props.serverId);
-    const target = useSessionWorkspaceTarget(props.sessionId, props.serverId);
+    // A known folder keeps its place while its Machine is away; `effectsEnabled` says whether it can act.
+    const target = useSessionWorkspaceTarget(props.sessionId, props.serverId, { includeOffline: true });
     const scope = React.useMemo(() => target ? { serverId: target.serverId, machineId: target.machineId, rootPath: target.rootPath } : null,
         [target?.serverId, target?.machineId, target?.rootPath]);
     const inferredServerId = useSessionServerId(props.sessionId, !scope && !props.serverId);
