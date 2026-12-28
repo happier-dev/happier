@@ -1,4 +1,5 @@
 import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { normalizePluginAccountStorageJsonValueV1 } from '@happier-dev/protocol/plugins/data/accountKvValueV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { watch, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -10,6 +11,7 @@ import {
     type BackgroundServiceContext,
     type PluginCheckpointedEventSourceDefinitionV1,
 } from '@happier-dev/plugin-sdk/background-services';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import {
@@ -41,6 +43,7 @@ afterEach(async () => {
 
 function createMemoryStorageContext() {
     const store = new Map<string, { version: number; value: unknown }>();
+    const legacy = new Map<string, { version: number; value: unknown }>();
     const routing = { serverIdentityId: 'srv_folder_home', machineId: 'machine-1', pluginId };
     const readExecutionRouting = vi.fn<() => Promise<typeof routing | null>>().mockResolvedValue(routing);
     const context = {
@@ -49,13 +52,18 @@ function createMemoryStorageContext() {
         services: {
             actions: { getCurrentExecutionRouting: readExecutionRouting },
             storage: {
+                daemon: {
+                    async get(key: string) { return store.get(key)?.value ?? null; },
+                    async set(key: string, value: unknown) { store.set(key, { version: 1, value }); },
+                },
                 account: {
                     kv: {
                         async get(key: string) {
-                            return store.get(key) ?? null;
+                            return legacy.get(key) ?? null;
                         },
                         async set(...[key, value, options]: Parameters<AccountKvService['set']>) {
-                            const currentVersion = store.get(key)?.version;
+                            normalizePluginAccountStorageJsonValueV1(value);
+                            const currentVersion = legacy.get(key)?.version;
                             if (options.expectedVersion !== (currentVersion ?? 'absent')) {
                                 throw new PluginError({
                                     code: 'plugin_account_kv_conflict',
@@ -63,7 +71,7 @@ function createMemoryStorageContext() {
                                 });
                             }
                             const nextVersion = currentVersion === undefined ? 0 : currentVersion + 1;
-                            store.set(key, { version: nextVersion, value });
+                            legacy.set(key, { version: nextVersion, value });
                             return { version: nextVersion };
                         },
                     },
@@ -71,7 +79,7 @@ function createMemoryStorageContext() {
             },
         },
     } as unknown as BackgroundServiceContext;
-    return { context, store, readExecutionRouting };
+    return { context, store, legacy, readExecutionRouting };
 }
 
 function makeDefinition(directoryPath: string, settleMs = 60): PluginCheckpointedEventSourceDefinitionV1 {
@@ -99,6 +107,70 @@ function makeDefinition(directoryPath: string, settleMs = 60): PluginCheckpointe
 }
 
 describe('settled machine-local folder file-arrival observer', () => {
+    it('saves an oversized initial baseline without reporting pre-existing files', async () => {
+        const dir = await makeTempWatchDir();
+        const { context, store } = createMemoryStorageContext();
+        for (let start = 0; start < 600; start += 30) {
+            await Promise.all(Array.from({ length: 30 }, (_, offset) =>
+                writeFile(join(dir, `existing-${start + offset}-${'a'.repeat(96)}.pdf`), 'existing')));
+        }
+        const definition = makeDefinition(dir);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const wake = Promise.withResolvers<void>();
+        const sub = adapter.subscribeWake!(async () => wake.resolve());
+        try {
+            const attempt = { context, definition, definitions: [definition], source: adapter.decode(definition)!,
+                isCurrent: async () => true };
+            const baseline = await adapter.observe(attempt);
+            expect(baseline.observations).toHaveLength(0);
+            await expect(adapter.save({ ...attempt, checkpoint: baseline.checkpoint! })).resolves.toBeUndefined();
+            expect((Array.from(store.values())[0]?.value as { files: object }).files).toBeDefined();
+            await writeFile(join(dir, 'arrived.pdf'), 'arrived live');
+            await wake.promise;
+            const arrival = await adapter.observe(attempt);
+            expect(arrival.observations.map(value => value.payload)).toEqual([
+                expect.objectContaining({ relativePath: 'arrived.pdf' }),
+            ]);
+            await adapter.save({ ...attempt, checkpoint: arrival.checkpoint! });
+            expect((await adapter.observe(attempt)).observations).toHaveLength(0);
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('reconciles an existing Account KV baseline into daemon storage before watching again', async () => {
+        const dir = await makeTempWatchDir();
+        const { context, legacy, store } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        await writeFile(join(dir, 'existing.pdf'), 'existing');
+        const original = createFolderArrivalEventSourceAdapter();
+        const sub = original.subscribeWake!(async () => {});
+        const attempt = { context, definition, definitions: [definition], source: original.decode(definition)!,
+            isCurrent: async () => true };
+        try {
+            const baseline = (await original.observe(attempt)).checkpoint!.value;
+            const legacyKey = `folder-arrival:v1:${computeCanonicalDomainSeparatedDigest(
+                'happier.machine.folder.arrival.checkpoint.v1', [baseline.basis])}`;
+            legacy.set(legacyKey, { version: 1, value: baseline });
+        } finally {
+            sub.dispose();
+        }
+        await writeFile(join(dir, 'missed.pdf'), 'arrived offline');
+        const restarted = createFolderArrivalEventSourceAdapter();
+        const restartedSub = restarted.subscribeWake!(async () => {});
+        try {
+            const recovered = await restarted.observe(attempt);
+            expect(recovered.observations).toHaveLength(0);
+            expect(recovered.status?.code).toBe('observation_gap');
+            await restarted.save({ ...attempt, checkpoint: recovered.checkpoint! });
+            expect(Object.keys((Array.from(store.values())[0]?.value as { files: object }).files).sort())
+                .toEqual(['existing.pdf', 'missed.pdf']);
+            expect((await restarted.observe(attempt)).observations).toHaveLength(0);
+        } finally {
+            restartedSub.dispose();
+        }
+    });
+
     it.each(['omitted first', 'explicit first', 'different intervals'] as const)(
         'starts each Workflow for every file when watchers share a folder (%s)', async order => {
             const dir = await makeTempWatchDir();
@@ -588,7 +660,7 @@ describe('settled machine-local folder file-arrival observer', () => {
 
     it('still reports a missed file when saving the recovered baseline fails once', async () => {
         const { storageContext, confirmed, startObserver, savedFiles } = await setupMissedFile();
-        const save = vi.spyOn(storageContext.services.storage.account!.kv, 'set')
+        const save = vi.spyOn(storageContext.services.storage.daemon, 'set')
             .mockRejectedValueOnce(new Error('transient KV write failure'));
         const observer = startObserver();
         try {
@@ -937,31 +1009,18 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(firstAttempt.observations[0]?.observationReceivedAt).toBe(firstAttempt.observations[0]?.occurredAt);
             expect(firstAttempt.observations[0]?.payload).toMatchObject({ relativePath: 'invoice.pdf' });
 
-            // Simulate a failing KV save.
-            const failingContext = {
-                ...context,
-                services: {
-                    storage: {
-                        account: {
-                            kv: {
-                                get: (context.services as any).storage.account.kv.get,
-                                async set() {
-                                    throw new Error('transient KV write failure');
-                                },
-                            },
-                        },
-                    },
-                },
-            } as unknown as BackgroundServiceContext;
+            const failedSave = vi.spyOn(context.services.storage.daemon, 'set')
+                .mockRejectedValueOnce(new Error('transient KV write failure'));
 
             await expect(adapter.save({
-                context: failingContext,
+                context,
                 definition: def,
                 definitions: [def],
                 source: decoded,
                 isCurrent: async () => true,
                 checkpoint: firstAttempt.checkpoint!,
             })).rejects.toThrow('transient KV write failure');
+            failedSave.mockRestore();
 
             // Retry observation after failed save: the settled arrival must NOT have been dropped.
             const retryAttempt = await adapter.observe({
@@ -1074,7 +1133,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         await writeFile(join(dir, 'stable.pdf'), 'unchanged');
 
         const { context } = createMemoryStorageContext();
-        const kvSetSpy = vi.spyOn((context.services as any).storage.account.kv, 'set');
+        const kvSetSpy = vi.spyOn(context.services.storage.daemon, 'set');
         const def = makeDefinition(dir, 50);
         const adapter = createFolderArrivalEventSourceAdapter();
         const decoded = adapter.decode(def)!;

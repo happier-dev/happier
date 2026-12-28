@@ -1158,6 +1158,11 @@ reads through its existing Action; reconnect uses the existing source invalidati
 hint. There is no observer polling or new timer. Closed payloads expose operation
 ids and error codes for setup, or installed/upstream reference digests for MCP;
 scripts, configuration, registry URLs and private evidence remain outside Events.
+
+Folder Watch keeps its directory checkpoint in the daemon storage of the Machine
+that watches. It reads a checkpoint from Account storage once, when daemon
+storage has none.
+
 `machine-offline` and `machine-online` consume the existing presence owner's
 committed timeout and recovery decisions. The nullable `Machine.presenceTransitions`
 field retains the latest offline/online pair with stable revision identities;

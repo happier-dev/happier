@@ -169,7 +169,6 @@ type PendingSettledChange = PendingSettledFile | Readonly<{ file: null }>;
 type FolderCheckpointCandidate = Readonly<{
     key: string;
     stateKey?: string;
-    expectedVersion: number | 'absent';
     value: FolderCheckpointV1;
     committedSettled?: ReadonlyArray<readonly [string, PendingSettledChange]>;
 }>;
@@ -444,17 +443,20 @@ export function createFolderArrivalEventSourceAdapter(
         },
 
         async observe({ context, definition, source }) {
-            const storage = requireAccountStorage(context, {
-                code: 'folder_arrival_storage_unavailable',
-                message: 'Folder arrival checkpoint storage is unavailable',
-            }).kv;
             const basis = watchStateKey(definition.sourceInstanceId, source);
+            // The basis names this Machine, whose id belongs to one Home and Account.
             const key = checkpointKey(basis);
-            const retained = await storage.get(key, { signal: context.signal });
-            const stored = retained && !('deleted' in retained) && isStoredCheckpoint(retained.value)
-                ? retained.value
-                : null;
-            const expectedVersion: number | 'absent' = retained?.version ?? 'absent';
+            // A large folder's list doesn't fit into one Account value, so it stays on the Machine that watches.
+            const storage = context.services.storage.daemon;
+            let retained = await storage.get(key, { signal: context.signal });
+            if (retained === null) {
+                const legacy = await requireAccountStorage(context, {
+                    code: 'folder_arrival_storage_unavailable',
+                    message: 'Folder arrival checkpoint storage is unavailable',
+                }).kv.get(key, { signal: context.signal });
+                if (legacy && !('deleted' in legacy)) retained = legacy.value;
+            }
+            const stored = isStoredCheckpoint(retained) ? retained : null;
 
             const { state, newlyAttached, watcherDegraded } = ensureNativeWatcher(basis, definition.sourceInstanceId, source);
             const observedAt = now();
@@ -487,7 +489,6 @@ export function createFolderArrivalEventSourceAdapter(
                     observations: [],
                     checkpoint: {
                         key,
-                        expectedVersion,
                         value: {
                             v: 1,
                             basis,
@@ -611,7 +612,6 @@ export function createFolderArrivalEventSourceAdapter(
                 checkpoint: {
                     key,
                     stateKey: basis,
-                    expectedVersion,
                     value: {
                         v: 1,
                         basis,
@@ -628,14 +628,7 @@ export function createFolderArrivalEventSourceAdapter(
         },
 
         async save({ context, definition, source, checkpoint }) {
-            const storage = requireAccountStorage(context, {
-                code: 'folder_arrival_storage_unavailable',
-                message: 'Folder arrival checkpoint storage is unavailable',
-            }).kv;
-            await storage.set(checkpoint.key, checkpoint.value, {
-                expectedVersion: checkpoint.expectedVersion,
-                signal: context.signal,
-            });
+            await context.services.storage.daemon.set(checkpoint.key, checkpoint.value, { signal: context.signal });
             const state = liveWatchers.get(checkpoint.stateKey ?? watchStateKey(definition.sourceInstanceId, source));
             if (!state) return;
             state.reconciliationUnsaved = false;
