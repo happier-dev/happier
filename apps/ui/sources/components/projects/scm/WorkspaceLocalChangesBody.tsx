@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { fitWidgetBodyRows, useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 
@@ -18,7 +18,7 @@ import { activeReviewFileKeyForWorkspace } from '@/components/workspaces/scm/rev
 import { buildSessionScmSummary, sumChangedLines } from '@/components/sessions/sourceControl/status/statusSummary';
 import { CheckoutUnreachableState, describeCheckoutUnreachable, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { useCheckoutFolderMissingSaidAbove } from '@/components/workspaces/reachability/checkoutFolderMissing';
-import { resolveChangesGlanceFiles } from '@/components/sessions/companion/glances/glanceModels';
+import { WidgetFrameBodyRowsContext, widgetFootprintBodyRows } from '@/components/widgets/frame/widgetFrameBody';
 import { WidgetGlanceRow } from '@/components/widgets/glance/WidgetGlanceRow';
 import { DiffStat } from '@/components/workspaces/scm/DiffStat';
 import { buildCommitSelectionPathHints, isFileSelectedForCommit } from '@/scm/operations/commitSelectionHints';
@@ -64,7 +64,13 @@ export const WorkspaceLocalChangesBody = React.memo(function WorkspaceLocalChang
     // its owner sized tall has the room to list them here.
     const presentation = useWidgetPresentation();
     const listsFiles = presentation?.footprint.height === 'tall';
-    const visibleCount = summary && listsFiles ? resolveChangesGlanceFiles(summary, changedFiles.length).rows.length : 0;
+    const bodyRows = React.useContext(WidgetFrameBodyRowsContext);
+    const visibleCount = listsFiles ? fitWidgetBodyRows({
+        count: changedFiles.length,
+        allowance: bodyRows ?? widgetFootprintBodyRows(presentation.footprint),
+        rowHeight: 1,
+        leadingHeight: ahead > 0 ? 2 : 1,
+    }).count : 0;
     const selectedPaths = React.useMemo(() => new Set(buildCommitSelectionPathHints(controls)),
         [controls.commitSelectionPaths, controls.commitSelectionPatches]);
     const selected = (file: (typeof changedFiles)[number]) => isFileSelectedForCommit({

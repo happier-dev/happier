@@ -25,6 +25,9 @@ import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPa
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { t } from '@/text';
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { WidgetGlanceRow } from '@/components/widgets/glance/WidgetGlanceRow';
 import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
 import { HOME_WIDGET_BODY_ROWS } from '@/components/widgets/frame/WidgetFrame';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
@@ -835,6 +838,26 @@ describe('Project Local Changes', () => {
         await screen.pressByTestIdAsync('local-changes-files');
         expect(boundary.navigate.mock.calls.at(-1)?.[0]).toContain('/projects/wr_1/changes');
         expect(boundary.writes).toEqual([]);
+    });
+    it('fits a tall Local changes preview while retaining all files for review and commit', async () => {
+        const paths = Array.from({ length: 512 }, (_, index) => `src/file-${index}.ts`);
+        currentSnapshot = snapshot(paths);
+        storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true }, scmCommitStrategy: 'atomic' });
+        const scope = { serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo' };
+        const screen = await mount('/repo', 'project_changes', { tall: true });
+        const files = screen.findAllByType(WidgetGlanceRow).find(row => row.props.testID === 'local-changes-files');
+        expect(files?.props.title).toBe(t('projects.localChanges.filesNotCommitted', { count: paths.length }));
+        expect(screen.findByType(ScmCommitComposerCard).props.selectionSummary.fileCount).toBe(paths.length);
+        await screen.pressByTestIdAsync('scm-commit-enter-selection');
+        const selectAll = screen.findAllByType(ToolbarButton).find(button => button.props.label === t('common.all'));
+        await act(async () => selectAll!.props.onPress());
+        expect(new Set(storage.getState().getWorkspaceScmCommitSelectionPaths(scope))).toEqual(new Set(paths));
+        await screen.pressByTestIdAsync('local-changes-files');
+        expect(boundary.navigate.mock.calls.at(-1)?.[0]).toContain('/projects/wr_1/changes');
+        expect(boundary.writes).toEqual([]);
+
+        const mounted = screen.findAllByType(ScmChangeRow).length;
+        expect(mounted).toBe(7);
     });
     it('requires explicit native confirmation before discarding the actual checkout path', async () => {
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true }, scmCommitStrategy: 'git_staging' });
