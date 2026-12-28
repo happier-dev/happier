@@ -64,6 +64,33 @@ describe('PluginHostedArtifactDesktopViewHost', () => {
         listenDesktopHostEvent.mockReset();
     });
 
+    it.each([
+        ['refuses', () => Promise.resolve({ kind: 'unavailable', code: 'desktop_hosted_artifact_registration_unavailable' }), 'desktop_hosted_artifact_registration_unavailable'],
+        ['rejects', () => Promise.reject(new Error('Bridge command failed')), 'desktop_hosted_artifact_view_unavailable'],
+    ] as const)('reports a typed load failure when native open %s', async (_outcome, open, code) => {
+        listenDesktopHostEvent.mockResolvedValue(() => {});
+        invokeDesktopHost.mockImplementation(async (command: string) => {
+            if (command === 'desktop_hosted_artifact_open_view') return open();
+            return { kind: 'ok' };
+        });
+        const onNativeArtifactLoadError = vi.fn();
+        const onNativeArtifactUnavailable = vi.fn();
+        const { PluginHostedArtifactDesktopViewHost } = await import('./PluginHostedArtifactDesktopViewHost');
+        const screen = await renderScreen(<PluginHostedArtifactDesktopViewHost
+            title="Preview"
+            artifact={{ artifactHandleToken: 'hpat_test_token', initialPathAndQuery: '/' }}
+            onNativeArtifactLoadError={onNativeArtifactLoadError}
+            onNativeArtifactUnavailable={onNativeArtifactUnavailable}
+            testID="plugin-hosted-web-frame"
+        />);
+        try {
+            expect(onNativeArtifactLoadError).toHaveBeenCalledExactlyOnceWith({ nativeEvent: { code } });
+            expect(onNativeArtifactUnavailable).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens one token-bound child and relays only strict host and exact-frame bridge messages', async () => {
         let nativeEventHandler: ((payload: unknown) => void) | undefined;
         let sendHostMessage: ((message: unknown) => void) | undefined;

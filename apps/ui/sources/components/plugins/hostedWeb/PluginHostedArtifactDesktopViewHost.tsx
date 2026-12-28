@@ -431,19 +431,11 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
                     },
                 });
             } catch {
-                pendingGuestMessagesRef.current = [];
-                if (!disposed) {
-                    mountedRef.current = false;
-                    callbacksRef.current.onNativeArtifactUnavailable?.();
-                }
+                if (!disposed) retireFailedNativeArtifact(DESKTOP_ARTIFACT_VIEW_UNAVAILABLE);
                 return;
             }
             if (!isOpenedResult(result)) {
-                pendingGuestMessagesRef.current = [];
-                if (!disposed) {
-                    mountedRef.current = false;
-                    callbacksRef.current.onNativeArtifactUnavailable?.();
-                }
+                if (!disposed) retireFailedNativeArtifact(readViewCommandFailureCode(result) ?? DESKTOP_ARTIFACT_VIEW_UNAVAILABLE);
                 return;
             }
             openedRef.current = true;
@@ -462,7 +454,7 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
             unlisten?.();
             close();
         };
-    }, [flushPendingGuestMessages, handleNativeEvent, props.artifact.artifactHandleToken, props.artifact.initialPathAndQuery, props.title, scheduleBoundsSync, viewId]);
+    }, [flushPendingGuestMessages, handleNativeEvent, props.artifact.artifactHandleToken, props.artifact.initialPathAndQuery, props.title, retireFailedNativeArtifact, scheduleBoundsSync, viewId]);
 
     React.useEffect(() => {
         const navigationCommand = props.navigationCommand;

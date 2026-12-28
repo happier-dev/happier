@@ -377,6 +377,19 @@ describe('PluginUiArtifactAdoptionOwner', () => {
             desiredArtifactKey: 'sha256:candidate',
             failureCode: 'frame_load_failed',
         });
+
+        const recoveryDispose = vi.fn();
+        const recovery = await owner.adopt({
+            kind: 'hostedWebNative',
+            desiredArtifactKey: 'sha256:recovery',
+            acquire: async () => available(Object.freeze({ isCurrent: () => true, dispose: recoveryDispose })),
+        });
+        if (recovery.kind !== 'available') throw new Error('expected recovery candidate');
+        expect(incumbent.adoption.isCurrent()).toBe(true);
+        expect(recovery.adoption.commit()).toBe(true);
+        expect(incumbentDispose).toHaveBeenCalledOnce();
+        expect(recoveryDispose).not.toHaveBeenCalled();
+        expect(owner.readDisposition()).toEqual({ kind: 'applied', appliedArtifactKey: 'sha256:recovery' });
     });
 });
 
