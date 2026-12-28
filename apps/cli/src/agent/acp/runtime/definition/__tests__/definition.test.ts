@@ -297,9 +297,8 @@ describe('ACP runtime definitions', () => {
     const runtime = normalizePluginDeclarativeAcpRuntime({
       kind: 'acp',
       transport: {
-        kind: 'tcp',
-        host: '127.0.0.1',
-        port: 4242,
+        kind: 'stdio',
+        executable: { kind: 'systemTool', id: 'acme-agent' },
       },
       definition: {
         auth: { methodId: 'oauth-personal' },
@@ -328,9 +327,8 @@ describe('ACP runtime definitions', () => {
 
     expect(runtime).toEqual({
       transport: {
-        kind: 'tcp',
-        host: '127.0.0.1',
-        port: 4242,
+        kind: 'stdio',
+        executable: { kind: 'systemTool', id: 'acme-agent' },
       },
       definition: {
         auth: { methodId: 'oauth-personal' },

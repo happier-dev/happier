@@ -417,7 +417,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
     const absent = await dispatchWithPromptPreparation(prepare);
     expect(absent.runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(absent.observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      reason: 'runtime_config_blocked', retryable: false,
+      reason: 'attachment_unavailable', retryable: false,
       diagnostic: expect.objectContaining({ code: 'attachment_unavailable' }),
     }));
     expect(absent.failures).toHaveLength(1);

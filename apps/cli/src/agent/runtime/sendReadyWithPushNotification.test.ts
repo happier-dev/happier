@@ -94,11 +94,13 @@ describe('sendReadyWithPushNotification', () => {
     )
   })
 
-  it('falls back to waiting text when assistant preview text is disabled', async () => {
+  it('sends only status when the Account disables Ready previews', async () => {
     setActiveAccountSettingsSnapshot({
-      settings: accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, privacy: { surfaces: { expo_push: 'include_preview' } } } }),
+      settings: accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, channels: {
+        expo_push: { previewBehavior: 'include_preview', events: { ready: { previewBehavior: 'status_only' } } },
+      } } }),
       channels: [
-        { v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {}, readyIncludeMessageText: false },
+        { v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {}, readyIncludeMessageText: true },
       ],
     })
     const sendToAllDevices = vi.fn()
@@ -115,8 +117,8 @@ describe('sendReadyWithPushNotification', () => {
 
     await vi.waitFor(() => expect(sendToAllDevices).toHaveBeenCalled())
     expect(sendToAllDevices).toHaveBeenCalledWith(
-      'Review branch',
-      'Qwen Code is waiting for your command',
+      'Session',
+      'Session is waiting for your command',
       { sessionId: 'session-123' },
       expect.any(Object),
     )
