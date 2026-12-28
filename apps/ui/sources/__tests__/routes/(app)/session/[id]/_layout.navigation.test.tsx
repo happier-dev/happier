@@ -3,7 +3,6 @@ import { createNavigatorFactory, StackRouter, useNavigationBuilder, useRoute } f
 import { ExpoRoot } from 'expo-router/build/ExpoRoot';
 import { getMockContext } from 'expo-router/build/testing-library/mock-config';
 import { withLayoutContext } from 'expo-router/build/layouts/withLayoutContext';
-import type { Href } from 'expo-router';
 import { router as installedRouter } from 'expo-router/build/imperative-api';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -27,7 +26,10 @@ installSessionRouteCommonModuleMocks({ text: async () => vi.importActual('@/text
     return { ...boundary.module, useLocalSearchParams: () => useRoute().params ?? {},
         usePathname: () => routeRuntime.pathname,
         useRouter: () => ({ replace: routeRuntime.replace, navigate: routeRuntime.navigate }),
-        Slot: () => React.createElement('SessionChild') };
+        Slot: function SessionChild() {
+            const route = useRoute<{ key: string; name: string; params?: { id?: string } }>();
+            return React.createElement('SessionChild', { sessionId: route.params?.id });
+        } };
 } });
 
 function Navigator(props: Readonly<{ children: React.ReactNode }>) {
@@ -41,9 +43,35 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const homesFixture = await createSessionRouteHomesFixture();
 // Expo's root follows the browser's Back and Forward through this one window port.
 beforeEach(() => { vi.stubGlobal('window', Object.assign(new EventTarget(), { history: { replaceState: vi.fn(), pushState: vi.fn() } })); });
-afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); homesFixture.restore(); routeRuntime.replace.mockClear(); routeRuntime.navigate.mockClear(); routeRuntime.pathname = '/session/session-unloaded'; });
+const credentialRollbacks: Array<() => Promise<boolean>> = [];
+afterEach(async () => {
+    await standardCleanup();
+    for (const rollback of credentialRollbacks.splice(0).reverse()) await rollback();
+    vi.unstubAllGlobals();
+    homesFixture.restore();
+    routeRuntime.replace.mockClear();
+    routeRuntime.navigate.mockClear();
+    routeRuntime.pathname = '/session/session-unloaded';
+});
+
+async function signInToHomes(serverIds: readonly string[]) {
+    homesFixture.seed(serverIds);
+    const [{ TokenStorage }, { createAccountTokenForTests }] = await Promise.all([
+        import('@/auth/storage/tokenStorage'), import('@/dev/testkit/fixtures/accountToken'),
+    ]);
+    for (const serverId of serverIds) {
+        const credentials = { token: createAccountTokenForTests(serverId, { currentAccount: true }) };
+        const signIn = await TokenStorage.setCredentialsForServerUrlWithRollback(
+            `https://${serverId}.example`, { serverId }, credentials,
+        );
+        if (!signIn) throw new Error(`Could not sign in to ${serverId}`);
+        credentialRollbacks.push(signIn.rollback);
+    }
+}
 
 it('admits a cold Home-qualified Session leaf when the Home is on its parsed child, not the layout', async () => {
+    await signInToHomes(['home-a', 'home-b']);
+    routeRuntime.pathname = '/session/session-unloaded/follow';
     const context = getMockContext({
         _layout: () => <Root />,
         'session/[id]/_layout': Layout,
@@ -52,24 +80,30 @@ it('admits a cold Home-qualified Session leaf when the Home is on its parsed chi
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
         <ExpoRoot context={context} location={new URL('https://happier.test/session/session-unloaded/follow?serverId=home-b')} />
     </InjectedAuthProvider>);
-    expect(screen.findAllByType('SessionChild')).toHaveLength(1);
+    expect(screen.findAllByType('SessionChild').map(child => child.props.sessionId)).toEqual(['session-unloaded']);
+    expect(screen.findAllByTestId('session-home-chooser')).toHaveLength(0);
 });
 
 it('does not use the focused sibling Home to admit a retained bare Session', async () => {
-    homesFixture.seed(['home-a', 'home-b']);
+    await signInToHomes(['home-a', 'home-b']);
+    routeRuntime.pathname = '/session/session-bare';
     const context = getMockContext({
         _layout: () => <Root />,
-        'bare/[id]/_layout': Layout,
-        'bare/[id]/index': () => React.createElement('SessionChild'),
-        'qualified/[id]/_layout': Layout,
-        'qualified/[id]/info': () => React.createElement('SessionChild'),
+        'session/[id]/_layout': Layout,
+        'session/[id]/index': () => React.createElement('SessionChild'),
+        'session/[id]/info': () => React.createElement('SessionChild'),
     });
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-        <ExpoRoot context={context} location={new URL('https://happier.test/bare/session-bare')} />
+        <ExpoRoot context={context} location={new URL('https://happier.test/session/session-bare')} />
     </InjectedAuthProvider>);
-    // This route is declared by the mock context above.
-    await act(async () => { installedRouter.push('/qualified/session-qualified/info?serverId=home-b' as Href); });
-    expect(screen.findAllByType('SessionChild')).toHaveLength(1);
+    expect(screen.findAllByType('SessionChild')).toHaveLength(0);
+    expect(screen.findAllByTestId('session-home-chooser')).toHaveLength(1);
+
+    await act(async () => {
+        routeRuntime.pathname = '/session/session-qualified/info';
+        installedRouter.push('/session/session-qualified/info?serverId=home-b');
+    });
+    expect(screen.findAllByType('SessionChild').map(child => child.props.sessionId)).toEqual(['session-qualified']);
     expect(screen.findAllByTestId('session-home-chooser')).toHaveLength(1);
 });
 
