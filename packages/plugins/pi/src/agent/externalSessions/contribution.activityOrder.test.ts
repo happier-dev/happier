@@ -36,6 +36,32 @@ function invocation() {
 }
 
 describe('Pi Browse in activity order', () => {
+  it('uses the header time for Browse when the last record is oversized', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-pi-activity-'));
+    roots.add(root);
+    const agentDir = join(root, '.pi', 'agent');
+    const sessionRoot = join(agentDir, 'sessions', '--workspace--');
+    await mkdir(sessionRoot, { recursive: true });
+    const createdAt = '2026-01-01T10:00:00.000Z';
+    const normalActivityAt = '2026-01-01T11:00:00.000Z';
+    const oversizedActivityAt = '2026-01-01T12:00:00.000Z';
+    for (const [id, timestamp, content] of [
+      ['oversized', oversizedActivityAt, 'x'.repeat(1024 * 1024)],
+      ['normal', normalActivityAt, 'ordinary prompt'],
+    ]) {
+      await writeFile(join(sessionRoot, `${createdAt.replaceAll(':', '-')}_${id}.jsonl`), [
+        line({ type: 'session', version: 3, id, timestamp: createdAt, cwd: '/workspace' }),
+        line({ type: 'message', id: `${id}-message`, parentId: null, timestamp, message: { role: 'user', content } }),
+      ].join(''), 'utf8');
+    }
+    const contribution = createPiExternalSessionsContribution({ env: { PI_CODING_AGENT_DIR: agentDir } });
+    expect(await contribution.listCandidates({ ...invocation(), source: { kind: 'piAgentDir' }, maxItems: 10 }))
+      .toMatchObject({ ok: true, value: { nextCursor: null, candidates: [
+        { remoteSessionId: 'normal', updatedAtMs: Date.parse(normalActivityAt) },
+        { remoteSessionId: 'oversized', updatedAtMs: Date.parse(createdAt) },
+      ] } });
+  });
+
   it('serves the newest sessions by last record time and inspects only the page rows', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-pi-activity-'));
     roots.add(root);

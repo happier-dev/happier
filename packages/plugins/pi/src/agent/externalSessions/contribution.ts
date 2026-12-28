@@ -767,8 +767,11 @@ async function readLastRecordTimestampMs(params: Readonly<{
     maxItems: 1,
     chunkBytes: PI_ACTIVITY_TAIL_CHUNK_BYTES,
     maxOversizeLineBytes: params.maxBytes,
+  }).catch((error: unknown) => {
+    if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return null;
+    throw error;
   });
-  const record = tail.items.at(-1)?.value;
+  const record = tail?.items.at(-1)?.value;
   return isRecord(record) ? parseTimestampMs(record.timestamp) : null;
 }
 

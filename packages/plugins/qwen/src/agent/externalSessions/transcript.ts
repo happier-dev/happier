@@ -302,7 +302,7 @@ export async function readQwenTranscriptIncremental(
     signal.throwIfAborted();
     if (unsupportedVersion) throw new QwenSourceError('unsupported', 'Qwen native transcript format is unsupported.');
     if (page.diagnostics?.length) return { kind: 'read_failed', diagnostics: page.diagnostics };
-    if (!linear) return { kind: 'fallback_full' };
+    if (!linear) return { kind: 'source_replaced' };
     partial ||= !page.reachedEnd || page.truncated;
     const projected = projectChain(appendedChain, signal);
     partial ||= projected.partial;
