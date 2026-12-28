@@ -7469,13 +7469,13 @@ describe('SessionView (direct sessions)', () => {
       }
       const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
       const detail = await renderScreen(findAgentInput(screen).props.modelContentOverride);
-      const pickerProps: React.ComponentProps<typeof ExistingSessionModelPicker> = detail.findByType(ExistingSessionModelPicker).props;
+      const pickerProps = detail.findByType(ExistingSessionModelPicker).props as React.ComponentProps<typeof ExistingSessionModelPicker>;
       // Stand in for the external model catalog. Keep the saved card lookup and the
       // Session's real selection callback on either side of the rendered press.
       const overlay = await renderScreen(<ExistingSessionModelPicker {...pickerProps}
         providerGroups={projection.groups} providerProtocols={['openai-responses']} providerProjectionAuthoritative
         combinedProjection={{ savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' } }} />);
-      const selectionListProps: React.ComponentProps<typeof SelectionList> = overlay.findByType(SelectionList).props;
+      const selectionListProps = overlay.findByType(SelectionList).props as React.ComponentProps<typeof SelectionList>;
       const favorite = selectionListProps.rootStep.sections
         .flatMap(section => section.kind === 'static' && section.id === 'favorites' ? section.options : [])[0];
       expect(favorite).toBeDefined();

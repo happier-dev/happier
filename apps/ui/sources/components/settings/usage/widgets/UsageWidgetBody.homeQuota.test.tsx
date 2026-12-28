@@ -157,7 +157,7 @@ async function openQuotaSurface(
         } };
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
             {observeSession
-                ? <UsageWidgetBatchProvider authority={authority} clauses={{ session: sessionId }}>
+                ? <UsageWidgetBatchProvider authority={authority} clauses={{}}>
                     <SessionPlanProbe observe={observeSession} />
                 </UsageWidgetBatchProvider>
                 : <UsageWidgetBody id={id} input={{ projects: ['fixture-project'], period: { relative: '30days' } }}

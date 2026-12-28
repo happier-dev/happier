@@ -94,7 +94,7 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
         home.answer(serverId, `POST /v1/actions/${CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1}/execution-authorization`, {
             select(input) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
-                attempts.push({ serverId, machineId: request.machineId, input: request.envelope.input });
+                attempts.push({ serverId, machineId: request.machineId, input: 'input' in request.envelope ? request.envelope.input : undefined });
                 return { status: 403, body: { error: 'test_refused' } };
             },
         });
