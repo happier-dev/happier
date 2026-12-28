@@ -220,6 +220,50 @@ it('opens each shared frame in its own saved mode until the guest picks an appea
   }
 });
 
+it('opens a review pin on a mouse press and leaves background drag available', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const host = mountHost();
+  const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: ['photo'], viewports: [], themeModes: [],
+    roots: ['desktop'], nodes: { desktop: { kind: 'frame', title: 'Board', children: [] } }, frames: { desktop: frame() },
+  });
+  const selectPin = vi.fn();
+  const dispose = designPreviewBrowser.mount(host, {
+    title: 'Board', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
+    body: { kind: 'text', text: JSON.stringify(work) }, networkOff: true, signal: new AbortController().signal,
+    review: {
+      observePins(listener) {
+        listener([{ id: 'discussion', label: '1', selected: false,
+          anchor: { frameId: 'desktop', nodeId: 'hero', x: 0.5, y: 0.5 } }]);
+        return () => {};
+      },
+      connect() {}, pick() {}, selectPin,
+    },
+  });
+  try {
+    const stage = host.querySelector<HTMLElement>('.design-preview__stage')!;
+    const pin = host.querySelector<HTMLButtonElement>('.design-preview__pin')!;
+    // jsdom provides bubbling but does not implement pointer capture or scrolling.
+    const capture = vi.fn();
+    const scrollTo = vi.fn();
+    Object.assign(stage, { setPointerCapture: capture, scrollTo });
+    const pointer = (kind: string, target: HTMLElement, clientX: number) => {
+      const event = new MouseEvent(kind, { bubbles: true, composed: true, button: 0, clientX });
+      Object.assign(event, { pointerId: 1, pointerType: 'mouse' });
+      target.dispatchEvent(event);
+    };
+    pointer('pointerdown', pin, 20);
+    expect(capture).not.toHaveBeenCalled();
+    pointer('pointerup', pin, 20);
+    pin.click();
+    expect(selectPin).toHaveBeenCalledWith('discussion');
+    pointer('pointerdown', stage, 20);
+    pointer('pointermove', stage, 10);
+    expect(capture).toHaveBeenCalledWith(1);
+    expect(scrollTo).toHaveBeenCalledWith(10, 0);
+  } finally { if (typeof dispose === 'function') dispose(); vi.unstubAllGlobals(); }
+});
+
 describe('attachDesignFrameRenderer', () => {
   it('credits a copied image while its source bytes are selected, including after Undo', () => {
     const host = mountHost();

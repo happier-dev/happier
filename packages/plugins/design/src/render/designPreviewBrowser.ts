@@ -388,7 +388,8 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         if (input.mode !== 'compare') {
             let pan: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
             stage.addEventListener('pointerdown', event => {
-                if (playing || commenting || event.button !== 0 || event.pointerType !== 'mouse') return;
+                if (playing || commenting || event.button !== 0 || event.pointerType !== 'mouse'
+                    || (event.target instanceof Node && pinLayer.contains(event.target))) return;
                 pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
                 stage.setPointerCapture(event.pointerId);
                 stage.setAttribute('data-panning', '');
