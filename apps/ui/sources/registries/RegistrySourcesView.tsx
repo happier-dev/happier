@@ -404,7 +404,7 @@ function RegistrySourceDetail(
   const { source } = props;
   const scope = props.lifetime?.scope;
   const mutations = useRegistrySourceMutations(scope);
-  const [name, setName] = React.useState(source.title);
+  const [name, setName] = React.useState<string | null>(null);
   const activeLifetime = useActiveServerAccountScopeLifetime(!props.lifetime);
   const lifetime = props.lifetime ?? activeLifetime;
   const noticeKey = `registry-source:${JSON.stringify(lifetime?.scope)}:${source.id}`;
@@ -463,17 +463,23 @@ function RegistrySourceDetail(
         : t('capabilities.registries.detail.userPurpose', { kind: copyKind });
 
   const commitName = React.useCallback(() => {
+    if (!editable || name === null) return;
     const next = name.trim();
-    if (!editable || next === '' || next === source.title) return;
+    if (next === '' || next === source.title) {
+      setName(null);
+      return;
+    }
     setError(null);
     mutations
       .update({ sourceId: source.id, title: next })
-      .then(() => { if (!lifetime?.isCurrent()) return; publishPresentationNotice({ key: noticeKey, message: next, severity: 'info',
+      .then(() => {
+        setName(current => current === name ? null : current);
+        if (!lifetime?.isCurrent()) return;
+        publishPresentationNotice({ key: noticeKey, message: next, severity: 'info',
         undo: { label: t('bots.undo'), run: () => {
           if (!lifetime.isCurrent()) return;
-          void mutations.update({ sourceId: source.id, title: source.title }).then(result => {
+          void mutations.update({ sourceId: source.id, title: source.title }).then(() => {
             if (!lifetime.isCurrent()) return;
-            setName(result.source.title);
             retirePresentationNotice(noticeKey);
           }).catch(() => { if (lifetime.isCurrent()) publishPresentationNotice({ key: noticeKey,
             message: t('capabilities.registries.detail.updateFailed'), severity: 'error' }); });
@@ -584,7 +590,7 @@ function RegistrySourceDetail(
           <SectionContentRow>
             <FieldTextInput
               testID={`${props.testID}:name`}
-              value={name}
+              value={name ?? source.title}
               editable={mutations.ready}
               onChangeText={setName}
               onBlur={commitName}

@@ -447,6 +447,35 @@ describe('RegistrySourcesView through real registry Actions', () => {
             expect(reads).toEqual([]);
         } finally { observer.mockRestore(); }
     });
+    it('keeps a title changed on another device when the untouched field blurs', async () => {
+        const { home, source, catalog } = await createRegistrySourcesUiHome('external-rename');
+        const { buildPromptLibraryPhysicalKeyV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const screen = await renderScreen(<RegistrySourcesView kind="skill" testID="registries" />);
+        const field = () => screen.findByTestId('registries:detail:name')!.props;
+        await waitForHomeGovernance(() => expect(field().value).toBe(source.title));
+
+        const record = home.read().record;
+        const title = 'Skills for everyone';
+        const response = await catalog.handle('/v1/account/entity-rows/prompt-library/registry-sources', {
+            method: 'POST',
+            body: JSON.stringify({ expectedRevision: home.read().revision, content: {
+                t: 'plain', v: { ...record, value: {
+                    ...readRegistrySourcesRecordV1(record.value), sources: [{ ...source, title }],
+                } },
+            } }),
+        });
+        expect(await response?.json()).toMatchObject({ status: 'updated' });
+        const key = buildPromptLibraryPhysicalKeyV1('registry-sources');
+        await React.act(async () => publishHomeAccountChange(home.home.id, [key], {
+            source: 'socket', changeKinds: ['account'], entityRevisions: { [key]: home.read().revision },
+        }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(title));
+        await React.act(async () => { field().onBlur(); });
+        expect(field().value).toBe(title);
+        expect(catalog.requests.map(request => request.key)).toEqual(['registry-sources']);
+    });
+
     it('saves a source name once on Return, and restores enable and name through Undo after the acknowledged rows refresh', async () => {
         const savedTitles: unknown[] = [];
         const create = actionFrontDoor.createFrontDoorActionExecute;
