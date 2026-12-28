@@ -86,7 +86,7 @@ function buildSourceConfigSchema(
       eventName: { type: 'string', const: eventName },
       input: inputSchema ? embedProtocolJsonSchema(inputSchema, ['properties', 'input']) : { type: 'object' },
     },
-    required: ['serverId', 'eventName'],
+    required: ['serverId', 'eventName', ...(inputSchema?.required?.length ? ['input'] : [])],
     additionalProperties: false,
   };
 }

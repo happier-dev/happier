@@ -94,10 +94,15 @@ export function declareMachineMcpEvents(input: Readonly<{
             ...source.sourceConfigSchema.properties,
             ...(hasWatcherAlternative ? { delivery } : {}),
         } };
-        const inputSchema: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false, properties: {
-            ...(descriptor.inputSchema && sourceConfigSchema.properties?.input ? { input: sourceConfigSchema.properties.input } : {}),
-            ...(hasWatcherAlternative ? { delivery } : {}),
-        } };
+        const required = sourceConfigSchema.required?.filter(field => field === 'input');
+        const inputSchema: PluginJsonSchemaV2 = {
+            type: 'object', additionalProperties: false,
+            properties: {
+                ...(descriptor.inputSchema && sourceConfigSchema.properties?.input ? { input: sourceConfigSchema.properties.input } : {}),
+                ...(hasWatcherAlternative ? { delivery } : {}),
+            },
+            ...(required?.length ? { required } : {}),
+        };
         return [{ entry, setupId, serverId: server.id, name: descriptor.name,
             source,
             sourceConfigSchema, inputSchema, delivery: hasWatcherAlternative ? delivery : undefined, webhook }];

@@ -1,3 +1,4 @@
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { expect, it } from 'vitest';
@@ -11,6 +12,9 @@ it('asks a person only for the arguments an MCP event declares', () => {
   const declared = declareMachineMcpEvents({
     sources: [{ id: 'shop', title: 'Shop', descriptors: [
       { name: 'order.created', delivery: ['push'] },
+      { name: 'order.shipped', delivery: ['push'], inputSchema: {
+        type: 'object', properties: { product: { type: 'string' } },
+      } },
       { name: 'stock.low', delivery: ['push'], inputSchema: {
         type: 'object', properties: { product: { type: 'string' } }, required: ['product'],
       } },
@@ -28,6 +32,12 @@ it('asks a person only for the arguments an MCP event declares', () => {
     'Configure MCP event (stock.low)': { properties: { input: { properties: { product: { type: 'string' } } } } },
   });
   expect(setups['Configure MCP event (order.created)']).not.toHaveProperty('properties.input');
+  const validate = (event: string, value: unknown) =>
+    compilePluginJsonSchema(setups[`Configure MCP event (${event})`] ?? {})(value);
+  expect(validate('order.created', {})).toBe(true);
+  expect(validate('order.shipped', {})).toBe(true);
+  expect(validate('stock.low', { input: { product: 'one' } })).toBe(true);
+  expect(validate('stock.low', {})).toBe(false);
 });
 
 it('offers delivery to direct Action callers while the event editor asks for source details', () => {
