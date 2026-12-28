@@ -1119,7 +1119,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       );
     }
   };
-  void repairOperationProgressProjections();
+  const startupProjectionRepair = repairOperationProgressProjections();
   const detachPersistedTakeoverAdmissionOwner =
     persistedTakeoverAdmissionOwner
     && params.attachPersistedTakeoverAdmissionOwner
@@ -1339,6 +1339,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         }
       };
 
+      await runCleanup('operation_projection_repair', () => startupProjectionRepair);
       await runCleanup(
         'persisted_takeover_admission_owner',
         () => detachPersistedTakeoverAdmissionOwner?.(),

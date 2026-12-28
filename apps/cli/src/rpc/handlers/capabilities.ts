@@ -618,6 +618,7 @@ export function registerCapabilitiesHandlers(
     }> = {},
 ): Pick<import('@/capabilities/service').CapabilitiesService, 'invoke'> & Readonly<{
     invokeRpc: (request: CapabilitiesInvokeRequest, context?: RpcHandlerContext) => Promise<CapabilitiesInvokeResponse>;
+    waitForWarmup: () => Promise<void>;
 }> {
     const admission = dependencies.filesystemEffectAdmission ?? createFilesystemEffectAdmission();
     let servicePromise: Promise<ReturnType<typeof createCapabilitiesService>> | null = null;
@@ -646,7 +647,9 @@ export function registerCapabilitiesHandlers(
 
     // Warm capability loaders at daemon boot to avoid late dynamic-import failures
     // if the local CLI dist is rebuilt while the daemon process is already running.
-    if (dependencies.warmOnRegister === true) void getService().catch(() => undefined);
+    const warmup = dependencies.warmOnRegister === true
+        ? getService().then(() => undefined, () => undefined)
+        : undefined;
 
     rpcHandlerManager.registerHandler<unknown, SavedSecretVaultInvocationResultV1>(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE, async (data, context) => {
         const parsed = SavedSecretVaultInvocationV1Schema.safeParse(data);
@@ -790,6 +793,10 @@ export function registerCapabilitiesHandlers(
             return await execute();
         };
     }
-    return { invokeRpc, invoke: async (request, context) => (await getService()).invoke(request, context) };
+    return {
+        invokeRpc,
+        invoke: async (request, context) => (await getService()).invoke(request, context),
+        waitForWarmup: async () => { await warmup; },
+    };
 
 }
