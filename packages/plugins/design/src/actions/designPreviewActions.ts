@@ -113,7 +113,8 @@ export const designPreviewActions = {
                 contentBase64: encodeBase64(bytes),
                 ...(publishedAs === undefined ? {} : { publishedAs }),
             };
-        }, { invokingUi: true, settings: true, surfaces: ['ui'], returnsContent: 'files' }),
+        }, { invokingUi: true, settings: true, surfaces: ['ui', 'agent', 'plugin'], returnsContent: 'files',
+            description: 'Returns the file that publishing this Design would contain, as base64, without publishing it. To look at a Design, use work/read.' }),
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
     [ids.previewList]: defineDesignAccountAction(ids.previewList, { key: 'plugins.design.actions.preview.list', fallback: 'List Design previews' }, z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
         async ({ ref }, context): Promise<DesignPreviewListResult> => {
