@@ -44,6 +44,24 @@ describe('typed structured form controls', () => {
     } finally { view.unmount(); }
   });
 
+  it('shows midnight for the selected Board dates and lets the person edit or clear it', async () => {
+    const { view, changes, input, edit } = mountField({ path: 'range', title: 'Period', widget: 'date_range' }, undefined);
+    const from = new Date(2026, 11, 20).getTime();
+    const to = new Date(2026, 11, 25).getTime();
+    try {
+      await edit('range-from-date-input', '2026-12-20');
+      await edit('range-to-date-input', '2026-12-25');
+      expect(input('range-from-time-input').value).toBe('00:00');
+      expect(input('range-to-time-input').value).toBe('00:00');
+      expect(changes).toHaveBeenLastCalledWith({ from, to });
+      await edit('range-to-time-input', '06:30');
+      expect(changes).toHaveBeenLastCalledWith({ from, to: new Date(2026, 11, 25, 6, 30).getTime() });
+      await edit('range-to-time-input', '');
+      expect(input('range-to-time-input').value).toBe('');
+      expect(changes).toHaveBeenLastCalledWith({ from, to: { date: '2026-12-25', time: '' } });
+    } finally { view.unmount(); }
+  });
+
   it('edits ordered query bindings with exact integer values and can use the saved defaults again', async () => {
     const { view, changes, input, edit, press } = mountField({ path: 'parameters', title: 'Query parameters', widget: 'database_values' },
       [{ type: 'integer', value: '9007199254740993' }, { type: 'boolean', value: false }]);

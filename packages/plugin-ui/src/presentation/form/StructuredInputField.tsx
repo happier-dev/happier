@@ -54,6 +54,14 @@ function FieldOperation(props: Readonly<{
   </HappierPressable>;
 }
 
+function readDateRangeEndpoint(previous: HappierLocalDateTimeDraft, value: HappierLocalDateTimeDraft) {
+  // Default a date selection. A subsequent time edit can still clear the time and keep the draft.
+  if (value.date && value.time === '' && previous.time === '') {
+    return parseHappierLocalDateTime({ ...value, time: '00:00' }) ?? value;
+  }
+  return parseHappierLocalDateTime(value) ?? value;
+}
+
 /** Local date/time edits emit the existing epoch-millisecond pair. Incomplete readings stay in the draft. */
 export function HappierDateRangeField(props: FieldProps & Readonly<{ localDateTimePicker?: HappierLocalDateTimePickerHost }>) {
   const localization = useOptionalHappierUiLocalization();
@@ -61,18 +69,20 @@ export function HappierDateRangeField(props: FieldProps & Readonly<{ localDateTi
   const picker = props.localDateTimePicker ?? host?.localDateTimePicker;
   const label = (key: string, fallback: string) => localization?.translate(`happier.plugin-ui.date-range.${key}`, fallback) ?? fallback;
   const draft = record(props.value);
+  const from = readLocalDateTimeDraft(draft.from);
+  const to = readLocalDateTimeDraft(draft.to);
   return <View style={{ gap: props.theme.spacing.small }}>
     <HappierLocalDateTimeField
       picker={picker} dateEntry="picker"
       labels={{ date: label('start-date', 'Start date'), time: label('start-time', 'Start time'), pastInstant: '' }}
-      onChange={value => props.onChange({ ...draft, from: parseHappierLocalDateTime(value) ?? value })}
-      value={readLocalDateTimeDraft(draft.from)} controlRef={props.controlRef} disabled={props.disabled}
+      onChange={value => props.onChange({ ...draft, from: readDateRangeEndpoint(from, value) })}
+      value={from} controlRef={props.controlRef} disabled={props.disabled}
       testIDPrefix={`${props.testID}-from`} theme={props.theme} />
     <HappierLocalDateTimeField
       picker={picker} dateEntry="picker"
       labels={{ date: label('end-date', 'End date'), time: label('end-time', 'End time'), pastInstant: '' }}
-      onChange={value => props.onChange({ ...draft, to: parseHappierLocalDateTime(value) ?? value })}
-      value={readLocalDateTimeDraft(draft.to)} disabled={props.disabled} testIDPrefix={`${props.testID}-to`} theme={props.theme} />
+      onChange={value => props.onChange({ ...draft, to: readDateRangeEndpoint(to, value) })}
+      value={to} disabled={props.disabled} testIDPrefix={`${props.testID}-to`} theme={props.theme} />
     {props.value !== undefined ? <FieldOperation label={label('clear', 'Clear period')} testID={`${props.testID}-reset`}
       onPress={() => props.onChange(undefined)} disabled={props.disabled} theme={props.theme} /> : null}
   </View>;
