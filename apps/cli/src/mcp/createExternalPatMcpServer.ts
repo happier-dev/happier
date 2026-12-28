@@ -139,7 +139,9 @@ export function assembleExternalMcpServer(params: Readonly<{
         }
         return sessionId;
       }
-      return explicitSessionId ?? params.getDefaultSessionAddress()?.sessionId ?? 'cli-global';
+      const sessionId = explicitSessionId ?? params.getDefaultSessionAddress()?.sessionId;
+      // A prompt for a named Review can use the signed-in Account when the server was started without a Session.
+      return sessionId ?? (actionId === 'review.apply' && !params.usesApiToken ? params.reviewCommentSessionId : 'cli-global');
     },
     deps: {
       changeTitle: createChangeTitleToolHandler({

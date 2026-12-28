@@ -39,9 +39,10 @@ to find merge requests and issues in PRs & Issues. If the checkout is still
 missing, reopen the Project and try again.
 
 When the selected Project Source has a Team audience, Review Start previews who
-will receive the Review. An Agent or integration can request the same preview for
-that Project Source through [Host Actions](/plugins/api/host-actions). Starting the
-Review applies the Home’s current sharing policy.
+will receive the Review. In 0.3 development builds, an Agent, API token, or
+connected assistant can request the same preview through Host Actions when it
+has the Action grant and can access the Project Source. Starting the Review
+applies the Home’s current sharing policy. See [Host Actions](/plugins/api/host-actions).
 
 In **Who**, choose the reviewers and their model, role and connection where
 offered. In development builds, you can also choose a saved Session Preset or
@@ -197,6 +198,10 @@ Choose **Implement fix**, **Ignore**, **Decide later** or **Ask for clarificatio
 for a finding. A reviewer's verdict and its native evidence remain separate
 from your decision. [Manual review comments](/code/review-comments) still let
 you annotate exact lines and send selected notes to an Agent.
+
+In 0.3 development builds, a signed-in standalone MCP client can name a Review
+and use `review_apply` with `destination: prompt` to turn accepted findings
+into a prompt. Preparing the prompt sends nothing to a Session.
 
 When you implement accepted findings, the destination picker offers **Have
 another agent check the fix** alongside **New session**. The first time it is

@@ -208,8 +208,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         // A person's own MCP client without a Session is no Agent: it may address one named Review as the signed-in
         // Account, and Home decides what that person may read or change there. A Session that couldn't be admitted
         // stays named in the context, so it never becomes its person.
+        const promptOnly = actionId === 'review.apply' && data.destination === 'prompt' && typeof data.reviewId === 'string';
         const signedInMcpClient = ctx.surface === 'mcp' && !reviewCommentPrincipal && !ctx.defaultSessionId
-          && reviewCommentActionId !== null;
+          && (reviewCommentActionId !== null || promptOnly);
         if (workflowRunId) {
           if (reviewCommentPrincipal && (
             reviewCommentPrincipal.actor.kind !== 'workflow'

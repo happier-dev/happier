@@ -7,14 +7,16 @@ import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@h
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { MCP_OAUTH_DEFAULT_SCOPE } from '@/app/api/routes/mcp/registerRemoteMcpOAuthRoutes';
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { auth } from '@/app/auth/auth';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 
@@ -29,6 +31,7 @@ describe('Review Home route admission', () => {
     const ownReviewId = randomUUID();
     const foreignReviewId = randomUUID();
     const viewReviewId = randomUUID();
+    const publicBaseUrl = 'https://review-admission.example';
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'review-home-admission-', initAuth: true, initEncrypt: true });
@@ -47,7 +50,7 @@ describe('Review Home route admission', () => {
         app = createAuthenticatedTestApp({ authentication: 'real' });
         registerReviewReadRoutes(app);
         registerReviewHumanRoutes(app);
-        registerRemoteMcpRoutes(app);
+        registerRemoteMcpRoutes(app, { oauth: { resolvePublicBaseUrl: () => publicBaseUrl } });
         await app.ready();
     }, 180_000);
 
@@ -186,9 +189,42 @@ describe('Review Home route admission', () => {
         expect(reopened.json()).toMatchObject({ reviewId: viewReviewId, requests: [] });
     });
 
-    it('refuses Review creation audience preview over MCP with a full PAT grant', async () => {
-        const { headers } = await issueToken();
-        await expect(remoteResult(REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, { projectSourceId: randomUUID() }, headers))
-            .resolves.toMatchObject({ errorCode: 'present_user_required' });
+    it('previews the Team audience over MCP only with both the Action grant and Source access', async () => {
+        const team = await db.team.create({ data: { name: 'Review audience', reviewCreationPolicy: 'team_required' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'owner' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+            serverId: 'home', requestKey: randomUUID(), name: 'Review source',
+            owner: { kind: 'team', teamId: team.id }, audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const action = REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1;
+        const { headers } = await issueToken([action]);
+        const { headers: listOnly } = await issueToken(['reviews.list']);
+        const { headers: fullToken } = await issueToken();
+        const namedGrant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [action] } };
+        const assistantTokenId = randomUUID();
+        const assistant = await auth.createApiToken({
+            accountId, tokenId: assistantTokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, assistantTokenId, 'Review assistant'),
+            grant: { ...namedGrant, oauth: { resource: `${publicBaseUrl}/mcp`, scope: MCP_OAUTH_DEFAULT_SCOPE } },
+        });
+        const outsider = await auth.createApiToken({
+            accountId: foreignAccountId, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(foreignAccountId, 'Review outsider'),
+            grant: namedGrant,
+        });
+        const input = { projectSourceId: source.source.id };
+        const preview = { teams: [{ teamId: team.id, name: team.name, accessLevel: 'edit', requiredByTeamPolicy: true }] };
+        await expect(remoteResult(action, input, headers)).resolves.toEqual(preview);
+        await expect(remoteResult(action, input, fullToken)).resolves.toEqual(preview);
+        await expect(remoteResult(action, input, { authorization: `Bearer ${assistant.token}` })).resolves.toEqual(preview);
+        await expect(remoteResult(action, input, { authorization: `Bearer ${outsider.token}` }))
+            .resolves.toMatchObject({ errorCode: 'source_unavailable' });
+        const http = await direct(action, input, fullToken);
+        expect(http.statusCode, http.body).toBe(200);
+        expect(http.json()).toEqual(preview);
+        await expect(remoteResult(action, input, listOnly)).resolves.toMatchObject({ errorCode: 'credential_scope_denied' });
+        await expect(remoteResult(action, { projectSourceId: randomUUID() }, headers))
+            .resolves.toMatchObject({ errorCode: 'source_unavailable' });
     });
 });

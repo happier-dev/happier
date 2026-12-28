@@ -93,6 +93,7 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
 export function registerReviewReadRoutes(app: Fastify) {
     // This preview is advisory. Executable Review starts admit policy at the writer.
     app.post(homeDomainActionPathForMethod(REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, 'POST'), {
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: { body: ReviewCreationAudienceRequestV1Schema, response: { 200: ReviewCreationAudienceV1Schema,
