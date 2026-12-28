@@ -388,7 +388,7 @@ function VisibleSessionsListViewContent(
     const styles = sessionListStyles;
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const show = props.filterController.displayFilters.show;
-    const runsPresentation = show.length === 1 && show[0] === 'runs';
+    const runsPresentation = props.filterController.fixedShow === 'runs';
     const contentContainerStyle = React.useMemo(
         () => [styles.contentContainer, runsPresentation ? null : maxWidthStyle],
         [maxWidthStyle, runsPresentation, styles.contentContainer],

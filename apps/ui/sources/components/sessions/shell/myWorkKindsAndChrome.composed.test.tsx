@@ -117,13 +117,14 @@ async function prepareMyWork({ fresh = false, paged = false, workflows = false, 
         settingsVersion: restore.settingsVersion, profileScope: restore.profileScope, artifacts: restore.artifacts }) };
 }
 
-function MyWork({ phone = false, listVisible = true, dataActive = true, onController }: {
+function MyWork({ phone = false, listVisible = true, dataActive = true, fixedShow, onController }: {
     phone?: boolean;
     listVisible?: boolean;
     dataActive?: boolean;
+    fixedShow?: 'runs';
     onController?: (controller: SessionListViewFilterController) => void;
 }) {
-    const controller = useSessionListViewFilterController();
+    const controller = useSessionListViewFilterController(undefined, undefined, fixedShow);
     React.useEffect(() => onController?.(controller), [controller, onController]);
     const list = listVisible ? <SessionsListViewWithFilterController corpusStorage="active" filterController={controller}
         pathname="/" surfaceOwnership={{ ownerKey: phone ? 'phone-root' : 'sidebar', dataActive }} /> : null;
@@ -293,7 +294,7 @@ it('keeps every My work kind reachable when only Discussions and Reviews have ro
     } finally { await screen.unmount(); restore(); }
 });
 
-it.each(['discussions', 'reviews'])('keeps New and Spaces on desktop and the main-screen header on phone for %s', async kind => {
+it.each(['discussions', 'reviews', 'runs'])('keeps New and Spaces on desktop and the main-screen header on phone for %s', async kind => {
     const { restore } = await prepareMyWork();
     const screen = await renderScreenWithHappierUi(<MyWork />);
     try {
@@ -306,6 +307,20 @@ it.each(['discussions', 'reviews'])('keeps New and Spaces on desktop and the mai
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-list-header')).not.toBeNull());
         await waitForHomeGovernance(() => expect(screen.findByTestId(`session-list-kinds:${kind}`)?.props.accessibilityState?.selected).toBe(true));
         expect(screen.findByTestId('session-list-space-title')).not.toBeNull();
+        expect(screen.findByTestId('session-list-spaces:another-space')).not.toBeNull();
+        expect(screen.findByTestId('session-list-view-options-trigger')).not.toBeNull();
+    } finally { await screen.unmount(); restore(); }
+});
+
+it('keeps the fixed Runs controls on a phone', async () => {
+    const { restore } = await prepareMyWork();
+    const screen = await renderScreenWithHappierUi(<MyWork phone fixedShow="runs" />);
+    try {
+        expect(screen.findByTestId('session-list-header')).toBeNull();
+        expect(screen.findByTestId('session-list-space-title')).toBeNull();
+        expect(screen.findByTestId('session-list-spaces:another-space')).toBeNull();
+        expect(screen.findByTestId('session-list-view-options-trigger')).toBeNull();
+        expect(screen.findByTestId('session-list-search-input:toggle')).not.toBeNull();
     } finally { await screen.unmount(); restore(); }
 });
 
@@ -326,6 +341,9 @@ it('opens and reloads a fresh phone My work with all four kinds selected by defa
         await expectDefault();
         await screen.pressByTestIdAsync('session-list-kinds:runs');
         expect(controller.filters.show).toEqual(['runs']);
+        expect(screen.findByTestId('session-list-header')).not.toBeNull();
+        expect(screen.findByTestId('session-list-space-title')).not.toBeNull();
+        expect(screen.findByTestId('session-list-view-options-trigger')).not.toBeNull();
         await screen.unmount();
 
         clearSessionListViewFilterRetentionForTests();
