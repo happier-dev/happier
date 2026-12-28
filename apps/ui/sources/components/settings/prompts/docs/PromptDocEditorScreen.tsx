@@ -60,7 +60,7 @@ import { findPromptFolderById, formatPromptTags, normalizePromptTags } from '@/s
 type EditorDocument = Readonly<{ artifact: PromptLibraryStoredArtifact; title: string; markdown: string;
   organization: ArtifactOrganizationHeaderV1 | null }>;
 
-async function readEditorDocument(store: ReturnType<typeof createUiPromptLibraryArtifactStore>, artifactId: string, signal: AbortSignal) {
+async function readEditorDocument(store: ReturnType<typeof createUiPromptLibraryArtifactStore>, artifactId: string, signal?: AbortSignal) {
   const artifact = await store.read(artifactId, { signal });
   if (!artifact) return null;
   // The same observed read supplies the displayed fields and the revision a save may use.
