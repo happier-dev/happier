@@ -522,8 +522,9 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
                 c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, sealedFor: address,
                     payload: privatePayload, randomBytes }) };
-            const currentRecipients = mode === 'e2ee'
-                ? await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id, recipient.id])) : null;
+            const peer = mode === 'e2ee' && allowed ? await createAccount(mode) : null;
+            const currentRecipients = mode === 'e2ee' ? await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx,
+                [owner.id, recipient.id, ...(peer ? [peer.id] : [])])) : null;
             const kem = currentRecipients ? await loadXWingDraft11() : null;
             const wrap = (id: string) => {
                 const current = currentRecipients?.get(id);
@@ -564,6 +565,15 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     expect.soft(await db.pluginCollectionKeyEnvelope.count({ where: {
                         rowDbId: stored.id, recipientAccountId: recipient.id,
                     } })).toBe(allowed ? 1 : 0);
+                    if (peer) {
+                        await db.pluginCollectionGrant.create({ data: { rowDbId: stored.id, principalKind: 'account',
+                            accountId: peer.id, accessLevel: 'view', createdByAccountId: owner.id } });
+                        const commitPeer = async (actor: typeof owner) => (await post(actor, paths.commitKeys, { ...address,
+                            expectedDataEncryptionKey: promotion.ownerKeyEnvelope.encryptedDataKey, recipientKeyEnvelopes: [wrap(peer.id)] })).json();
+                        expect(await commitPeer(recipient)).toEqual({ appliedRecipientAccountIds: [peer.id], skippedRecipientAccountIds: [] });
+                        expect.soft(await commitPeer(recipient)).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [peer.id] });
+                        expect(await commitPeer(owner)).toEqual({ appliedRecipientAccountIds: [peer.id], skippedRecipientAccountIds: [] });
+                    }
                 }
                 const read = await post(recipient, paths.get, { ...address, readerContext: ref });
                 expect.soft(read.statusCode).toBe(allowed ? 200 : 404);

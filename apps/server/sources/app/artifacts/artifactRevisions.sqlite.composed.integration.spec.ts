@@ -19,6 +19,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { kvRoutes } from "@/app/api/routes/kv/kvRoutes";
 import { readArtifactRecipientCensusInTx } from "./artifactAccessService";
 import { createArtifact, updateArtifact } from './artifactWriteService';
 import { listArtifactRevisionHeaders } from './artifactRevisionService';
@@ -108,6 +109,53 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                         expect(await lifecycle.targetActionApprovalsUpdate({ artifactId, request: terminal })).toEqual({ ok: true });
                         expect(await db.artifactRevision.count({ where: { artifactId } })).toBe(0);
                     }
+                }
+            });
+        } finally { await app.close(); }
+    });
+
+    it("opens an editor's first private save details for another reader who already holds the item's key", async () => {
+        const [owner, editor, reader] = [await createRotatedE2eeAccount(), await createRotatedE2eeAccount(), await createRotatedE2eeAccount()];
+        const team = await db.team.create({ data: { name: 'Shared plans' } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => {
+            const payload = String(request.headers.authorization).split('.')[1] ?? '';
+            request.headers['x-test-user-id'] = JSON.parse(Buffer.from(payload, 'base64url').toString()).sub;
+        });
+        artifactsRoutes(app);
+        kvRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            await runWithServerHttpBaseUrl(origin, async () => {
+                const storeOf = (account: typeof owner) => createAccountArtifactStore({ serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
+                    credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: account.accountId })).toString('base64url')}.signature`,
+                        encryption: { type: 'dataKey', publicKey: account.retiredContent.publicKey, machineKey: account.retiredContent.secretKey,
+                            contentRoot: account.rotatedRoot } } });
+                // Content of a Team's Project: whoever can open it passes its key on to the people the Home names.
+                const header = { kind: 'prompt_doc.v2', title: 'Plan', projectSource: { id: 'project', owner: { kind: 'team', teamId: team.id } } };
+                const { artifactId } = await storeOf(owner).create({ header, body: 'first' });
+                for (const [account, accessLevel] of [[editor, 'edit'], [reader, 'view']] as const) {
+                    await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: account.accountId, accessLevel, createdByAccountId: owner.accountId } });
+                }
+                await storeOf(owner).prepareRecipients([artifactId]);
+                const readerCopy = () => db.artifactKeyEnvelope.findUniqueOrThrow({ where: { artifactId_recipientAccountId: { artifactId, recipientAccountId: reader.accountId } } });
+                const before = await readerCopy();
+                expect(before.encryptedProvenanceDataKey).toBeNull();
+                expect((await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).provenanceDataEncryptionKey).toBeNull();
+
+                const opened = (await storeOf(editor).read(artifactId, { includeSharedAudience: false }))!;
+                const savedBy = { kind: 'person' as const, accountId: editor.accountId };
+                expect(await storeOf(editor).update({ artifactId, expectedRevision: opened.revision, header: opened.header, body: 'second', savedBy }))
+                    .toMatchObject({ ok: true });
+
+                const after = await readerCopy();
+                expect(Buffer.from(after.encryptedDataKey).equals(Buffer.from(before.encryptedDataKey))).toBe(true);
+                expect(after.encryptedProvenanceDataKey).not.toBeNull();
+                for (const account of [reader, owner, editor]) {
+                    expect(await storeOf(account).read(artifactId, { includeSharedAudience: false, prepareRecipients: false }))
+                        .toMatchObject({ body: 'second', provenance: { savedBy } });
                 }
             });
         } finally { await app.close(); }

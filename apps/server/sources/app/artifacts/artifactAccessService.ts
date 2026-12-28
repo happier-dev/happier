@@ -2333,8 +2333,20 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
         return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx, input, undefined,
             new Set(resolveArtifactAudienceFromFacts(audienceFacts))) };
     }
-    return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx,
-        { ...input, ownerSelfRefreshAccountId }, artifactGrantFacts(audienceFacts)) };
+    let recipientKeyEnvelopes = input.recipientKeyEnvelopes;
+    if (access.level !== 'owner' && recipientKeyEnvelopes.some(envelope => envelope.recipientAccountId !== input.actorAccountId)) {
+        // A reader may prepare another person's owed copy, never replace a current one.
+        const census = await readArtifactRecipientCensusInTx(tx, input, mutationGuard);
+        if (!census.ok) return census;
+        const owed = new Set(listOwedResourceRecipientsV1(census.value, { provenance: census.value.provenanceDataEncryptionKey != null })
+            .map(recipient => recipient.recipientAccountId));
+        recipientKeyEnvelopes = recipientKeyEnvelopes.filter(({ recipientAccountId }) =>
+            recipientAccountId === input.actorAccountId || owed.has(recipientAccountId));
+    }
+    const committed = await applyArtifactRecipientKeyEnvelopesInTx(tx,
+        { ...input, recipientKeyEnvelopes, ownerSelfRefreshAccountId }, artifactGrantFacts(audienceFacts));
+    return { ok: true, value: { ...committed, skippedRecipientAccountIds: [...committed.skippedRecipientAccountIds,
+        ...input.recipientKeyEnvelopes.filter(envelope => !recipientKeyEnvelopes.includes(envelope)).map(envelope => envelope.recipientAccountId)] } };
 }
 
 /** Both fenced commits and Account transitions revalidate recipients through this owner. */

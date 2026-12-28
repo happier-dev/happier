@@ -211,6 +211,13 @@ export function commitCollectionRecipientKeys(actorAccountId: string, input: Plu
             expectedDataEncryptionKey: input.expectedDataEncryptionKey, recipientKeyEnvelopes: input.recipientKeyEnvelopes });
         if (error) throw new CollectionSharingError(error === 'data_key_changed' ? 'collection_revision_conflict' : 'collection_invalid_recipient_envelope');
         return applyResourceRecipientKeyEnvelopesInTx(tx, collectionRecipientEnvelopeStorageAdapter,
-            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId });
+            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId,
+                async readRecipientCensusInTx(accountIds) {
+                    const captured = await captureCollectionRecipientCensusesInTx(tx, actorAccountId,
+                        new Map([[context.row.id, { access: context.access, accountIds: [actorAccountId, ...accountIds] }]]));
+                    const census = projectCollectionRecipientCensus(captured.get(context.row.id)!);
+                    if (!census.ok) throw new CollectionSharingError(census.error);
+                    return census.value.recipients;
+                } });
     });
 }

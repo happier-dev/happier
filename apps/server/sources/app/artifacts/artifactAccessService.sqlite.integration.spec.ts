@@ -2325,6 +2325,17 @@ describe("Artifact document grants (real SQLite)", () => {
             expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).body)
                 .toEqual(editedCiphertext);
             expect((await app.inject({ method: "GET", url: `/v1/artifacts/${artifact.id}`, headers: { "x-test-user-id": plain.id } })).statusCode).toBe(409);
+            const peer = await artifactRecipient();
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: peer.id, role: "member" } });
+            const commitPeer = async (actorAccountId: string, envelope: Awaited<ReturnType<typeof peer.seal>>) => (await app.inject({
+                method: "POST", url: commitUrl, headers: { "x-test-user-id": actorAccountId }, payload: { artifactId: artifact.id,
+                    expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [envelope] } })).json();
+            expect(await commitPeer(editor.id, await peer.seal(dataKey)))
+                .toEqual({ appliedRecipientAccountIds: [peer.id], skippedRecipientAccountIds: [] });
+            expect.soft(await commitPeer(editor.id, await peer.seal(dataKey)))
+                .toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [peer.id] });
+            expect(await commitPeer(owner.id, await peer.seal(dataKey)))
+                .toEqual({ appliedRecipientAccountIds: [peer.id], skippedRecipientAccountIds: [] });
             const lateMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: late.id, role: "member" } });
             const editorCensus = await app.inject({ method: "GET", url: censusUrl, headers: { "x-test-user-id": editor.id } });
             expect(editorCensus.statusCode).toBe(200);
