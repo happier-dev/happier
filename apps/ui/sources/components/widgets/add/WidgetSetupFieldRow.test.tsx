@@ -138,6 +138,45 @@ describe('widget setup fields share the typed-field owners', () => {
         }
     });
 
+    it('keeps the chosen hour and minute in a blank widget period until a day is picked', async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 9, 3, 9, 0).getTime());
+        const changes = vi.fn();
+        const field = { path: 'range', title: 'Period', widget: 'date_range' as const };
+        function Period() {
+            const [plainValue, setPlainValue] = React.useState<React.ComponentProps<typeof WidgetSetupFieldRow>['plainValue']>();
+            return <WidgetSetupFieldRow entry={{ field }} row={{ kind: 'needed' }}
+                plainValue={plainValue} options={[]} optionsStatus="ready" phone={false}
+                onChange={change => {
+                    changes(change);
+                    if (change.kind === 'pin') setPlainValue(change.value);
+                }} testID="board.period" />;
+        }
+        try {
+            const screen = await renderScreen(<Period />);
+            try {
+                await screen.pressByTestIdAsync('board.period.control-from-time-picker-button');
+                await screen.pressByTestIdAsync('date-time-picker-time-hh-14');
+                await screen.pressByTestIdAsync('date-time-picker-time-mm-37');
+                expect(changes).toHaveBeenLastCalledWith({ kind: 'pin', value: { from: { date: '', time: '14:37' } } });
+
+                await screen.pressByTestIdAsync('board.period.control-from-date-picker-button');
+                await screen.pressByTestIdAsync('date-time-picker-calendar-day-2026-10-6');
+                expect(changes).toHaveBeenLastCalledWith({ kind: 'pin', value: { from: new Date(2026, 9, 6, 14, 37).getTime() } });
+
+                await screen.pressByTestIdAsync('board.period.control-to-date-picker-button');
+                await screen.pressByTestIdAsync('date-time-picker-calendar-day-2026-10-7');
+                expect(changes).toHaveBeenLastCalledWith({ kind: 'pin', value: {
+                    from: new Date(2026, 9, 6, 14, 37).getTime(),
+                    to: new Date(2026, 9, 7, 0, 0).getTime(),
+                } });
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('keeps the child preview out of the binding choices', async () => {
         const field = { path: 'note', title: 'Note', widget: 'text' as const };
         const option = { value: 'Shared note', label: 'Shared note' };
