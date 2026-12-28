@@ -9,6 +9,7 @@ import {
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { renderHook } from '@/dev/testkit';
+import type { ServerFetchOptions } from '@/sync/http/client';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
 
@@ -23,7 +24,11 @@ const boundary = vi.hoisted(() => ({
 vi.mock('@/sync/http/client', () => ({
     createServerFetchAtEndpoint: (input: unknown) => {
         boundary.createRequest(input);
-        return boundary.fetch;
+        return async <T,>(path: string, init?: RequestInit, options?: ServerFetchOptions,
+            consumeResponse?: (response: Response) => Promise<T>) => {
+            const response: Response = await boundary.fetch(path, init, options);
+            return consumeResponse ? await consumeResponse(response) : response;
+        };
     },
     serverFetch: vi.fn(() => {
         throw new Error('Focused Home request must not be used by QR enrollment');

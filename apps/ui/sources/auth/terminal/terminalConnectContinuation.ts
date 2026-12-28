@@ -4,7 +4,7 @@ import { readAuthRequestStatus, TerminalApprovalRefusal, type AdmittedTerminalAu
 import { readHomeTransportFailure } from '@/sync/http/client';
 import { probeServerFeaturesAtUrl, readServerFeaturesCertificateFailure } from '@/sync/api/capabilities/serverFeaturesClient';
 import { commitVerifiedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
-import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import {
     HomeClientCertificateTransportError, readHomeClientCertificateFailure, type HomeClientCertificateRepair,
@@ -234,12 +234,12 @@ export async function openAdmittedTerminalConnectHome(
     if (request.homeConnectionDescriptor && (changingHome || !options.isAuthenticated)) {
         const focused = await focusTerminalConnectHome({
             descriptor: request.homeConnectionDescriptor, refreshAuth: options.refreshAuth,
-            onProfileReady: url => captureTerminalConnect(request, url),
+            onProfileReady: selected => captureTerminalConnect(request, selected.serverUrl, selected),
         });
         if (!focused) return null;
         serverUrl = focused.serverUrl;
     } else {
-        captureTerminalConnect(request, serverUrl);
+        captureTerminalConnect(request, serverUrl, profile ?? undefined);
         if (profile && changingHome && await setActiveServerAndSwitch({
             serverId: profile.id,
             scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
@@ -294,14 +294,23 @@ export async function openTerminalConnectApproval(request: ParsedTerminalConnect
     }
 }
 
-export function captureTerminalConnect(request: ParsedTerminalConnectUrl, serverUrl?: string): void {
+export function captureTerminalConnect(request: ParsedTerminalConnectUrl, serverUrl?: string, profile?: ServerProfile): void {
+    const address = normalizeServerUrl(serverUrl ?? request.homeConnectionDescriptor?.canonicalServerUrl ?? request.serverUrl ?? getActiveServerUrl());
+    const addressKey = createServerUrlComparableKey(address);
+    let descriptor = request.homeConnectionDescriptor;
+    if (profile && descriptor && createServerUrlComparableKey(descriptor.canonicalServerUrl) !== addressKey) {
+        const savedDescriptor = buildHomeConnectionDescriptorForProfile(profile);
+        descriptor = savedDescriptor && createServerUrlComparableKey(savedDescriptor.canonicalServerUrl) === addressKey
+            ? savedDescriptor
+            : undefined;
+    }
     setPendingTerminalConnect({
         publicKeyB64Url: request.publicKeyB64Url,
-        serverUrl: normalizeServerUrl(serverUrl ?? request.homeConnectionDescriptor?.canonicalServerUrl ?? request.serverUrl ?? getActiveServerUrl()),
+        serverUrl: address,
         serverIdentityId: request.serverIdentityId ?? '',
         ...(request.pairing ? { pairing: request.pairing } : {}),
         ...(request.supportsTokenOnly ? { supportsTokenOnly: true as const } : {}),
-        ...(request.homeConnectionDescriptor ? { homeConnectionDescriptor: request.homeConnectionDescriptor } : {}),
+        ...(descriptor ? { homeConnectionDescriptor: descriptor } : {}),
         ...(request.machineName ? { machineName: request.machineName } : {}),
     });
 }

@@ -9,7 +9,7 @@ import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, getSavedHomeConnectionSnapshot, getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
-import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
+import { createServerFetchAtEndpoint, type ServerResponseRequest } from '@/sync/http/client';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility, type HomeCarrierAcquisitionInput } from '@/sync/runtime/homeCarrierPolicy';
 import type { IrohHomeTunnelVerification } from '@/sync/runtime/nativeIrohTunnels/types';
@@ -50,7 +50,7 @@ export type HomeEnrollmentTransport = Readonly<{
     createRequest: (options?: Readonly<{
         serverId?: string | null;
         credentials?: AuthCredentials | null;
-    }>) => ServerFetch;
+    }>) => ServerResponseRequest;
     /** Release the selected carrier. Idempotent; HTTPS owns no runtime resource. */
     close: () => Promise<void>;
 }>;

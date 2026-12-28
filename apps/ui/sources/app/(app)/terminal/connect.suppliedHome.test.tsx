@@ -356,12 +356,16 @@ it('prepares the exact same-origin Home for sign-in from a bound web terminal li
     await screen.unmount();
 });
 
-it('retains the single anonymous status admission across in-app sign-in and equivalent auth refresh', async () => {
+it.each(['link address', 'different saved address'])('retains the single anonymous status admission across sign-in at the %s', async (entry) => {
     const address = 'https://terminal-stability.example.test';
     const serverIdentityId = 'srv_terminal_stability';
     const descriptor = { v: 1 as const, homeServerIdentityId: serverIdentityId, canonicalServerUrl: address,
         revision: 1, endpoints: [{ kind: 'https' as const, url: address }] };
-    const request = terminalRequest(address, serverIdentityId);
+    const linkUrl = entry === 'link address' ? address : 'https://terminal-link-address.example.test';
+    const request = entry === 'link address' ? terminalRequest(address, serverIdentityId) : {
+        ...terminalRequest(linkUrl, serverIdentityId),
+        homeConnectionDescriptor: { ...descriptor, canonicalServerUrl: linkUrl, endpoints: [{ kind: 'https' as const, url: linkUrl }] },
+    };
     const features = { ...createRootLayoutFeaturesResponse({
         capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId } },
     }), homeConnectionDescriptor: descriptor };
@@ -382,6 +386,10 @@ it('retains the single anonymous status admission across in-app sign-in and equi
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
     const credentials: AuthCredentials = { token: createAccountTokenForTests('terminal-account') };
+    if (entry === 'different saved address') {
+        await profiles.adoptHomeProfile({ descriptor, source: 'manual', descriptorAuthority: 'current_connection_observation' });
+    }
+    const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
     const statusReads: (string | null)[] = [];
     runtimeFetchSpy.mockImplementation(async (input, init) => {
         switch (new URL(String(input)).pathname) {
@@ -406,6 +414,10 @@ it('retains the single anonymous status admission across in-app sign-in and equi
         expect(profileId).not.toBeNull();
         if (!profileId) throw new Error('Terminal Home was not adopted');
         expect(profiles.getServerProfileById(profileId)).toMatchObject({ serverUrl: address, serverIdentityId });
+        expect(getPendingTerminalConnect()).toMatchObject({
+            serverUrl: address, serverIdentityId, publicKeyB64Url: request.publicKeyB64Url, pairing: request.pairing,
+            ...(entry === 'different saved address' ? { homeConnectionDescriptor: descriptor } : {}),
+        });
         // Sign-in stores credentials for the Home selected by the real reverse-QR handoff.
         expect(await TokenStorage.setCredentialsForServerUrl(address, { serverId: serverIdentityId }, credentials)).toBe(true);
         await runtime.setActiveServer({ serverId: profileId, scope: 'device' });

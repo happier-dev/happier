@@ -126,7 +126,7 @@ export async function runVisibleQrPoll<T>(
         const result = await request(controller.signal);
         return hidden || signal?.aborted || expired() ? null : result;
     } catch (error) {
-        if (hidden || expired()) return null;
+        if (hidden || signal?.aborted || expired()) return null;
         throw error;
     } finally {
         if (deadline !== undefined) clearTimeout(deadline);
@@ -186,7 +186,7 @@ export async function authQRWait(
         }
 
         try {
-            const response = await runVisibleQrPoll(
+            const reply = await runVisibleQrPoll(
                 requestSignal => requestAtEndpoint('/v2/auth/account/request', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -196,21 +196,28 @@ export async function authQRWait(
                         homeServerIdentityId: context.homeServerIdentityId,
                     }),
                     signal: requestSignal,
-                }, { includeAuth: false, retry: 'none' }),
+                }, { includeAuth: false, retry: 'none' }, async (response) => ({
+                    ok: response.ok,
+                    status: response.status,
+                    data: response.ok ? await response.json().catch((error: unknown) => {
+                        if (error instanceof SyntaxError) return null;
+                        throw error;
+                    }) as unknown : null,
+                })),
                 expiresAtMs,
                 signal,
             );
-            if (response === null) continue;
-            if (!response.ok) {
-                if (response.status === 404 || response.status === 410) return terminal('expired');
-                if (response.status === 403) return terminal('wrong_target');
-                if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+            if (reply === null) continue;
+            if (!reply.ok) {
+                if (reply.status === 404 || reply.status === 410) return terminal('expired');
+                if (reply.status === 403) return terminal('wrong_target');
+                if (reply.status >= 400 && reply.status < 500 && reply.status !== 408 && reply.status !== 429) {
                     return terminal('malformed_response');
                 }
                 transientFailures += 1;
                 trackAuthEnrollmentTransientRetry();
             } else {
-                const data: unknown = await response.json().catch(() => null);
+                const { data } = reply;
                 if (!data || typeof data !== 'object') {
                     return terminal('malformed_response');
                 }
