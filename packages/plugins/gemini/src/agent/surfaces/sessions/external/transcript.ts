@@ -128,6 +128,17 @@ function partsHasText(value: unknown): { hasText: boolean; partial: boolean } {
   return { hasText, partial };
 }
 
+function isGeminiBookkeepingMessage(message: Record<string, unknown>): boolean {
+  if (message.type === 'info' || message.type === 'error' || message.type === 'warning') return true;
+  if (message.type !== 'user' || message.displayContent != null || typeof message.id !== 'string'
+    || !/^[a-f0-9]{32}$/u.test(message.id) || !Array.isArray(message.content) || message.content.length !== 1) return false;
+  const [part] = message.content;
+  // The recorder gives its generated context a compact ID and a standalone text part.
+  return isRecord(part) && Object.keys(part).length === 1 && typeof part.text === 'string'
+    && part.text.startsWith('<session_context>\nThis is the Gemini CLI. We are setting up the context for our chat.\n')
+    && part.text.endsWith('\n</session_context>');
+}
+
 export function geminiItemText(item: AgentExternalSessionTranscriptItem): string | null {
   if (item.raw.role === 'user') return item.raw.content.text;
   const content = item.raw.content;
@@ -144,7 +155,7 @@ function projectGeminiMessage(
 ): boolean {
   let partial = false;
   const createdAt = parseTimestampMs(typeof message.timestamp === 'string' ? message.timestamp : null) || createdAtMs;
-  if (message.type === 'info' || message.type === 'error' || message.type === 'warning') return false;
+  if (isGeminiBookkeepingMessage(message)) return false;
   if (message.type !== 'user' && message.type !== 'gemini') {
     items.push(createExternalSessionUnsupportedTranscriptItem({ agentId: 'gemini', id, createdAtMs: createdAt }));
     return true;
@@ -194,7 +205,7 @@ function projectGeminiMessage(
 function countGeminiMessageItems(message: Record<string, unknown>): { count: number; partial: boolean } {
   let partial = false;
   let count = 0;
-  if (message.type === 'info' || message.type === 'error' || message.type === 'warning') return { count: 0, partial: false };
+  if (isGeminiBookkeepingMessage(message)) return { count: 0, partial: false };
   if (message.type !== 'user' && message.type !== 'gemini') return { count: 1, partial: true };
   const text = partsHasText(message.displayContent ?? message.content);
   partial ||= text.partial;

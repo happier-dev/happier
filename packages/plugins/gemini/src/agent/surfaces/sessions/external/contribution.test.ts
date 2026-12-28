@@ -37,6 +37,24 @@ async function fixture() {
 }
 
 describe('Gemini v0.64 native conversation reader', () => {
+  it('omits the native session context from history and Find while keeping a person’s text', async () => {
+    const { reader, request, path, kit } = await fixture();
+    try {
+      const context = '<session_context>\nThis is the Gemini CLI. We are setting up the context for our chat.\nWorkspace: generated-context-only\n</session_context>';
+      await writeFile(path, jsonl([header, {
+        ...user('d04923d38bb0f6017037e74183378ef4', ''),
+        content: [{ text: context }],
+      }, { ...user('u1', ''), content: [{ text: '<session_context> What is this tag?' }] }, gemini('a1', 'SAYFIRST.')]));
+      const page = await reader.pageTranscript({ ...request, remoteSessionId: sessionId, direction: 'older' });
+      expect.soft(page).toMatchObject({ ok: true, value: { items: [
+        { id: 'u1', raw: { role: 'user', content: { text: '<session_context> What is this tag?' } } },
+        { id: 'a1', messageRole: 'agent' },
+      ] } });
+      expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'generated-context-only' }))
+        .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
+    } finally { await kit.dispose(); }
+  });
+
   it('uses a retained project marker in Browse, workspace search and content results', async () => {
     const { reader, request, chats, kit } = await fixture();
     try {
