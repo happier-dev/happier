@@ -364,6 +364,29 @@ it('retries failed edits across both sections on the latest confirmed Home prefe
     await screen.unmount();
 });
 
+it('clears Retry when the Home saved a change whose reply was lost', async () => {
+    const home = await renderEnabledPreferencesSection('https://preferences-reply-lost.example');
+    let preferences: SessionAutoFollowPreferencesV1 = { assigned: true, direct: false, team: false, group: false };
+    let writes = 0;
+    setPreferencesFetch(async (_url, init) => {
+        if (init?.method === 'PUT') {
+            writes += 1;
+            preferences = applyPreferencesWrite(preferences, init.body);
+            return Response.json({}, { status: 503 });
+        }
+        return Response.json(preferences);
+    });
+    const screen = await renderSettingsView(<SessionAutoFollowPreferencesSection serverId={home.id} />);
+    await vi.waitFor(() => expect(isOn(screen, 'assigned')).toBe(true));
+    await act(async () => { choose(screen, 'direct', true); });
+    expect(screen.findByTestId('session-auto-follow-retry')).not.toBeNull();
+    await act(async () => { publishHomeAccountChange(home.id); });
+    await vi.waitFor(() => expect(isOn(screen, 'direct')).toBe(true));
+    await screen.pressByTestIdAsync('session-auto-follow-retry');
+    expect(writes).toBe(1);
+    expect(screen.findByTestId('session-auto-follow-retry')).toBeNull();
+});
+
 it('loads Account preferences on first render and preserves a failed toggle for retry', async () => {
     const home = await renderEnabledPreferencesSection('https://preferences-follow.example');
     let preferences: SessionAutoFollowPreferencesV1 = { assigned: true, direct: false, team: false, group: false };

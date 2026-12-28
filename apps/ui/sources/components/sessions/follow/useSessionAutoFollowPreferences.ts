@@ -153,8 +153,14 @@ export function useSessionAutoFollowPreferences(serverId: string) {
         }
         const changedFields = (Object.keys(combinedIntent.patch) as (keyof SessionAutoFollowPreferencesV1)[])
             .filter(field => !sameStrictJsonValue(base[field], combinedIntent.patch[field]));
-        if (changedFields.length === 0) return Promise.resolve({ kind: 'unchanged' });
         const noticeKey = `follow-preferences:${serverId}`;
+        if (changedFields.length === 0) {
+            if (mutationRef.current.failed) {
+                dispatchMutation({ kind: 'succeeded' });
+                retirePresentationNotice(noticeKey);
+            }
+            return Promise.resolve({ kind: 'unchanged' });
+        }
         retirePresentationNotice(noticeKey);
         const operation = {};
         currentOperation.current = operation;
