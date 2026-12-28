@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/channels-protocol/v1';
 import type { JsonValue, PluginServices } from '@happier-dev/plugin-sdk';
 import type { SessionSendRequest, SessionSummary } from '@happier-dev/plugin-sdk/sessions';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -20,12 +21,14 @@ function response(value: unknown, finalUrl: string) {
 
 describe('registered native conversation starts', () => {
   it.each([
-    { kind: 'Telegram', inputMode: 'directMentionsOnly' },
-    { kind: 'Telegram', inputMode: 'addressedMessages' },
-    { kind: 'Discord', inputMode: 'directMentionsOnly' },
-    { kind: 'Discord', inputMode: 'addressedMessages' },
+    { kind: 'Telegram', inputMode: 'directMentionsOnly', resolution: 'automatic' },
+    { kind: 'Telegram', inputMode: 'addressedMessages', resolution: 'automatic' },
+    { kind: 'Discord', inputMode: 'directMentionsOnly', resolution: 'automatic' },
+    { kind: 'Discord', inputMode: 'addressedMessages', resolution: 'automatic' },
+    { kind: 'Telegram', inputMode: 'addressedMessages', resolution: 'accepted manually' },
   ] as const)(
-    '$kind starts once through custody, binds the child and admits its reply to the named Session ($inputMode)', async ({ kind, inputMode }) => {
+    '$kind starts once through custody, binds the child and admits its reply to the named Session ($inputMode, $resolution)', async ({ kind, inputMode, resolution }) => {
+      const manual = resolution === 'accepted manually';
       const telegram = kind === 'Telegram';
       const manifest = telegram ? telegramManifest : discordManifest;
       const machineId = 'conversation-start-machine';
@@ -52,6 +55,7 @@ describe('registered native conversation starts', () => {
           if (path.endsWith('/getUpdates')) return response({ ok: true, result: updates }, request.url);
           if (path.endsWith('/createForumTopic')) {
             creates++;
+            if (manual) throw new Error('Connection lost after creating the topic');
             return response({ ok: true, result: { message_thread_id: 17, name: 'Brief' } }, request.url);
           }
           if (path.endsWith('/sendMessage')) {
@@ -124,17 +128,29 @@ describe('registered native conversation starts', () => {
         expect(accepted).toMatchObject({ kind: 'accepted' });
         await journey.outward();
         await journey.outward();
+        if (manual) {
+          const retained = [...journey.deliveries.rows.values()][0];
+          if (!retained) throw new Error('Expected retained start custody');
+          expect(retained.value.payload).toMatchObject({ state: 'outcomeUnknown' });
+          expect(retained.value.payload).not.toHaveProperty('deliveryEndpoint');
+          await journey.invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryResolve, {
+            custodyId: retained.rowId, expectedRevision: retained.revision, resolution: 'accepted',
+            endpoint: { ...child, audience: 'direct' },
+          });
+          await journey.outward();
+          await journey.outward();
+        }
         const children = [...journey.state.rows.values()].filter(row => !row.deleted && isChannelStateJsonRecord(row.value.payload)
           && row.value.payload.parentBindingId === 'start-router');
         expect(children).toHaveLength(1);
         expect(children[0]?.value.payload).toMatchObject({ endpoint: child, inputMode,
           allowedPrincipalIds: [principal], target: { kind: 'session', sessionId: summary.id } });
         expect(creates).toBe(1);
-        expect(nativeMessages.map(message => telegram ? message.text : message.content).join('')).toBe(text);
-        expect(nativeMessages).toHaveLength(Math.ceil(text.length / (telegram ? 4096 : 2000)));
+        expect(nativeMessages.map(message => telegram ? message.text : message.content).join('')).toBe(manual ? '' : text);
+        expect(nativeMessages).toHaveLength(manual ? 0 : Math.ceil(text.length / (telegram ? 4096 : 2000)));
         expect([...journey.deliveries.rows.values()].filter(row => !row.deleted)).toHaveLength(1);
         expect([...journey.deliveries.rows.values()][0]?.value.payload).toMatchObject({
-          state: 'delivered', deliveryEndpoint: child, threadBindingPending: false,
+          state: manual ? 'resolved' : 'delivered', deliveryEndpoint: child, threadBindingPending: false,
         });
         const now = Date.now();
         if (telegram) {
@@ -143,7 +159,7 @@ describe('registered native conversation starts', () => {
             from: { id: 42, is_bot: false },
             text: inputMode === 'directMentionsOnly' ? '@HappierBot Continue the brief' : 'Continue the brief',
             ...(inputMode === 'directMentionsOnly' ? { entities: [{ type: 'mention', offset: 0, length: 11 }] } : {}),
-            reply_to_message: { message_id: 71, from: { id: 123, is_bot: true } },
+            reply_to_message: { message_id: manual ? 17 : 71, from: { id: 123, is_bot: true } },
           } }];
           await journey.poll();
         } else {

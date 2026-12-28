@@ -1164,20 +1164,25 @@ export async function resolveConversationOutwardDeliveryCustodyInAccountCollecti
   }
   await input.assertExecutionPlacement?.(record.obligation.connectionId);
   assertDeliveryResolutionCurrent(input);
+  let resolvedEndpoint: ConversationResolvedEndpointV1 | undefined;
   if (record.obligation.newThread !== undefined && input.resolution === 'accepted') {
-    const endpoint = input.endpoint ?? record.custody.endpoint;
+    const enteredEndpoint = input.endpoint?.kind === 'thread'
+      ? { ...input.endpoint, audience: record.obligation.endpoint.audience }
+      : input.endpoint;
+    const endpoint = enteredEndpoint ?? record.custody.endpoint;
     if (endpoint === undefined || endpoint.kind !== 'thread' || endpoint.parentId !== record.obligation.endpoint.id
-      || (record.custody.endpoint !== undefined && input.endpoint !== undefined
-        && !areConversationEndpointIdentitiesEqual(record.custody.endpoint, input.endpoint))) {
+      || (record.custody.endpoint !== undefined && enteredEndpoint !== undefined
+        && !areConversationEndpointIdentitiesEqual(record.custody.endpoint, enteredEndpoint))) {
       throw resolutionError('channels_delivery_resolve_endpoint_required', 'Accepting a started conversation requires its created thread endpoint.');
     }
+    resolvedEndpoint = record.custody.endpoint ?? endpoint;
   } else if (input.endpoint !== undefined) {
     throw resolutionError('channels_delivery_resolve_endpoint_invalid', 'Only a started conversation acceptance can supply a created endpoint.');
   }
   const transition = resolveConversationDeliveryCustody({
       custody: record.custody,
       resolution: input.resolution,
-      ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
+      ...(resolvedEndpoint === undefined ? {} : { endpoint: resolvedEndpoint }),
     });
   if (transition.kind !== 'resolved') {
     throw resolutionError(

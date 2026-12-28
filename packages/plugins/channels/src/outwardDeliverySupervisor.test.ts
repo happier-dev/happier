@@ -1212,6 +1212,7 @@ describe('Channels outward-delivery supervisor', () => {
     const binding = bindingRow();
     await state.put({ ...binding, id: 'router-1', 'binding-id': 'router-1', payload: {
       ...binding.payload,
+      endpoint: { kind: 'shared', audience: 'shared', id: endpoint.id },
       target: { kind: 'threadRouter', principalGroups: [{ id: 'brief', principalIds: ['principal-1', 'principal-2'] }], routes: [] },
       allowedPrincipalIds: ['principal-1', 'principal-2'],
     } }, { expectedRevision: 'absent' });

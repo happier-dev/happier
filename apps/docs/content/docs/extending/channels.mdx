@@ -639,6 +639,9 @@ development source, a reload that interrupts an attempted send leaves a visible
 Happier never resends an unknown delivery automatically or relies
 on a late completion from the retired runtime to settle it. Inspect the external
 conversation before recording your resolution; that resolution remains final.
+In 0.3 development source, when you accept a started thread and enter its
+address, Happier uses the parent conversation's audience to route replies
+back to the selected Session.
 
 In development source, stopping a Discord connection waits for its Gateway worker
 to finish. Cancelling that wait leaves stop pending until teardown is confirmed.
