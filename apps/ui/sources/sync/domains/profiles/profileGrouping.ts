@@ -1,4 +1,5 @@
-import { type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import { isProfileCompatibleWithBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
+import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { DEFAULT_PROFILES, getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import type { AgentId } from '@/agents/catalog/catalog';
 import { getProfileCompatibleAgentIds } from '@/sync/domains/profiles/profileUtils';
@@ -30,6 +31,7 @@ export function buildProfileGroups({
     builtInProfiles,
     favoriteProfileIds,
     enabledAgentIds,
+    backendEntries,
     profileEnabledById,
     includeDisabledProfiles = false,
 }: {
@@ -37,6 +39,7 @@ export function buildProfileGroups({
     builtInProfiles?: AIBackendProfile[];
     favoriteProfileIds: string[];
     enabledAgentIds?: readonly AgentId[];
+    backendEntries?: readonly Readonly<{ backendTargetKey: string }>[];
     profileEnabledById?: ProfileEnabledById | null;
     includeDisabledProfiles?: boolean;
 }): ProfileGroups {
@@ -50,6 +53,7 @@ export function buildProfileGroups({
 
     const isVisible = (profile: AIBackendProfile): boolean => {
         if (!includeDisabledProfiles && !isProfileEnabled(profile, profileEnabledById)) return false;
+        if (backendEntries) return backendEntries.some((entry) => isProfileCompatibleWithBackendTarget(profile, entry.backendTargetKey));
         if (!enabledAgentIds) return true;
         return getProfileCompatibleAgentIds(profile, enabledAgentIds).length > 0;
     };

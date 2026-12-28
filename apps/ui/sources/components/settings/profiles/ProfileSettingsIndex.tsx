@@ -63,7 +63,8 @@ const ProfileCollectionLanding = React.memo(function ProfileCollectionLanding(pr
         favoriteProfileIds: collection.favoriteProfileIds,
         profileEnabledById: collection.profileEnabledById,
         includeDisabledProfiles: true,
-        machineId: null,
+        machineId: collection.executionTarget?.machine.id ?? null,
+        serverId: collection.executionTarget?.serverId ?? null,
     });
     const landingId = resolveHappierCollectionInitialKey({
         keys: [

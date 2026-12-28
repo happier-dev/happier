@@ -80,11 +80,11 @@ export function useProfilesListModel(params: Readonly<{
             customProfiles: params.customProfiles,
             builtInProfiles,
             favoriteProfileIds: params.favoriteProfileIds,
-            enabledAgentIds,
+            backendEntries: resolvedBackendEntries,
             profileEnabledById,
             includeDisabledProfiles: params.includeDisabledProfiles,
         });
-    }, [enabledAgentIds, lastUsedProfile, profileEnabledById, params.customProfiles, params.favoriteProfileIds, params.includeDisabledProfiles, providerMigration, secretBindingsByProfileId]);
+    }, [resolvedBackendEntries, lastUsedProfile, profileEnabledById, params.customProfiles, params.favoriteProfileIds, params.includeDisabledProfiles, providerMigration, secretBindingsByProfileId]);
 
     const describe = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) => {
         // A Session preset names the Agent it starts, which says more than the Agents it could run on.

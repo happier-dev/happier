@@ -1,14 +1,14 @@
 import { buildProfileGroups, type ProfileGroups } from '@/sync/domains/profiles/profileGrouping';
 import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
+import { isProfileCompatibleWithBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { isProfileCompatibleWithAgent, type AIBackendProfile, type ProfileCompatibilitySummary } from '@/sync/domains/profiles/profileCompatibility';
 import { t } from '@/text';
-import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
+import { type AgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 
 export interface ProfileListBackendEntry {
     backendTargetKey: string;
     title: string;
-    builtInAgentId?: AgentId | null;
 }
 
 export interface ProfileListStrings {
@@ -43,16 +43,10 @@ function collectCompatibleAgentTitles(params: {
     strings: ProfileListStrings;
 }): Readonly<{ titles: string[]; candidates: number }> {
     const titles: string[] = [];
-    const backendEntries = params.backendEntries ?? [];
-    if (backendEntries.length > 0) {
+    const { backendEntries } = params;
+    if (backendEntries) {
         for (const entry of backendEntries) {
-            const compatibleViaTargetKey = params.profile.compatibilityByTargetKey?.[entry.backendTargetKey] === true;
-            const compatibleViaBuiltInAgent =
-                entry.builtInAgentId != null && isProfileCompatibleWithAgent(params.profile, entry.builtInAgentId);
-            if (!compatibleViaTargetKey && !compatibleViaBuiltInAgent) {
-                continue;
-            }
-            if (entry.title) {
+            if (entry.title && isProfileCompatibleWithBackendTarget(params.profile, entry.backendTargetKey)) {
                 titles.push(entry.title);
             }
         }
@@ -120,6 +114,7 @@ export function buildProfilesListGroups(params: {
     builtInProfiles?: AIBackendProfile[];
     favoriteProfileIds: string[];
     enabledAgentIds?: readonly AgentId[];
+    backendEntries?: readonly ProfileListBackendEntry[];
     profileEnabledById?: ProfileEnabledById | null;
     includeDisabledProfiles?: boolean;
 }): ProfileGroups {
@@ -128,6 +123,7 @@ export function buildProfilesListGroups(params: {
         builtInProfiles: params.builtInProfiles,
         favoriteProfileIds: params.favoriteProfileIds,
         enabledAgentIds: params.enabledAgentIds,
+        backendEntries: params.backendEntries,
         profileEnabledById: params.profileEnabledById,
         includeDisabledProfiles: params.includeDisabledProfiles,
     });
