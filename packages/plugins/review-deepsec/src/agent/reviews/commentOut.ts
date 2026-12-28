@@ -66,7 +66,7 @@ function parseHeading(line: string, nativeReport: boolean): ParsedDeepSecHeading
 }
 
 function readMetadata(line: string): Readonly<{ key: string; value: string }> | null {
-  const match = line.trim().match(/^\*\*([^*]+):\*\*\s*(.+)$/);
+  const match = line.trim().match(/^\*\*\s*(severity|rule|category)\s*:\*\*\s*(.+)$/i);
   if (!match?.[1] || !match[2]) return null;
   return { key: match[1].trim().toLowerCase(), value: match[2].trim() };
 }

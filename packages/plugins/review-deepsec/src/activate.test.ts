@@ -658,6 +658,10 @@ describe('activate', () => {
       '<sub>slug: `CWE-601` · confidence: high</sub>',
       '',
       'Validate redirect destinations before use.',
+      '',
+      '**Category:** open_redirect',
+      '',
+      '**Recommendation:** Check roles.',
     ].join('\n');
     const fixture = createRuntimeContext({
       async run(request) {
@@ -704,9 +708,11 @@ describe('activate', () => {
         filePath: 'src/auth.ts',
         startLine: 2,
         ruleId: 'CWE-601',
+        taxonomy: { family: 'cwe', id: 'CWE-601' },
+        summary: expect.stringContaining('**Recommendation:** Check roles.'),
       })],
       proposedComments: [expect.objectContaining({
-        body: 'Validate redirect destinations before use.',
+        body: expect.stringContaining('**Recommendation:** Check roles.'),
         anchor: { kind: 'line', filePath: 'src/auth.ts', line: 2 },
         severity: 'critical',
         tags: ['deepsec'],
