@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Dimensions, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Dimensions, Platform, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { HAPPIER_PAGE_METRICS, useHappierCollectionDetailWidth, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 
 import { useLayoutMaxWidth } from './layout';
@@ -35,21 +35,38 @@ export const PageFrame = React.memo(function PageFrame(props: PageFrameProps) {
     const paneRegion = usePaneRegion();
     const shell = useAppShellTail();
     const contained = useContainedPageScope();
-    const containerWidth = modalViewport?.width
+    const paneWidth = modalViewport?.width
         ?? (paneRegion === 'main' ? paneLayout?.mainRegionWidthPx : undefined)
         ?? detailWidth
-        ?? (paneRegion === 'side' ? paneLayout?.sideRegionWidthPx : paneRegion === 'details' ? paneLayout?.detailsRegionWidthPx : undefined)
-        ?? shell?.containerWidthPx
-        ?? Dimensions.get('window').width;
+        ?? (paneRegion === 'side' ? paneLayout?.sideRegionWidthPx : paneRegion === 'details' ? paneLayout?.detailsRegionWidthPx : undefined);
+    const containerWidth = paneWidth ?? shell?.containerWidthPx ?? Dimensions.get('window').width;
     const frameMaxWidth = maxWidth + 2 * side;
     const inset = content === 'free' ? HAPPIER_PAGE_METRICS.sheetInsetPx + side : side;
-    const outerWidth = content === 'sections' ? containerWidth : Math.min(containerWidth, frameMaxWidth);
+    // No pane named this page's width, so the sheet's is only a first guess: in a split the page has a part of it.
+    // The frame then reads its own, on the web before the first paint.
+    const measures = paneWidth === undefined;
+    const frameRef = React.useRef<View>(null);
+    const [measuredWidth, setMeasuredWidth] = React.useState<number | null>(null);
+    React.useLayoutEffect(() => {
+        if (!measures || Platform.OS !== 'web') return;
+        const width = (frameRef.current as (View & Pick<HTMLElement, 'offsetWidth'>) | null)?.offsetWidth;
+        if (width) setMeasuredWidth(width);
+    }, [measures]);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { width } = event.nativeEvent.layout;
+        // A hidden tab has no width; it keeps the last one.
+        if (width > 0) setMeasuredWidth(width);
+    }, []);
+    const outerWidth = (measures ? measuredWidth : null)
+        ?? (content === 'sections' ? containerWidth : Math.min(containerWidth, frameMaxWidth));
     const innerWidth = outerWidth - 2 * inset;
     const columnWidth = Math.min(innerWidth, content === 'sections' && !contained ? maxWidth : Infinity);
     const widths = React.useMemo(() => outerWidth > 0 && columnWidth > 0
         ? { outer: outerWidth, column: columnWidth } : null, [outerWidth, columnWidth]);
     const frame = (
         <View
+            ref={frameRef}
+            onLayout={measures ? onLayout : undefined}
             testID={props.testID}
             style={[
                 { width: '100%', alignSelf: 'center' },
