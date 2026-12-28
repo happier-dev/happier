@@ -116,6 +116,7 @@ export async function rotateAccountRecoveryKeyOnClient(
                 }
             };
             if (email) {
+                const dismissUnlock = () => { if (!backupPresented) dismiss(); };
                 modalId = Modal.show({
                     component: RecoveryKeyUnlockModal,
                     props: {
@@ -127,7 +128,8 @@ export async function rotateAccountRecoveryKeyOnClient(
                             await prepare(backup, password);
                         },
                     },
-                    onHostUnmount: () => { if (!backupPresented) dismiss(); },
+                    onRequestClose: dismissUnlock,
+                    onHostUnmount: dismissUnlock,
                 });
                 if (!modalId) finish(refuse('target_unavailable'));
             } else if (localKey) {

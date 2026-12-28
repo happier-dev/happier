@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountRecoveryRotationRequestV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -329,15 +331,46 @@ it('offers rotation only after admitted projection and waits for explicit opt-in
     expect(modal.confirm).not.toHaveBeenCalled();
 });
 
+it('settles closing the rotation password prompt and allows immediate retry', async () => {
+    await prepare();
+    homes.answer(homeId, '/v1/account/security', { body: { ...projection(), recoveryKeyRotation: 'available' } });
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
+    const { createAccountSecurityActionClient } = await import('./accountSecurityActionClient');
+    const { closeCustomModal } = await import('@/dev/testkit/harness/closeCustomModal');
+    await import('@/components/approvals/ActionConfirmationReview');
+    const target = { serverId: homeId, accountId: 'account-a' };
+    const client = createAccountSecurityActionClient();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        modal.show.mockClear();
+        const action = client.rotateRecoveryKey(target);
+        let result: Awaited<typeof action> | undefined;
+        void action.then(value => { result = value; }, () => {});
+        await answerRotationReview(true);
+        await vi.waitFor(() => expect(modal.show).toHaveBeenCalledTimes(2));
+        const config = modal.show.mock.calls[1]?.[0] as Parameters<typeof closeCustomModal>[0];
+        try {
+            await closeCustomModal(config);
+            await vi.waitFor(() => expect(result).toEqual({ status: 'cancelled' }));
+        } finally {
+            config.onHostUnmount?.();
+            await action;
+        }
+    }
+    expect(homes.requestsFor('/v1/account/encryption/recovery/rotation')).toHaveLength(0);
+});
 
 it.each([
     { reply: 'cancelled' },
     { reply: 'closed' },
     { reply: 'confirmed' },
+    { reply: 'confirmed after password unlock' },
     { reply: 'lost' },
     { reply: 'stale' },
 ])('settles recovery key replacement with a $reply outcome', async ({ reply }) => {
-    await prepare({ email: null, localSecret: true });
+    const requiresPassword = reply === 'confirmed after password unlock';
+    const email = requiresPassword ? 'person@example.test' : null;
+    await prepare({ email, localSecret: !requiresPassword });
     const path = '/v1/account/encryption/recovery/rotation';
     const oldSecret = new Uint8Array(32).fill(7);
     const locator = deriveAccountSigningPublicKey(oldSecret);
@@ -346,10 +379,24 @@ it.each([
     const prepared = {
         status: 'ready', homeId: serverIdentityId, accountId: 'account-a', locator: encodeBase64(locator, 'base64url'),
         mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(oldSecret)), 'base64url'),
-        xWingDraft11Pk: encodeBase64(oldRecipient.publicKey, 'base64url'), passwordRevision: null, historyCapsule: null,
+        xWingDraft11Pk: encodeBase64(oldRecipient.publicKey, 'base64url'), passwordRevision: requiresPassword ? 3 : null, historyCapsule: null,
         bindingDigest: computeAccountRecoveryHistoryDigestV1(oldRoot),
     };
-    homes.answer(homeId, '/v1/account/security', { body: { ...projection('e2ee', null), recoveryKeyRotation: 'available' } });
+    homes.answer(homeId, '/v1/account/security', { body: { ...projection('e2ee', email), recoveryKeyRotation: 'available' } });
+    const password = 'rotation test password';
+    if (requiresPassword) {
+        const { installPasswordKdfWorkerBoundary } = await import('@/dev/testkit/mocks/passwordKdfWorker');
+        const { preparePasswordCredentialMaterialV1 } = await import('@/auth/password/preparePasswordCredential');
+        installPasswordKdfWorkerBoundary();
+        const credential = await preparePasswordCredentialMaterialV1({ password, secret: oldSecret });
+        homes.answer(homeId, `POST ${NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1}`, {
+            body: { v: 1, kind: 'e2ee_password_unlock', kdf: credential.envelope.kdf },
+        });
+        homes.answer(homeId, `POST ${NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1}`, {
+            body: { envelope: credential.envelope, expectedAccountId: 'account-a',
+                challenge: keyChallengeV2Fixture({ audience: { origin: 'https://security-recovery-key.example.test', serverIdentityId } }) },
+        });
+    }
     homes.answer(homeId, `POST ${path}`, { select: input => {
         const request = AccountRecoveryRotationRequestV1Schema.parse(input);
         switch (request.operation) {
@@ -404,9 +451,25 @@ it.each([
     }
     await pressRotationReview(screen, true);
     await vi.waitFor(() => expect(modal.show).toHaveBeenCalledTimes(2));
+    if (requiresPassword) {
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        const config = modal.show.mock.calls[1]?.[0] as Omit<React.ComponentProps<typeof CustomModal>['config'], 'type' | 'id'>;
+        const close = vi.fn();
+        const unlock = await renderScreen(<CustomModal config={{ ...config, type: 'custom', id: 'rotation-unlock' }} visible onClose={close} />);
+        try {
+            await act(async () => unlock.findByTestId('recovery-key-unlock-password')?.props.onChangeText(password));
+            await unlock.pressByTestIdAsync('recovery-key-unlock-submit');
+            await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+            expect(modal.show).toHaveBeenCalledTimes(3);
+        } finally {
+            await unlock.unmount();
+            config.onHostUnmount?.();
+            vi.unstubAllGlobals();
+        }
+    }
     expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
         .toEqual(['read', 'challenge']);
-    const backup = modal.show.mock.calls[1]?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
+    const backup = modal.show.mock.lastCall?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
     const parsed = parseRecoveryKey(backup.props.secret);
     expect(parsed).toMatchObject({ ok: true, locator });
     if (!parsed.ok) throw new Error('Expected the new tagged backup');
