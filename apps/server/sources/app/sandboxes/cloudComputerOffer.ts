@@ -35,7 +35,7 @@ async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
     if (lease.teamId && !seated.some(({ team }) => team.id === lease.teamId)) return { existingTeamFunding: 'gone' };
     if (!lease.teamId && !input.reportStartRefusal) return undefined;
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
-    const offer: Pick<CloudComputerOfferV1, 'existingTeamFunding' | 'existingStartRefusal'> = {};
+    const offer: { -readonly [Key in 'existingTeamFunding' | 'existingStartRefusal']?: CloudComputerOfferV1[Key] } = {};
     if (input.reportStartRefusal && holder.kind === 'home' && isComputeProviderPaused(holder.entry)) {
         offer.existingStartRefusal = 'acquisition_disabled';
     }
