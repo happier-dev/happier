@@ -13,6 +13,8 @@ import { ExecutionRunStartResponseSchema} from '@happier-dev/protocol/execution/
 import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
 import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataTuplePatchV1Schema,
   SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema, SessionOwnerMetadataEnvelopeV1Schema, projectSessionOwnerCompatibilityViewV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
 import {
   SessionSpawnNewInputV2Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -707,12 +709,13 @@ describe('default Action executor mode and catalog contracts', () => {
     } finally { daemonAnswer = previousAnswer; }
   });
 
-  it.each(['text', 'text to a conversation', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, managed folder', 'resume by an automation', 'resume, start refused', 'resume, waits for sign-in', 'resume, computer goes away', 'resume, request cancelled', 'resume, taken before the Session shows', 'resume, access ends', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+  it.each(['text', 'text to a conversation', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, Machine absent', 'resume, managed folder', 'resume by an automation', 'resume, start refused', 'resume, waits for sign-in', 'resume, computer goes away', 'resume, request cancelled', 'resume, taken before the Session shows', 'resume, access ends', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
     const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
     const composer = kind === 'composer Send after Stop';
     const recipient = kind === 'text to a conversation' ? { kind: 'execution_run', runId: 'private-conversation' } as const : undefined;
     const isText = kind.startsWith('text') || composer;
     const isResume = kind.startsWith('resume');
+    const machineAbsent = kind === 'resume, Machine absent';
     const hasFiles = kind.startsWith('files');
     const filesWait = kind === 'files' || kind === 'files in the composer';
     const afterStop = kind.startsWith('text after Stop') || kind === 'files after Stop' || kind === 'text queued after Stop' || composer || isResume;
@@ -728,17 +731,26 @@ describe('default Action executor mode and catalog contracts', () => {
       installSession(sessionId, { ...metadata,
         ...(kind === 'text, managed folder' ? { path: undefined, sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) });
     }
-    await answerSessionSendInputSchema();
+    if (machineAbsent) {
+      // The exact route can find the computer before the inventory knows it, even if the App refreshes.
+      homes.answer(serverId, 'GET /v1/machines', { body: [] });
+    } else await answerSessionSendInputSchema();
     const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
-    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, machineAbsent ? [] : [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
       machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access: { ...access,
         ...(kind.endsWith('Machine list not settled') ? {} : { sessionStart: 'scoped' as const }) } } })]);
-    // The Home's exact read, which the app makes before it sends anything to that Machine.
-    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
+    // The Home's action bootstrap can find the computer while the App's inventory is empty.
+    const machine = {
       ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'restricted',
       installationId: 'bob-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
       revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-      access: { ...access, sessionStart: 'scoped' } } }] } });
+      access: { ...access, sessionStart: 'scoped' },
+    };
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: (_input, request) => ({ body: {
+      results: machineAbsent && new Headers(request.init?.headers).get('Accept') !== MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1
+        ? [{ machineId: 'machine-a', status: 'not_found' }]
+        : [{ machineId: 'machine-a', status: 'found', machine }],
+    } }) });
     const baseline = createRootLayoutFeaturesResponse();
     const features = createRootLayoutFeaturesResponse({ capabilities: { ...baseline.capabilities,
       session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 3 } } } });
@@ -804,6 +816,18 @@ describe('default Action executor mode and catalog contracts', () => {
       const opening = execute('session.open', { sessionId, serverId, intent: 'resume' },
         kind === 'resume by an automation' ? { ...context(), authority: 'account_automation' } : context()).finally(() => { settled = true; });
       await vi.waitFor(() => expect(waitingInputs).toHaveLength(1));
+      if (machineAbsent) {
+        try {
+          expect(resolveServerScopedMachine(storage.getState(), serverId, 'machine-a')).toBeNull();
+          await vi.waitFor(() => expect(settled, 'Resume opens after Home accepts even without a Machine list push').toBe(true));
+          expect(storage.getState().sessions[sessionId]?.active).toBe(false);
+          const opened = await opening;
+          expect(opened).toMatchObject({ ok: true, result: { status: 'opened', address: { serverId, sessionId } } });
+          return opened;
+        } finally {
+          if (!settled) { show({ active: true }); await opening; }
+        }
+      }
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(settled, 'Resume is done once the Session runs, not once the request waits').toBe(false);
       if (kind === 'resume, start refused') show({ pendingActivationAuthorization: { ...failed, requestId: 'this-one', requestedAt: 2 } });
