@@ -335,7 +335,8 @@ export function createTemporaryComputerCreatorDependencies(facts: Readonly<{
             const providerModel = submittedTeamCredentialModel
                 ? exactProviderModelFor(submittedTeamCredentialModel, submittedTeamCredentialModel.agentTargetKey)
                 : (note('team_credential_model_unselected'), null);
-            if (!providerModel) return null;
+            // A custom connection is only shared directly, so a brokered model always names its Provider.
+            if (!providerModel || 'kind' in providerModel.application) return null;
             const authoring = preparedAuthoring.authoring;
             const resolution = await client.resolveCredentialSelection(projection.activationId, {
                 v: 1,
