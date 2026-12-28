@@ -15,11 +15,11 @@ import {
     type IrohHomeCarrierFailureClassification,
 } from '@happier-dev/iroh-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import { isLiteralLoopbackHostname, isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionSnapshot, readWebBrowserPageOrigin } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateOrigin, resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
@@ -418,6 +418,13 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             return { kind: 'unavailable', error: applicationOriginFailure };
         }
         if (!declaredApplicationOrigin && result.error instanceof BrowserHomeRelaysMissing) {
+            // A page this computer served may come from exactly this Home, which then needs no private connection.
+            const page = readWebBrowserPageOrigin();
+            if (page?.protocol === 'http:' && isLoopbackHostname(page.hostname)) {
+                const local = await admitApplicationOrigin(page.origin);
+                if (local.kind === 'https' || isTransientHomeCarrierFailure(local)
+                    || (local.kind === 'fail_closed' && local.error instanceof HomeCarrierAuthenticationRefusal)) return local;
+            }
             return { ...result, reason: 'relays_missing' };
         }
         return result;

@@ -98,6 +98,8 @@ function serveHome(options: Readonly<{ identity?: string; readinessStatus?: numb
     return requests;
 }
 
+const { HomeCarrierAuthenticationRefusal } = await import('./homeCarrier');
+
 describe('acquireEligibleHomeCarrier', () => {
     beforeEach(() => {
         acquireBrowserSpy.mockReset();
@@ -343,6 +345,41 @@ describe('acquireEligibleHomeCarrier', () => {
         const recovered = await resolveHomeEnrollmentTransport(withHttps);
         expect(recovered).toMatchObject({ ok: true, transport: { runtimeOrigin: 'https://public.example.test' } });
         if (recovered.ok) await recovered.transport.close();
+    });
+
+    it('reaches a Home without relays at the local address that served this page, and only that Home', async () => {
+        const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
+        const descriptor = { ...baseInput.descriptor, canonicalServerUrl: 'http://127.0.0.1:3005',
+            endpoints: [{ kind: 'iroh' as const, endpointId: endpoint.endpointId }] };
+        try {
+            vi.stubGlobal('document', {});
+            vi.stubGlobal('window', { location: new URL('http://127.0.0.1:3005/') });
+            serveHome();
+            const local = await resolveHomeEnrollmentTransport(descriptor);
+            expect(local).toMatchObject({ ok: true, transport: { runtimeOrigin: 'http://127.0.0.1:3005', carrier: 'https' } });
+            if (local.ok) await local.transport.close();
+
+            resetServerFeaturesClientForTests();
+            const otherHome = serveHome({ identity: 'wrong-home' });
+            await expect(acquireEligibleHomeCarrier({ ...baseInput, descriptor })).resolves.toMatchObject({ reason: 'relays_missing' });
+            expect(otherHome.map((request) => request.authorization)).toEqual([null]);
+
+            resetServerFeaturesClientForTests();
+            serveHome({ readinessStatus: 503 });
+            const restarting = await acquireEligibleHomeCarrier({ ...baseInput, descriptor });
+            expect(isTransientHomeCarrierFailure(restarting)).toBe(true);
+            resetServerFeaturesClientForTests();
+            serveHome({ readinessStatus: 401 });
+            await expect(acquireEligibleHomeCarrier({ ...baseInput, descriptor })).resolves.toMatchObject({
+                kind: 'fail_closed', error: expect.any(HomeCarrierAuthenticationRefusal) });
+
+            vi.stubGlobal('window', { location: new URL('https://app.example.test/') });
+            const elsewhere = serveHome();
+            await expect(resolveHomeEnrollmentTransport(descriptor)).resolves.toMatchObject({ ok: false, reason: 'relays_missing' });
+            expect(elsewhere).toEqual([]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('keeps strict gateway repair on the retained HTTPS address of a mixed Home', async () => {
