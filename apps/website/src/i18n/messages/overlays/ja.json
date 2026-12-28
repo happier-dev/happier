@@ -938,7 +938,7 @@
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "これらの数値は変更されることがありますか？",
   "plansCopy.PLANS_COPY.cloudComputerHours": "月 {count} 時間",
   "plansCopy.PLANS_COPY.cloudComputers": "クラウドコンピューター",
-  "plansCopy.PLANS_COPY.cloudComputersCounted": "4 vCPU、8 GB のコンピューターの時間",
+  "plansCopy.PLANS_COPY.cloudComputersCounted": "4 vCPU、8 GiB のコンピューターの時間",
   "plansCopy.PLANS_COPY.cloudHistoryKeptForAnd": "すべてのデバイスでクラウド履歴を{retention}保存、ファイル容量{storage}。",
   "plansCopy.PLANS_COPY.companyPassNote": "企業またはチーム向けセルフホストサーバー向け：Company / Self-Hosted Server Supporter Pass（{price}買い切り）。",
   "plansCopy.PLANS_COPY.companySponsors": "法人スポンサー",

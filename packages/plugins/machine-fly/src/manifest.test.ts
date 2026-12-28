@@ -104,7 +104,7 @@ describe('public fly machine provisioner', () => {
     if (selected.kind !== 'ready' || !selected.nativeFacts.size) throw new Error('Expected selected size');
     const size = selected.nativeFacts.size;
     const title = typeof size.title === 'string' ? size.title : size.title.fallback;
-    expect(describeManagedSize(title, size)).toBe('Custom size · 1\u00a0cores · 1\u00a0GiB');
+    expect(describeManagedSize(title, size)).toBe('Custom size · 1\u00a0vCPU · 1\u00a0GiB');
     expect([...new Set(runtime.requests.map(request => new URL(request.url).origin))].sort())
       .toEqual(['https://api.fly.io', 'https://api.machines.dev']);
     expect(runtime.materializations.filter(request => request.kind === 'environment')).toHaveLength(1);

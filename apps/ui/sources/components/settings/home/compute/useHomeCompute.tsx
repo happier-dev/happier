@@ -7,6 +7,7 @@ import type { HomeAdministrationContext } from '@/components/settings/home/gover
 import { homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { homeGovernanceFailureNotice, homePagedReadFailureLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { HomePagedReadFailure } from '@/components/settings/home/governance/HomePagedReadFailure';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
 import { homeComputeRead } from '@/sync/engine/home/governance/homeComputeRead';
@@ -86,7 +87,7 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
         which: t('homeGovernance.compute.which'),
         whichBody: t(state.read?.plansDecide ? 'homeGovernance.compute.whichPlans'
           : state.read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody' : 'homeGovernance.compute.whichEveryone'),
-        hourPriceBody: t('homeGovernance.compute.hourPriceBody'),
+        hourPriceBody: t('homeGovernance.compute.hourPriceBody', { size: cloudComputerSizeText('standard') }),
         machinesEmptyTitle: t('homeGovernance.compute.runningEmptyTitle'),
         machinesEmptyBody: t('homeGovernance.compute.runningEmptyBody'),
       }),

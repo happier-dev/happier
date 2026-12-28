@@ -47,7 +47,7 @@ describe('managed machine resize review', () => {
         const screen = await renderScreen(<ManagedMachineResize machine={machine()} descriptor={descriptor}
             disabled={false} pending={false} onConfirm={confirm} onCancel={() => undefined} />);
         expect(screen.findByTestId('managed-machine.resize-current')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('2 cores');
+        expect(screen.getTextContent()).toContain('2 vCPU');
         expect(screen.findByTestId('managed-machine.resize-unsupported:diskBytes')).not.toBeNull();
         expect(screen.getTextContent()).toContain(t('managedMachines.resize.unsupported'));
         await act(async () => screen.changeTextByTestId('managed-machine.resize-field:memoryBytes', '4'));

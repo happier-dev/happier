@@ -69,7 +69,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { MachineDeleteAudience } from '@/components/sharing/machines/MachineDeleteAudience';
 import { projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
-import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
+import { cloudComputerSizeText } from './managedSizePresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { describeKeepCosts, describeRetention, describeRetentionConsequence, describeStopDeletion, formatRetentionDuration, isDeleteNobodyCarriesOut,
     isManagedMachineLeftToItsPerson, managedControlRetentionIntents, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
@@ -89,7 +90,7 @@ import { ManagedMachineFullAccessSection } from './ManagedMachineFullAccessSecti
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { useManagedMachineOperationRead } from './useManagedMachineOperationRead';
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
-import { cloudComputerSizeFacts, describeCloudComputerHours, readCloudComputerAsleepHours } from './cloudComputerPresentation';
+import { describeCloudComputerHours, readCloudComputerAsleepHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
@@ -794,7 +795,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 candidate.id === receiptController.machineId
                 && candidate.installationId === receiptController.installationId), controllerMachines),
         credentialPresentations: credentialPresentation.presentationsByKey, othersAccounts: creatorScoped }),
-        ...(includedHours?.kind === 'home' && includedHours.size ? { spec: managedSizeDimensions(cloudComputerSizeFacts(includedHours.size)).join(' · ') } : {}),
+        ...(includedHours?.kind === 'home' && includedHours.size ? { spec: cloudComputerSizeText(includedHours.size) } : {}),
         ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}),
         ...(stopDeletion && allReceiptActions.some(action => action.testID === 'managed-machine.stop')
             ? { secondaryNote: stopDeletion } : {}) };

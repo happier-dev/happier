@@ -63,7 +63,7 @@ describe('managed acquire review', () => {
       const reading = projection.rows.map(row => row.kind === 'value' ? row.value : '').join('\n').replaceAll('\u00a0', ' ');
       expect(projection.rows).toContainEqual(expect.objectContaining({ path: 'nativeFacts',
         value: expect.stringContaining(describeManagedSize('Custom size', nativeFacts.size)) }));
-      for (const fact of ['Custom size', '4 cores', '4 GiB', '100 GiB', 'Ubuntu 26.04', '1 h']) expect(reading).toContain(fact);
+      for (const fact of ['Custom size', '4 vCPU', '4 GiB', '100 GiB', 'Ubuntu 26.04', '1 h']) expect(reading).toContain(fact);
       for (const raw of ['3600000', '4294967296', '107374182400', 'machineLima.presentation', 'https://images.example', 'billed directly']) {
         expect(reading).not.toContain(raw);
       }

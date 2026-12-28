@@ -15,6 +15,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { formatManagedSizeBytes } from './managedConfigurationPresentation';
+import { managedSizeCpu } from './managedSizePresentation';
 
 const GIB = 1024 ** 3;
 const NO_OPTIONS = () => [];
@@ -58,7 +59,7 @@ export function ManagedMachineResize(props: Readonly<{
     const describeSize = (size: MachineProvisionerSizeV1 | undefined) => MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1.flatMap(dimension => {
         const value = size?.[dimension];
         if (value === undefined) return [];
-        return [dimension === 'cpuCores' ? t('managedMachines.receipt.cores', { count: value }) : formatManagedSizeBytes(value)];
+        return [dimension === 'cpuCores' ? managedSizeCpu(value) : formatManagedSizeBytes(value)];
     }).join(' · ') || t('common.unknown');
     return <View testID="managed-machine.resize-review">
         <ItemGroup title={t('managedMachines.resize.title')}>

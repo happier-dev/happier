@@ -23,7 +23,7 @@ export const HomeComputeProviderV1Schema = lazyDefinition(() => z.strictObject({
   machinesAtOnce: z.optional(count()),
   /** Most this Home spends here in one UTC month. Needs a rate. */
   monthlySpendUsd: z.optional(amount()),
-  /** What one standard hour (4 vCPU, 8 GB) costs this Home. Without it the cost is not tracked. */
+  /** What one standard hour (4 vCPU, 8 GiB) costs this Home. Without it the cost is not tracked. */
   standardHourUsd: z.optional(amount()),
 }).check(z.refine(entry => entry.monthlySpendUsd === undefined || entry.standardHourUsd !== undefined,
   { message: 'A spending limit requires the rate of a standard hour.' })));

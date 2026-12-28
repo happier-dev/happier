@@ -9,8 +9,7 @@ import { presentActionApproval } from '@/components/approvals/actionApprovalPres
 import { Item } from '@/components/ui/lists/Item';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { cloudComputerSizeFacts } from '@/components/settings/machines/managed/cloudComputerPresentation';
-import { managedSizeDimensions } from '@/components/settings/machines/managed/managedConfigurationPresentation';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { ManagedMachineReadError, readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import { buildManagedMachineDeleteInput, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, readManagedMachineWorkingSessionNames, sendAnsweredManagedMachineDelete,
 } from '@/components/settings/machines/managed/managedMachineDeleteReview';
@@ -170,7 +169,7 @@ function readFacts(machine: InventoryMachine): CloudComputerFacts {
     return { name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size };
 }
 
-const sizeText = (size: HomeComputeSizeV1 | undefined) => size ? managedSizeDimensions(cloudComputerSizeFacts(size)).join(' · ') : '';
+const sizeText = (size: HomeComputeSizeV1 | undefined) => size ? cloudComputerSizeText(size) : '';
 
 function workingSessionsOn(scope: ActiveServerAccountScopeLifetime['scope'], computers: readonly Readonly<{ machine: InventoryMachine }>[]): readonly string[] {
     return readManagedMachineWorkingSessionNames(scope, computers.flatMap(({ machine }) => machine.enrolledMachineId ? [machine.enrolledMachineId] : []));

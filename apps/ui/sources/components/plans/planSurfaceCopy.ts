@@ -4,6 +4,7 @@ import { normalizePlanBillingSource, resolveAccountPlanStandingV1 } from '@happi
 import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { StorePriceChanged } from '@/sync/domains/purchases/types';
 import { showsHostedPrices, supportsHostedYearlyPlanCheckout, type CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import { t } from '@/text';
@@ -296,7 +297,7 @@ export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[
 /** What the printed facts leave open, said once under them: how cloud computer hours are counted, and that they may change. */
 export function planFactsNote(facts: readonly PlanFact[], limits: readonly AccountLimitsV1[]): string | null {
     return facts.some((fact) => fact.id === 'cloudComputers') && limits.some((entry) => allowance(entry.cloudComputerHoursPerMonth) > 0)
-        ? `${t('cloudComputers.titlePlural')}: ${t('cloudComputers.countedAs')}` : null;
+        ? `${t('cloudComputers.titlePlural')}: ${t('cloudComputers.countedAs', { size: cloudComputerSizeText('standard') })}` : null;
 }
 
 /**

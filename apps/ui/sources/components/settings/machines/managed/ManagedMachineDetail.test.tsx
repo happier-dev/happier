@@ -6048,7 +6048,7 @@ describe('managed Machine detail', () => {
         expect(receipt.props.model.facts.map((fact: { id: string }) => fact.id)).not.toContain('retention');
         expect(receipt.props.model.keep).toBeUndefined();
         // The size and its labelled native dimensions are the receipt's spec line (RV-C F13).
-        expect(receipt.props.model.spec).toBe(`Four-core guest · ${t('managedMachines.receipt.cores', { count: 4 }).replace(/ /g, '\u00a0')}`);
+        expect(receipt.props.model.spec).toBe(`Four-core guest · ${t('machineSummary.sizeCpu', { count: 4 }).replace(/ /g, '\u00a0')}`);
         // Delete sits at the receipt's foot. Power is not observed yet, so no Start beside Stop: Check now reads it first.
         // While it is being deleted, Delete is all that is left there: no Start and no Resize.
         expect(receipt.props.model.secondary?.map((action: { testID?: string }) => action.testID))

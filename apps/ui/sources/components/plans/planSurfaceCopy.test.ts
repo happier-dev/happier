@@ -110,6 +110,7 @@ describe('plan facts', () => {
         const hours = facts.find((fact) => fact.id === 'cloudComputers')!;
         expect(ladder.map((column) => hours.value(column.limits))).toEqual(['none', '30 h/mo']);
         expect(planFactsNote(facts, ladder.map((column) => column.limits))).toContain('Preview, may change');
+        expect(planFactsNote(facts, ladder.map((column) => column.limits))).toContain('4\u00a0vCPU · 8\u00a0GiB');
         const none = build(0);
         expect(planPrintFacts(none).some((fact) => fact.id === 'cloudComputers')).toBe(false);
         expect(planFactsNote(planPrintFacts(none), none.map((column) => column.limits))).toBeNull();

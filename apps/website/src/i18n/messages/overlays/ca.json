@@ -938,7 +938,7 @@
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "Poden canviar aquestes xifres?",
   "plansCopy.PLANS_COPY.cloudComputerHours": "{count} hores / mes",
   "plansCopy.PLANS_COPY.cloudComputers": "Ordinadors al núvol",
-  "plansCopy.PLANS_COPY.cloudComputersCounted": "Hores d’un ordinador amb 4 vCPU i 8 GB",
+  "plansCopy.PLANS_COPY.cloudComputersCounted": "Hores d’un ordinador amb 4 vCPU i 8 GiB",
   "plansCopy.PLANS_COPY.cloudHistoryKeptForAnd": "Historial al núvol conservat durant {retention} i {storage} per a fitxers, a tots els teus dispositius.",
   "plansCopy.PLANS_COPY.companyPassNote": "Per a una empresa o un servidor autoallotjat per a un equip: el Company / Self-Hosted Server Supporter Pass, {price} en pagament únic.",
   "plansCopy.PLANS_COPY.companySponsors": "Empreses patrocinadores",

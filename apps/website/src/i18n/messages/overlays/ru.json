@@ -938,7 +938,7 @@
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "Могут ли эти числа измениться?",
   "plansCopy.PLANS_COPY.cloudComputerHours": "{count} ч / месяц",
   "plansCopy.PLANS_COPY.cloudComputers": "Облачные компьютеры",
-  "plansCopy.PLANS_COPY.cloudComputersCounted": "Часы компьютера с 4 vCPU и 8 ГБ",
+  "plansCopy.PLANS_COPY.cloudComputersCounted": "Часы компьютера с 4 vCPU и 8 GiB",
   "plansCopy.PLANS_COPY.cloudHistoryKeptForAnd": "Облачная история хранится {retention}, плюс {storage} для файлов на каждом устройстве.",
   "plansCopy.PLANS_COPY.companyPassNote": "Для компании или собственного сервера для команды: разовый Company / Self-Hosted Server Supporter Pass за {price}.",
   "plansCopy.PLANS_COPY.companySponsors": "Корпоративные спонсоры",

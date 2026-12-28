@@ -3,6 +3,7 @@ import type { TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
 import { isComputeOutdated, useComputeWrite, type ComputeFailure, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import {
   connectTeamComputeProvider,
@@ -78,7 +79,7 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
       words: () => ({
         which: t('teams.compute.which'),
         whichBody: t('teams.compute.whichBody'),
-        hourPriceBody: t('teams.compute.hourPriceBody'),
+        hourPriceBody: t('teams.compute.hourPriceBody', { size: cloudComputerSizeText('standard') }),
         machinesEmptyTitle: t('teams.compute.machinesEmptyTitle'),
         machinesEmptyBody: t('teams.compute.machinesEmptyBody'),
       }),

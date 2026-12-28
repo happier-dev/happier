@@ -1498,7 +1498,7 @@ describe('reachable preset detail', () => {
           expect.objectContaining({ id: 'saved:vmType', label: declaredTitle('vmType') }),
         ]));
         // The declared size roles are the spec line, never repeated as rows (SWEEP-S0VD-164).
-        expect(receipt.spec).toBe([t('managedMachines.receipt.cores', { count: 4 }), formatManagedSizeBytes(4 * 1024 ** 3),
+        expect(receipt.spec).toBe([t('machineSummary.sizeCpu', { count: 4 }), formatManagedSizeBytes(4 * 1024 ** 3),
           formatManagedSizeBytes(100 * 1024 ** 3)].map(part => part.replace(/ /g, '\u00a0')).join(' · '));
         expect(receipt.facts.filter((fact: { id: string }) => ['saved:cpus', 'saved:memoryGiB', 'saved:diskGiB'].includes(fact.id))).toEqual([]);
         expect(rendered.getTextContent()).toContain(image);

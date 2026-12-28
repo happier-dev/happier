@@ -46,8 +46,9 @@ import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/sett
 import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
 import { useManagedControllerScope } from './useManagedControllerScope';
 import { describeControllerPresence, managedFromField } from './managedFromField';
-import { buildManagedConfigurationReceipt, readDeclaredManagedBilling, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
-import { cloudComputerSizeFacts, describeCloudComputerHours } from './cloudComputerPresentation';
+import { buildManagedConfigurationReceipt, readDeclaredManagedBilling, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
+import { cloudComputerSizeText } from './managedSizePresentation';
+import { describeCloudComputerHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetUnopened, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
@@ -479,7 +480,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         // Its setup facts are the receipt's rows; a spec line would only repeat them.
         receipt: { caption: cloudFunding ? t('managedMachines.receipt.eachOne', { revision: visiblePreset.revision }) : t('machinePresets.setup.title'), name: visiblePreset.name,
             mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.receipt} />,
-            spec: cloudFunding ? managedSizeDimensions(cloudComputerSizeFacts(cloudFunding.size)).join(' · ') : '',
+            spec: cloudFunding ? cloudComputerSizeText(cloudFunding.size) : '',
             facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer, hoursHeld) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
             // The same Edit as a preset that creates Machines, into the one editor.
             ...(canManage && !cloudFunding && visiblePreset.archivedAt === undefined ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',

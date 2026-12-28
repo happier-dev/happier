@@ -320,7 +320,7 @@ describe('public Vercel provisioner composition', () => {
           if (projected.kind !== 'ready' || !projected.nativeFacts.size) throw new Error('Expected selected size');
           const size = projected.nativeFacts.size;
           const title = typeof size.title === 'string' ? size.title : size.title.fallback;
-          expect(describeManagedSize(title, size)).toBe('Custom size · 2\u00a0cores · 4\u00a0GiB');
+          expect(describeManagedSize(title, size)).toBe('Custom size · 2\u00a0vCPU · 4\u00a0GiB');
         }
       } finally { await kit.dispose(); }
     });

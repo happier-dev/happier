@@ -468,7 +468,9 @@ describe('Team usage on a Home without plans', () => {
   it('keeps the plan’s use below the overview on a Home with plans', async () => {
     const serverId = await home(ADMIN, true);
     harness.answer(serverId, SHARED_PATH, { body: { members: [member({ accountId: 'account-nora', days: [1] })] } });
-    harness.answer(serverId, PLAN_PATH, { body: { quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] }, members: [
+    harness.answer(serverId, PLAN_PATH, { body: { quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [
+      { metric: 'voice_seconds', used: 600, baseLimit: 3_600, granted: 0, limit: 3_600, remaining: 3_000 },
+    ] }, members: [
       { accountId: 'account-jun', meters: [{ metric: 'sandbox_credits', reserved: 0, settled: 12_480 }] },
     ] } });
     const screen = await usagePage(serverId);
@@ -478,6 +480,16 @@ describe('Team usage on a Home without plans', () => {
     await vi.waitFor(() => expect(names(screen, 'team-usage-table')).toMatch(/cloudComputers\.hours\(hours=12\.5/));
     expect(names(screen, 'team-usage-table')).toMatch(/Jun[^"]*cloudComputers\.titlePlural/);
     expect(ids(screen)).toContain('team-usage-cloud-hours');
+    await screen.unmount();
+  });
+
+  it('leaves the pooled part out when the plan pools nothing', async () => {
+    const serverId = await home(ADMIN, true);
+    harness.answer(serverId, SHARED_PATH, { body: { members: [member({ accountId: 'account-nora', days: [1] })] } });
+    harness.answer(serverId, PLAN_PATH, { body: { quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] }, members: [] } });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-members-empty'));
+    expect(ids(screen)).not.toContain('team-usage-pooled');
     await screen.unmount();
   });
 });

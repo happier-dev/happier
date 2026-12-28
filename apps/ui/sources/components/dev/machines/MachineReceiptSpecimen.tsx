@@ -11,8 +11,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
-import { buildManagedConfigurationReceipt, managedSizeDimensions } from '@/components/settings/machines/managed/managedConfigurationPresentation';
-import { cloudComputerSizeFacts, describeCloudComputerHours } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { buildManagedConfigurationReceipt } from '@/components/settings/machines/managed/managedConfigurationPresentation';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
+import { describeCloudComputerHours } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import { MachinePresetDetail } from '@/components/settings/machines/managed/MachinePresetDetail';
 import { Icon } from '@/components/ui/icons/Icon';
 import { presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
@@ -83,7 +84,7 @@ function CloudComputerPresetPage() {
     machines: [{ id: 'cloud-1', title: t('cloudComputers.forTeam', { team: 'Fathom' }), subtitle: t('machinePresets.historyYou'),
       mark: mark(MANAGED_PROVISIONER_MARK_SIZE.row), onPress: () => {} }],
     receipt: { caption: t('managedMachines.receipt.eachOne', { revision: 1 }), name: t('cloudComputers.forTeam', { team: 'Fathom' }),
-      mark: mark(MANAGED_PROVISIONER_MARK_SIZE.receipt), spec: managedSizeDimensions(cloudComputerSizeFacts('small')).join(' · '), cost: null,
+      mark: mark(MANAGED_PROVISIONER_MARK_SIZE.receipt), spec: cloudComputerSizeText('small'), cost: null,
       facts: describeCloudComputerHours(CLOUD_FUNDING, { loading: false, offer: { sizes: ['small'],
         sources: [{ team: { id: 'fathom', name: 'Fathom' }, includedMillicredits: 30_000, availableMillicredits: 24_500 }] } }, true) },
     archiveHelp: t('machinePresets.archiveHelp'),

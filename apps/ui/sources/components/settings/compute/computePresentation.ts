@@ -1,9 +1,7 @@
 import type { HomeComputeReadV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
-import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
-import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
+import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
-import { managedSizeDimensions } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
@@ -79,9 +77,4 @@ export function computeProviderProblem(row: ComputeProviderRow): string | null {
   if (!row.name) return t('homeGovernance.compute.unknownProvider');
   if (!row.hasKey) return t('homeGovernance.compute.keyMissing');
   return row.lastStart?.result === 'failed' ? computeStartRefusal(row) ?? t('homeGovernance.compute.startFailed') : null;
-}
-
-export function computeSizeText(size: HomeComputeSizeV1): string {
-  const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[size];
-  return managedSizeDimensions({ cpuCores, memoryBytes: memoryGb * 1024 ** 3 }).join(' · ');
 }

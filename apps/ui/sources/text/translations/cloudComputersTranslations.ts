@@ -1,6 +1,6 @@
 /**
  * A cloud computer the Home provides: the picker's rows, the computer's own page and the plan's hours. The hours are
- * counted as those of a 4 vCPU, 8 GB computer; wherever the monthly number stands, it says it is a preview.
+ * counted as those of the standard size; wherever the monthly number stands, it says it is a preview.
  */
 
 const en = {
@@ -49,7 +49,7 @@ const en = {
   planPerMember: ({ hours }: { hours: string }) => `${hours} h per member / month`,
   planNone: 'none',
   preview: 'Preview, may change',
-  countedAs: 'Hours of a computer with 4 vCPU and 8 GB. A smaller one uses fewer. Preview, may change.',
+  countedAs: ({ size }: { size: string }) => `Hours of a computer with ${size}. A smaller one uses fewer. Preview, may change.`,
 };
 
 type Copy = { [K in keyof typeof en]: (typeof en)[K] };
@@ -102,7 +102,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} h per membre / mes`,
     planNone: 'cap',
     preview: 'Versió prèvia, pot canviar',
-    countedAs: 'Hores d’un ordinador amb 4 vCPU i 8 GB. Un de més petit en gasta menys. Versió prèvia, pot canviar.',
+    countedAs: ({ size }: { size: string }) => `Hores d’un ordinador amb ${size}. Un de més petit en gasta menys. Versió prèvia, pot canviar.`,
   } satisfies Copy,
   de: {
     title: 'Cloud-Computer',
@@ -150,7 +150,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} Std. pro Mitglied / Monat`,
     planNone: 'keine',
     preview: 'Vorschau, kann sich ändern',
-    countedAs: 'Stunden eines Computers mit 4 vCPU und 8 GB. Ein kleinerer verbraucht weniger. Vorschau, kann sich ändern.',
+    countedAs: ({ size }: { size: string }) => `Stunden eines Computers mit ${size}. Ein kleinerer verbraucht weniger. Vorschau, kann sich ändern.`,
   } satisfies Copy,
   es: {
     title: 'Ordenador en la nube',
@@ -198,7 +198,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} h por miembro / mes`,
     planNone: 'ninguno',
     preview: 'Versión preliminar, puede cambiar',
-    countedAs: 'Horas de un ordenador con 4 vCPU y 8 GB. Uno más pequeño gasta menos. Versión preliminar, puede cambiar.',
+    countedAs: ({ size }: { size: string }) => `Horas de un ordenador con ${size}. Uno más pequeño gasta menos. Versión preliminar, puede cambiar.`,
   } satisfies Copy,
   fr: {
     title: 'Ordinateur cloud',
@@ -246,7 +246,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} h par membre / mois`,
     planNone: 'aucun',
     preview: 'Aperçu, peut changer',
-    countedAs: 'Heures d’un ordinateur avec 4 vCPU et 8 Go. Un plus petit en utilise moins. Aperçu, peut changer.',
+    countedAs: ({ size }: { size: string }) => `Heures d’un ordinateur avec ${size}. Un plus petit en utilise moins. Aperçu, peut changer.`,
   } satisfies Copy,
   it: {
     title: 'Computer cloud',
@@ -294,7 +294,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} h per membro / mese`,
     planNone: 'nessuno',
     preview: 'Anteprima, può cambiare',
-    countedAs: 'Ore di un computer con 4 vCPU e 8 GB. Uno più piccolo ne usa meno. Anteprima, può cambiare.',
+    countedAs: ({ size }: { size: string }) => `Ore di un computer con ${size}. Uno più piccolo ne usa meno. Anteprima, può cambiare.`,
   } satisfies Copy,
   ja: {
     title: 'クラウドコンピューター',
@@ -342,7 +342,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `メンバー 1 人あたり月 ${hours} 時間`,
     planNone: 'なし',
     preview: 'プレビュー、変更の可能性あり',
-    countedAs: '4 vCPU・8 GB のコンピューターの時間です。小さいものは消費が少なくなります。プレビュー、変更の可能性あり。',
+    countedAs: ({ size }: { size: string }) => `${size} のコンピューターの時間です。小さいものは消費が少なくなります。プレビュー、変更の可能性あり。`,
   } satisfies Copy,
   pl: {
     title: 'Komputer w chmurze',
@@ -390,7 +390,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} godz. na członka / miesiąc`,
     planNone: 'brak',
     preview: 'Wersja zapoznawcza, może się zmienić',
-    countedAs: 'Godziny komputera z 4 vCPU i 8 GB. Mniejszy zużywa ich mniej. Wersja zapoznawcza, może się zmienić.',
+    countedAs: ({ size }: { size: string }) => `Godziny komputera z ${size}. Mniejszy zużywa ich mniej. Wersja zapoznawcza, może się zmienić.`,
   } satisfies Copy,
   pt: {
     title: 'Computador na nuvem',
@@ -438,7 +438,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} h por membro / mês`,
     planNone: 'nenhum',
     preview: 'Prévia, pode mudar',
-    countedAs: 'Horas de um computador com 4 vCPU e 8 GB. Um menor usa menos. Prévia, pode mudar.',
+    countedAs: ({ size }: { size: string }) => `Horas de um computador com ${size}. Um menor usa menos. Prévia, pode mudar.`,
   } satisfies Copy,
   ru: {
     title: 'Облачный компьютер',
@@ -486,7 +486,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `${hours} ч на участника / месяц`,
     planNone: 'нет',
     preview: 'Предварительно, может измениться',
-    countedAs: 'Часы компьютера с 4 vCPU и 8 ГБ. Компьютер поменьше расходует меньше. Предварительно, может измениться.',
+    countedAs: ({ size }: { size: string }) => `Часы компьютера с ${size}. Компьютер поменьше расходует меньше. Предварительно, может измениться.`,
   } satisfies Copy,
   'zh-Hans': {
     title: '云电脑',
@@ -534,7 +534,7 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `每位成员每月 ${hours} 小时`,
     planNone: '无',
     preview: '预览，可能会变',
-    countedAs: '按 4 vCPU、8 GB 的电脑计算的时长。较小的电脑消耗更少。预览，可能会变。',
+    countedAs: ({ size }: { size: string }) => `按 ${size} 的电脑计算的时长。较小的电脑消耗更少。预览，可能会变。`,
   } satisfies Copy,
   'zh-Hant': {
     title: '雲端電腦',
@@ -582,6 +582,6 @@ export const cloudComputersTranslations = {
     planPerMember: ({ hours }: { hours: string }) => `每位成員每月 ${hours} 小時`,
     planNone: '無',
     preview: '預覽，可能會變',
-    countedAs: '以 4 vCPU、8 GB 的電腦計算的時數。較小的電腦消耗較少。預覽，可能會變。',
+    countedAs: ({ size }: { size: string }) => `以 ${size} 的電腦計算的時數。較小的電腦消耗較少。預覽，可能會變。`,
   } satisfies Copy,
 };

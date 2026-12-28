@@ -8,13 +8,13 @@ import { readInputPath } from '@happier-dev/protocol/inputs';
 import { resolveActionFieldPresentationForInput, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
 import { buildSessionActionFieldOptionsResolver } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
-import { describeManagedSize as describeSharedManagedSize, managedSizeDimensions as sharedManagedSizeDimensions,
-    formatManagedSizeBytes, resolveManagedConfigurationCost,
+import { formatManagedSizeBytes, resolveManagedConfigurationCost,
     type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 export { formatManagedSizeBytes } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { cloudComputerSizeFacts } from './cloudComputerPresentation';
+import { describeManagedSize, managedSizeDimensions } from './managedSizePresentation';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { countryFlag, type ManagedReceiptCost } from './managedMachineDisplay';
 import type { ManagedLocalResourceFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -319,7 +319,7 @@ type ManagedPresetOfferInput = Readonly<{
 }>;
 
 /**
- * A preset's offer facts, each on its own: the provider it creates on, its size dimensions ("4 cores", "8 GiB"), where
+ * A preset's offer facts, each on its own: the provider it creates on, its size dimensions ("4 vCPU", "8 GiB"), where
  * it runs (or a local machine's image) and the Keep it rule it sets now. The picker's one line and the Presets table's
  * Size column and provider line read these same facts.
  */
@@ -399,16 +399,6 @@ function declaredSchemaTitle(schema: JsonSchemaObject, path: string): boolean {
 }
 
 type NativeSizeFact = NonNullable<NonNullable<ManagedConfigurationFactsV1['nativeFacts']>['size']>;
-
-/** The labelled native dimensions a size declares, as the receipt says them: "4 cores", "8 GiB", "80 GiB". */
-export function managedSizeDimensions(size: Pick<NativeSizeFact, 'cpuCores' | 'memoryBytes' | 'diskBytes'>): string[] {
-    return sharedManagedSizeDimensions(size, count => t('managedMachines.receipt.cores', { count }));
-}
-
-/** "CX32 · 4 cores · 8 GiB · 80 GiB": the size's name, then whichever dimensions it declares. */
-export function describeManagedSize(title: string, size: NativeSizeFact): string {
-    return describeSharedManagedSize(title, size, count => t('managedMachines.receipt.cores', { count }));
-}
 
 /**
  * Local resource disclosure: running guest CPU allocations against host topology when reported,

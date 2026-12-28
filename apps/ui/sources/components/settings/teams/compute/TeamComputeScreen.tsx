@@ -10,6 +10,7 @@ import { ComputeProviderPage } from '@/components/settings/compute/ComputeProvid
 import { ComputeProviders } from '@/components/settings/compute/ComputeProviders';
 import { ComputeStateNotices } from '@/components/settings/compute/ComputeStateNotices';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Item } from '@/components/ui/lists/Item';
@@ -118,7 +119,7 @@ function ComputeSections({ owner, read }: SectionsProps) {
           testID="team-compute-member-hours"
           kind="hours"
           title={t('homeGovernance.compute.hoursPerMonth')}
-          hint={t('teams.compute.memberHoursBody')}
+          hint={t('teams.compute.memberHoursBody', { size: cloudComputerSizeText('standard') })}
           value={read.memberLimit.standardHoursPerMemberPerMonth ?? undefined}
           disabled={!owner.canChange}
           onCommit={async (hours) => computeRefusal(await owner.setMemberLimit(hours))}

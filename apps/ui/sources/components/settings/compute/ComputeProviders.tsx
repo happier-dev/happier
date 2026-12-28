@@ -5,6 +5,7 @@ import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchore
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
@@ -84,7 +85,7 @@ export function ComputeProviders(props: Readonly<{ owner: ComputeOwner; read: Co
           facts={[
             { key: 'running', label: t('homeGovernance.compute.runningNow'), value: String(totals.running),
               ...(totals.stopped > 0 ? { detail: t('homeGovernance.compute.stoppedCount', { count: totals.stopped }) } : {}) },
-            { key: 'hours', label: t('homeGovernance.compute.hoursThisMonth'), value: formatComputeHours(totals.hours), detail: t('homeGovernance.compute.hoursDetail') },
+            { key: 'hours', label: t('homeGovernance.compute.hoursThisMonth'), value: formatComputeHours(totals.hours), detail: t('homeGovernance.compute.hoursDetail', { size: cloudComputerSizeText('standard') }) },
             { key: 'spend', label: t('homeGovernance.compute.spend'),
               value: totals.spend === null ? t('homeGovernance.compute.notTracked') : formatComputeUsd(totals.spend),
               ...(totals.isSpendPartial ? { detail: t('homeGovernance.compute.spendPartly') } : {}) },

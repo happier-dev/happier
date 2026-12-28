@@ -14,6 +14,7 @@ import {
   type PlanFact,
   type PlanFactId,
 } from '@/components/plans/planSurfaceCopy';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { t } from '@/text';
 import {
   formatWithCachedDateTimeFormatter,
@@ -157,7 +158,7 @@ function rowSub(id: HomePlansRowId): string {
     case 'automationRuns':
       return t('homeGovernance.plansEditor.rows.automationRuns');
     case 'cloudComputers':
-      return t('cloudComputers.countedAs');
+      return t('cloudComputers.countedAs', { size: cloudComputerSizeText('standard') });
     case 'servers':
       return t('homeGovernance.plansEditor.rows.servers');
     case 'monitors':

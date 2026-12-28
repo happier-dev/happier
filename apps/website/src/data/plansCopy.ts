@@ -161,7 +161,7 @@ export const PLANS_COPY = {
     "monthlyVoiceMinutes": "{count} voice minutes / month",
     "perPaidMember": "Per paid member",
     "cloudComputers": "Cloud computers",
-    "cloudComputersCounted": "Hours of a 4 vCPU, 8 GB computer",
+    "cloudComputersCounted": "Hours of a 4 vCPU, 8 GiB computer",
     "cloudComputerHours": "{count} hours / month",
     "previewMayChange": "Preview, may change",
     "notIncluded": "None included",

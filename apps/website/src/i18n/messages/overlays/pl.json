@@ -938,7 +938,7 @@
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "Czy te liczby mogą się zmienić?",
   "plansCopy.PLANS_COPY.cloudComputerHours": "{count} godz. / miesiąc",
   "plansCopy.PLANS_COPY.cloudComputers": "Komputery w chmurze",
-  "plansCopy.PLANS_COPY.cloudComputersCounted": "Godziny komputera z 4 vCPU i 8 GB",
+  "plansCopy.PLANS_COPY.cloudComputersCounted": "Godziny komputera z 4 vCPU i 8 GiB",
   "plansCopy.PLANS_COPY.cloudHistoryKeptForAnd": "Historia w chmurze przechowywana przez {retention} oraz {storage} na pliki, na każdym urządzeniu.",
   "plansCopy.PLANS_COPY.companyPassNote": "Dla firmy lub serwera self-hosted utrzymywanego dla zespołu: jednorazowy Company / Self-Hosted Server Supporter Pass za {price}.",
   "plansCopy.PLANS_COPY.companySponsors": "Sponsorzy firmowi",

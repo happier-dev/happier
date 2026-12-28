@@ -15,6 +15,7 @@ import {
   formatQuotaResetDay,
 } from '@/components/plans/planQuotaRows';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -105,7 +106,7 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
     enabled: context.team.capabilities.viewRoster,
   });
   const quota = usage.value?.quota ?? null;
-  // Labels and subs come from the catalog, so only the figures wait (lab `ts2Usage-L`).
+  // Labels and subs come from the catalog, so only the figures wait (lab `ts2Usage-L`). A plan that pools nothing has no rows.
   const pooled = React.useMemo(
     () => buildQuotaMonthRows(quota, locale),
     [quota, locale],
@@ -122,23 +123,25 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
   }
   return (
     <>
-      <ItemGroup
-        testID="team-usage-pooled"
-        title={t('teams.usage.pooledTitle')}
-        description={
-          quota
-            ? t('teams.usage.pooledDescription', {
-                date: formatQuotaResetDay(quota.expiresAt, locale),
-              })
-            : t('teams.usage.pooledDescriptionPending')
-        }
-      >
-        <UsageMeterGrid theme={pluginTheme}>
-          {pooled.map((row) => (
-            <PlanLimitCell key={row.id} row={row} />
-          ))}
-        </UsageMeterGrid>
-      </ItemGroup>
+      {pooled.length > 0 ? (
+        <ItemGroup
+          testID="team-usage-pooled"
+          title={t('teams.usage.pooledTitle')}
+          description={
+            quota
+              ? t('teams.usage.pooledDescription', {
+                  date: formatQuotaResetDay(quota.expiresAt, locale),
+                })
+              : t('teams.usage.pooledDescriptionPending')
+          }
+        >
+          <UsageMeterGrid theme={pluginTheme}>
+            {pooled.map((row) => (
+              <PlanLimitCell key={row.id} row={row} />
+            ))}
+          </UsageMeterGrid>
+        </ItemGroup>
+      ) : null}
       <ItemGroup
         testID="team-usage-members"
         title={t('teams.usage.byMemberTitle')}
@@ -158,7 +161,7 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
       {usage.value ? (
         <ItemGroup surface="none">
           {providerHours.length > 0 || teamUsageMemberMetrics(usage.value, locale).includes('sandbox_credits') ? (
-            <Text variant="meta" style={styles.foot} testID="team-usage-cloud-hours">{t('cloudComputers.countedAs')}</Text>
+            <Text variant="meta" style={styles.foot} testID="team-usage-cloud-hours">{t('cloudComputers.countedAs', { size: cloudComputerSizeText('standard') })}</Text>
           ) : null}
           <Text variant="meta" style={styles.foot} testID="team-usage-privacy">
             {t('teams.usage.privacy', { team: context.team.name })}

@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { formatMachineDuration } from '@/components/machines/durationWords';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
@@ -26,7 +27,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ComputeCell } from './ComputeCell';
 import { alertComputeFailure, type ComputeOutcome, type ComputeOwner } from './computeOwner';
-import { computeProviderName, computeSizeText, formatComputeHours, formatComputeUsd, type ComputeMachine, type ComputeRead } from './computePresentation';
+import { computeProviderName, formatComputeHours, formatComputeUsd, type ComputeMachine, type ComputeRead } from './computePresentation';
 
 /** The computers on the owner’s providers, with the person, provider, size, paying Team and time on. */
 export function ComputeMachines(props: Readonly<{
@@ -145,7 +146,7 @@ const MachineRow = React.memo(function MachineRow(props: RowProps) {
       : t('homeGovernance.compute.since', { time: formatMachineDuration(props.readAt - machine.since) });
   const hours = machine.standardHoursThisMonth === undefined ? null : t('cloudComputers.hours', { hours: formatComputeHours(machine.standardHoursThisMonth) });
   const cost = machine.estimatedCostUsd === undefined ? null : formatComputeUsd(machine.estimatedCostUsd);
-  const what = `${props.provider} · ${computeSizeText(machine.size)}${machine.teamName ? ` · ${machine.teamName}` : ''}`;
+  const what = `${props.provider} · ${cloudComputerSizeText(machine.size)}${machine.teamName ? ` · ${machine.teamName}` : ''}`;
   const used = hours === null ? null : [`${hours} ${t('homeGovernance.compute.inMonth')}`, ...(cost === null ? [] : [`${cost} ${t('homeGovernance.compute.estimated')}`])].join(' · ');
   const action = <MachineAction {...props} name={person.name} />;
   return (

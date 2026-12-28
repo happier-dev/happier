@@ -9,6 +9,7 @@ import type { HomeAdministrationContext } from '@/components/settings/home/gover
 import { homeAdministrationPlansPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { useHomeConsoleFeatures } from '@/components/settings/home/governance/HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from '@/components/settings/home/governance/homeConsoleDestinations';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -68,7 +69,7 @@ export function HomeComputeAccessTab(props: Readonly<{
       {access.who === 'everyone' ? (
         <ItemGroup title={t('homeGovernance.compute.eachPerson')} description={t('homeGovernance.compute.eachPersonBody')}>
           <ComputeLimitRow testID="home-compute-person-hours" kind="count" disabled={disabled}
-            title={t('homeGovernance.compute.hoursPerMonth')} hint={t('homeGovernance.compute.hoursPerMonthBody')}
+            title={t('homeGovernance.compute.hoursPerMonth')} hint={t('homeGovernance.compute.hoursPerMonthBody', { size: cloudComputerSizeText('standard') })}
             value={access.standardHoursPerPersonPerMonth} onCommit={(value) => saveLimit('standardHoursPerPersonPerMonth', value)} />
           <ComputeLimitRow testID="home-compute-person-at-once" kind="count" disabled={disabled}
             title={t('homeGovernance.compute.atOnce')}

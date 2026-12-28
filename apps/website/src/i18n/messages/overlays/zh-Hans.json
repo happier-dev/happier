@@ -938,7 +938,7 @@
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "这些数值会变化吗？",
   "plansCopy.PLANS_COPY.cloudComputerHours": "每月 {count} 小时",
   "plansCopy.PLANS_COPY.cloudComputers": "云端电脑",
-  "plansCopy.PLANS_COPY.cloudComputersCounted": "按 4 vCPU、8 GB 电脑计算的小时数",
+  "plansCopy.PLANS_COPY.cloudComputersCounted": "按 4 vCPU、8 GiB 电脑计算的小时数",
   "plansCopy.PLANS_COPY.cloudHistoryKeptForAnd": "云端历史保留 {retention}，文件存储 {storage}，所有设备同步可用。",
   "plansCopy.PLANS_COPY.companyPassNote": "面向企业或团队自托管服务器：一次性 {price} 的 Company / Self-Hosted Server Supporter Pass。",
   "plansCopy.PLANS_COPY.companySponsors": "企业赞助商",

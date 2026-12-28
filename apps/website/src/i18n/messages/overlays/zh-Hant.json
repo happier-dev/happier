@@ -938,7 +938,7 @@
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "這些數值可能會變動嗎？",
   "plansCopy.PLANS_COPY.cloudComputerHours": "每月 {count} 小時",
   "plansCopy.PLANS_COPY.cloudComputers": "雲端電腦",
-  "plansCopy.PLANS_COPY.cloudComputersCounted": "以 4 vCPU、8 GB 電腦計算的時數",
+  "plansCopy.PLANS_COPY.cloudComputersCounted": "以 4 vCPU、8 GiB 電腦計算的時數",
   "plansCopy.PLANS_COPY.cloudHistoryKeptForAnd": "雲端歷史保留 {retention}，檔案空間 {storage}，所有裝置同步可用。",
   "plansCopy.PLANS_COPY.companyPassNote": "面向企業或團隊自架伺服器：一次性 {price} 的 Company / Self-Hosted Server Supporter Pass。",
   "plansCopy.PLANS_COPY.companySponsors": "企業贊助商",

@@ -303,7 +303,7 @@ it.each([
         note: () => ['E2B', `${t('managedMachines.receipt.paidBy')} · ${t('managedMachines.receipt.paidByAccount', { provider: 'E2B' })}`] },
     { name: 'a cloud computer the Home pays for', funding: { kind: 'home', size: 'standard' },
         label: () => t('managedMachines.receipt.newCloudComputer'),
-        note: () => [t('managedMachines.receipt.cores', { count: 4 }), '8 GiB', `${t('managedMachines.receipt.paidBy')} · ${t('common.homeProductName')}`] },
+        note: () => [t('machineSummary.sizeCpu', { count: 4 }), '8 GiB', `${t('managedMachines.receipt.paidBy')} · ${t('common.homeProductName')}`] },
     { name: 'a cloud computer a Team’s hours pay for', funding: { kind: 'home', size: 'standard', teamId: 'team-research' },
         label: () => t('managedMachines.receipt.newCloudComputer'),
         note: () => [`${t('managedMachines.receipt.paidBy')} · Research`] },

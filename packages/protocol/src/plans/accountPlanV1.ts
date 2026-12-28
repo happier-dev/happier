@@ -191,7 +191,7 @@ export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   concurrentInteractiveRuns: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceMinutesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceConcurrentSessions: z.optional(z.nullable(z.int().check(z.minimum(0)))),
-  /** Standard hours (4 vCPU, 8 GB) of cloud computers the Home pays for. */
+  /** Standard hours (4 vCPU, 8 GiB) of cloud computers the Home pays for. */
   cloudComputerHoursPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedManagedServers: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedServerMonitors: z.optional(z.nullable(z.int().check(z.minimum(0)))),
