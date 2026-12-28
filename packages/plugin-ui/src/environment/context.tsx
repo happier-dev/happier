@@ -330,13 +330,16 @@ export function HappierUiPaletteProvider({
 
 export { resolveHappierUiPalette };
 
-const snapshotPalettes = new WeakMap<PluginUiThemeV1, HappierUiPalette>();
+type PaletteColorScheme = HappierUiPlatformFacts['colorScheme'];
+const snapshotPalettes = new WeakMap<PluginUiThemeV1, Partial<Record<PaletteColorScheme | 'unspecified', HappierUiPalette>>>();
 
-function snapshotPalette(theme: PluginUiThemeV1): HappierUiPalette {
+function snapshotPalette(theme: PluginUiThemeV1, colorScheme?: PaletteColorScheme): HappierUiPalette {
+  const key = colorScheme ?? 'unspecified';
   const existing = snapshotPalettes.get(theme);
-  if (existing) return existing;
-  const palette = Object.freeze(resolveHappierUiPalette(theme));
-  snapshotPalettes.set(theme, palette);
+  if (existing?.[key]) return existing[key];
+  const palette = Object.freeze(resolveHappierUiPalette(theme, colorScheme));
+  if (existing) existing[key] = palette;
+  else snapshotPalettes.set(theme, { [key]: palette });
   return palette;
 }
 
@@ -350,8 +353,9 @@ export function useOptionalHappierUiPalette(theme?: PluginUiThemeV1 | null): Hap
   const installed = useContext(HappierUiPaletteContext);
   const environmentTheme = useContext(HappierUiThemeContext);
   const contrast = useContext(HappierUiAccessibilityContext)?.contrast ?? 'normal';
+  const colorScheme = useContext(HappierUiPlatformContext)?.colorScheme;
   const resolvedTheme = theme ?? environmentTheme;
-  const palette = installed ?? (resolvedTheme ? snapshotPalette(resolvedTheme) : null);
+  const palette = installed ?? (resolvedTheme ? snapshotPalette(resolvedTheme, colorScheme) : null);
   if (palette === null || !resolvedTheme) return palette;
   return resolveHappierUiPresentationPalette(palette, resolvedTheme, contrast);
 }
