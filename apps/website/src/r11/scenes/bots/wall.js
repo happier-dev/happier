@@ -1,4 +1,4 @@
-// Everything the Bot remembers, as notes on one long wall. Read them, change one, take one back: the Bot at the foot of the wall says what it does from then on.
+// Everything the Bot remembers, as notes on one wall. Read them, change one, take one back: the Bot at the foot of the wall says what it does from then on.
 import { STILL, clamp, set, timeline } from '../scene.js';
 
 /** `gone` is what the Bot does once a note is taken back. */
@@ -33,9 +33,9 @@ export function mount(host) {
   back.onclick = () => move(-1); on.onclick = () => move(1);
   ['pointerdown', 'wheel', 'focusin', 'touchstart'].forEach((name) => strip.addEventListener(name, () => { held = true; }, { passive: true }));
   import('./pixels.js').then(({ bot, hop, stage }) => {
-    let scene; const me = stage(el.querySelector('canvas'), () => (innerWidth < 820 ? 3 : 7), () => scene?.redraw());
+    let scene; const me = stage(el.querySelector('canvas'), () => (innerWidth < 820 ? 2.5 : 4), () => scene?.redraw());
     scene = timeline({ el, still: 3, frame(t, dt) {
-      moment = t; if (!STILL && !held) { drift += dt * 16; if (drift >= 1 && strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2) { strip.scrollLeft += Math.floor(drift); drift %= 1; } }
+      moment = t; if (!STILL && !held && strip.scrollWidth > strip.clientWidth + 4) { drift += dt * 16; if (drift >= 1 && strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2) { strip.scrollLeft += Math.floor(drift); drift %= 1; } }
       if (!me.W) return; const s = t - since, now = s > (mood === 'failed' ? 5 : 1.9) && mood !== 'needsYou' ? 'quiet' : mood; look += ((now === 'quiet' ? 0.35 * Math.sin(t * 0.5) : 0) - look) * (STILL ? 1 : clamp(dt * 4));
       me.clear(); bot(me.c, 'scout', { x: me.W / 2, y: me.H, mood: now, t: s * 1000, yaw: look, ...(STILL || now === 'failed' ? { squash: now === 'failed' ? 0.9 : 1 } : hop(s, 7)) });
     } });

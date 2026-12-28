@@ -2,34 +2,45 @@
 // on share one grid, and a stage is a tiny canvas (one pixel per cell) that CSS scales up without smoothing. It costs next to nothing.
 import * as F from '../../engines/face.js';
 import { BOTS } from '../../engines/cast.js';
-import { clamp } from '../scene.js';
+import { STILL, clamp } from '../scene.js';
 
 const SIZE = 80; // the face is drawn this large, where one of its cells is two pixels
-/** Copies of Scout in their owners' colours. */
-const COPIES = { maya: 'aurora', jonas: 'lagoon', priya: 'orchid' };
-const identityOf = (id) => (COPIES[id] ? F.resolveBotFaceIdentity('Scout', { body: 'crab', palette: COPIES[id] }) : BOTS[id].identity);
+/** Copies of Scout in their owners' colours, and the rest of the crew: a body and a colour of the app's own faces. */
+const FACES = {
+  maya: ['crab', 'aurora'], jonas: ['crab', 'lagoon'], priya: ['crab', 'orchid'],
+  olive: ['octopus', 'orchid'], quill: ['drip', 'lagoon'], juno: ['spider', 'daybreak'], opal: ['loaf', 'glacier'], tilde: ['feet', 'lagoon'], dot: ['walker', 'sand'], otto: ['bag', 'indigo'],
+  wren: ['antlers', 'daybreak'], vera: ['beetle', 'aurora'], iris: ['jelly', 'orchid'], kit: ['hopper', 'glacier'], penny: ['termbody', 'sand'], basil: ['tail', 'moss'],
+};
+const identityOf = (id) => (FACES[id] ? F.resolveBotFaceIdentity(id, { body: FACES[id][0], palette: FACES[id][1] }) : BOTS[id].identity);
 
-const drawings = new Map();
-/** One face as a bitmap of cells, with the row its feet stand on. `yaw` turns the head; `t` is a moment in ms: a step while it works, the turn when it's done. */
+const drawings = new Map(), latest = new Map(); let busy = 0;
+/** One face as a bitmap of cells, with the row its feet stand on. `yaw` turns the head; `t` is a moment in ms: a step while it works, the turn when it's done.
+ *  Every pose is drawn once and kept. A new one takes a few milliseconds, so they come one at a time; until its turn a Bot keeps the pose it had. */
 export function drawing(id, mood = 'quiet', yaw = 0, t = 0) {
-  const turn = Math.round(clamp(yaw, -0.6, 0.6) * 10) / 10, moment = mood === 'done' ? Math.round(clamp(t, 0, 1900) / 80) * 80 : mood === 'working' ? (t % 900 < 450 ? 0 : 450) : 0, key = `${id}|${mood}|${turn}|${moment}`;
-  if (drawings.has(key)) return drawings.get(key);
+  const turn = Math.round(clamp(yaw, -0.6, 0.6) * 5) / 5, moment = mood === 'done' ? Math.round(clamp(t, 0, 1900) / 80) * 80 : mood === 'working' ? (t % 900 < 450 ? 0 : 450) : 0, key = `${id}|${mood}|${turn}|${moment}`;
+  if (drawings.has(key)) { latest.set(id, drawings.get(key)); return drawings.get(key); }
+  if (!STILL && latest.has(id) && performance.now() - busy < 50) return latest.get(id);
   const identity = identityOf(id), rest = mood !== 'done' && mood !== 'working', pose = F.botFaceHeroPose(mood, moment, identity.seed, rest);
   const im = F.drawBotFaceRaster({ identity, style: 'dither', mood, size: SIZE, dpr: 1, theme: 'dark', hero: { pose: { ...pose, ty: 0, sx: 1, sy: 1, breath: 0, ...(mood === 'done' ? {} : { yaw: turn }) }, t: moment, rest } });
-  const canvas = document.createElement('canvas'), n = Math.round(im.width / 2), out = new ImageData(n, n); canvas.width = canvas.height = n; let feet = 0;
+  const canvas = document.createElement('canvas'), n = Math.round(im.width / 2), out = new ImageData(n, n); canvas.width = canvas.height = n; let feet = 0, top = n;
   for (let y = 0; y < n; y++) { let filled = 0; for (let x = 0; x < n; x++) {
     const from = (y * 2 * im.width + x * 2) * 4, to = (y * n + x) * 4; if (im.data[from + 3] < 40) continue;
     for (let k = 0; k < 4; k++) out.data[to + k] = im.data[from + k];
     filled++;
-  } if (filled > 4) feet = y + 1; } // a stray cell or two is no foot
+  } if (filled > 4) { feet = y + 1; if (top === n) top = y; } } // a stray cell or two is no foot
   canvas.getContext('2d').putImageData(out, 0, 0);
-  const made = { canvas, feet }; drawings.set(key, made); return made;
+  const made = { canvas, feet, top }; drawings.set(key, made); latest.set(id, made); busy = performance.now(); return made;
 }
 
-/** A Bot standing at a place: x is its middle and y the row it stands on, in cells. `lift` raises it, `squash` (1 is none) presses it down. */
+/** Draw poses before they are needed, in the browser's spare moments. */
+export function rehearse(poses) {
+  const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 60)), next = () => { const pose = poses.shift(); if (!pose) return; busy = 0; const kept = latest.get(pose[0]); drawing(...pose); if (kept) latest.set(pose[0], kept); idle(next); }; idle(next);
+}
+
+/** A Bot standing at a place: x is its middle and y the row it stands on, in cells. Returns how tall it is. `lift` raises it, `squash` (1 is none) presses it down. */
 export function bot(c, id, { x, y, mood = 'quiet', yaw = 0, t = 0, lift = 0, squash = 1, alpha = 1 }) {
   const d = drawing(id, mood, yaw, t), h = Math.round(d.feet * squash); c.globalAlpha = alpha;
-  c.drawImage(d.canvas, 0, 0, d.canvas.width, d.feet, Math.round(x - d.canvas.width / 2), Math.round(y - h - lift), d.canvas.width, h); c.globalAlpha = 1;
+  c.drawImage(d.canvas, 0, 0, d.canvas.width, d.feet, Math.round(x - d.canvas.width / 2), Math.round(y - h - lift), d.canvas.width, h); c.globalAlpha = 1; return d.feet - d.top;
 }
 /** A hop, `s` seconds in: it ducks, jumps and lands. */
 export function hop(s, height = 7) {

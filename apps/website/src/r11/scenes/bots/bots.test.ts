@@ -15,6 +15,6 @@ it('has every chapter a jump link or a saved link points to', () => {
 
 it('reads completely before a script runs', () => {
     document.body.innerHTML = renderEditorialHtml('bots', bots);
-    for (const text of ['Send rc.2 to the 38 testers?', 'It finds the cause, pushes the fix and replies.', 'You said so, once.', 'Rye & Co. is closed on Mondays.', 'Only you see it.', 'Your GitHub key']) expect(document.body.textContent).toContain(text);
+    for (const text of ['Send rc.2 to the 38 testers?', 'It finds the cause, pushes the fix and replies.', 'You said so, once.', 'Rye & Co. is closed on Mondays.', 'Only you see it.', 'Your GitHub key', 'Every three days', 'The agent fixes; you approve pushes and replies.', 'Finds pages that no longer match the code', 'prerelease-check']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });

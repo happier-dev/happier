@@ -10,12 +10,14 @@ import R10_BOTS from '../engines/diagram/bots.data.js';
 import { theme, onTheme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, icon as auiIcon } from '../engines/aui.js';
-import { PARTICIPANTS_POLICY, POLICY_POPOVER } from '../shared/discussionCaptures.js';
+import { PARTICIPANTS_POLICY } from '../shared/discussionCaptures.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as box from '../scenes/bots/box.js';
 import * as crew from '../scenes/bots/crew.js';
 import * as day from '../scenes/bots/day.js';
 import * as gate from '../scenes/bots/gate.js';
 import * as line from '../scenes/bots/line.js';
+import * as month from '../scenes/bots/month.js';
 import * as once from '../scenes/bots/once.js';
 import * as wall from '../scenes/bots/wall.js';
 
@@ -37,7 +39,7 @@ const STEPS = {
   identity: {
     label: 'Playbook', title: 'Start with rules, memory and skills',
     say: 'A Bot begins with standing instructions, a memory document you can read and reusable skills, so every run starts from your team’s standards instead of a blank prompt.',
-    shot: { cap: 'bot-template', crop: [1050, 305, 1480, 880], mcrop: [1885, 690, 645, 445], alt: 'Release captain as a Bot template: its instructions, the rules from its memory and the three skills a copy gets.' },
+    shot: { cap: 'bot-template', crop: [1876, 636, 660, 560], mcrop: [1885, 690, 645, 445], alt: 'Release captain as a Bot template: its instructions, the rules from its memory and the three skills a copy gets.' },
     cap: 'Release captain’s instructions, memory rules and skills.',
   },
   machine: {
@@ -49,7 +51,7 @@ const STEPS = {
   job: {
     label: 'Work', title: 'Delegate once, and teach as you go',
     say: 'Kick off a task yourself or wake Scout from a schedule, a pull request or a failing check. When you correct it, the rule is saved to a memory document you can read and edit.',
-    shot: { lab: 'bots/living-A', size: LAB, crop: [2045, 252, 790, 880], mcrop: [2045, 252, 790, 545], alt: 'What wakes Release captain: a release-branch trigger that is on, and three suggestions from its template that stay off until you turn them on.' },
+    shot: { lab: 'bots/living-A', size: LAB, crop: [2028, 232, 830, 918], mcrop: [2045, 252, 790, 545], alt: 'What wakes Release captain: a release-branch trigger that is on, and three suggestions from its template that stay off until you turn them on.' },
     cap: 'What wakes it: one trigger on, template suggestions off until you say so.',
   },
   away: {
@@ -60,14 +62,14 @@ const STEPS = {
     ask: {
       title: 'Pauses before anything risky ships',
       say: 'Because sending a build to testers is set to Ask first, Scout stops right there. The decision lands on your phone, and one tap lets it finish.',
-      shot: { lab: 'bots/roster-A', size: LAB, crop: [86, 164, 860, 720], mcrop: [86, 230, 860, 593], alt: 'Needs you: send rc.2 to the 38 TestFlight testers, with Send to testers and Not yet.' },
+      shot: { lab: 'bots/roster-A', size: LAB, crop: [118, 178, 800, 696], mcrop: [86, 230, 860, 593], alt: 'Needs you: send rc.2 to the 38 TestFlight testers, with Send to testers and Not yet.' },
       cap: 'The decision you kept for yourself, answerable in place.',
     },
   },
   reach: {
     label: 'Team', title: 'Answers in Discussions and Slack',
     say: 'Bring Scout into a team Discussion or link it to #releases. Teammates get answers backed by the same memory, within your sender and approval rules.',
-    shot: { cap: 'discussion.hero', crop: [300, 592, 1512, 802], mcrop: [400, 760, 900, 620], alt: 'A Discussion where a Bot’s draft waits for you: only you see it until you press Post or Decline.' },
+    shot: { cap: 'discussion.hero', crop: [326, 600, 1500, 800], mcrop: [400, 760, 900, 620], alt: 'A Discussion where a Bot’s draft waits for you: only you see it until you press Post or Decline.' },
     cap: 'A Bot’s draft in a Discussion waits for you.',
   },
   copy: {
@@ -91,12 +93,7 @@ const model = {
    its Machine, the work runs (and holds at an Ask first step when it has one), and the result lands. "Pause Scout"
    replays the same trigger as skipped (`bot_paused`, never replayed on Resume); "Machine offline" turns a scheduled run into
    "Missed", never run later. The PR trigger carries the real watch modes. Styles live in /features/bots (.bwk). */
-const PR_MODES = {
-  notify: { label: 'Notify', desc: 'You’re notified; the agent isn’t woken.', work: ['Agent not woken', 'You decide what happens next'], land: ['Notification on your phone', '#212 · CI failed on test:e2e'], hold: false },
-  analyse: { label: 'Analyse', desc: 'The agent investigates and reports in the session, read-only.', work: ['Investigates the failure, read-only', 'Reads the logs and the diff of #212'], land: ['Report in Scout’s session', 'Flaky retry in checkout.spec.ts, with a proposed fix'], hold: false },
-  address: { label: 'Address', desc: 'The agent fixes; you approve pushes and replies.', work: ['Fixes the test, then waits for you', 'Ask first: push to the branch of #212'], land: ['Needs you', 'Push the fix and reply on #212?'], hold: true },
-  autoFix: { label: 'Auto-fix', desc: 'The agent fixes, pushes the PR’s branch and replies. Design questions still come to you.', work: ['Fixes, pushes and replies', 'Fix attempt 1 of 3 on #212'], land: ['CI green on #212', 'A reply on the PR explains the fix'], hold: false },
-};
+const { PR_MODES } = month;
 /* Five ways to wake Scout, laid out as a hub: the triggers sit around the Bot and flow into it. Webhook means your CI or
    backend calling the Action API with a scoped token (docs: extending/sdk § backend quickstart; secrets page "Scoped API
    tokens and webhooks for CI"); an error alert is an alert email or Slack post landing in a Channel linked to the Bot, so
@@ -662,7 +659,7 @@ const identityHTML = () => `<div class="bid" data-bid data-motion="lively">
     </div>
   </div>
   <figure class="bid__roster">
-    ${labCrop('bots/list-B', [124, 272, 520, 1036], 'The Bots group at the top of My work: Release captain with two workers running, Support desk waiting on a refund reply, Dependency gardener blocked on a GitHub sign-in, PR reviewer with two workers, CI fixer idle, Docs keeper and Machine caretaker.')}
+    ${labCrop('bots/list-B', [108, 268, 534, 1040], 'The Bots group at the top of My work: Release captain with two workers running, Support desk waiting on a refund reply, Dependency gardener blocked on a GitHub sign-in, PR reviewer with two workers, CI fixer idle, Docs keeper and Machine caretaker.')}
     <figcaption>Bot faces show what’s happening at the top of My work. Choose a scrolling row or a grid, or hide the faces in the View menu.</figcaption>
   </figure>
 </div>`;
@@ -674,14 +671,14 @@ function mountIdentity(root) {
   let body = 'scout';
   const small = () => matchMedia('(max-width: 760px)').matches;
   const paint = (t) => import('../engines/cast.js').then(({ paintBot }) => {
-    paintBot(big, body, { size: small() ? 150 : 260, theme: t });
+    paintBot(big, body, { size: small() ? 120 : 168, theme: t });
     tiles.forEach(([id, c]) => paintBot(c, id, { size: small() ? 40 : 54, theme: t }));
   });
   const radios = [...bid.querySelectorAll('[data-bid-body]')];
   const pick = (id, focus) => {
     body = id;
     radios.forEach((r) => { const on = r.dataset.bidBody === id; r.setAttribute('aria-checked', String(on)); r.tabIndex = on ? 0 : -1; if (on && focus) r.focus(); });
-    import('../engines/cast.js').then(({ paintBot }) => paintBot(big, body, { size: small() ? 150 : 260, theme: theme() }));
+    import('../engines/cast.js').then(({ paintBot }) => paintBot(big, body, { size: small() ? 120 : 168, theme: theme() }));
     if (bid.dataset.motion !== 'still' && !reduced()) { bid.classList.remove('is-hop'); void bid.offsetWidth; bid.classList.add('is-hop'); }
   };
   radios.forEach((r) => r.addEventListener('click', () => pick(r.dataset.bidBody)));
@@ -740,22 +737,16 @@ export default {
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'spotlights',
-      label: 'On your calendar and your pull requests',
-      items: [
-        {
-          id: 'proactive',
-          title: 'On your calendar. On your pull requests.',
-          text: 'Give a Bot a cron schedule, an interval or a one-time follow-up, or let it watch a pull request and fix what fails in CI. Pause one Bot or all of them; skipped runs never pile up.',
-          points: [
-            'Attach cron schedules, intervals, or one-time follow-ups like “Once at 14:00”',
-            'Watch pull requests in Notify, Analyse, Address, or Auto-fix mode (up to 3 fix attempts by default)',
-            'Pause one Bot or all of them anytime: running work finishes and skipped or offline runs never pile up',
-          ],
-          pic: { r11: 'bots/auto-A1-rc', size: DESK, crop: [1908, 583, 864, 780], alt: 'Release captain’s Automations: a one-time App Store check at 14:00, Fridays 16:00 release readiness, a release-branch trigger, a nightly smoke test that failed while the Pixel 8 was offline, and a suggested changelog tidy that is off.' },
-        },
-      ],
+      title: 'On your calendar.<br>On your pull&nbsp;requests.',
+      lede: 'Give a Bot a cron schedule, an interval or a one-time <span class="nb">follow-up</span>, or let it watch a pull request and fix what fails in CI. Pause one Bot or all of them; skipped runs never pile up.',
+      html: month.html([
+        'Attach cron schedules, intervals, or one-time follow-ups like “Once at 14:00”',
+        'Watch pull requests in Notify, Analyse, Address, or Auto-fix mode (up to 3 fix attempts by default)',
+        'Pause one Bot or all of them anytime: running work finishes and skipped or offline runs never pile up',
+      ]),
+      mount: month.mount,
     },
 
     {
@@ -802,7 +793,7 @@ export default {
             'Review and approve standing instruction updates or new Skills a Bot writes for itself',
             'Replaced and forgotten facts move to history, searchable but never loaded',
           ],
-          pic: { r11: 'bots/memory-K2', size: LAB, crop: [1530, 300, 1336, 1240], alt: 'A decision in a Memory document: its reason, where it was decided, who approved it, what it applies to, when it expires, what agents see, and its history.' },
+          pic: { r11: 'bots/memory-K2', size: LAB, crop: [1580, 328, 1258, 1204], mcrop: [1586, 1176, 892, 356], alt: 'A decision in a Memory document: its reason, where it was decided, who approved it, what it applies to, when it expires, what agents see, and its history.' },
         },
       ],
     },
@@ -822,7 +813,7 @@ export default {
             'Attach existing sessions to a Bot’s Work tab with “Report to…”',
             'Answer batched permissions and questions in Needs you with Allow once or Deny',
           ],
-          pic: { r11: 'bots/work-W1-top', size: DESK, crop: [700, 64, 2100, 1776], mcrop: [1904, 572, 872, 1003], alt: 'Release captain, a Happier Bot, running a scheduled release check across four worker sessions and pausing for your TestFlight decision. Needs you: the Smoke test on Pixel 8 worker asks one permission and one question, answerable in place with Allow once or Deny.' },
+          pic: { r11: 'bots/work-W1-top', size: DESK, crop: [714, 90, 2068, 1496], mcrop: [1904, 572, 872, 1003], alt: 'Release captain, a Happier Bot, running a scheduled release check across four worker sessions and pausing for your TestFlight decision. Needs you: the Smoke test on Pixel 8 worker asks one permission and one question, answerable in place with Allow once or Deny.' },
         },
       ],
     },
@@ -859,21 +850,21 @@ export default {
             'Keep drafts private to you until you press Post or Decline',
             'Bring teammates and multiple Bots into one room backed by shared rules and memory',
           ],
-          pic: { ...PARTICIPANTS_POLICY, crop: POLICY_POPOVER, alt: 'A Discussion’s Participants with the answer menu open: Answers when addressed, Reads only, Drafts for approval and Watches and speaks up.' } },
+          pic: { ...PARTICIPANTS_POLICY, crop: [1854, 955, 950, 723], mcrop: [2178, 1074, 600, 390], alt: 'A Discussion’s Participants with the answer menu open: Answers when addressed, Reads only, Drafts for approval and Watches and speaks up.' } },
         { id: 'computer', label: 'Computer use & MCP', icon: 'pointer', title: 'Drive real apps, browsers, and MCP servers.', text: 'Give a Bot access to your MCP servers, browser preview, or a managed Linux desktop, and take over control live from your phone anytime.',
           points: [
             'Connect your MCP servers, browser preview, or a managed Linux desktop to any Bot',
             'Watch each desktop step live beside the app window as the Bot works',
             'Take over control directly from your desk or phone anytime',
           ],
-          pic: { lab: 'computer-use/take-control', size: LAB, crop: [1040, 80, 1800, 1760], alt: 'Claude signing in to a web app in Safari on a MacBook Pro, its steps listed beside the window, while you take control.' } },
+          pic: { lab: 'computer-use/take-control', size: LAB, crop: [1608, 976, 1136, 864], alt: 'Claude signing in to a web app in Safari on a MacBook Pro. You took control, so it stops and gives back the mouse and the keyboard.' } },
         { id: 'reach', label: 'Notch & mobile bar', icon: 'devices', title: 'Keep every active Bot one tap away.', text: 'Pin favorite Bots to the sidebar rail, approve prompts from your macOS desktop notch, or check in from your phone’s quick bar.',
           points: [
             'Pin favorite Bots to the sidebar rail for instant access',
             'Approve tool prompts with Allow once, Always allow, or Deny right from your macOS desktop notch',
             'Reply inline or check active progress from your phone’s quick bar',
           ],
-          pic: { r11: 'agents/notch', size: [1328, 1040], alt: 'The desktop notch open over a code editor: a session needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' } },
+          pic: { r11: 'agents/notch', size: [1328, 1040], crop: [201, 0, 926, 705], alt: 'The desktop notch open over a code editor: a session needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' } },
       ],
     },
 
@@ -888,53 +879,49 @@ export default {
     },
 
     {
-      type: 'tabs',
+      type: 'custom',
       id: 'templates',
-      railLabel: 'Templates and Store',
       title: 'Start from a ready-made&nbsp;Bot.',
       lede: 'Happier comes with Bots for reviews, CI, releases, support and standups, and the Store has more. Or hand yours to the team: any Bot you have taught becomes a template in a few taps. Every copy runs on its own owner’s Machine, with its owner’s accounts.',
-      items: [
-        { id: 'ready', label: 'Ready-made Bots', icon: 'bot', title: 'Pick a ready-made Bot and make it yours.',
+      html: box.html([
+        { id: 'ready', label: 'Ready-made Bots', title: 'Pick a ready-made Bot and make it yours.',
           text: 'PR reviewer, CI fixer, Release captain, Support desk, Standup writer and more come with Happier. Read what each one does first and a sample of how it talks before you press Make my own.',
           points: [
             'See what it does first, the skills it comes with and the accounts it will ask for',
             'Anything it would do on a schedule starts off until you turn it on',
             'Or start a blank Bot, or describe the job and Happier drafts it with you',
-          ],
-          pic: { lab: 'bots/gallery-B', size: LAB, crop: [478, 566, 724, 1046], alt: 'Ready-made Bots, each with its face and one line on its job: PR reviewer, Bug investigator, Dependency gardener, CI fixer, Release captain, Deploy watcher, Support desk and Issue sorter.' } },
-        { id: 'store', label: 'From the Store', icon: 'apps', title: 'Find more Bots in the Store.',
+          ], },
+        { id: 'store', label: 'From the Store', title: 'Find more Bots in the Store.',
           text: 'Templates published to the Store sit beside pets, themes, skills, MCP servers and plugins. Each listing shows what the Bot does first and everything it comes with, so nothing arrives as a surprise.',
           points: [
             'Skills, triggers, connections and its face, listed before you start',
             'Triggers start off until you turn them on',
             'Store templates are open to every Happier Account, including unencrypted ones',
-          ],
-          pic: { lab: 'bots/gallery-T', size: LAB, crop: [1030, 140, 1450, 1540], alt: 'PR reviewer in the Store: a sample comment on pull request #2481, what it does first, and what it comes with: two skills, a Review when you are asked trigger that is off, GitHub not connected yet, and Milo as its face.' } },
-        { id: 'make', label: 'Make my own', icon: 'machines', title: 'Your copy runs on your Machine, with your accounts.',
+          ], },
+        { id: 'make', label: 'Make my own', title: 'Your copy runs on your Machine, with your accounts.',
           text: 'Name your copy, pick the Machine and Agent it runs on, install or skip any missing software, and connect your own sign-ins. The author’s memory, conversations, Machines and sign-ins never come with it.',
           points: [
             'Found tools are used as they are; missing ones install only if you say so',
             'Connected accounts are yours, through your own Credentials',
             'The finished copy is an ordinary Bot you can change freely',
-          ],
-          pic: { r11: 'bots/tpl-setup', size: LAB, crop: [870, 110, 1850, 1755], alt: 'Making your own Release captain from a teammate’s template: choose the Machine and Agent, install or skip missing software, and connect your own GitHub account before Create Release captain.' } },
-        { id: 'give', label: 'Give a copy', icon: 'team', title: 'Turn a Bot you have taught into a template.',
+          ], },
+        { id: 'give', label: 'Give a copy', title: 'Turn a Bot you have taught into a template.',
           text: 'Open a Bot’s ⋯ and choose Give a copy. Pick which instructions, memory rules, skills and automations travel, then share it with people, a Team, a signed-in link, or publish it to the Store.',
           points: [
             'Choose memory rules one by one; facts about you stay out by default',
             'Automations travel switched off, so a copy never runs before its owner says so',
             'A template has no field for credentials at all',
-          ],
-          pic: { real: 'bot-template', crop: [1030, 300, 1515, 1310], mcrop: [1050, 860, 810, 750], alt: 'The Bot template page for Release captain: its instructions, the memory rules you choose one by one, what a copy gets and what is left out, with Publish and Share.' } },
-        { id: 'updates', label: 'Template updates', icon: 'review', title: 'Review every update line by line before it lands.',
+          ], },
+        { id: 'updates', label: 'Template updates', title: 'Review every update line by line before it lands.',
           text: 'When the author ships a new version, you read their note and each changed line. Keep yours, take theirs or both, add or skip new skills, or skip the version. What your Bot has learned stays untouched.',
           points: [
             'Keep mine, Take theirs or Both, per change',
             'New skills and newly required accounts are listed before you update',
             'Skip a version, or stop following updates and keep an independent copy',
-          ],
-          pic: { r11: 'bots/tpl-update', size: LAB, crop: [1000, 110, 1580, 1760], alt: 'What’s new in Release captain v1.3: the author’s note, one instruction line with Keep mine, Take Jules’s or Both, a new skill to add or skip, a newly required account, and Update to v1.3 or Skip this version.' } },
-      ],
+          ], },
+      ]),
+      mount: box.mount,
+      bleed: true,
     },
 
     {
@@ -1130,7 +1117,7 @@ export default {
             ['Shared Bots', 'The teammate who asked confirms outward writes; requests show who asked and who answered'],
             ['Known edges', 'Slack, Discord, Telegram and email read what you send there; a Bot’s marker, face and pause time are visible to your Home'],
           ],
-          pic: { real: 'discussion.hero', crop: [300, 592, 1512, 802], alt: 'A Discussion where a Bot’s draft waits for you: only you see it until you press Post or Decline.' },
+          pic: { real: 'discussion.hero', crop: [326, 600, 1500, 800], alt: 'A Discussion where a Bot’s draft waits for you: only you see it until you press Post or Decline.' },
           cap: 'Drafts for approval in a Discussion: only you see a Bot’s reply until you post it.',
         },
         {
