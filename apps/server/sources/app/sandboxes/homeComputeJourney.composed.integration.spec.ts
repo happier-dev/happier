@@ -41,7 +41,7 @@ import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, type TestAu
 import { sendUserMessage } from '../../../../../packages/tests/src/testkit/sessionUserMessage';
 import { fetchAllMessages, fetchSessionV2 } from '../../../../../packages/tests/src/testkit/sessions';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
-import { connectJourneyApp, createHomeComputeJourneyRuntime } from './homeComputeJourney.testkit';
+import { connectJourneyApp, createHomeComputeJourneyRuntime } from './homeComputeJourney.composed.testkit';
 
 vi.mock('expo-updates', async () => (await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
 vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());

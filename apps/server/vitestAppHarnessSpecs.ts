@@ -23,4 +23,6 @@ export const appHarnessSpecs = [
     'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
     'sources/app/iroh/startupDiscovery.ui.integration.spec.ts',
     'sources/app/api/routes/discussions/discussionAttachmentTransport.sqlite.composed.integration.spec.ts',
+    'sources/app/sandboxes/homeCompute.composed.integration.spec.ts',
+    'sources/app/sandboxes/homeComputeJourney.composed.integration.spec.ts',
 ];
