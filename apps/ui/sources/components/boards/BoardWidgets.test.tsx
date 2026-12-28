@@ -430,8 +430,11 @@ describe('WorkBoard widgets', () => {
         const b = boardStore(board);
         await b.store.refresh();
         const commits: Record<string, { x: number; y: number }>[] = [];
-        const screen = await renderScreen(<BoardCanvas cards={[workCard()]} widgets={canvasWidgets(board)} renderWidget={renderStub}
-            positionsByItemRef={board.positionsByItemRef} snap binding={canvasBinding(b, commits)} onOpen={() => {}} />);
+        const binding = canvasBinding(b, commits);
+        // As the Board screen does, the Canvas draws the positions its store holds.
+        const canvas = () => <BoardCanvas cards={[workCard()]} widgets={canvasWidgets(b.board())} renderWidget={renderStub}
+            positionsByItemRef={b.board().positionsByItemRef} snap binding={binding} onOpen={() => {}} />;
+        const screen = await renderScreen(canvas());
         const grip = screen.findHostByTestId(`board-canvas-organize:${keyOf(placed)}`);
         const press = (key: string) => act(async () => { grip?.props.onKeyDown?.({ key, preventDefault: () => {}, stopPropagation: () => {} }); });
         await press(' ');
@@ -443,7 +446,9 @@ describe('WorkBoard widgets', () => {
         expect(grip?.props.accessibilityActions).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: 'moveLeft' }), expect.objectContaining({ name: 'moveDown' }),
         ]));
-        await act(async () => { grip?.props.onAccessibilityAction?.({ nativeEvent: { actionName: 'moveLeft' } }); });
+        await act(async () => { screen.tree.update(canvas()); });
+        await act(async () => { screen.findHostByTestId(`board-canvas-organize:${keyOf(placed)}`)?.props
+            .onAccessibilityAction?.({ nativeEvent: { actionName: 'moveLeft' } }); });
         expect(commits).toEqual([
             { [keyOf(placed)]: { x: 48 + step, y: 24 + step } },
             { [keyOf(placed)]: { x: 48, y: 24 + step } },
