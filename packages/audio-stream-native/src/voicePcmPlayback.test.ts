@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -108,6 +110,54 @@ describe('VoicePcmPlayback', () => {
     expect(harness.nativeModule.stopPlayback).toHaveBeenCalledTimes(1);
     expect(lease.enqueue('AQI=')).toBe(false);
     expect(lease.playbackCursorMs()).toBe(0);
+  });
+
+  it.each([
+    ['iOS', '../ios/HappierAudioStreamNativeModule.swift'],
+    ['Android', '../android/src/main/java/dev/happier/audio/HappierAudioStreamNativeModule.kt'],
+  ])('waits for new audio to drain after %s clears playback', async (_platform, path) => {
+    const harness = createHarness();
+    const identity = { streamId: 'capture-1', generation: 7 };
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+    const nativeClear = source.match(/(?:func|fun) clearPlayback\([^\n]*\n([\s\S]*?)\n  }/)?.[1];
+    expect(nativeClear).toBeDefined();
+    harness.nativeModule.clearPlayback.mockImplementation(() => {
+      // Model Expo delivering the native clear callbacks on a later turn.
+      queueMicrotask(() => {
+        if (/emitPlaybackLevel\(|emitPlaybackEvent\("playbackLevel"/.test(nativeClear!)) {
+          harness.emitLevel({ ...identity, level: 0 });
+        }
+        if (/emitPlaybackDrained\(|emitPlaybackEvent\("playbackDrained"/.test(nativeClear!)) {
+          harness.emitDrained(identity);
+        }
+      });
+    });
+
+    const onOutputLevel = vi.fn();
+    const lease = await createVoicePcmPlayback(harness).open({
+      capture: identity,
+      format: { sampleRate: 24_000, channels: 1 },
+      onOutputLevel,
+    });
+    try {
+      expect(lease.enqueue('AQI=')).toBe(true);
+      const oldDrain = lease.waitForDrain();
+      lease.clear();
+      expect(onOutputLevel).toHaveBeenLastCalledWith(0);
+      expect(lease.enqueue('AwQ=')).toBe(true);
+      const finished = vi.fn();
+      const newDrain = lease.waitForDrain().then(finished);
+      await oldDrain;
+      await Promise.resolve();
+      expect(finished).not.toHaveBeenCalled();
+      expect(onOutputLevel).toHaveBeenLastCalledWith(0.4);
+      harness.emitDrained(identity);
+      await newDrain;
+      expect(finished).toHaveBeenCalledOnce();
+      expect(onOutputLevel).toHaveBeenLastCalledWith(0);
+    } finally {
+      await lease.release();
+    }
   });
 
   it('fails closed for a stale capture stream and reports matching native playback terminal failures', async () => {

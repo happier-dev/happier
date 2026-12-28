@@ -987,24 +987,17 @@ class HappierAudioStreamNativeModule : Module() {
       activePlayback?.takeIf { playbackIdentityMatches(it, streamId, generation) }
     } ?: return
     try {
-      val cleared = playbackLock.withLock {
-        if (activePlayback !== playback) {
-          false
-        } else {
-          updatePlaybackProgressLocked(playback)
-          playback.track.pause()
-          playback.track.flush()
-          playback.pendingOutput.clear()
-          playback.queuedFrames = 0
-          playback.lastPlaybackHeadPosition = playback.track.playbackHeadPosition.toLong() and 0xffffffffL
-          if (!playback.pausedForTransientFocusLoss) playback.track.play()
-          playbackCondition.signalAll()
-          true
-        }
+      playbackLock.withLock {
+        if (activePlayback !== playback) return
+        updatePlaybackProgressLocked(playback)
+        playback.track.pause()
+        playback.track.flush()
+        playback.pendingOutput.clear()
+        playback.queuedFrames = 0
+        playback.lastPlaybackHeadPosition = playback.track.playbackHeadPosition.toLong() and 0xffffffffL
+        if (!playback.pausedForTransientFocusLoss) playback.track.play()
+        playbackCondition.signalAll()
       }
-      if (!cleared) return
-      emitPlaybackEvent("playbackLevel", playback, mapOf("level" to 0.0))
-      emitPlaybackEvent("playbackDrained", playback)
     } catch (_: Throwable) {
       terminatePlayback(playback, "player_error")
     }

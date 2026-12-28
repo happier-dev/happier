@@ -517,17 +517,13 @@ private final class AudioStreamSession {
   }
 
   func clearPlayback(streamId: String, generation: Int) {
-    let cleared = withPlaybackLock { () -> Bool in
-      guard matchesPlaybackLocked(streamId: streamId, generation: generation) else { return false }
+    withPlaybackLock {
+      guard matchesPlaybackLocked(streamId: streamId, generation: generation) else { return }
       freezePlaybackTimelineCursorLocked()
       playbackEpoch += 1
       queuedPlaybackFrames = 0
       player?.stop()
-      return true
     }
-    guard cleared else { return }
-    emitPlaybackLevel(0, generation: generation)
-    emitPlaybackDrained(generation: generation)
   }
 
   func setPlaybackGain(streamId: String, generation: Int, gain: Double) {
