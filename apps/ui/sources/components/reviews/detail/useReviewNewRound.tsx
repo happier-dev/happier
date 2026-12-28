@@ -106,7 +106,7 @@ export function useReviewNewRound(input: Readonly<{
         if (workflow && execution.binding) {
             const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
             Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal,
-                roster: reviewRosterOf(input.record.rounds), ...rangeOption, onRangeRefusal, pullRequest,
+                roster: reviewRosterOf(input.record.rounds), people: input.people, ...rangeOption, onRangeRefusal, pullRequest,
                 onWorkflowStarted: attempt ? runId => setStartAttempt({ ...attempt, outcome: { runId } }) : undefined,
                 reviewId: input.record.reviewId, runId: workflow.runId, lifetime: execution.binding, execute: execution.execute } });
             return;
@@ -133,11 +133,11 @@ export function useReviewNewRound(input: Readonly<{
         const attempt = { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal };
         const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
         Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal, reviewId: input.record.reviewId, runId: workflow.runId,
-            roster: reviewRosterOf(input.record.rounds),
+            roster: reviewRosterOf(input.record.rounds), people: input.people,
             lifetime: execution.binding, execute: execution.execute, retried: reviewers,
             onWorkflowStarted: runId => setStartAttempt({ ...attempt, outcome: { runId } }),
             retriedEveryone: previous.reviewerIds.every(id => reviewers.some(reviewer => reviewer.reviewerId === id)) } });
-    }, [execution.binding, execution.execute, input.record, previous, retryAvailable, workflow]);
+    }, [execution.binding, execution.execute, input.people, input.record, previous, retryAvailable, workflow]);
     // A Review whose rounds never got a Run has nothing to repeat: it starts again in the start form, which captures
     // the same comparison anew and says itself when that is no longer possible.
     const neverRan = previous?.state === 'failed' && !personOnly && !runs ? previous.comparisonCapture : undefined;

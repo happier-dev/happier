@@ -24,9 +24,6 @@ import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExec
 import { useUnistyles } from 'react-native-unistyles';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
-import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
-import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
-import { Avatar } from '@/components/ui/avatar/Avatar';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 
 import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundPullRequest, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
@@ -127,6 +124,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
     onWorkflowStarted?: (runId: string) => void;
     /** The Review's reviewers as its record names them, so they have the same names here as on its page. */
     roster: ReturnType<typeof reviewRosterOf>;
+    people: readonly ReviewNewRoundReviewer[];
     /** Retry only these reviewers of the round (they did not finish); absent repeats the whole roster. */
     retried?: readonly ReviewRetriedReviewer[];
     /** The retried reviewers are the round's whole roster. */
@@ -170,23 +168,15 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
     const engines = useReviewerEngineChanges({ serverId: props.lifetime.scope.serverId,
         machineId: preview.kind === 'ready' ? preview.machineId : null, directory: preview.kind === 'ready' ? preview.directory : null });
     const labels = useExecutableParticipantLabels(selected, props.lifetime.scope.serverId);
-    const principals = React.useMemo(() => selected.flatMap(reviewer => reviewer.kind === 'person' ? [reviewer.principal] : []), [selected]);
-    const { names } = useSharePrincipalNames(principals.length > 0 ? principals : null, props.lifetime.scope.serverId);
     // A retried reviewer keeps its row and the page's name while the preview loads or its Machine doesn't answer; the
     // dialog's reason line says why it can't start, so the row adds no second "Unavailable".
     const reviewers = preview.kind !== 'ready' ? (retriedReviewers ?? []).map((reviewer): ReviewNewRoundReviewer => ({
         id: reviewer.reviewerId, label: reviewer.name, continuity: null,
         mark: reviewer.agentId ? <ExecutionRunAgentMark size={18} agentId={reviewer.agentId} /> : null,
-    })) : rows.map((row, index): ReviewNewRoundReviewer => {
+    })) : rows.flatMap((row, index): ReviewNewRoundReviewer[] => {
         const reviewer = row.reviewer;
-        if (reviewer.kind === 'person') {
-            const presented = presentSharePrincipal({ ref: reviewer.principal,
-                name: names?.get(sharePrincipalKey(reviewer.principal)) ?? null, viewerAccountId: props.lifetime.scope.accountId });
-            return { id: row.id, label: reviewer.principal.kind === 'account' && reviewer.principal.accountId === props.lifetime.scope.accountId
-                ? t('reviewWalkthrough.detail.you') : presented.displayName,
-                mark: presented.avatar ? <Avatar id={presented.avatar.id} imageUrl={presented.avatar.imageUrl ?? null} size={18} /> : null,
-                continuity: row.continuity, required: reviewer.required };
-        }
+        // The accepted Workflow supplies executable reviewers. The Review owns the people asked again.
+        if (reviewer.kind === 'person') return [];
         const recorded = reviewRoundReviewerIdentity(props.roster, row.id);
         const presented: ReviewNewRoundReviewer = { id: row.id, label: (recorded.named ? recorded.name : null) ?? labels[index] ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('runPage.intentTitles.review')),
             // The identity mark the row had while loading stays once the preview lands (U8 R6).
@@ -194,12 +184,12 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                 agentId={resolveBundledAgentIdFromContributionIdentity(reviewer.launch.agentTarget.identity)} />
                 : recorded.agentId ? <ExecutionRunAgentMark size={18} agentId={recorded.agentId} /> : null,
             continuity: row.continuity, costConsent: row.costConsent };
-        return engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId));
+        return [engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId))];
     });
     // Nothing could run as it was; a reviewer given another Agent or model can.
     const refusal = preview.kind === 'failed' ? preview.failure
         : preview.kind === 'ready' && engines.changed.size === 0 ? preview.refusal : undefined;
-    return <ReviewNewRoundDialog {...props} reviewers={reviewers} retrying={retriedReviewers?.map(reviewer => reviewer.name)}
+    return <ReviewNewRoundDialog {...props} reviewers={[...reviewers, ...props.people]} retrying={retriedReviewers?.map(reviewer => reviewer.name)}
         retryingEveryone={Boolean(retriedReviewers && props.retriedEveryone)} ready={preview.kind === 'ready' && !refusal} loading={preview.kind === 'loading'}
         reason={refusal?.message ?? null} reasonCode={refusal?.code}
         onRetry={refusal ? retry : undefined}

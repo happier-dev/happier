@@ -490,7 +490,6 @@ describe('Artifact composed view reads', () => {
         const selected = ReviewStartInputSchema.parse({ profileId, profileSourceCustody, scope: 'repository', instructions: 'Review this repository.', reviewers: [
             { kind: 'engine', engineId: 'codex' },
             { kind: 'session', session: { serverId: 'review-home', sessionId: 'existing-reviewer' } },
-            { kind: 'person', principal: { kind: 'account', accountId: 'owner' }, required: false },
         ] });
         const built = buildReviewStepsWorkflowV1(selected, { reviewId, roundOrdinal: 1 });
         const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: built.definition,
@@ -523,7 +522,12 @@ describe('Artifact composed view reads', () => {
         let http: Pick<Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>, 'handle'> | undefined;
         const starts: unknown[] = [];
         const { served, artifacts } = await setup('document', undefined, false, request => {
-            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(record));
+            if (request.path === '/v1/reviews/get') {
+                const detail = reviewDetailResponse(record);
+                return Response.json({ ...detail, human: { ...detail.human, requests: [{
+                    id: 'current-person', roundOrdinal: 1, principal: { kind: 'account', accountId: 'owner' }, required: false, needsAccess: false,
+                }] } });
+            }
             if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {
                 workflows: { enabled: true }, automations: { enabled: true }, execution: { runs: { enabled: true } },
@@ -594,7 +598,7 @@ describe('Artifact composed view reads', () => {
             const closed = vi.fn();
             confirmation = await renderScreen(<Component {...dialog.props} onClose={closed}
                 setChrome={value => { chrome.current = value as typeof chrome.current; }} />);
-            await waitForHomeGovernance(() => expect(confirmation!.findByTestId('review-new-round:reviewer:step-1-reviewer-3')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(confirmation!.findByTestId('review-new-round:reviewer:current-person')).not.toBeNull());
             const text = JSON.stringify(confirmation.tree.toJSON());
             // The Session reviewer has the name the Review page gives it: its Agent.
             expect(confirmation.getTextContent()).toContain(resolveAgentCatalogTitle('claude'));

@@ -5,6 +5,15 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { ScmComparisonSource } from '@happier-dev/protocol/scm/comparison';
 import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -64,6 +73,67 @@ function Harness({ scope, record = review, reviewers = people, newCommits }: Rea
     onPress={() => round.open(...(newCommits ? ['new_commits'] as const : []))}>
     <Text>New round</Text></Pressable></ModalProvider>;
 }
+
+async function restoreRoundAccount() {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
+    execute: () => ({ items: [{ engineId: 'opencode', value: 'opencode', label: 'OpenCode', enabled: true,
+      capabilities: { structuredNarration: false } }] }),
+  });
+  return scope;
+}
+
+async function serveAcceptedReview(scope: ServerAccountScope, reviewers: ReturnType<typeof ReviewStartInputSchema.parse>['reviewers']) {
+  const built = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review the repository.', reviewers }),
+    { reviewId: review.reviewId, roundOrdinal: 1 });
+  const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition: built.definition,
+    context: { source: { kind: 'inline' }, inputs: built.inputs, machineId: 'selected-machine', executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId: 'selected-machine', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    admission: { kind: 'user' }, effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => {
+        const action = actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)));
+        return { inputSchema: StrictJsonValueSchema.parse(action.inputSchema), outputSchema: StrictJsonValueSchema.parse(action.outputSchema ?? {}) };
+      },
+    } });
+  if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+  const ownerAccountId = scope.accountId;
+  const workflow = createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', machineId: 'selected-machine', ownerAccountId });
+  const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerAccountId, runId: workflow.id }, acceptedSnapshot: admitted.snapshot }));
+  const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: workflow.id, ownerAccountId, access: 'owner',
+    encryptionMode: 'plain', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+    ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
+  account.home.answer(scope.serverId, '/v3/automations/runs/workflow-storage', { select: input => {
+    if (input && typeof input === 'object' && 'operation' in input) {
+      if (input.operation === 'get') return { body: { run: workflow, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope: null } };
+      if (input.operation === 'run-key.census') return { body: keyCensus };
+    }
+    throw new Error('Unexpected Workflow storage read');
+  } });
+  return { ...review, rounds: [{ ...review.rounds[0]!, runs: [{ kind: 'workflow' as const, runId: workflow.id }] }] };
+}
+
+it('previews the current required person alongside the accepted executable reviewer', async () => {
+  const scope = await restoreRoundAccount();
+  const record = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' },
+    { kind: 'person', principal: { kind: 'account', accountId: scope.accountId }, required: false }]);
+  const screen = await renderScreen(<Harness scope={scope} record={record}
+    reviewers={[{ id: 'bob', label: 'Bob', mark: null, continuity: 'asked_again', required: true }]} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:reviewer:step-1-reviewer-1:engine')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Bob');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.required'));
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.optional'));
+  } finally { await screen.unmount(); }
+});
 
 it('does not inspect retained rounds or demand run details for a read-only recipient', async () => {
   let roundReads = 0;
