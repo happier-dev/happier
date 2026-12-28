@@ -120,7 +120,7 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
   prepare: RealtimeVoiceProviderProtocol['prepare'];
   refreshAuth?: (signal: AbortSignal) => Promise<boolean>;
   releasePrepared?: RealtimeVoiceProviderProtocol['releasePrepared'];
-}>): RealtimeVoiceProviderProtocol {
+}>): RealtimeVoiceProviderProtocol & Readonly<{ resetOutput(): void }> {
   const transcriptLadder = createVoiceTranscriptLadderMapper();
   const pendingToolCalls = new Map<string, Map<string, VoiceRealtimeToolCall> | null>();
   const activeOutputItems = new Set<string>();
@@ -149,6 +149,7 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
   };
 
   return Object.freeze({
+    resetOutput() { activeOutputItems.clear(); },
     preflight: input.preflight,
     prepare: input.prepare,
     refreshAuth: input.refreshAuth,

@@ -3,6 +3,7 @@ import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import type {
   VoiceRealtimeConnection,
+  VoiceSdkHandleConnectionDriver,
   VoiceOutputFocusApplication,
   VoiceOutputFocusState,
 } from '@happier-dev/plugin-sdk/voice/client';
@@ -26,7 +27,7 @@ export type VoiceConnectionDriver = Readonly<{
     signal: AbortSignal;
     onControl(event: unknown): void;
     onTransport(event: VoiceRealtimeTransportEvent): void;
-    onRemoteClose(reason: string): void;
+    onRemoteClose: Parameters<VoiceSdkHandleConnectionDriver['open']>[0]['onRemoteClose'];
   }>): Promise<void>;
   sendControl(event: VoiceRealtimeJsonValue): Promise<void>;
   beginOutputInterruptionCandidate?(): VoicePlaybackInterruptionMode;
@@ -279,12 +280,12 @@ function createConnection(input: Readonly<{
   // operation is in flight.
   const isClosed = (): boolean => currentState === 'closed';
 
-  const close = async (reason: VoiceConnectionCloseReason, pcmFailure?: Error): Promise<void> => {
+  const close = async (reason: VoiceConnectionCloseReason, failure?: Error): Promise<void> => {
     if (closePromise) return await closePromise;
     const hostedStop = reason.code === 'remote_close' && isHostedVoiceConversationStopCause(reason.detail)
       ? connectionError(reason.detail)
       : undefined;
-    const terminalFailure = pcmFailure ?? hostedStop;
+    const terminalFailure = failure ?? hostedStop;
     terminalSendFailure ??= terminalFailure ?? (reason.code === 'error' && reason.detail
       ? connectionError(reason.detail)
       : reason.code === 'aborted'
@@ -384,8 +385,8 @@ function createConnection(input: Readonly<{
           signal,
           onControl: publishControl,
           onTransport: publishTransport,
-          onRemoteClose: (reason) => {
-            fireAndForget(close({ code: 'remote_close', detail: reason }), { tag: 'VoiceConnection.close' });
+          onRemoteClose: (reason, failure) => {
+            fireAndForget(close({ code: 'remote_close', detail: reason }, failure), { tag: 'VoiceConnection.close' });
           },
         }), signal);
         if (lifecycleController.signal.aborted || isClosed()) throw abortError();

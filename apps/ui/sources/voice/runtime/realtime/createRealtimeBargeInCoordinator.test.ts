@@ -5,7 +5,7 @@ import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/setting
 import { createVoiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
-import { createXaiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/xaiVoiceRuntime';
+import { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPublicPcmVoiceConversationForTest } from '@/voice/registry/externalVoiceProviderActivation.testkit';
@@ -914,6 +914,69 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
 });
 
 describe('realtime speech through the actual xAI producer', () => {
+  it('truncates the heard item after typing into a resumed conversation', async () => {
+    const environment = await createXaiVoiceRuntimeEnvironment();
+    await environment.installSettings(true);
+    environment.installProviderConversationMetadata(environment.historySessionId, 'resumed-chat');
+    const composed = await environment.createRuntime();
+    cleanups.push(async () => {
+      await composed.dispose();
+      await environment.dispose();
+    });
+    const adapter = composed.runtime.adapter;
+    await adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+
+    const samples = new Int16Array(24_000).fill(2_000);
+    let sequence = 0;
+    const emit = (socket: XaiVoiceWebSocket, event: object) => socket.emit('message', {
+      data: JSON.stringify({ event_id: `resume-${++sequence}`, ...event }),
+    });
+    const play = (socket: XaiVoiceWebSocket, id: string) => {
+      emit(socket, { type: 'conversation.created', conversation: { id: 'resumed-chat' } });
+      emit(socket, { type: 'response.created', response: { id } });
+      emit(socket, { type: 'response.output_audio.delta', item_id: `${id}-item`, response_id: id,
+        delta: Buffer.from(samples.buffer).toString('base64') });
+    };
+    const first = environment.physicalSockets[0]!;
+    play(first, 'first');
+    const context = environment.audioContexts.at(-1)!;
+    await vi.waitFor(() => expect(context.sources).toHaveLength(1));
+
+    first.emit('error');
+    const second = await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => environment.physicalSockets[1], socket => socket?.readyState === 1);
+    expect(new URL(second!.url).searchParams.get('conversation_id')).toBe('resumed-chat');
+    await vi.waitFor(() => expect(adapter.getSnapshot()).toMatchObject({ status: 'connected' }));
+    await adapter.prepareTextTurn!({ controlSessionId: composed.controlSessionId,
+      conversationSessionId: environment.historySessionId, text: 'How did the test go?' })({
+      localId: 'resumed-typed-turn', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {},
+    });
+    play(second!, 'next');
+    await vi.waitFor(() => expect(context.sources).toHaveLength(2));
+    context.currentTime = 0.45;
+    emit(second!, { type: 'input_audio_buffer.speech_started' });
+    await vi.waitFor(() => expect(second!.sent.map(value => JSON.parse(value))).toContainEqual({
+      type: 'conversation.item.truncate', item_id: 'next-item', content_index: 0, audio_end_ms: 450,
+    }));
+  });
+
+  it('shows the sanitized provider close cause in the conversation failure', async () => {
+    const environment = await createXaiVoiceRuntimeEnvironment();
+    await environment.installSettings(false);
+    const composed = await environment.createRuntime();
+    cleanups.push(async () => {
+      await composed.dispose();
+      await environment.dispose();
+    });
+    const adapter = composed.runtime.adapter;
+    await adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+    environment.physicalSockets[0]!.emit('close', { code: 1008, reason: 'invalid_request_error' });
+    await vi.waitFor(() => expect(adapter.getSnapshot()).toMatchObject({
+      status: 'disconnected', errorCode: 'provider_error',
+      errorFailureCause: { phase: 'xai.websocket.close', nativeErrorCode: '1008', nativeErrorReason: 'invalid_request_error' },
+    }));
+    expect(environment.physicalSockets).toHaveLength(1);
+  });
+
   it('truncates the exact heard xAI item once on provider-immediate speech without issuing a second cancel', async () => {
     const environment = await createXaiVoiceRuntimeEnvironment();
     await environment.installSettings(false);

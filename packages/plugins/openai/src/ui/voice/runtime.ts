@@ -348,6 +348,15 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                     if (record(frame.session)?.happier_exact_speech === true
                       && (pcm.sessionSettings.output_modalities?.includes('audio') ?? true)) hostedHostText = hostText;
                   }
+                  if (frame?.type === 'conversation.item.truncated' && typeof frame.item_id === 'string') {
+                    const index = completedTurns.findIndex(turn => turn.audioItemId === frame.item_id);
+                    const turn = completedTurns[index];
+                    if (turn) {
+                      const heardText = admission.kind === 'hosted' && typeof frame.transcript === 'string' ? frame.transcript : '';
+                      if (heardText) completedTurns[index] = { ...turn, text: heardText };
+                      else completedTurns.splice(index, 1);
+                    }
+                  }
                   const turn = readCompletedTurn(event);
                   if (turn) completedTurns.push(turn);
                   hostText.observe(event);
@@ -357,7 +366,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                   if (event.type === 'session_identity' && admission.kind === 'hosted') admission.identity.providerSessionId = event.sessionId;
                   handlers.onTransport(event);
                 },
-                onRemoteClose(reason) { hostText.cancel(); handlers.onRemoteClose(reason); },
+                onRemoteClose(...args) { hostText.cancel(); handlers.onRemoteClose(...args); },
               });
               // Each turn keeps its original role. Only text is carried: earlier
               // Actions, their results and images are not replayed.
@@ -463,7 +472,7 @@ function encodeHostedImageMarks({ image, marks }: NonNullable<VoiceMediaImagePar
     marks: marks.map(mark => resizeImageMark(mark, image, NORMALIZED_IMAGE_SIZE_V1)) };
 }
 
-type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;
+type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string; audioItemId?: string }>;
 
 function encodeTurnItem({ role, text }: CompletedTurn): VoiceRealtimeJsonValue {
   return encodeOpenAiRealtimeClientEvent({
@@ -481,7 +490,9 @@ function readCompletedTurn(event: unknown): CompletedTurn | null {
   const text = typeof value?.transcript === 'string' ? value.transcript.trim() : '';
   if (!text) return null;
   if (value?.type === 'conversation.item.input_audio_transcription.completed') return { role: 'user', text };
-  if (value?.type === 'response.output_audio_transcript.done') return { role: 'assistant', text };
+  if (value?.type === 'response.output_audio_transcript.done') {
+    return { role: 'assistant', text, ...(typeof value.item_id === 'string' ? { audioItemId: value.item_id } : {}) };
+  }
   return null;
 }
 

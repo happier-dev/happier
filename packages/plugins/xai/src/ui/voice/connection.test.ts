@@ -103,18 +103,48 @@ describe('xAI WebSocket driver', () => {
     }
   });
 
+  it('silences a cancelled greeting before the provider names it and plays the next reply', async () => {
+    const socket = new FakeWebSocket('');
+    const onAudioDelta = vi.fn(() => true);
+    const driver = createXaiWebSocketDriver({
+      auth: { kind: 'subprotocol_token', value: 'test-token', placement: 'websocket_subprotocol', expiresAtMs: Date.now() + 60_000 },
+      model: 'test', conversationId: null, sessionUpdate: { type: 'session.update' },
+      greetOnOpen: true, createWebSocket: () => socket, onAudioDelta,
+    });
+    const opening = driver.open({ signal: new AbortController().signal, onControl() {}, onTransport() {}, onRemoteClose() {} });
+    socket.readyState = 1;
+    socket.emit('open');
+    await opening;
+    try {
+      expect(socket.sent.map(value => JSON.parse(value).type)).toEqual(['session.update', 'response.create']);
+      await driver.sendControl({ type: 'response.cancel' });
+      const reply = (id: string, delta: string) => {
+        for (const event of [
+          { type: 'response.created', response: { id } },
+          { type: 'response.output_audio.delta', response_id: id, delta },
+        ]) socket.emit('message', { data: JSON.stringify(event) });
+      };
+      reply('greeting', 'AQI=');
+      await driver.sendControl({ type: 'response.create' });
+      reply('next', 'AwQ=');
+      expect(onAudioDelta.mock.calls).toEqual([['AwQ=']]);
+    } finally {
+      await driver.close({ code: 'user_stop' });
+    }
+  });
+
   it.each(['rate_limit_exceeded', 'invalid_request_error'])('preserves safe close cause %s before and after opening', async (reason) => {
     for (const opened of [false, true]) {
       const socket = new FakeWebSocket('wss://example.test');
-      const onControl = vi.fn();
+      const onRemoteClose = vi.fn();
       const driver = createXaiWebSocketDriver({ auth: { kind: 'subprotocol_token', value: 'secret', placement: 'websocket_subprotocol', expiresAtMs: Date.now() + 60000 },
         model: 'test', conversationId: null, sessionUpdate: {}, createWebSocket: () => socket });
-      const opening = driver.open({ signal: new AbortController().signal, onControl, onTransport: vi.fn(), onRemoteClose: vi.fn() });
+      const opening = driver.open({ signal: new AbortController().signal, onControl: vi.fn(), onTransport: vi.fn(), onRemoteClose });
       const failure = opened ? null : expect(opening).rejects.toMatchObject({ failureCause: { nativeErrorCode: '1008', nativeErrorReason: reason } });
       if (opened) { socket.readyState = 1; socket.emit('open'); await opening; }
       socket.emit('close', { code: 1008, reason });
       if (failure) await failure;
-      else expect(onControl).toHaveBeenCalledWith(expect.objectContaining({ type: 'error', failureCause: expect.objectContaining({ nativeErrorCode: '1008', nativeErrorReason: reason }) }));
+      else expect(onRemoteClose).toHaveBeenCalledWith('xai_websocket_closed:1008', expect.objectContaining({ failureCause: expect.objectContaining({ nativeErrorCode: '1008', nativeErrorReason: reason }) }));
       await driver.close({ code: 'user_stop' });
     }
   });
@@ -131,7 +161,7 @@ describe('xAI WebSocket driver', () => {
     const opening = driver.open({ signal: new AbortController().signal, onControl, onTransport: vi.fn(), onRemoteClose });
     socket.readyState = 1; socket.emit('open'); await opening;
     socket.emit('close', { code: 1008, reason });
-    const event = onControl.mock.calls[0]?.[0];
+    const event = onRemoteClose.mock.calls[0]?.[1];
     expect(event.failureCause).not.toHaveProperty('nativeErrorReason');
     expect(JSON.stringify(event)).not.toContain('private');
     onControl.mockClear(); onRemoteClose.mockClear();

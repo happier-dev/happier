@@ -221,6 +221,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
       }
       const providerConversation = preparedProviderConversation?.service ?? null;
       providerConversationByPreparationId.delete(preparationId);
+      protocol.resetOutput();
       let attemptMedia: VoicePcmConnection | null = null;
       const driver = createConnectionDriver({
         auth,
@@ -254,7 +255,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
             hostText.observe(event);
             handlers.onControl(event);
           },
-          onRemoteClose: reason => { hostText.cancel(); handlers.onRemoteClose(reason); },
+          onRemoteClose: (...args) => { hostText.cancel(); handlers.onRemoteClose(...args); },
         }),
         close: async (reason: Parameters<typeof driver.close>[0]) => {
           hostText.cancel(); signal.removeEventListener('abort', hostText.cancel); await driver.close(reason);

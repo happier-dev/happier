@@ -118,6 +118,18 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
     if (socket.bufferedAmount > maxBufferedAmountBytes) throw providerError('voice_connection_backpressure');
     socket.send(JSON.stringify(value));
   };
+  const sendControl = (event: VoiceRealtimeJsonValue): void => {
+    const type = record(event)?.type;
+    if (type === 'response.create') {
+      waitingForResponse = true;
+      discardPendingAudio = false;
+    }
+    if (type === 'response.cancel') {
+      if (audioResponseId) stoppedAudioResponses.add(audioResponseId);
+      discardPendingAudio = waitingForResponse;
+    }
+    sendJson(event);
+  };
   const exceedsUtf8ByteLimit = (value: string, maxBytes: number): boolean => {
     // Each UTF-16 code unit encodes to 1..3 UTF-8 bytes (a surrogate pair is 2 code units -> 4 bytes <= 6).
     if (value.length * 3 <= maxBytes) return false;
@@ -176,7 +188,7 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
             sendJson(input.sessionUpdate);
             if (input.greetOnOpen) {
               input.onSyntheticResponseRequested?.();
-              sendJson({ type: 'response.create' });
+              sendControl({ type: 'response.create' });
             }
             flushEarlyAudio();
             resolve();
@@ -200,10 +212,16 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
           const failureCause = { ...projectActionFailureCauseV1(error, `${input.diagnosticPrefix}.websocket.close`, { allowUnknownErrorCode: false }),
             ...(typeof event?.code === 'number' && Number.isInteger(event.code) ? { nativeErrorCode: String(event.code) } : {}),
             ...(nativeErrorReason ? { nativeErrorReason } : {}) };
-          settle(() => reject(Object.assign(error, { failureCause })));
+          const failure = Object.assign(error, { failureCause });
+          settle(() => reject(failure));
           if (!opened) return; // The rejected open owns the failure before a socket is established.
-          handlers.onControl({ type: 'error', event_id: `${input.diagnosticPrefix}_websocket_close`, error: { code }, failureCause });
-          handlers.onRemoteClose(stopCause ?? `${input.diagnosticPrefix}_websocket_closed:${String(event?.code ?? 'unknown')}`);
+          // A temporary server failure can be reported with the policy close
+          // code too. End its stream normally so the host can reconnect.
+          const terminalClose = nativeErrorReason !== 'server_error' && (nativeErrorReason !== null || event?.code === 1008);
+          handlers.onRemoteClose(
+            stopCause ?? `${input.diagnosticPrefix}_websocket_closed:${String(event?.code ?? 'unknown')}`,
+            terminalClose ? failure : undefined,
+          );
         });
         listen(ws, 'message', (raw) => {
           const data = record(raw)?.data;
@@ -216,7 +234,7 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
           try { event = JSON.parse(data); } catch { return; }
           const parsed = record(event);
           if (!parsed || typeof parsed.type !== 'string') return;
-          // The local close handler authors failure causes. Remote frames cannot supply them.
+          // Only the local transport can author failure causes.
           if (parsed.type === 'error') delete parsed.failureCause;
           if (parsed.type === 'response.created') {
             const responseId = record(parsed.response)?.id;
@@ -275,16 +293,7 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
       });
     },
     async sendControl(event: VoiceRealtimeJsonValue): Promise<void> {
-      const type = record(event)?.type;
-      if (type === 'response.create') {
-        waitingForResponse = true;
-        discardPendingAudio = false;
-      }
-      if (type === 'response.cancel') {
-        if (audioResponseId) stoppedAudioResponses.add(audioResponseId);
-        discardPendingAudio = waitingForResponse;
-      }
-      sendJson(event);
+      sendControl(event);
     },
     sendAudioChunk(base64Pcm16: string): void {
       if (!base64Pcm16) return;

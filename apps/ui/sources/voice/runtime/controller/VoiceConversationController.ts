@@ -1156,7 +1156,7 @@ export function createVoiceConversationController(
         await reconnect(attempt, 'reconnect');
         return;
       }
-      await settleReconnectFailure(attempt, failureCode);
+      await settleReconnectFailure(attempt, failureCode, undefined, readSafeVoiceRuntimeFailureFacts(error));
     }
   };
 

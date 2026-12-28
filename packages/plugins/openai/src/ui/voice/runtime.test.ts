@@ -149,9 +149,9 @@ describe('OpenAI Realtime runtime contribution', () => {
         });
         const identity = vi.fn();
         const decoded: unknown[] = [];
-        const remoteClosed = Promise.withResolvers<string>();
+        const remoteClosed = Promise.withResolvers<{ reason: string; failure?: Error }>();
         await driver.open({
-          signal, onTransport: identity, onRemoteClose: remoteClosed.resolve,
+          signal, onTransport: identity, onRemoteClose: (reason, failure) => remoteClosed.resolve({ reason, failure }),
           onControl: (event) => decoded.push(...leaf.protocol.decodeControl(event)),
         });
         const { socket, request, sessionUpdate } = await ready;
@@ -232,16 +232,15 @@ describe('OpenAI Realtime runtime contribution', () => {
           }));
           const peerClosed = once(socket, 'close');
           socket.close(1008, limit);
-          const closeReason = await remoteClosed.promise;
+          const close = await remoteClosed.promise;
           await peerClosed;
           expect(decoded).toContainEqual({ type: 'provider_error', code: limit, terminal: true });
-          expect(decoded).toContainEqual(expect.objectContaining({
-            type: 'provider_error', code: limit, terminal: true,
-            failureCause: expect.objectContaining({
+          expect(close).toMatchObject({
+            reason: limit,
+            failure: { failureCause: {
               phase: 'openai.websocket.close', nativeErrorCode: '1008', nativeErrorReason: limit,
-            }),
-          }));
-          expect(closeReason).toBe(limit);
+            } },
+          });
           await driver.close({ code: 'remote_close' });
           continue;
         }

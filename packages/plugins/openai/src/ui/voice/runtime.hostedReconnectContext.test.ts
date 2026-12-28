@@ -18,7 +18,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it('carries completed Hosted turns, not earlier Actions, across a same-lease reconnect', async () => {
+it.each([
+  { playedMs: 100, heard: 'First check passed.' },
+  { playedMs: 0, heard: '' },
+])('carries only the heard Hosted reply across a same-lease reconnect after $playedMs ms of playback', async ({ playedMs, heard }) => {
   const spoken = ['Open the Atlas project', 'and its last test?'];
   const modelRequests: Message[][] = [];
   const claims: string[] = [];
@@ -53,6 +56,9 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
         yield { text: 'Atlas is open.' };
       } else if (modelRequests.length === 3) {
         yield { text: 'Noted.' };
+      } else if (modelRequests.length === 4) {
+        yield { text: 'First check passed.' };
+        yield { text: ' The second check is still running.' };
       } else {
         yield { text: 'Its last test passed.' };
       }
@@ -171,6 +177,23 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
     type: 'response.output_text.done', text: 'Noted.',
   })));
 
+  const [cutOffQuestion] = leaf.encodeTextTurn('What comes next?');
+  await first.driver.sendControl(cutOffQuestion!);
+  await first.driver.sendControl({ type: 'response.create' });
+  const queued = await vi.waitFor(() => {
+    const turn = first.controls.find(frame => frame.type === 'response.output_audio_transcript.done'
+      && frame.transcript === 'First check passed. The second check is still running.');
+    expect(turn?.item_id).toEqual(expect.any(String));
+    return turn!;
+  });
+  const truncate = leaf.encodePostCancelControls?.({ itemId: String(queued.item_id), playedMs });
+  for (const control of truncate ?? []) await first.driver.sendControl(control);
+  const acknowledgement = await vi.waitFor(() => {
+    const frame = first.controls.find(event => event.type === 'conversation.item.truncated');
+    expect(frame).toMatchObject({ item_id: queued.item_id, audio_end_ms: playedMs });
+    return frame;
+  });
+
   // A network drop ends the socket. The same attempt reconnects with its admitted lease.
   await first.driver.close({ code: 'remote_close' });
   // A typed turn sent into the dropped socket is refused by the transport, so it
@@ -181,8 +204,8 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const beforeReconnect = wire.mock.calls.length;
   const second = await connect('reconnect');
   expect(leaf.encodeToolResults([toolResult])[0]).not.toHaveProperty('item.image');
-  expect(conversationFramesSince(beforeReconnect).map(frame => frame.type)).toEqual(Array(4).fill('conversation.item.create'));
-  expect(modelRequests).toHaveLength(3);
+  const replay = conversationFramesSince(beforeReconnect);
+  expect(modelRequests).toHaveLength(4);
   await second.speak();
   await vi.waitFor(() => expect(second.controls).toContainEqual(expect.objectContaining({
     type: 'response.output_audio_transcript.done', transcript: 'Its last test passed.',
@@ -192,18 +215,22 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   expect(hostedConversation.start).toHaveBeenCalledTimes(1);
   expect(claims).toEqual(['lease', 'lease']);
   // The model sees each earlier turn with the authority it had before the drop.
-  const followUp = modelRequests[3]!;
+  const followUp = modelRequests[4]!;
   expect(followUp).toEqual([
     { role: 'user', content: 'Open the Atlas project' },
     { role: 'assistant', content: 'Atlas is open.' },
     { role: 'user', content: 'Use the staging branch' },
     { role: 'assistant', content: 'Noted.' },
+    { role: 'user', content: 'What comes next?' },
+    ...(heard ? [{ role: 'assistant', content: heard }] : []),
     { role: 'user', content: 'and its last test?' },
   ]);
+  expect(acknowledgement).toMatchObject({ transcript: heard });
+  expect(replay.map(frame => frame.type)).toEqual(Array(heard ? 6 : 5).fill('conversation.item.create'));
   // Earlier Actions are not replayed or offered again.
   expect(followUp.some(message => message.role === 'tool' || 'tool_calls' in message)).toBe(false);
   expect(second.controls.some(event => event.type === 'response.function_call_arguments.done')).toBe(false);
-  expect(modelRequests).toHaveLength(4);
+  expect(modelRequests).toHaveLength(5);
 
   const finishCompletion = Promise.withResolvers<void>();
   hostedConversation.complete.mockReturnValueOnce(finishCompletion.promise);
@@ -218,6 +245,6 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const beforeStart = wire.mock.calls.length;
   const fresh = await connect('initial');
   expect(conversationFramesSince(beforeStart)).toEqual([]);
-  expect(modelRequests).toHaveLength(4);
+  expect(modelRequests).toHaveLength(5);
   await fresh.driver.close({ code: 'user_stop' });
 });

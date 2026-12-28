@@ -213,7 +213,8 @@ export type VoiceSdkHandleConnectionDriver = Readonly<{
                 ? TEvent
                 : never,
         ): void;
-        onRemoteClose(reason: string): void;
+        /** Pass `failure` on when wrapping a driver: with it the call ends and shows the cause, without it the host reconnects. */
+        onRemoteClose(reason: string, failure?: Error): void;
     }>): Promise<void>;
     sendControl(event: VoiceRealtimeJsonValue): Promise<void>;
     beginOutputInterruptionCandidate?(): ReturnType<VoiceRealtimeConnection['beginOutputInterruptionCandidate']>;

@@ -752,7 +752,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           output.segments = output.segments.filter(segment => segment.endMs <= endMs);
           output.message.content = output.segments.map(segment => segment.text).join('');
           messageBytesCache.delete(output.message);
-          send('conversation.item.truncated', { item_id: event.item_id, content_index: 0, audio_end_ms: endMs });
+          send('conversation.item.truncated', {
+            item_id: event.item_id, content_index: 0, audio_end_ms: endMs, transcript: output.message.content,
+          });
           break;
         }
         default:
