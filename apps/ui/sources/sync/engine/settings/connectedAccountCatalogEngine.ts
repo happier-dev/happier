@@ -1,4 +1,4 @@
-import { parseConnectedAccountCatalogPhysicalKeyV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, parseConnectedAccountCatalogPhysicalKeyV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedAccountCatalog } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -38,7 +38,8 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateTarget: ({ scope, catalogKey }, reason) => beginConnectedAccountCatalogLoad(scope, catalogKey, reason !== 'reload'),
     matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
         || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) !== null),
-    prepareWake: (event, { scope, catalogKey }) => (event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
+    prepareWake: (event, { scope, catalogKey }) => (event.entityIds === undefined
+        || accountCatalogSettingsSourceChanged(event, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[catalogKey])
         || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey))
         // This client's own write echoes back; its acknowledged receipt already holds that revision.
         && !homeAccountChangeRowsAlreadyHeld(event, id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey,

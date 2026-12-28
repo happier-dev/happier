@@ -623,11 +623,14 @@ describe('private catalog Account-change admission', () => {
                   revision++;
                   let change = entry;
                   if (entry.kind === 'account' && entry.entityId === 'self') {
-                    settingsVersion++;
                     if (domain === 'acp') {
                       // A legacy source edit still wakes its catalog; private-row authority stays intact.
+                      settingsVersion++;
                       settingsRaw = { acpCatalogSettingsV1: { v: 2, backends: [] } };
                       expect(readFreshAcpCatalogSourceV1(settingsRaw).status).toBe('ready');
+                    } else {
+                      // Across a Settings version gap, Sync cannot prove the intervening change.
+                      settingsVersion += 2;
                     }
                     change = { ...entry, hint: { settingsVersion } };
                   }
