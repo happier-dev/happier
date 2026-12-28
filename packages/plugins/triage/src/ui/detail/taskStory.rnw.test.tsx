@@ -34,7 +34,7 @@ function placement(editable: boolean): TriageEditTaskPlacementV1 {
     controls: null,
     relations: { blockedBy: null, subTasks: null },
     form: null,
-    edit: editable ? { open: () => {}, disabled: false } : null,
+    edit: editable ? { label: 'Edit notes', open: () => {}, disabled: false } : null,
   };
 }
 
