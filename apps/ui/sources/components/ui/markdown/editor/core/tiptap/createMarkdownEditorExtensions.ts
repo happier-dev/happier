@@ -37,6 +37,28 @@ import {
     RawMarkdownHtmlInline,
 } from './rawMarkdownHtmlNodes';
 
+const MarkdownStarterKit = StarterKit.extend({
+    addExtensions() {
+        return this.parent?.().map((extension) => {
+            if (extension.name !== 'codeBlock') return extension;
+
+            return extension.extend({
+                renderMarkdown(node, helpers) {
+                    const body = node.content ? helpers.renderChildren(node.content) : '';
+                    const info = node.attrs?.language || '';
+                    const useTildes = info.includes('`');
+                    let fenceLength = 3;
+                    for (const run of body.matchAll(useTildes ? /~+/g : /`+/g)) {
+                        fenceLength = Math.max(fenceLength, run[0].length + 1);
+                    }
+                    const fence = (useTildes ? '~' : '`').repeat(fenceLength);
+                    return `${fence}${info}\n${body}\n${fence}`;
+                },
+            });
+        }) ?? [];
+    },
+});
+
 /** Heading levels offered in Phase 1 (H1-H3 only). */
 export const MARKDOWN_EDITOR_HEADING_LEVELS: ReadonlyArray<1 | 2 | 3> = [1, 2, 3];
 
@@ -69,7 +91,7 @@ export function createMarkdownEditorExtensions(
     options?: CreateMarkdownEditorExtensionsOptions,
 ): AnyExtension[] {
     return [
-        StarterKit.configure({
+        MarkdownStarterKit.configure({
             ...(options?.sharedHistory ? { undoRedo: false as const } : {}),
             // H1-H3 only (Phase-1 scope).
             heading: { levels: [...MARKDOWN_EDITOR_HEADING_LEVELS] },

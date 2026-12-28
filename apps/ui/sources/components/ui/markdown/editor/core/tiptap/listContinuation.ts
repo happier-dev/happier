@@ -137,7 +137,8 @@ function convertEmptyNestedOrderedItemToContinuation(editor: Editor): boolean {
         return false;
     }
 
-    if (list.childCount !== 1) {
+    const listItem = $from.node(context.listItemDepth);
+    if (list.childCount !== 1 || listItem.childCount !== 1 || $from.depth !== context.listItemDepth + 1) {
         return false;
     }
 

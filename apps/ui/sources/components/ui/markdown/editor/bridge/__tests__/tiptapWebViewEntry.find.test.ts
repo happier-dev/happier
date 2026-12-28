@@ -124,3 +124,38 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
         } finally { runtime.destroy(); root.remove(); }
     });
 });
+
+
+describe('Rich WebView fenced examples', () => {
+    it.each([
+        { info: 'markdown', example: '```sh\nprintf ready\n```' },
+        { info: 'markdown example=`foo`', example: '```js\nconsole.log(1);\n```\n\n~~~~~\nExample output' },
+    ])('can reopen saved prose around a tilde-fenced example with $info', async ({ info, example }) => {
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const root = document.createElement('div');
+        document.body.appendChild(root);
+        const runtime = generatedApi.createRuntime({
+            root,
+            postEnvelope: (message) => messages.push(message),
+            config: { readOnly: false, changeDebounceMs: 0 },
+        });
+        try {
+            const doc = `Introduction\n\n~~~~~~${info}\n${example}\n~~~~~~\n\nOutro`;
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc } });
+            root.querySelector('.ProseMirror p')!.firstChild!.nodeValue = 'Revised introduction';
+            await vi.waitFor(() => expect(messages.find((message) => message.type === 'docChanged')?.payload)
+                .toMatchObject({ doc: expect.stringContaining('Revised introduction') }));
+            runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId: 'save' } });
+            const saved = messages.find((message) => message.type === 'docSnapshot')?.payload;
+            expect(saved).toMatchObject({ requestId: 'save', doc: expect.any(String) });
+
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: 'An unrelated document' } });
+            runtime.onEnvelope({ v: 1, type: 'init', payload: saved });
+            expect(Array.from(root.querySelectorAll('pre code')).map((block) => block.textContent)).toEqual([example]);
+            expect(Array.from(root.querySelectorAll('p')).map((paragraph) => paragraph.textContent)).toContain('Outro');
+        } finally {
+            runtime.destroy();
+            root.remove();
+        }
+    });
+});
