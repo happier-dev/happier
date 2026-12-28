@@ -104,7 +104,7 @@ it.each([false, true])('reads canonical Inbox rows with Voice approval delegatio
     let current = true;
     let snapshot = model;
     const remove = registerMountedInboxReadOwner({ scope: { serverId, accountId: 'session-account' },
-        isCurrent: () => current, read: () => snapshot });
+        isCurrent: () => current, read: () => ({ model: snapshot, liveItemsIncomplete: false }) });
     const context = { surface: 'voice' as const, serverId, runtimeAccountId: 'session-account' };
     const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     const execute = createFrontDoorActionExecute();

@@ -14,7 +14,7 @@ type WorkReadOwner = MountedOwner & Readonly<{
         managedRuns: Readonly<{ phase: 'idle' | 'loading' | 'loaded' | 'failed'; refreshFailed: boolean }> }>;
 }>;
 type InboxReadOwner = MountedOwner & (
-    | Readonly<{ read: () => InboxModel }>
+    | Readonly<{ read: () => InboxActionReadSnapshot }>
     | Readonly<{ readOnDemand: (signal?: AbortSignal) => Promise<InboxActionReadSnapshot | null> }>
 );
 export type InboxActionReadSnapshot = Readonly<{ model: InboxModel; liveItemsIncomplete: boolean }>;
@@ -127,7 +127,7 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
     const owners = [...inboxOwners].filter(owner => areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
     const owner = owners.find(owner => 'read' in owner) ?? owners[0];
     if (!owner) return { status: 'unavailable' };
-    const snapshot = 'read' in owner ? { model: owner.read(), liveItemsIncomplete: false } : await owner.readOnDemand(context.signal);
+    const snapshot = 'read' in owner ? owner.read() : await owner.readOnDemand(context.signal);
     context.signal?.throwIfAborted();
     if (!snapshot || !owner.isCurrent()) return { status: 'unavailable' };
     const { model, liveItemsIncomplete } = snapshot;

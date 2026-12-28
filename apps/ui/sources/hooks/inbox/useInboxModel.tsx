@@ -754,19 +754,21 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
         });
     }, []);
     const model = useCreateInboxModel(props.projection, eventProjections);
-    const readModel = useEventCallback(() => model);
+    const readSnapshot = useEventCallback((): InboxActionReadSnapshot => ({
+        model, liveItemsIncomplete: props.projection.pluginSessionInbox.failed,
+    }));
     const admitsRead = lifetime !== null && props.projection.profileScope !== null
         && areServerAccountScopesEqual(props.projection.profileScope, lifetime.scope);
     // Keep the address registered while the Account lifetime stands. Reads still
     // see the latest committed Inbox as its sources settle.
     React.useLayoutEffect(() => {
         if (props.onActionReadSnapshot || !admitsRead || !lifetime?.isCurrent()) return;
-        return registerMountedInboxReadOwner({ scope: lifetime.scope, isCurrent: lifetime.isCurrent, read: readModel });
-    }, [admitsRead, lifetime, readModel, props.onActionReadSnapshot]);
+        return registerMountedInboxReadOwner({ scope: lifetime.scope, isCurrent: lifetime.isCurrent, read: readSnapshot });
+    }, [admitsRead, lifetime, readSnapshot, props.onActionReadSnapshot]);
     return (
         <InboxModelContext.Provider value={model}>
             {admitsRead && lifetime && props.onActionReadSnapshot && <InboxActionReadSnapshotPublisher
-                lifetime={lifetime} model={model} observed={props.projection.pluginSessionInbox.appliedBasis}
+                lifetime={lifetime} model={model} observed={props.projection.pluginSessionInbox}
                 onSnapshot={props.onActionReadSnapshot} />}
             {lifetime?.isCurrent() && automationAttention.serverId
                 && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, automationAttention.serverId)
@@ -781,7 +783,7 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
 function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapshot }: Readonly<{
     lifetime: NonNullable<ReturnType<typeof useActiveServerAccountScopeLifetime>>;
     model: InboxModel;
-    observed: NonNullable<ReturnType<typeof useInboxWorkProjection>>['pluginSessionInbox']['appliedBasis'];
+    observed: NonNullable<ReturnType<typeof useInboxWorkProjection>>['pluginSessionInbox'];
     onSnapshot: (snapshot: InboxActionReadSnapshot) => void;
 }>): null {
     const coverage = useInboxPluginDeclarationCoverage();
@@ -791,8 +793,9 @@ function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapsho
     }));
     React.useEffect(() => {
         if (!lifetime.isCurrent() || model.isLoading || coverage === 'pending'
-            || observed?.resources !== projection.resources || observed?.installations !== projection.installations) return;
-        onSnapshot({ model, liveItemsIncomplete: coverage === 'partial' });
+            || observed.appliedBasis?.resources !== projection.resources
+            || observed.appliedBasis?.installations !== projection.installations) return;
+        onSnapshot({ model, liveItemsIncomplete: observed.failed || coverage === 'partial' });
     }, [coverage, lifetime, model, observed, onSnapshot, projection]);
     return null;
 }

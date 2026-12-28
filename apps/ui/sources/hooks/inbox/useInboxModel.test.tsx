@@ -912,7 +912,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps the Triage PR landing current while unrelated plugin sections are still establishing', async () => {
+    it('keeps Triage PRs current and reports unavailable Triage alongside an approval on both Inbox Action paths', async () => {
         listRuns.mockResolvedValue(page([]));
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const serverId = lifetime.scope.serverId;
@@ -930,6 +930,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const { sessionPullRequestBindingFixture } =
             await import('../../../../../packages/plugins/channels/src/testkit/sessionPullRequestBindingFixture');
         const state = new MemoryCollection();
+        let prSessionUnavailable = false;
         for (const [id, number] of [['one', 1], ['two', 2]] as const) {
             const binding = sessionPullRequestBindingFixture(id, 'linked-session', number, 'open');
             await state.put(withChannelStateSessionIdentity(binding, binding.payload.target), { expectedRevision: 'absent' });
@@ -952,7 +953,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     || typeof input.target !== 'string') {
                     throw new Error('Watch metadata must not acquire native status');
                 }
-                return { coverage: 'complete', addresses: [{ sessionId: input.target, serverId }], error: null };
+                return { coverage: 'complete', addresses: prSessionUnavailable ? [] : [{ sessionId: input.target, serverId }], error: null };
             } } as unknown as import('@happier-dev/plugin-sdk').PluginServices['actions'],
             settings: { forScope: () => ({ snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
                 get: async () => null, describe: () => [], watch: () => ({ dispose() {} }),
@@ -1101,6 +1102,48 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await act(async () => { for (const id of ['one', 'two']) await state.delete(id, { expectedRevision: id === 'one' ? 2 : 1 }); });
             await vi.waitFor(() => expect(model?.items.filter(item => item.focus.id === session.id)).toEqual([]));
             expect(resourceBoundary.request).not.toHaveBeenCalled();
+
+            const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'cli' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' }, summary: 'Change name',
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                    serverId, actionId: 'account.name.set', requestId: 'triage-approval' } });
+            const approval: DecryptedArtifact = { id: 'triage-approval', isDecrypted: true, title: request.summary,
+                header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+            const binding = sessionPullRequestBindingFixture('three', session.id, 3, 'open');
+            const changePr = async (unavailable: boolean, revision: number | 'absent') => {
+                await act(async () => {
+                    prSessionUnavailable = unavailable;
+                    await state.put(withChannelStateSessionIdentity(binding, binding.payload.target), { expectedRevision: revision });
+                });
+            };
+            await act(async () => {
+                seedArtifacts({ [approval.id]: approval });
+                storage.setState({ sessionOrganizationAttentionStandingsBySessionKey: {} });
+            });
+            await changePr(true, 'absent');
+            await vi.waitFor(() => expect(model!.openApprovals.map(row => row.id)).toEqual([approval.id]));
+            await vi.waitFor(() => expect(model!.isComplete).toBe(false));
+
+            const incomplete = { ok: true, result: { status: 'partial', refreshFailed: true, approvalIds: [approval.id],
+                coverage: { sources: expect.arrayContaining([{ source: 'live_items', status: 'partial', reason: 'content_unavailable' }]) } } };
+            const current = { ok: true, result: { status: 'ready', refreshFailed: false, approvalIds: [approval.id] } };
+            expect.soft(await readInbox()).toMatchObject(incomplete);
+            const { InboxActionReadHost } = await import('./InboxActionReadHost');
+            const onDemand = <AppShellPluginUiProjectionValueProvider value={value}><InboxActionReadHost /></AppShellPluginUiProjectionValueProvider>;
+            await screen.update(onDemand);
+            const readOnDemand = async () => {
+                let read: ReturnType<typeof readInbox> | undefined;
+                await act(async () => { read = readInbox(); });
+                return read!;
+            };
+            expect.soft(await readOnDemand()).toMatchObject(incomplete);
+            await screen.update(view(true));
+            await changePr(false, 1);
+            await vi.waitFor(() => expect(model!.items.some(item => item.focus.id === session.id)).toBe(true));
+            expect(await readInbox()).toMatchObject(current);
+            await screen.update(onDemand);
+            expect(await readOnDemand()).toMatchObject(current);
         } finally { await screen?.unmount(); unpublish(); await composition.invalidatePlugin(pluginId); await channels.dispose(); }
     });
 

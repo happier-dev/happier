@@ -113,7 +113,7 @@ it('takes a cold SQL/HTTP proposal through the real codec and repository into Ne
             settle: async () => {}, setReminder: async () => {},
         };
     };
-    const remove = registerMountedInboxReadOwner({ scope, isCurrent: () => current, read });
+    const remove = registerMountedInboxReadOwner({ scope, isCurrent: () => current, read: () => ({ model: read(), liveItemsIncomplete: false }) });
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const execute = createFrontDoorActionExecute();
     const readAction = async (surface: 'ui' | 'voice' | 'cli' = 'ui') => {
