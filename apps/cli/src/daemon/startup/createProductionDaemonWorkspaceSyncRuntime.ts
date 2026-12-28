@@ -16,6 +16,7 @@ import { readAgentIsolationMemberDirectories } from '@/daemon/agentIsolation/pre
 import { resolveAgentIsolationMemberNativeAgent } from '@/daemon/agentIsolation/memberCliRuntime';
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import * as z from 'zod/mini';
@@ -3130,6 +3131,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       driverForRelationship(request.relationshipId, request.targetMachineId).observeEntry(request),
     assertConflictResolutionAuthorized,
     getProjectSnapshot: factories.getProjectSnapshot,
+    ...(installedAccountId ? {
+      subscribeMachineAvailable: (listener: (machineId: string) => void) => {
+        const observation = acquireRequesterAccountEncryptionCurrentness({
+          accountId: installedAccountId, token: input.credentials.token, serverBaseUrl: readServerHttpBaseUrl(),
+        });
+        observation.subscribeMachineAvailable(listener);
+        return () => { void observation.dispose().catch(() => undefined); };
+      },
+    } : {}),
     onEngineReadinessPublished: publishReadiness,
     ...(input.onStatusPublished ? { onStatusPublished: input.onStatusPublished } : {}),
   });

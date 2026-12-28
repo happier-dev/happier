@@ -5,6 +5,9 @@ import { MachineWorkSummaryV1Schema } from '@happier-dev/protocol/machines/machi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { access, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +24,12 @@ import {
   createDaemonWorkspaceSyncRuntime,
   type DaemonWorkspaceSyncRuntimeDependencies,
 } from './createDaemonWorkspaceSyncRuntime';
+
+const accountSocket = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock('@/api/session/sockets', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/session/sockets')>(),
+  createUserScopedSocketConnection: accountSocket.open,
+}));
 
 const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
 const relationship = {
@@ -195,6 +204,44 @@ function boundaries(options: Readonly<{
 }
 
 describe('createDaemonWorkspaceSyncRuntime', () => {
+  it('resumes a saved link when its unavailable target comes back online', async () => {
+    const harness = boundaries();
+    const socket = createApiSessionSocketStub({ connected: true });
+    accountSocket.open.mockReturnValue({ socket, transport: createSocketTransportAdapter(socket) });
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId: 'account-1', token: 'sync-account-token', serverBaseUrl: 'http://home.test',
+    });
+    harness.prepareRelationshipTarget.mockRejectedValueOnce(
+      Object.assign(new Error('The target Machine is unavailable'), { code: 'target_unavailable' }),
+    );
+    harness.publishSnapshot(snapshot());
+    const dependencies = {
+      ...harness.deps,
+      subscribeMachineAvailable: (listener: (machineId: string) => void) => observation.subscribeMachineAvailable(listener),
+    };
+    const runtime = createDaemonWorkspaceSyncRuntime(dependencies);
+    try {
+      await runtime.start();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'error', errorCode: 'target_unavailable' });
+      await vi.waitFor(() => expect(accountSocket.open).toHaveBeenCalled());
+      socket.trigger('connect');
+
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-3', active: true, activeAt: 1, reconnected: true });
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-2', active: false, activeAt: 1 });
+      await runtime.whenProjectsSettled();
+      expect(harness.prepareRelationshipTarget).toHaveBeenCalledTimes(1);
+
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-2', active: true, activeAt: 2, reconnected: true });
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId)).resolves.toMatchObject({ state: 'watching' });
+      expect(harness.prepareRelationshipTarget).toHaveBeenCalledTimes(2);
+    } finally {
+      await runtime.stop();
+      await observation.dispose();
+    }
+  });
+
   it('holds recovery-paused links across unchanged Project snapshots and retries once after desired state changes', async () => {
     const harness = boundaries();
     harness.activateRelationships();

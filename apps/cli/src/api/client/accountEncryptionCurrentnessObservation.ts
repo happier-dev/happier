@@ -87,6 +87,7 @@ type Observation = Readonly<{
     subscribeApprovalProfiles(listener: (change: ApprovalProfileCatalogInvalidation) => void, isDemanded: () => boolean): () => void;
     subscribeSessionFollowRules(listener: (change?: RequesterSessionFollowRuleInvalidation) => void): () => void;
     subscribeRunFollowAvailability(listener: (change: RunFollowAvailability) => void): () => void;
+    subscribeMachineAvailable(listener: (machineId: string) => void): () => void;
     subscribeConnectedAccounts(listener: (event: RequesterConnectedAccountObservation) => void): () => void;
     hasCurrentConnectedAccountChangesObserver(): boolean;
     /** Exact Session invalidation; null rebuilds demanded ranges after a gap/reconnect. */
@@ -500,6 +501,12 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             subscriptions.add(release);
             return () => { subscriptions.delete(release); release(); };
         },
+        subscribeMachineAvailable(listener) {
+            if (released) throw new AccountEncryptionCurrentnessUnavailableError();
+            const release = owned.subscribeMachineAvailable(listener);
+            subscriptions.add(release);
+            return () => { subscriptions.delete(release); release(); };
+        },
         subscribeSessionFollowSources(listener, receiverRecovery) {
             if (released) throw new AccountEncryptionCurrentnessUnavailableError();
             const release = owned.subscribeSessionFollowSources(listener, receiverRecovery);
@@ -579,6 +586,7 @@ function createObservation(scope: Scope): SharedObservation {
     let settingsEvent: RequesterAccountSettingsObservation | null = null;
     const followListeners = new Set<(change?: RequesterSessionFollowRuleInvalidation) => void>();
     const runAvailabilityListeners = new Set<(change: RunFollowAvailability) => void>();
+    const machineAvailableListeners = new Set<(machineId: string) => void>();
     const publishRunAvailability = (change: RunFollowAvailability) => {
         for (const listener of runAvailabilityListeners) listener(change);
     };
@@ -914,8 +922,16 @@ function createObservation(scope: Scope): SharedObservation {
             });
             socket.on('ephemeral', (raw: unknown) => {
                 if (!isActive() || !connected || !transport.isConnected()) return;
-                if (runAvailabilityListeners.size && raw && typeof raw === 'object' && 'type' in raw
-                    && (raw.type === 'execution-run-updated' || raw.type === 'machine-activity')) {
+                if (!raw || typeof raw !== 'object' || !('type' in raw)) return;
+                if (raw.type === 'machine-activity' && (machineAvailableListeners.size || runAvailabilityListeners.size)) {
+                    const parsed = EphemeralUpdateSchema.safeParse(raw);
+                    if (parsed.success && parsed.data.type === 'machine-activity' && parsed.data.active) {
+                        for (const listener of machineAvailableListeners) listener(parsed.data.id);
+                        if (parsed.data.reconnected === true) publishRunAvailability({ kind: 'machine', machineId: parsed.data.id });
+                    }
+                    return;
+                }
+                if (raw.type === 'execution-run-updated' && runAvailabilityListeners.size) {
                     const parsed = EphemeralUpdateSchema.safeParse(raw);
                     if (parsed.success && parsed.data.type === 'execution-run-updated') {
                         const update = parsed.data;
@@ -925,13 +941,9 @@ function createObservation(scope: Scope): SharedObservation {
                         } else if (typeof update.machineId === 'string' && typeof update.runId === 'string') {
                             publishRunAvailability({ kind: 'execution_run', machineId: update.machineId, runId: update.runId });
                         }
-                    } else if (parsed.success && parsed.data.type === 'machine-activity'
-                        && parsed.data.active && parsed.data.reconnected === true) {
-                        publishRunAvailability({ kind: 'machine', machineId: parsed.data.id });
                     }
                 }
-                if (inventoryListeners.size === 0) return;
-                if (!raw || typeof raw !== 'object' || !('type' in raw) || raw.type !== 'activity') return;
+                if (inventoryListeners.size === 0 || raw.type !== 'activity') return;
                 const parsed = EphemeralUpdateSchema.safeParse(raw);
                 if (parsed.success && parsed.data.type === 'activity') {
                     const { id, active, activeAt } = parsed.data;
@@ -1055,6 +1067,10 @@ function createObservation(scope: Scope): SharedObservation {
             runAvailabilityListeners.add(listener);
             if (!alreadyDemanded) syncFollowChanges();
             return () => { runAvailabilityListeners.delete(listener); };
+        },
+        subscribeMachineAvailable(listener) {
+            machineAvailableListeners.add(listener);
+            return () => { machineAvailableListeners.delete(listener); };
         },
         subscribeSessionFollowSources(listener, receiverRecovery) {
             const alreadyDemanded = hasFollowDemand();
@@ -1217,6 +1233,7 @@ function createObservation(scope: Scope): SharedObservation {
             approvalProfileListeners.clear();
             followListeners.clear();
             runAvailabilityListeners.clear();
+            machineAvailableListeners.clear();
             sourceListeners.clear();
             connectedAccountListeners.clear();
             inventoryListeners.clear();

@@ -2865,6 +2865,19 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       throw new AggregateError(cleanupFailures, 'Workspace sync controller cleanup failed');
     }
   }
+  async hasOfflineRelationshipWith(machineId: string): Promise<boolean> {
+    if (machineId === this.localMachineId) return false;
+    for (const [id, relationship] of this.definitions) {
+      if (!relationship.enabled || this.transientDefinitions.has(id) || !meansOffline(this.statuses.get(id)?.errorCode)) continue;
+      const endpoints = await Promise.all([
+        this.resolveRef(relationship.alphaWorkspaceRefId, relationship.relationshipId),
+        this.resolveRef(relationship.betaWorkspaceRefId, relationship.relationshipId),
+      ]);
+      if (endpoints.some(ref => ref && executionMachineId(ref) === machineId && ref.serverId === this.localServerId)) return true;
+    }
+    return false;
+  }
+
   async rehydrateFromSettings(value: unknown): Promise<readonly WorkspaceSyncStatusV1[]> {
     const savedRelationships = validateWorkspaceSyncRelationships(value);
     return await this.enqueueAll([
