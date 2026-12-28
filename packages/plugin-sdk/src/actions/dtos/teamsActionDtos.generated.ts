@@ -278,6 +278,7 @@ export type TeamsActionInputById = {
         requestId: string;
         decision: 'approve' | 'reject';
         renewalShown?: boolean | undefined;
+        purchaseShown?: string | undefined;
     };
     readonly "teams.usage.get": {
         v: 1;
@@ -391,6 +392,7 @@ export type TeamsActionInputById = {
         historyAccess: 'all_existing' | 'from_membership';
         approveSeat?: true | undefined;
         renewalShown?: boolean | undefined;
+        purchaseShown?: string | undefined;
     };
     readonly "teams.members.role.set": {
         role: 'admin' | 'guest' | 'member' | 'owner';
@@ -399,6 +401,7 @@ export type TeamsActionInputById = {
         membershipId: string;
         approveSeat?: true | undefined;
         renewalShown?: boolean | undefined;
+        purchaseShown?: string | undefined;
     };
     readonly "teams.members.suspend": ActionDtoShape_7c1e32384b5337e9;
     readonly "teams.members.reactivate": {
@@ -407,6 +410,7 @@ export type TeamsActionInputById = {
         membershipId: string;
         approveSeat?: true | undefined;
         renewalShown?: boolean | undefined;
+        purchaseShown?: string | undefined;
     };
     readonly "teams.members.remove": ActionDtoShape_7c1e32384b5337e9;
     readonly "teams.members.leave": {
@@ -931,6 +935,7 @@ export type TeamsActionResultById = {
         }[];
         nextBillSeatCount?: number | undefined;
         nextSeatBuysSeat?: boolean | undefined;
+        nextSeatPurchase?: string | undefined;
         nextSeatDueNowMinor?: number | undefined;
         full?: true | undefined;
         billingActions?: undefined | {

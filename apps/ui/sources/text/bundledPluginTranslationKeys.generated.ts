@@ -10426,6 +10426,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.publication.verdict.none'
     | 'plugins.triage.publication.verdict.requestChanges'
     | 'plugins.triage.readPartial'
+    | 'plugins.triage.resource.connect'
     | 'plugins.triage.resource.onGithub'
     | 'plugins.triage.resource.open'
     | 'plugins.triage.resource.openOnGithub'
@@ -22252,6 +22253,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.publication.verdict.none",
   "plugins.triage.publication.verdict.requestChanges",
   "plugins.triage.readPartial",
+  "plugins.triage.resource.connect",
   "plugins.triage.resource.onGithub",
   "plugins.triage.resource.open",
   "plugins.triage.resource.openOnGithub",

@@ -27188,6 +27188,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source` (json, required): Store source, item ID and version
 - `replaceArtifactId` (text): Earlier copy to update
 - `discardChanges` (boolean): Discard changes made in that copy
+- `expectedRevision` (json): Expected revision
 
 ## `store.creator.follow`
 
@@ -29228,6 +29229,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `historyAccess` (text, required): History access
 - `approveSeat` (text): Approve the seat’s charge
 - `renewalShown` (text): Renew a plan that is set to end
+- `purchaseShown` (text): Plan shown for a seat purchase
 - `v` (number): V
 
 ## `teams.members.get`
@@ -29367,6 +29369,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `membershipId` (text, required): Membership ID
 - `approveSeat` (text): Approve the seat’s charge
 - `renewalShown` (text): Renew a plan that is set to end
+- `purchaseShown` (text): Plan shown for a seat purchase
 - `v` (number): V
 
 ## `teams.members.remove`
@@ -29402,6 +29405,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `role` (text, required): Team role
 - `approveSeat` (text): Approve the seat’s charge
 - `renewalShown` (text): Renew a plan that is set to end
+- `purchaseShown` (text): Plan shown for a seat purchase
 - `v` (number): V
 
 ## `teams.members.suspend`
@@ -29481,6 +29485,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `requestId` (text, required): Seat request ID
 - `decision` (text, required): Decision
 - `renewalShown` (text): Renew a plan that is set to end
+- `purchaseShown` (text): Plan shown for a seat purchase
 - `v` (number): V
 
 ## `teams.seats.get`
