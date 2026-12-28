@@ -711,15 +711,16 @@ it('dates an older arrival and never shows its machine reason code', async () =>
   expect(screen.getTextContent()).not.toContain('overlap_coalesced');
 });
 
-it('says an event waited behind an open Run instead of claiming nothing matched', async () => {
+it.each([['overlap_coalesced', 'workflows.triggers.row.skippedForOpenRun'], ['bot_paused', 'workflows.problem.botPaused']] as const)(
+  'says why a matching event started nothing instead of claiming nothing matched (%s)', async (reasonCode, sentence) => {
   answerDispositions([{
     v: 1, id: 'overlap', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
-    observedAt: Date.now(), reasonCode: 'overlap_coalesced', contentLocked: false,
+    observedAt: Date.now(), reasonCode, contentLocked: false,
   }]);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const id = 'session-work-trigger-history:hourly-disposition:overlap';
   await waitForHomeGovernance(() => expect(screen.findByTestId(id)).not.toBeNull());
-  expect(screen.getTextContent()).toContain(t('workflows.triggers.row.skippedForOpenRun'));
+  expect(screen.getTextContent()).toContain(t(sentence));
   expect(screen.getTextContent()).not.toContain(t('workflows.triggers.activity.history.noMatch'));
   await screen.pressByTestIdAsync(`${id}-toggle`);
   const chain = JSON.stringify(screen.findByTestId(`${id}-chain`)!.findAll(node => typeof node.type === 'string')

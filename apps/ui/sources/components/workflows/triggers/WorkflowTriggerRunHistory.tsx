@@ -56,6 +56,8 @@ function joinSentences(...sentences: readonly (string | null)[]): string {
 
 function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run: WorkflowRunSummaryV1 | undefined, machineLabel?: string): string | undefined {
     if (entry.disposition !== 'no_matching_event') return undefined;
+    // A paused Bot's event matched; its reason belongs to the Run, not to a Workflow's own skip outcomes.
+    if (entry.reasonCode === 'bot_paused') return formatQuietSkippedRunRowSubtitle({ skippedReason: entry.reasonCode });
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
     // An event that met an open Run starts none, so it has no Run to name.
     if (reason.success && (entry.runId || reason.data === 'overlap_coalesced')) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
