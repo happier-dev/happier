@@ -155,6 +155,26 @@ describe('DigitalOcean preparation through public Actions', () => {
     } finally { await kit.dispose(); }
   });
 
+  it('deletes the Droplet when tagged snapshot deletion returns 503 and confirms cleanup on retry', async () => {
+    const native = fixture({ firstSnapshotDelete: 'failed' }), kit = await kitFor(native);
+    native.setPresent(true);
+    native.setSnapshot(true);
+    try {
+      const recovered = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
+      if (recovered.kind !== 'failed') throw new Error('Expected retained cleanup for the snapshot and Droplet');
+      const cleanup = await kit.invokeAction('prepare-destroy', { nativeOperation: recovered.nativeOperationRef }, { surface: 'plugin' });
+      expect(cleanup).toMatchObject({ kind: 'unknown',
+        nativeOperationRef: { value: { operationTag, dropletId: 42, snapshotId: '91' } } });
+      expect(native.isSnapshotPresent()).toBe(true);
+      expect(native.isPresent()).toBe(false);
+      if (cleanup.kind !== 'unknown') throw new Error('Expected retryable cleanup');
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: cleanup.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(native.isSnapshotPresent()).toBe(false);
+      expect(native.isPresent()).toBe(false);
+    } finally { await kit.dispose(); }
+  });
+
   it('never adopts or deletes an image whose native source disagrees with the owned build', async () => {
     const native = fixture({ mismatch: true }), kit = await kitFor(native);
     native.setPresent(true); native.setSnapshot(true);

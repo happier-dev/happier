@@ -236,19 +236,32 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
       dropletId: artifact.dropletId, snapshotId: artifact.snapshotId } : DigitalOceanPreparationOperationSchema.parse(input.nativeOperation);
     try {
       const found = await locate(operation); operation = found.operation;
-      if (found.source) {
-        const actions = await collection('/droplets/' + found.source.id + '/actions', 'actions', nativeActionSchema);
-        if (actions.some(action => action.resource_id !== found.source!.id)) throw new PreparationError('digitalocean_preparation_identity_mismatch');
+      const { source, snapshot } = found;
+      if (source) {
+        const actions = await collection('/droplets/' + source.id + '/actions', 'actions', nativeActionSchema);
+        if (actions.some(action => action.resource_id !== source.id)) throw new PreparationError('digitalocean_preparation_identity_mismatch');
         // A snapshot still being produced must settle before its source is removed,
         // or a newly materialized image could escape this cleanup operation.
         if (actions.some(action => action.type === 'snapshot' && action.status === 'in-progress')) return { kind: 'pending', nativeOperationRef: reference(operation) };
       }
-      // The tagged source can be the only proof of ownership of an untagged snapshot.
-      if (found.snapshot) {
-        await http('/snapshots/' + encodeURIComponent(found.snapshot.id), 'DELETE', undefined, true);
-        if (await snapshotFor(found.snapshot.id) !== null) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      async function removeSnapshot(image: Snapshot) {
+        await http('/snapshots/' + encodeURIComponent(image.id), 'DELETE', undefined, true);
+        return await snapshotFor(image.id) === null;
       }
-      if (found.source && !await removeSource(found.source, operation)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      if (source && snapshot && snapshot.tags?.includes(operation.operationTag)) {
+        // The tag lets a retry find the image after the Droplet is gone.
+        const [snapshotRemoved, sourceRemoved] = await Promise.allSettled([
+          removeSnapshot(snapshot),
+          removeSource(source, operation),
+        ]);
+        if (snapshotRemoved.status === 'rejected') throw snapshotRemoved.reason;
+        if (sourceRemoved.status === 'rejected') throw sourceRemoved.reason;
+        if (!snapshotRemoved.value || !sourceRemoved.value) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      } else {
+        // The tagged source can be the only proof of ownership of an untagged snapshot.
+        if (snapshot && !await removeSnapshot(snapshot)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+        if (source && !await removeSource(source, operation)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      }
       return { kind: 'confirmed' };
     } catch (error) { return failure(error, operation, true); }
   }
