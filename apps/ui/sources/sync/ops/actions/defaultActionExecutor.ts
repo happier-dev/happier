@@ -181,6 +181,7 @@ import { createUiMachineRecipesRead } from './machineRecipeActionDeps';
 import { setSessionCapabilityV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
 import { readSessionConnectedServiceAuthOptions, setSessionConnectedServiceAuthBinding } from '@/sync/ops/connectedServices/sessionAuthSwitch';
 import { MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
+import { HOME_DEVICE_CERTIFICATE_ACTIONS } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
 import { MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineRoles';
 import { MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineIsolation';
@@ -7874,6 +7875,9 @@ async function recheckHomeForActionPress(account: LazyActionAccountContext, invo
   if (context?.approvedActionReplay || !isPresentUserHostInvocation({ ...context, surface, authority })) return;
   const spec = getActionSpec(actionId);
   if (!isActionEffectResult(spec.sideEffectClass) || isBuiltInLocalSettingMutation(actionId, input)) return;
+  // A replacement probes with its staged certificate. A saved-certificate
+  // recheck can block the very repair that would make the Home reachable.
+  if (actionId === HOME_DEVICE_CERTIFICATE_ACTIONS.ids.replace) return;
 
   // A person's fresh write can replace a stored verdict with the active Home's answer.
   account.assertCurrent();

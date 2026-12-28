@@ -395,6 +395,7 @@ it('keeps a saved verification visible on the collection row and shows the resul
 });
 
 it('shows the signed-in Home notice the trial certificate reply after foreground reconnect', async () => {
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
     const { serverId } = await account.restore({ machines: [], currentAccount: true });
     const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
     const { storage } = await import('@/sync/domains/state/storage');
@@ -410,9 +411,15 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
             trialPaths.push(url.pathname);
             return new Response(null, { status: 400 });
         }
+        // The real applied supervisor also reads this gateway. Its saved route
+        // must agree with the simulated foreground lifecycle below.
+        if (url.pathname === '/v1/auth/ping' || url.pathname === '/health') {
+            return new Response('<html>The SSL certificate error</html>', { status: 400, headers: { 'content-type': 'text/html' } });
+        }
         if (url.port === '49153') return account.home.request(new URL(url.pathname + url.search, address), init);
         return account.home.request(input, init);
     });
+    await expect(apiSocket.recheckHome()).rejects.toMatchObject({ code: 'client_certificate_rejected' });
 
     type Publish = Parameters<Parameters<typeof bindEndpointConnectivityStateToRealtimeStore>[0]['subscribe']>[0];
     let publish!: Publish;
@@ -607,12 +614,14 @@ it.each(['line', 'pane'] as const)('keeps Blair’s bare 400 when saved Alex is 
     const verifySavedEndpoint = createDeferred<void>();
     let alexRequests = 0;
     let reopening = false;
+    const trials: string[] = [];
+    nativePicker.trialIds = trials;
     const trialPaths: string[] = [];
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
         const binding = headers.get('x-happier-home-client-certificate-admission');
-        if (binding === 'staged') {
+        if (binding === 'staged-0') {
             trialPaths.push(url.pathname);
             return new Response('<html><title>400 Bad Request</title></html>', { status: 400, headers: { 'content-type': 'text/html' } });
         }
@@ -673,21 +682,23 @@ it.each(['line', 'pane'] as const)('keeps Blair’s bare 400 when saved Alex is 
         }));
         verifySavedEndpoint.resolve();
         await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+        // Blair has to reach the gateway while Alex's saved probe is still held.
+        await vi.waitFor(() => expect([...trialPaths].sort()).toEqual(['/health', '/v1/features']));
         await expect(execute.mock.results[0]?.value).resolves.toEqual({ code: 'http_bad_request' });
-        await vi.waitFor(() => expect(nativePicker.cancelled).toHaveLength(1));
-        expect(trialPaths.sort()).toEqual(['/health', '/v1/features']);
+        expect(trials).toHaveLength(1);
+        await vi.waitFor(() => expect(nativePicker.cancelled).toEqual(trials));
         await vi.waitFor(() => expect(Boolean(screen.findHostByTestId('home-address-decision.choose-certificate'))).toBe(false));
         expect(nativePicker.committed).toEqual([]);
         expect(screen.getTextContent()).toContain(generic);
 
-        // Ask the saved Home again through its live supervisor, holding Alex's
-        // reply until the trial is finished.
+        // A fresh answer about Alex arrives only after Blair's trial settles.
+        const earlierAlexRequests = alexRequests;
         let reprobe = Promise.resolve();
         await act(async () => {
             reprobe = apiSocket.recheckHome();
             void reprobe.catch(() => {});
         });
-        await vi.waitFor(() => expect(alexRequests).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(alexRequests).toBeGreaterThan(earlierAlexRequests));
         await act(async () => {
             allowAlex.resolve();
             await reprobe.catch(() => {});
@@ -708,6 +719,7 @@ it.each(['line', 'pane'] as const)('keeps Blair’s bare 400 when saved Alex is 
     } finally {
         verifySavedEndpoint.resolve();
         allowAlex.resolve();
+        await Promise.allSettled(execute.mock.results.map(result => result.value));
         execute.mockRestore();
         unsubscribe();
     }
