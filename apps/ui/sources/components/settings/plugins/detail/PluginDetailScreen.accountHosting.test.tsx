@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { PluginDetailScreen } from './PluginDetailScreen';
+import { PluginDetailScreen, PluginDetailView } from './PluginDetailScreen';
+import { usePluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
@@ -35,7 +36,9 @@ const accountAvailabilityReader = vi.hoisted(() => ({
         code: 'account_availability_not_loaded' as const,
     })),
 }));
-const pluginSettingsState = vi.hoisted(() => ({ pluginTruthSettled: true, refreshing: false, failed: false }));
+const pluginSettingsState = vi.hoisted(() => ({
+    pluginTruthSettled: true, refreshing: false, failed: false, machineHome: null as string | null,
+}));
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -110,10 +113,11 @@ vi.mock('../PluginAccountReleaseSelectionSection', () => ({ PluginAccountRelease
 vi.mock('../PluginReadOnlySnapshotNotice', () => ({ PluginReadOnlySnapshotNotice: 'PluginReadOnlySnapshotNotice' }));
 vi.mock('../model/usePluginSettingsScreenState', () => ({
     usePluginSettingsScreenState: () => ({
-        accountServerIdentityId: null,
+        accountServerIdentityId: 'srv_hosting',
         administrationTargetSelection: {},
         canRefreshInstalledPlugins: false,
         daemonOperationsAvailable: false,
+        daemonAdministrationAvailable: pluginSettingsState.machineHome !== null,
         executionMachineId: null,
         executionServerId: null,
         executionServerIdentityId: null,
@@ -131,7 +135,7 @@ vi.mock('../model/usePluginSettingsScreenState', () => ({
         refreshPluginTruth: vi.fn(),
         registryDiagnostics: [],
         runInstalledPluginAction: vi.fn(),
-        selectedServerIdentityId: null,
+        selectedServerIdentityId: pluginSettingsState.machineHome,
     }),
 }));
 
@@ -139,6 +143,7 @@ afterEach(() => {
     standardCleanup();
     pluginSettingsState.pluginTruthSettled = true;
     pluginSettingsState.refreshing = false;
+    pluginSettingsState.machineHome = null;
     pluginSettingsState.failed = false;
     accountAvailabilityReader.readCurrentSettingsDeclaration.mockReturnValue({
         kind: 'unavailable',
@@ -192,6 +197,23 @@ describe('PluginDetailScreen Account hosting reachability', () => {
         expect(screen.findAllByType('PluginReadOnlySnapshotNotice')).toHaveLength(1);
         expect(screen.findByTestId(`settings.plugins.detail.${PLUGIN_ID}.notInstalled`)).toBeNull();
     });
+
+    it.each([['srv_hosting', true], ['srv_other', false]] as const)(
+        'keeps the confirmed Machine miss visible and offers hosting controls only for its Home (%s)',
+        async (home, canManageHosting) => {
+            pluginSettingsState.machineHome = home;
+            accountAvailabilityReader.readCurrentSettingsDeclaration.mockReturnValue({
+                kind: 'available', availabilityCursor: 7, declaration,
+            } as never);
+            function AddressedPlugin() {
+                const state = usePluginSettingsScreenState();
+                return <PluginDetailView pluginId={PLUGIN_ID} state={state} presentation="pane" machineQualified />;
+            }
+            const screen = await renderScreen(<AddressedPlugin />);
+            expect(screen.findByTestId(`settings.plugins.detail.${PLUGIN_ID}.missing`)).not.toBeNull();
+            expect(Boolean(screen.findByTestId(`settings.plugins.detail.${PLUGIN_ID}.accountRelease`))).toBe(canManageHosting);
+        },
+    );
 
     it('keeps the Account hosting lifecycle reachable when no machine holds the plugin', async () => {
         // The Account-hosted archive is exactly what a reader still needs to

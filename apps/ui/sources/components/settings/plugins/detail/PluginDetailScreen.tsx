@@ -386,6 +386,16 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
             ? props.pluginId
             : null;
     }, [accountAvailability, accountSettingsDeclaration, installed, machineInstallationMissing, projection, props.pluginId]);
+    const accountOnlyReleaseSelection = (
+        <PluginAccountReleaseSelectionSection
+            pluginId={props.pluginId}
+            version={null}
+            reader={accountAvailability}
+            projection={null}
+            daemon={{ serverId: null, serverIdentityId: null, machineId: null }}
+            testID={`settings.plugins.detail.${props.pluginId}.accountRelease`}
+        />
+    );
     const headerTitle = resolveInstalledPluginText(props.pluginId, 'displayName', projection?.title)
         ?? observedInstallation?.title
         ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
@@ -462,6 +472,8 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     pluginId={props.pluginId}
                     testIDPrefix="settings.plugins.detail.machineMatrix"
                 />
+                {machineInstallationMissing && state.accountServerIdentityId === state.selectedServerIdentityId
+                    ? accountOnlyReleaseSelection : null}
                 <PluginDetailTechnicalDetails pluginId={props.pluginId} />
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
@@ -538,14 +550,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
               * clear therefore stay reachable on this Account-only route; the
               * section hides itself when no hosting fact is current.
               */}
-            <PluginAccountReleaseSelectionSection
-                pluginId={recoveryPluginId}
-                version={null}
-                reader={accountAvailability}
-                projection={null}
-                daemon={{ serverId: null, serverIdentityId: null, machineId: null }}
-                testID={`settings.plugins.detail.${recoveryPluginId}.accountRelease`}
-            />
+            {accountOnlyReleaseSelection}
             <PluginDetailInvocationLogsUnavailableSection pluginId={recoveryPluginId} />
             <PluginDetailTechnicalDetails pluginId={recoveryPluginId} />
             <PluginDetailConnectedServiceDiagnosticsSection pluginId={recoveryPluginId} />
