@@ -1433,6 +1433,23 @@ test('runs do not wait while another one copies all its files', { skip, timeout:
   assert.equal(await ended, 'copied\n');
 });
 
+test('a run shares the files it cannot write in place: pictures always, sources in tests, also inside a shell', { skip }, t => {
+  const { run, write } = checkout(t);
+  write('packages/a/logo.png', 'picture');
+  const count = 'stat -c %h packages/a/src/index.js packages/a/logo.png';
+  const shared = (...command) => {
+    const result = run('--target=w', '--', ...command);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n').map(links => Number(links) > 1);
+  };
+  const inShell = script => shared('sh', '-c', `vitest() { :; }; ${script}; ${count}`);
+  assert.deepEqual(shared(...count.split(' ')), [false, true]);
+  assert.deepEqual(inShell('X=1 vitest run >"$TMPDIR/log" 2>&1; rm -f "$TMPDIR/log"; vitest run src/build.test.js'), [true, true]);
+  for (const writes of ['vitest run; echo 1 >>packages/a/new.js', ': generate:all; vitest run', 'vitest run; cp packages/a/logo.png packages/a/new.png']) {
+    assert.deepEqual(inShell(writes), [false, true], writes);
+  }
+});
+
 test('a command that writes into a source file changes it for itself only', { skip }, async t => {
   const { base, run, start, write, worker } = checkout(t);
   write('a.test.js', `const fs = require('fs'); console.log('started');

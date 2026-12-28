@@ -313,6 +313,14 @@ run_here() {
   run_scoped "$limit" "$temporary" "${command[@]}"
 }
 
+# Whether a shell command may write into sources: it generates, builds or edits something, or sends output to a file
+# that is not in a temporary folder. Names of test files say nothing about it.
+writes_sources() { # command
+  case " $1" in *[\ /]sh\ *|*[\ /]bash\ *) ;; *) return 1 ;; esac
+  printf '%s\n' "$1" | sed -E "s/[^ \"']+\.(test|spec)\.[cm]?[jt]sx?//g; s,[0-9&]?>>? *[\"']?(&[0-9]|/dev/|/tmp/|[$]\{?TMPDIR),,g" \
+    | grep -Eq '[<>]|generate|install|build|prepare|update|[.]sh|(^|[^[:alnum:]_/.-])(node|python3?|perl|tee|cp|mv|dd|ln|git|patch|sed|tar|truncate|-u|-e)([[:space:]]|$)'
+}
+
 # Every file of every checkout is kept once on a worker, by the name of its content in Git. This puts those a run needs into
 # its folder and prints the names of the contents that are missing; with "take" it first adds those from its input. A test gets
 # links, and files it may write in place as copies. A link that was written to anyway changed the time of the kept file, which
@@ -558,11 +566,11 @@ serve() { # checkout-id folder wait size places needs command...
   # The caller leaves the line now, so that the next one can take another place.
   echo ready
   # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
-  # checks, which don't write sources, get links; there too, what a build may write again in place is a real copy.
+  # checks, which don't write sources, get links; there too, what a build may write again in place is a real copy. Pictures,
+  # archives and fonts are nobody's to edit: 0.4 of the 1.8 GB of sources.
+  copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$)'
   case " $*" in
-    *[\ /]sh\ *|*[\ /]bash\ *) copied=. ;;
-    *test*|*typecheck*|*runTypeScriptCli*) copied='generated|(^|/)package\.json$' ;;
-    *) copied=. ;;
+    *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied='generated|(^|/)package\.json$' ;;
   esac
   run=$base/runs/$place; discard "$run"
   # Copying would otherwise go into the folder that is still there.
@@ -714,7 +722,7 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
