@@ -286,16 +286,23 @@ describe('PostHog issue writes in the detail panel', () => {
     expect(boundary.methods.filter(method => method === 'PATCH')).toHaveLength(0);
   });
 
-  it('does not call an unknown current assignee Unassigned or expose its id as a name', async () => {
+  it('replaces an unknown current assignee with a named choice', async () => {
+    const unknown = { ...crudIssueRead, assignee: { type: 'user', id: 999 } };
+    const assigned = { ...crudIssueRead, assignee: { type: 'user', id: 42 } };
+    const members = { results: [{ user: { id: 42, first_name: 'Ada' } }], next: null };
+    const roles = { results: [], next: null };
     const boundary = providerBoundary([
-      { ...crudIssueRead, assignee: { type: 'user', id: 999 } }, queryIssueDetail,
-      { results: [{ user: { id: 42, first_name: 'Ada' } }], next: null }, { results: [], next: null },
+      unknown, queryIssueDetail, members, roles,
+      unknown, { success: true }, assigned,
+      assigned, queryIssueDetail, members, roles,
     ]);
     const page = await mountOverview('active', boundary, 'actions', true);
-    await expect.poll(() => page.fixture.queryByText('Current assignee is unavailable')).toBeDefined();
     expect(await page.fixture.queryByRole('button', { name: 'Assignee, Unassigned' })).toBeUndefined();
     expect(await page.fixture.queryByText('999')).toBeUndefined();
-    expect(boundary.methods.filter(method => method === 'PATCH')).toHaveLength(0);
+    await act(async () => { await page.fixture.press(await page.fixture.findByRole('button', { name: 'Assignee, Current assignee is unavailable' })); });
+    await act(async () => { await page.fixture.press(await page.fixture.getByRole('menuitemradio', { name: 'Ada · User' })); });
+    await expect(page.fixture.findByRole('button', { name: 'Assignee, Ada' })).resolves.toBeDefined();
+    expect(boundary.methods.filter(method => method === 'PATCH')).toHaveLength(1);
   });
 
   it('holds assignment and status writes after an unconfirmed assignment without replay', async () => {
