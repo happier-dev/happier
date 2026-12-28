@@ -586,7 +586,7 @@ it('preserves the actual human dismissal and revision through native Stop and a 
         services: { exec: native.exec, fs: native.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
     const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: randomUUID(), cwd: native.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' }, input: { text: 'Find lost writes', structuredInput: {
-            scope: 'repository', engines: { clawpatch: { provider: 'mock' } },
+            scope: 'repository', engines: { clawpatch: { provider: 'mock', reviewAll: true } },
             scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: native.directory },
         } } };
     const target = resolveExecutionRunRuntimeBackendTarget({ kind: 'agent', identity: { pluginId: 'happier.review.clawpatch', localId: 'clawpatch' } });
@@ -769,12 +769,12 @@ it.each(['plain', 'e2ee'] as const)('shows authorized Hunt history counts withou
             expect(history.items).toHaveLength(3);
             expect(history.items).toEqual(expect.arrayContaining([
                 expect.objectContaining({ findingIdentity: currentFinding.findingIdentity, priorReviewCount: 2, priorRunCount: 2,
-                    newSincePrevious: false, inCurrentReview: true, inPreviousReview: true, openReviewCount: 2,
+                    newSincePrevious: false, inCurrentReview: true, inPreviousReview: true, openReviewCount: 1,
                     previousAppearances: [expect.objectContaining({ runId: previous.runId })] }),
                 expect.objectContaining({ findingIdentity: openFinding.findingIdentity, priorReviewCount: 1, priorRunCount: 1,
-                    newSincePrevious: false, openReviewCount: 2 }),
+                    newSincePrevious: false, openReviewCount: 1 }),
                 expect.objectContaining({ findingIdentity: freshFinding.findingIdentity, priorReviewCount: 0, priorRunCount: 0,
-                    newSincePrevious: true, openReviewCount: 1 }),
+                    newSincePrevious: true, openReviewCount: 0 }),
             ]));
             const stored = JSON.stringify(await db.reviewComment.findMany({ where: { reviewId: current.reviewId } }),
                 (_key, value) => typeof value === 'bigint' ? String(value) : value);
