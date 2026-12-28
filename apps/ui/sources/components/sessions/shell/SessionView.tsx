@@ -2057,6 +2057,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                     state={blockedSurfaceState}
                     collaborationAvailable={collaborationAvailable}
                     serverId={currentSessionRouteServerId ?? null}
+                    accountScope={sessionAccountBinding?.scope}
                     onAction={handleBlockedSurfaceAction}
                 />
             ), 'blocked');

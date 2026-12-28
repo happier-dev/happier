@@ -5,6 +5,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 
 import {
@@ -28,15 +29,16 @@ export const SessionBlockedSurfaceCard = React.memo(function SessionBlockedSurfa
 
 type SessionBlockedSurfaceCardProps = Readonly<{
     collaborationAvailable: boolean;
-    /** The Session's Home, whose Account setup this device may be finishing. */
     serverId: string | null;
+    /** The Home Account whose encryption setup this device may be finishing. */
+    accountScope?: ServerAccountScope;
     /** Performs what only the Session's own view can; the Team sign-in needs nothing from it. */
     onAction?: (intent: SessionBlockedSurfaceActionIntent) => void | Promise<unknown>;
 }>;
 
 function SessionBlockedStateCard(props: SessionBlockedSurfaceCardProps & Readonly<{ state: SessionBlockedStateWithCopy }>) {
     const { theme } = useUnistyles();
-    const selfEnrollment = useAccountPqSelfEnrollment(props.serverId);
+    const selfEnrollment = useAccountPqSelfEnrollment(props.accountScope);
     const presentation = projectSessionBlockedSurfacePresentation(props.state, {
         collaborationAvailable: props.collaborationAvailable,
         selfEnrollment,

@@ -559,7 +559,8 @@ describe('generated-key provisioning on a Plain Home', () => {
   });
 
   it('offers setup again when the new Account enrollment transport is unavailable', async () => {
-    const home = installHome('e2ee', 'created-with-enrollment-retry');
+    const accountId = 'created-with-enrollment-retry';
+    const home = installHome('e2ee', accountId);
     const loginWithCredentials = async (credentials: AuthCredentials) => {
       expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
       return { kind: 'completed' as const };
@@ -573,9 +574,9 @@ describe('generated-key provisioning on a Plain Home', () => {
     }, credentials.token, () => acquireHomeAuthenticationTransport({
       runtimeOrigin: homeUrl, certificateScope: 'home',
     }));
-    const presentSetup = () => projectSessionBlockedSurfacePresentation(
+    const presentSetup = (viewerAccountId = accountId) => projectSessionBlockedSurfacePresentation(
       { kind: 'content_blocked', availability: 'recipient_encryption_setup_required' },
-      { collaborationAvailable: true, selfEnrollment: readAccountPqSelfEnrollment(homeId) },
+      { collaborationAvailable: true, selfEnrollment: readAccountPqSelfEnrollment({ serverId: homeId, accountId: viewerAccountId }) },
     );
     finishLaunchCurtain();
     certificateBoundary.origin = homeUrl;
@@ -583,6 +584,7 @@ describe('generated-key provisioning on a Plain Home', () => {
     try {
       const firstAttempt = runEnrollment();
       expect(presentSetup().action).toBeNull();
+      expect(presentSetup('other-account').action?.intent).toBe('account_encryption_setup');
       await firstAttempt;
       expect(home.enrolled()).toBe(false);
       expect(presentSetup().action?.intent).toBe('account_encryption_setup');
@@ -590,7 +592,9 @@ describe('generated-key provisioning on a Plain Home', () => {
       certificateBoundary.unavailable = false;
       await runEnrollment();
       expect(home.enrolled()).toBe(true);
-      expect(readAccountPqSelfEnrollment(homeId)).toEqual({ status: 'enrolled' });
+      expect(readAccountPqSelfEnrollment({ serverId: homeId, accountId })).toEqual({ status: 'enrolled' });
+      expect(presentSetup()).toMatchObject({ kind: 'unavailable', iconName: 'key' });
+      expect(presentSetup('other-account').action?.intent).toBe('account_encryption_setup');
       expect(certificateBoundary.listening).toBe(false);
     } finally {
       certificateBoundary.origin = '';

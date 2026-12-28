@@ -3,6 +3,8 @@ import { AccountPqModuleLoadError } from '@happier-dev/protocol/crypto/accountPq
 
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -28,27 +30,32 @@ export function scheduleCreatedAccountPqEnrollment(
     acquireTransport?: () => Promise<EnrollmentTransportLease>,
 ): Promise<void> {
     // This device enrolls the Account by itself; a Session waiting on that setup reads it here.
-    publishAccountPqSelfEnrollment(home.serverId, { status: 'enrolling' });
+    const scope = createServerAccountScope(home.serverId, readTokenAccountId({ token }));
+    const publish = (state: Parameters<typeof publishAccountPqSelfEnrollment>[1]) => {
+        if (scope) publishAccountPqSelfEnrollment(scope, state);
+    };
+    publish({ status: 'enrolling' });
     const run = whenLaunchUsable().then(async () => {
         if (home.isCurrent?.() === false) {
-            publishAccountPqSelfEnrollment(home.serverId, null);
+            publish(null);
             return;
         }
-        const isActiveHome = () => areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
+        const isActiveSignIn = () => home.isCurrent?.() !== false
+            && areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
         let acquired: EnrollmentTransportLease | undefined;
         try {
             const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
             acquired = await acquireTransport?.();
             const enrolled = await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
-            publishAccountPqSelfEnrollment(home.serverId, enrolled ? { status: 'enrolled' } : null);
-            if (enrolled && isActiveHome()) {
+            publish(enrolled ? { status: 'enrolled' } : null);
+            if (enrolled && isActiveSignIn()) {
                 retirePresentationNotice(ENROLLMENT_NOTICE_KEY);
             }
         } catch (error) {
             const code = readEnrollmentFailureCode(error);
             // A sign-in that changed meanwhile owns its own enrollment; this run no longer speaks for the device.
-            publishAccountPqSelfEnrollment(home.serverId, home.isCurrent?.() === false ? null : { status: 'failed' });
-            if (code && isActiveHome()) {
+            publish(home.isCurrent?.() === false ? null : { status: 'failed' });
+            if (code && isActiveSignIn()) {
                 publishPresentationNotice({
                     key: ENROLLMENT_NOTICE_KEY,
                     severity: 'warning',

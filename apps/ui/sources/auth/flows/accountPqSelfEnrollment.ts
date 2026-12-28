@@ -1,7 +1,9 @@
 import * as React from 'react';
 
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
 /**
- * This device's own run of Account post-quantum enrollment for one Home, as the enrollment scheduler
+ * This device's own run of post-quantum enrollment for a Home Account, as the enrollment scheduler
  * reports it. `null` means this device is not enrolling the Account by itself on that Home.
  */
 export type AccountPqSelfEnrollment = Readonly<{
@@ -13,19 +15,20 @@ const listeners = new Set<() => void>();
 
 /** Only the enrollment scheduler writes this; readers consume its answer. */
 export function publishAccountPqSelfEnrollment(
-  serverId: string,
+  scope: ServerAccountScope,
   state: AccountPqSelfEnrollment | null,
 ): void {
-  if ((states.get(serverId) ?? null)?.status === state?.status) return;
-  if (state) states.set(serverId, state);
-  else states.delete(serverId);
+  const key = serverAccountScopeKeySuffix(scope);
+  if ((states.get(key) ?? null)?.status === state?.status) return;
+  if (state) states.set(key, state);
+  else states.delete(key);
   for (const listener of listeners) listener();
 }
 
 export function readAccountPqSelfEnrollment(
-  serverId: string | null | undefined,
+  scope: ServerAccountScope | null | undefined,
 ): AccountPqSelfEnrollment | null {
-  return serverId ? (states.get(serverId) ?? null) : null;
+  return scope ? (states.get(serverAccountScopeKeySuffix(scope)) ?? null) : null;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -36,11 +39,11 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useAccountPqSelfEnrollment(
-  serverId: string | null | undefined,
+  scope: ServerAccountScope | null | undefined,
 ): AccountPqSelfEnrollment | null {
   const read = React.useCallback(
-    () => readAccountPqSelfEnrollment(serverId),
-    [serverId],
+    () => readAccountPqSelfEnrollment(scope),
+    [scope],
   );
   return React.useSyncExternalStore(subscribe, read, read);
 }

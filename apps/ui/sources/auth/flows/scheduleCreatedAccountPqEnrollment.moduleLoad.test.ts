@@ -31,6 +31,7 @@ it.each([
     { title: 'shows the typed recipient refusal through the Account encryption notice', replaceSignIn: false, refusePrepare: true },
 ])('$title', async ({ replaceSignIn, refusePrepare }) => {
     const accountId = 'module-load-account';
+    const replacementAccountId = 'replacement-account';
     const homeId = 'srv_module_load_home';
     const recoverySecret = new Uint8Array(32).fill(5);
     const signingKey = deriveEd25519KeyPair(recoverySecret);
@@ -38,12 +39,12 @@ it.each([
     signingKey.secretKey.fill(0);
     const secret = encodeBase64(recoverySecret, 'base64url');
     recoverySecret.fill(0);
-    const bearer = (sid: string) => `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({
-        sub: accountId, sid, exp: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, tokenEpoch: 0,
+    const bearer = (sid: string, subject = accountId) => `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({
+        sub: subject, sid, exp: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, tokenEpoch: 0,
         provenance: { v: 2, kind: 'account', authority: 'present_user', evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] },
     })), 'base64url')}.signature`;
     const original = { token: bearer('original-sign-in'), secret };
-    const replacement = { ...original, token: bearer('replacement-sign-in') };
+    const replacement = { ...original, token: bearer('replacement-sign-in', replacementAccountId) };
     // The real route's “prepares enrollment for the authenticated E2EE Account without changing its keys”
     // case in accountRoutes.encryption.integration.spec.ts asserts these fields on a newly created Account.
     const prepared = AccountPqEnrollmentMutationResponseV1Schema.parse({
@@ -99,7 +100,8 @@ it.each([
             async () => ({ transport: { runtimeOrigin: homeUrl }, close }),
         );
         // A Session waiting on this Account's setup reads that this device is finishing it.
-        expect(readAccountPqSelfEnrollment(serverId)).toEqual({ status: 'enrolling' });
+        expect(readAccountPqSelfEnrollment({ serverId, accountId })).toEqual({ status: 'enrolling' });
+        expect(readAccountPqSelfEnrollment({ serverId, accountId: replacementAccountId })).toBeNull();
 
         await closed.promise;
         if (refusePrepare) {
@@ -110,7 +112,8 @@ it.each([
             expect(moduleLoad.reached).toBe(true);
         }
         expect(operations).toEqual(['prepare_pq_enrollment']);
-        await vi.waitFor(() => expect(readAccountPqSelfEnrollment(serverId)).toEqual(replaceSignIn ? null : { status: 'failed' }));
+        await vi.waitFor(() => expect(readAccountPqSelfEnrollment({ serverId, accountId })).toEqual(replaceSignIn ? null : { status: 'failed' }));
+        expect(readAccountPqSelfEnrollment({ serverId, accountId: replacementAccountId })).toBeNull();
         expect(replacementStored).toBe(replaceSignIn);
         expect(readPresentationNotices()).toEqual(replaceSignIn ? [] : [
             expect.objectContaining({
