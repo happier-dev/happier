@@ -14,7 +14,7 @@ import { useMachineAddPaths, useThisComputerMachineId } from '@/components/machi
 import {
     MachineWorkingCountsProvider,
     useMachineWorkingCount,
-    useMachineWorkingTotal,
+    useMachineRosterWorkingTotal,
 } from '@/components/machines/work/machineWorkingCounts';
 import {
     MACHINES_ADD_ROUTE,
@@ -266,7 +266,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             summary={(
                 <>
                     {/* A summary that stopped answering says how old it is, with Retry, where the counts stand. */}
-                    <PopoverPresence rows={livePresenceRows} groups={model.visibleMachineGroups}
+                    <PopoverPresence rows={livePresenceRows} rosterSections={collection.sections} groups={model.visibleMachineGroups}
                         managedByServerId={model.managedByServerId} managedFirstAnswerPendingServerIds={model.managedInventory?.firstAnswerPendingServerIds}
                         showsMetrics={summarySetting.metrics.length > 0} />
                     <PopoverRefreshIndicator keys={demandKeys} />
@@ -377,9 +377,9 @@ function lastSeenAt(row: MachineCollectionRow): number | null {
     return row.lastSeenAt ?? null;
 }
 
-/** "20 working": every machine's working sessions, read in its own leaf so the list does not re-render. */
-const WorkingTotal = React.memo(function WorkingTotal() {
-    const total = useMachineWorkingTotal();
+/** "20 working": the roster's working sessions, read in a leaf so the list does not re-render. */
+const WorkingTotal = React.memo(function WorkingTotal({ sections }: Readonly<{ sections: readonly MachineCollectionSection[] }>) {
+    const total = useMachineRosterWorkingTotal(sections);
     if (total === 0) return null;
     return (
         <>
@@ -495,7 +495,7 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
 });
 
 /** The head's counts: "● 4 of 7 online · 49 working" on one line, or how old the summary is, with Retry, when it stopped answering. */
-function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]; groups: Parameters<typeof useMachineFleetPresence>[0];
+function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]; rosterSections: readonly MachineCollectionSection[]; groups: Parameters<typeof useMachineFleetPresence>[0];
     managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPendingServerIds?: ReadonlySet<string>; showsMetrics: boolean }>) {
     const { theme } = useUnistyles();
     const { rows, showsMetrics } = props;
@@ -513,7 +513,7 @@ function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]
                     accessibilityLabel={describeMachinePresenceCounts(counts)}>
                     {counts.online > 0 ? <StatusDot color={theme.colors.state.success.foreground} /> : null}
                     <Text style={styles.countsText} numberOfLines={1}>{online}</Text>
-                    <WorkingTotal />
+                    <WorkingTotal sections={props.rosterSections} />
                 </View>
             )} />
         </View>

@@ -1,3 +1,5 @@
+import { buildMachineCollection } from '@/components/settings/machines/collection/machineCollectionModel';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,7 +12,7 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 import {
     MachineWorkingCountsProvider,
     useMachineWorkingCount,
-    useMachineWorkingTotal,
+    useMachineRosterWorkingTotal,
 } from './machineWorkingCounts';
 
 // Only native platform boundaries are substituted; Activity, storage and presentation stay real.
@@ -19,6 +21,12 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 
 const NOW_MS = 1_700_000_000_000;
 const initialState = storage.getState();
+const roster = buildMachineCollection({
+    groupedByHome: false,
+    groups: [{ serverId: 'server-a', serverName: 'Home A', status: 'idle',
+        machines: ['a', 'b'].map(id => createMachineFixture({ id })) }],
+    managedByServerId: {},
+}).sections;
 const renders: Record<string, number> = {};
 
 const Row = React.memo(function Row(props: Readonly<{ machineId: string }>) {
@@ -28,7 +36,7 @@ const Row = React.memo(function Row(props: Readonly<{ machineId: string }>) {
 });
 
 const Total = React.memo(function Total() {
-    return React.createElement('Total', { testID: 'total', total: useMachineWorkingTotal() });
+    return React.createElement('Total', { testID: 'total', total: useMachineRosterWorkingTotal(roster) });
 });
 
 // An open surface retains its list elements while the provider's Activity leaf follows publications.

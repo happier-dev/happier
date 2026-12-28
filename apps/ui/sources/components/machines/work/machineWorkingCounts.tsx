@@ -1,3 +1,4 @@
+import type { MachineCollectionSection } from '@/components/settings/machines/collection/machineCollectionModel';
 import * as React from 'react';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
@@ -287,9 +288,27 @@ function subscribeInactive(): () => void {
     return () => {};
 }
 
-/** Sessions working on every machine (the popover header's "20 working"). */
-export function useMachineWorkingTotal(): number {
+
+/** Work on the non-archived machines admitted to this roster, before search. */
+export function useMachineRosterWorkingTotal(sections: readonly MachineCollectionSection[]): number {
     const store = useMachineWorkingCountsReader(true);
-    const read = React.useCallback(() => store.current().total, [store]);
+    const keys = React.useMemo(() => {
+        const roster = new Set<string>();
+        for (const section of sections) {
+            if (section.archived) continue;
+            for (const row of section.rows) {
+                const machineId = row.kind === 'machine' ? row.machineId : row.enrolledMachineId;
+                if (machineId) roster.add(machineWorkingKey({ serverId: row.serverId, machineId }));
+            }
+        }
+        return roster;
+    }, [sections]);
+    const read = React.useCallback(() => {
+        let total = 0;
+        for (const [key, count] of store.current().byMachine) {
+            if (keys.has(key)) total += count;
+        }
+        return total;
+    }, [keys, store]);
     return React.useSyncExternalStore(store.subscribe, read, read);
 }

@@ -217,6 +217,25 @@ describe('SidebarMachinesPopoverContent', () => {
         await connection.dispose();
     });
 
+    it('counts work only on machines in the unsearched roster', async () => {
+        const sessions = [workingOn('other-work', 'other-machine')];
+        state.source = source(sessions);
+        state.managed = {}; state.pools = [];
+        state.groups = [{ serverId: HOME, accountScope: SCOPE, serverName: 'Home A', status: 'idle', machines: [machine('mine')] }];
+        await act(async () => {
+            storage.setState({ isDataReady: true });
+            storage.getState().applyServerScopedSessionListRows(HOME, sessions.map(session => buildSessionListRenderableFromSession(session)),
+                { source: 'ordinary', mode: 'append' });
+        });
+        const screen = await renderPopover();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).not.toBeNull();
+        expect(screen.findByTestId('sidebar-machines-working')).toBeNull();
+        await screen.unmount();
+        state.groups = [{ ...state.groups[0]!, machines: [machine('mine'), machine('other-machine')] }];
+        const both = await renderPopover();
+        expect(both.findByTestId('sidebar-machines-working')?.props.children).toBe('machineDetailPage.work.working:1');
+    });
+
     it('uses batched presence for rows and commits nothing on an unchanged presence tick', async () => {
         state.managed = {};
         state.pools = [];

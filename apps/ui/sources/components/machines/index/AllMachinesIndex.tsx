@@ -9,7 +9,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { MachineWorkingCountsProvider, useMachineWorkingCount, useMachineWorkingTotal } from '@/components/machines/work/machineWorkingCounts';
+import { MachineWorkingCountsProvider, useMachineWorkingCount, useMachineRosterWorkingTotal } from '@/components/machines/work/machineWorkingCounts';
 import {
     AddMachineMenu,
     MachineAddOptionTiles,
@@ -415,6 +415,7 @@ function AllMachinesIndexBody() {
                 sentence={fleetTitle}
                 description={fleetDescription}
                 machineCount={holding ? null : fleetCount}
+                sections={sections}
                 scopeLabel={viewModel.visibleMachineGroups.map(group => group.serverName).join(' · ')}
                 freshnessKeys={freshnessKeys}
                 view={view}
@@ -551,6 +552,7 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
     description: string | null;
     /** `null` during the first load, so the count lands once with its groups. */
     machineCount: number | null;
+    sections: readonly MachineCollectionSection[];
     scopeLabel: string;
     /** The online machines whose summaries the page shows: the facts line ends in Live or "As of 10:42 · Retry" for them (MPG-11). */
     freshnessKeys: readonly Readonly<{ serverId: string; machineId: string }>[];
@@ -565,7 +567,7 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
 }>) {
     const language = usePreferredLanguage();
     const { theme } = useUnistyles();
-    const working = useMachineWorkingTotal();
+    const working = useMachineRosterWorkingTotal(props.sections);
     const freshness = useMachineSummaryFreshnessFacts(props.freshnessKeys, 'machines.index.freshness');
     const tabs = React.useMemo(() => [
         { id: 'list' as const, label: t('allMachines.viewList'), icon: <Icon name="list" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> },
