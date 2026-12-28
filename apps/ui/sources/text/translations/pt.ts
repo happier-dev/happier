@@ -17722,7 +17722,7 @@ settingsSession: {
     encryptionUpdateFailed: "Falha ao atualizar a configuração de criptografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `O Happier não conseguiu abrir a chave de criptografia de ${name}. Emparelhe esta máquina novamente ou remova-a da lista de máquinas e tente de novo.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Abra a sessão “${name}” em um dispositivo que consiga lê-la e tente alterar a criptografia novamente.`,
-    encryptionRequestTooLarge: "O pedido é demasiado grande para este Home alterar a encriptação numa só operação.",
+    encryptionRequestTooLarge: "O pedido é demasiado grande para este Home alterar a encriptação numa só operação. Se houver muito histórico de execuções, abra as execuções concluídas, escolha “Excluir o histórico de execuções” nos menus e tente novamente. Ou desative “Manter o histórico de execuções para sempre” em Fluxos de trabalho → Configurações de execução e tente novamente quando as execuções mais antigas expirarem.",
     encryptionPetBlocks: "Esta conta tem um animal de estimação guardado. Ainda não é possível converter bibliotecas de animais entre modos de encriptação.",
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Estes itens ainda têm ligações de partilha: ${names}.`,
     encryptionPluginWebhooksPending: "Aguarde a conclusão dos webhooks de plugins na fila e tente mudar a criptografia novamente.",

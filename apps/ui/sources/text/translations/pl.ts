@@ -17444,7 +17444,7 @@ settingsSession: {
     encryptionUpdateFailed: "Nie udało się zaktualizować ustawienia szyfrowania",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier nie mógł otworzyć klucza szyfrowania maszyny ${name}. Sparuj tę maszynę ponownie lub usuń ją z listy maszyn i spróbuj jeszcze raz.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Otwórz sesję „${name}” na urządzeniu, które może ją odczytać, a następnie spróbuj ponownie zmienić szyfrowanie.`,
-    encryptionRequestTooLarge: "Żądanie jest zbyt duże, aby ten Home mógł zmienić szyfrowanie w jednej operacji.",
+    encryptionRequestTooLarge: "Żądanie jest zbyt duże, aby ten Home mógł zmienić szyfrowanie w jednej operacji. Jeśli masz dużo historii uruchomień, otwórz zakończone uruchomienia, wybierz „Usuń historię uruchomień” z ich menu i spróbuj ponownie. Możesz też wyłączyć „Zachowuj historię uruchomień bezterminowo” w sekcji Przepływy pracy → Ustawienia uruchomień i spróbować ponownie, gdy starsze uruchomienia wygasną.",
     encryptionPetBlocks: "Na tym koncie zapisano zwierzaka. Bibliotek zwierzaków nie można jeszcze przenosić między trybami szyfrowania.",
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Te elementy nadal mają linki udostępniania: ${names}.`,
     encryptionPluginWebhooksPending: "Poczekaj na przetworzenie webhooków wtyczek w kolejce, a następnie spróbuj ponownie zmienić szyfrowanie.",

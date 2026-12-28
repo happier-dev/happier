@@ -17904,7 +17904,7 @@ settingsSession: {
     encryptionUpdateFailed: "暗号化設定の更新に失敗しました",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `${name} の暗号化キーを開けませんでした。このマシンを再ペアリングするか、マシン一覧から削除してから、もう一度お試しください。`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `セッション「${name}」を読み取れるデバイスで開いてから、もう一度暗号化設定を変更してください。`,
-    encryptionRequestTooLarge: "リクエストが大きすぎるため、この Home では暗号化を一度に切り替えられません。",
+    encryptionRequestTooLarge: "リクエストが大きすぎるため、この Home では暗号化を一度に切り替えられません。実行履歴が多い場合は、完了した実行を開き、メニューから「実行履歴を削除」を選んでから、もう一度お試しください。または、ワークフロー → 実行の設定で「実行履歴を無期限に保持」をオフにし、古い実行の保存期間が過ぎてから、もう一度お試しください。",
     encryptionPetBlocks: "このアカウントには保存済みのペットがあります。ペットライブラリの暗号化モードはまだ切り替えられません。",
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `次の項目には共有リンクがあります：${names}。`,
     encryptionPluginWebhooksPending: "キューにあるプラグインの Webhook の処理が終わってから、暗号化の切り替えをもう一度お試しください。",

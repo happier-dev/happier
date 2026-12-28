@@ -19787,7 +19787,7 @@ const enSettingsAccount = {
   encryptionUpdateFailed: 'Failed to update encryption setting',
   encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier couldn’t open the encryption key for ${name}. Pair this Machine again or remove it from Machines, then try again.`,
   encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Open Session “${name}” on a device that can read it, then try changing encryption again.`,
-  encryptionRequestTooLarge: "This request is too large for this Home to switch encryption in one operation.",
+  encryptionRequestTooLarge: "This request is too large for this Home to switch encryption in one operation. If you have a lot of Workflow Run history, open finished Runs and choose “Delete run history” from their menus, then try again. Or turn off “Keep run history forever” in Workflows → Run settings and retry after older Runs expire.",
   encryptionPetBlocks: "This Account has a saved pet. Pet libraries can’t be converted between encryption modes yet.",
   encryptionNamedLinksBlock: ({ names }: { names: string }) => `These items still have sharing links: ${names}.`,
   encryptionPluginWebhooksPending: "Wait for the queued plugin webhooks to finish, then try switching encryption again.",

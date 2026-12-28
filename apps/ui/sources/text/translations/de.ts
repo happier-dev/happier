@@ -17697,7 +17697,7 @@ settingsSession: {
         encryptionUpdateFailed: 'Die Verschlüsselungseinstellung ließ sich nicht ändern',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier konnte den Verschlüsselungsschlüssel für ${name} nicht öffnen. Kopple diesen Computer erneut oder entferne ihn aus der Computerliste und versuche es noch einmal.`,
         encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Öffne die Sitzung „${name}“ auf einem Gerät, das sie lesen kann, und versuche dann erneut, die Verschlüsselung zu ändern.`,
-        encryptionRequestTooLarge: "Die Anfrage ist zu groß, um die Verschlüsselung auf diesem Home in einem Vorgang umzustellen.",
+        encryptionRequestTooLarge: "Die Anfrage ist zu groß, um die Verschlüsselung auf diesem Home in einem Vorgang umzustellen. Wenn du viel Laufverlauf gespeichert hast, öffne abgeschlossene Läufe, wähle in deren Menüs „Laufverlauf löschen“ und versuche es erneut. Oder deaktiviere unter Workflows → Lauf-Einstellungen „Ausführungsverlauf dauerhaft behalten“ und versuche es erneut, sobald ältere Läufe abgelaufen sind.",
         encryptionPetBlocks: "In diesem Konto ist ein Haustier gespeichert. Haustiersammlungen können noch nicht zwischen Verschlüsselungsmodi umgestellt werden.",
         encryptionNamedLinksBlock: ({ names }: { names: string }) => `Diese Elemente haben noch Freigabelinks: ${names}.`,
         encryptionPluginWebhooksPending: "Warte, bis die Plugin-Webhooks in der Warteschlange abgearbeitet sind, und versuche dann erneut, die Verschlüsselung zu wechseln.",

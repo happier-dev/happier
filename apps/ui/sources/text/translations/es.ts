@@ -17618,7 +17618,7 @@ settingsSession: {
     encryptionUpdateFailed: "No se pudo actualizar la configuración de cifrado.",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier no pudo abrir la clave de cifrado de ${name}. Vuelve a vincular esta máquina o elimínala de la lista de máquinas y vuelve a intentarlo.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Abre la sesión «${name}» en un dispositivo que pueda leerla y vuelve a intentar cambiar el cifrado.`,
-    encryptionRequestTooLarge: "La solicitud es demasiado grande para que este Home cambie el cifrado en una sola operación.",
+    encryptionRequestTooLarge: "La solicitud es demasiado grande para que este Home cambie el cifrado en una sola operación. Si tienes mucho historial de ejecuciones, abre las ejecuciones finalizadas, selecciona «Eliminar el historial de ejecuciones» en sus menús y vuelve a intentarlo. También puedes desactivar «Conservar el historial de ejecuciones para siempre» en Flujos de trabajo → Ajustes de ejecución y volver a intentarlo cuando caduquen las ejecuciones antiguas.",
     encryptionPetBlocks: "Esta cuenta tiene una mascota guardada. Las bibliotecas de mascotas aún no se pueden convertir entre modos de cifrado.",
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Estos elementos aún tienen enlaces para compartir: ${names}.`,
     encryptionPluginWebhooksPending: "Espera a que terminen los webhooks de plugins en cola y vuelve a intentar cambiar el cifrado.",

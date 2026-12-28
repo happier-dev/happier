@@ -17473,7 +17473,7 @@ settingsSession: {
     encryptionUpdateFailed: "Échec de la mise à jour du réglage de chiffrement",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier n’a pas pu ouvrir la clé de chiffrement de ${name}. Associez de nouveau cette machine ou retirez-la de la liste des machines, puis réessayez.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Ouvrez la session « ${name} » sur un appareil qui peut la lire, puis réessayez de modifier le chiffrement.`,
-    encryptionRequestTooLarge: "La demande est trop volumineuse pour que ce Home change le chiffrement en une seule opération.",
+    encryptionRequestTooLarge: "La demande est trop volumineuse pour que ce Home change le chiffrement en une seule opération. Si vous avez beaucoup d’historique, ouvrez les exécutions terminées, choisissez « Supprimer l’historique des exécutions » dans leur menu, puis réessayez. Vous pouvez aussi désactiver « Conserver l’historique des exécutions indéfiniment » dans Workflows → Réglages d’exécution et réessayer après l’expiration des anciennes exécutions.",
     encryptionPetBlocks: "Ce compte a un compagnon enregistré. Les bibliothèques de compagnons ne peuvent pas encore changer de mode de chiffrement.",
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Ces éléments ont encore des liens de partage : ${names}.`,
     encryptionPluginWebhooksPending: "Attendez la fin du traitement des webhooks de plugins en attente, puis réessayez de changer le chiffrement.",
