@@ -364,7 +364,7 @@ export type WorkflowEditorCommands = Readonly<{
     exportJson: () => void;
     /** Focuses a step's prompt through the page's one focus owner, once that prompt is mounted. */
     focusPrompt: (blockId: string) => void;
-    revealIssue: (reason: string) => void;
+    revealIssue: (reason: string, settingsPart?: WorkflowSettingsPart) => void;
 }>;
 
 /**
@@ -1225,10 +1225,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // press, keyboard shortcut or a host-supplied action. A refused command is
     // not a silent no-op: it announces the same repairable reason the page
     // already shows beside the control.
-    const refuse = React.useCallback((reason: string | null) => {
+    const refuse = React.useCallback((reason: string | null, settingsPart?: WorkflowSettingsPart) => {
         if (reason === null) return;
         setIssuesRevealed(true);
         announceWorkflowCommandRefused(reason);
+        if (settingsPart !== undefined) {
+            openSettingsDrawer(settingsPart);
+            return;
+        }
         // When the cause lives in a step, focus lands on that step's prompt so
         // the repair is where the person already is, not somewhere to search for.
         const blockId = blockingIssueBlockId;
@@ -1236,7 +1240,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             props.onSelectBlock(blockId);
             requestPromptFocus(blockId);
         }
-    }, [blockingIssueBlockId, props.onSelectBlock, readDraft, requestPromptFocus]);
+    }, [blockingIssueBlockId, openSettingsDrawer, props.onSelectBlock, readDraft, requestPromptFocus]);
     /**
      * The page's first cards (owner 2026-11-15): open for a new workflow, closed once it is saved, and
      * otherwise as the person left them (the editor view state's disclosure, like settings groups). A

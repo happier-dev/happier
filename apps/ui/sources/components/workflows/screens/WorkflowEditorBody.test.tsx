@@ -3282,7 +3282,8 @@ describe('workflow editor body', () => {
         // Inputs are How and where it runs' "Asks for", open on a new workflow (owner 2026-11-15).
         await act(async () => { screen.changeTextByTestId('workflow-editor-input-0-default', 'many'); });
 
-        expect(Number.isNaN(draft.inputs[0]?.default)).toBe(true);
+        expect(draft.inputs[0]).toMatchObject({ unresolvedDefaultText: 'many' });
+        expect(draft.inputs[0]?.default).toBeUndefined();
         expect(screen.findByTestId('workflow-editor-input-0-default')?.props.value).toBe('many');
         // The compact table cell exposes its canonical repair through its accessible name.
         expect(screen.findByTestId('workflow-editor-input-0-default')?.props.accessibilityLabel).toContain('workflows.inputs.wrongType');

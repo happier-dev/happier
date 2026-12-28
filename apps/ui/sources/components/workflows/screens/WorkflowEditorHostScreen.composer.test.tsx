@@ -1482,7 +1482,8 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('switches an unsaved repository draft between Steps and YAML without rereading the file', async () => {
+    it.each(['yaml', 'compareFile'] as const)('uses %s on an unsaved repository draft without losing the JSON edit', async command => {
+        const { Modal } = await import('@/modal');
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { serializeWorkflowDocumentYamlV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
@@ -1500,8 +1501,10 @@ describe('editor workflow composer', () => {
             description: 'Review the worktree.', definition: savedAgentDefinition() } as const;
         const yaml = await serializeWorkflowDocumentYamlV1(document);
         let reads = 0;
+        let diskMalformed = false;
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, await answerExternalActionAccountForHome(home, appliedHome.serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            failure: () => diskMalformed ? { errorCode: 'invalid_input', error: 'Invalid YAML', details: { yaml: 'version: [broken\n' } } : null,
             execute: () => {
                 reads += 1;
                 return { workflow, path, digest: 'a'.repeat(64), consent: 'review_required', document, yaml };
@@ -1547,7 +1550,45 @@ describe('editor workflow composer', () => {
             expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
             await act(async () => yamlAction().onSelect());
             await waitForHomeGovernance(() => expect(editor().props.value).toBe(editedYaml));
-            expect(reads).toBe(1);
+            await act(async () => emit('ready', {}));
+            await screen.pressByTestIdAsync('workflow-repository-editor:steps');
+            await waitForHomeGovernance(() => expect(body().props.draftStore.get().blocks[0]?.id).toBe('yaml-edit'));
+            const incompleteJson = '{"amount":';
+            const draftBeforeInputs = body().props.draftStore.get();
+            const input = { name: 'payload', valueType: 'json', required: false } as const;
+            await act(async () => body().props.onChange({ ...draftBeforeInputs, inputs: [
+                { ...input, unresolvedDefaultText: incompleteJson },
+            ] }));
+            diskMalformed = command === 'compareFile';
+            const selectedAction = body().props.menuActions?.find(action => action.id === command);
+            if (!selectedAction) throw new Error('Expected the repository menu action');
+            const modal = vi.spyOn(Modal, 'show');
+            try {
+                await act(async () => selectedAction.onSelect());
+                await waitForHomeGovernance(() => {
+                    expect(screen.getTextContent()).toContain('workflows.issue.fieldInvalid');
+                });
+                expect(modal).not.toHaveBeenCalledWith(expect.objectContaining({
+                    props: expect.objectContaining({ newText: expect.stringContaining('.nan') }),
+                }));
+            } finally {
+                modal.mockRestore();
+            }
+            expect(screen.root.findAllByType(CodeEditor)).toHaveLength(0);
+            const defaultField = 'workflow-repository-editor-settings-drawer-input-0-default';
+            expect((screen.findByTestId(defaultField) ?? screen.findByTestId(`${defaultField}-sheet`))?.props.value).toBe(incompleteJson);
+            expect(screen.getTextContent()).toContain('workflows.inputs.wrongType');
+            expect(body().props.draftStore.get().inputs).toEqual([{ ...input, unresolvedDefaultText: incompleteJson }]);
+            await act(async () => body().props.onChange({ ...draftBeforeInputs, inputs: [{ ...input, default: null }] }));
+            await act(async () => yamlAction().onSelect());
+            await waitForHomeGovernance(() => expect(editor().props.value).toContain('default: null'));
+            await act(async () => {
+                yamlWebView.draft = editor().props.value;
+                emit('ready', {});
+            });
+            await screen.pressByTestIdAsync('workflow-repository-editor:steps');
+            await waitForHomeGovernance(() => expect(body().props.draftStore.get().inputs).toEqual([{ ...input, default: null }]));
+            expect(reads).toBe(command === 'compareFile' ? 2 : 1);
         } finally {
             await screen.unmount();
         }

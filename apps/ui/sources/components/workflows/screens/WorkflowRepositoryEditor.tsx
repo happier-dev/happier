@@ -42,7 +42,8 @@ import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore
 import { workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { WorkflowManualStartClause } from '../sentence/WorkflowSentenceView';
-import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorView } from './WorkflowEditorBody';
+import { describeWorkflowInputRepair } from '../presentation/workflowBlockedReasonText';
+import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
@@ -390,6 +391,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     }));
     const [draftStore] = React.useState(() => createWorkflowEditorReadable(openingDraft));
     const readValidation = React.useRef<(() => WorkflowDraftValidation) | null>(null);
+    const commands = React.useRef<WorkflowEditorCommands | null>(null);
     const field = React.useRef<(() => boolean) | null>(null);
     const code = React.useRef<(() => Promise<void>) | null>(null);
     const buffers = React.useMemo(() => ({ field, code }), []);
@@ -404,6 +406,13 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         testIDPrefix: 'workflow-repository-editor', onRequestClose: () => setComparison(null) });
     const readYamlDraft = async () => {
         const draft = draftStore.get();
+        // An unfinished JSON default has no YAML value that round-trips to its edit buffer.
+        const unfinished = draft.inputs.find(input => input.unresolvedDefaultText !== undefined);
+        if (unfinished !== undefined) {
+            const reason = describeWorkflowInputRepair({ valueType: unfinished.valueType, errorCode: 'invalid_input' });
+            if (reason !== null) commands.current?.revealIssue(reason, 'inputs');
+            return null;
+        }
         const definition = readValidation.current?.().normalizedDefinition;
         const yaml = definition
             ? await serializeWorkflowDocumentYamlV1({ ...props.document, definition })
@@ -449,7 +458,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         return hasChanges(draftStore.get()) ? validation.normalizedDefinition : undefined;
     };
     return <RepositoryWorkflowSaveBuffers.Provider value={buffers}><WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
-        documentPresentation={{ editable }}
+        commandsRef={commands} documentPresentation={{ editable }}
         description={props.document.description}
         onChange={onChange}
         machineName={props.machineName} projectTarget={props.seed.project}

@@ -194,7 +194,7 @@ function WorkflowInputRow(props: Readonly<{
     const defaultRepair = defaultInvalid ? describeWorkflowInputRepair({ valueType: input.valueType, errorCode: 'invalid_input' }) : null;
     const rowId = `${props.testIDPrefix}-input-${props.index}`;
     const [typeOpen, setTypeOpen] = React.useState(false);
-    const [moreOpen, setMoreOpen] = React.useState(false);
+    const [moreOpen, setMoreOpen] = React.useState(props.compact && defaultInvalid);
     const moreAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const typeItems = React.useMemo(() => TYPE_ITEMS(rowId), [rowId]);
     const typeId = input.inputType && 'hostType' in input.inputType && input.inputType.hostType === 'agentParticipant'
