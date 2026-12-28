@@ -1168,6 +1168,23 @@ mix-blend-mode: ;`);
     }
   });
 
+  it('leaves a press on the canvas viewport slot to the slot', async () => {
+    const onAddViewport = vi.fn();
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null, onAddViewport });
+    try {
+      // A captured press sends its click to the canvas instead of the slot.
+      const captured = vi.fn();
+      Object.defineProperty(editor.container.querySelector('.dce-canvas')!, 'setPointerCapture', { value: captured, configurable: true });
+      const slot = editor.container.querySelector<HTMLButtonElement>('.dce-addvp')!;
+      await act(async () => studioPointer(slot, 'pointerdown', 20, 20));
+      expect(captured).not.toHaveBeenCalled();
+      await act(async () => slot.click());
+      expect(onAddViewport).toHaveBeenCalledTimes(1);
+    } finally {
+      await editor.unmount();
+    }
+  });
+
   it('a fresh work can make its first page, frame and viewport from the canvas', async () => {
     const work = createPricingWork();
     const onCreateFrame = vi.fn();
@@ -2168,6 +2185,47 @@ it('draws gradient vector handles on the selected layer and a handle drag lands 
     ]);
   } finally { await act(async () => root.unmount()); }
 });
+
+it.each([['nw', -30, -20, { width: '230px', height: '140px' }], ['se', 30, 20, { width: '230px', height: '140px', right: '10px', bottom: '30px' }]] as const)(
+  'keeps the edge across from the %s handle on a layer placed from the right and the bottom', async (handle, dx, dy, styles) => {
+    const frameId = 'pricing-page';
+    const work = createPricingWork();
+    const layerId = layerIdByName(work, frameId, 'Start a Team');
+    const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    layer.styles = { position: 'absolute', right: '40px', bottom: '50px', width: '200px', height: '120px' };
+    const onEdit = vi.fn();
+    const element = document.createElement('div');
+    document.body.append(element);
+    const root = createRoot(element);
+    const computedStyle = window.getComputedStyle;
+    try {
+      await act(async () => root.render(<DesignCanvasEditor work={work} title="Studio" chrome="studio" canEdit
+        initialSelection={{ frameId, layerId }} onEdit={onEdit} readCode={async () => ''} />));
+      const node = element.querySelector<HTMLElement>('[data-dce-placement]')!.shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)!;
+      node.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
+      // Browser boundary: a used style names every inset in pixels, only the typed map still says which are auto.
+      const used: Record<string, string> = { position: 'absolute', left: '100px', top: '100px', right: '40px', bottom: '50px', translate: 'none', rotate: 'none' };
+      window.getComputedStyle = ((target: Element, pseudo?: string) => {
+        const style = computedStyle.call(window, target, pseudo);
+        return target !== node ? style : new Proxy(style, { get: (inner, key) => key === 'getPropertyValue'
+          ? (property: string) => used[property] ?? inner.getPropertyValue(property) : Reflect.get(inner, key, inner) });
+      }) as typeof window.getComputedStyle;
+      Object.assign(node, { computedStyleMap: () => ({ get: (property: string) => property === 'left' || property === 'top' ? 'auto' : used[property] }) });
+      await zoomToActualSize(element);
+      const grip = element.querySelector<HTMLElement>(`[data-design-handle="${handle}"]`)!;
+      await act(async () => {
+        studioPointer(grip, 'pointerdown', 200, 160);
+        studioPointer(grip, 'pointermove', 200 + dx, 160 + dy);
+        studioPointer(grip, 'pointerup', 200 + dx, 160 + dy);
+      });
+      expect(onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [{ op: 'set_styles', nodeId: layerId, styles }]);
+    } finally {
+      window.getComputedStyle = computedStyle;
+      await act(async () => root.unmount());
+      element.remove();
+    }
+  });
 
 it('keeps gradient handles where they were left after reopening, and yields to newer CSS', async () => {
   const frameId = 'pricing-page';

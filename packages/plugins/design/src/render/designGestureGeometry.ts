@@ -88,14 +88,14 @@ export function designPositionPatch(
     dy = 0;
   }
   if (sizeDelta && anchored) {
-    // A trailing inset locates the far edge. On a leading-edge resize that edge's delta is zero.
+    // A trailing inset locates the far edge. On a leading-edge resize that edge's delta is zero, whatever the zoom rounds.
     if (styles.right && styles.right !== 'auto' && (!styles.left || styles.left === 'auto')) {
-      const rightDelta = dx + sizeDelta.width;
+      const rightDelta = Number((dx + sizeDelta.width).toFixed(6));
       if (rightDelta) position.right = offset(styles.right, -rightDelta);
       dx = 0;
     }
     if (styles.bottom && styles.bottom !== 'auto' && (!styles.top || styles.top === 'auto')) {
-      const bottomDelta = dy + sizeDelta.height;
+      const bottomDelta = Number((dy + sizeDelta.height).toFixed(6));
       if (bottomDelta) position.bottom = offset(styles.bottom, -bottomDelta);
       dy = 0;
     }

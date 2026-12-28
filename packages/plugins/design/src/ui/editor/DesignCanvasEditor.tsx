@@ -3244,7 +3244,9 @@ function Canvas(props: CanvasProps) {
       viewport,
       store,
       isChrome: event => isDesignEditableEvent(event) || event.composedPath().some(target =>
-        target instanceof Element && target.matches('.dce-flt, .dce-canvas-empty')),
+        // The slot takes its own press; a wheel, a pan or a drawing tool over it still reaches the canvas.
+        target instanceof Element && (target.matches('.dce-flt, .dce-canvas-empty')
+          || (event.type === 'pointerdown' && event.button === 0 && store.tool() === 'select' && target.matches('.dce-addvp')))),
       hitTest: event => {
         const hit = entry(placementOf(event));
         const found = hit?.renderer.layerIdAt(event) ?? null;
@@ -3269,8 +3271,14 @@ function Canvas(props: CanvasProps) {
         const current = gestureEntry;
         const drawn = current ? drawnStyles(current, layerId) : undefined;
         if (!drawn) return {};
+        // A used style gives every inset in pixels. An edge the design left open stays open, so a resize holds the
+        // edge the layer is placed from.
+        const typed = drawn.node.computedStyleMap?.();
+        const open = (property: string) => typed ? String(typed.get(property)) === 'auto' : !drawn.authored[property];
         return Object.fromEntries([
           ...Object.entries(drawn.position),
+          ...([['left', 'right'], ['top', 'bottom']] as const).flatMap(([leading, trailing]) =>
+            open(leading) && !open(trailing) ? [[leading, 'auto']] : []),
           // Gradient handles edit the authored gradient (computed values resolve tokens and lose the authored form).
           ...DESIGN_GRADIENT_PROPERTIES.flatMap(property => drawn.authored[property] === undefined ? []
             : [[property, drawn.authored[property]!.replace(/\s*!important\s*$/iu, '')]]),
