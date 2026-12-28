@@ -245,21 +245,16 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                     sessionId: result.sessionId,
                     signal: input.signal,
                 });
-                completed = opened.status === 'opened'
-                    ? {
-                        v: 1,
-                        type: 'opened',
-                        sessionId: result.sessionId,
-                        disposition: result.disposition,
-                        delivery: result.delivery,
-                    }
-                    : {
-                        v: 1,
-                        type: 'openPending',
-                        sessionId: result.sessionId,
-                        disposition: result.disposition,
-                        delivery: result.delivery,
-                    };
+                completed = {
+                    v: 1,
+                    type: opened.status === 'opened' ? 'opened' : 'openPending',
+                    sessionId: result.sessionId,
+                    disposition: result.disposition,
+                    delivery: result.delivery,
+                    ...(result.preparedReviewWorkspace === undefined
+                        ? {}
+                        : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
+                };
             }
             return {
                 start: completed,

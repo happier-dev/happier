@@ -201,7 +201,7 @@ function projectStartResult(
         }
         case 'linked': {
             const review = reviewContinuationFor(input, result);
-            const preparedReviewWorkspace = result.delivery === 'outcomeUnknown'
+            const preparedReviewWorkspace = result.finalOpen === 'deferred' || result.delivery === 'outcomeUnknown'
                 ? preparedReviewWorkspaceForWire(result.workspace)
                 : undefined;
             return {
