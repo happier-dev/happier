@@ -1,4 +1,4 @@
-import type { RegistryUpstreamCheckV1 } from '@happier-dev/protocol/registries';
+import { RegistryFetchErrorV1, type RegistryUpstreamCheckV1 } from '@happier-dev/protocol/registries';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { readInstalledPluginUpdateCandidate } from '@/plugins/daemon/updateCandidate';
 import type { RegistryUpdateTrackerV1 } from '@happier-dev/protocol/registries/updates/registryUpdateCheckV1';
@@ -33,6 +33,8 @@ export function createPluginRegistryUpdateTracker(input: Omit<Parameters<typeof 
                 && (!candidate.candidateIntegrity || !installedIntegrity || candidate.candidateIntegrity === installedIntegrity))
               ? 'current' : 'update_available',
             latest: { kind: 'version', version: candidate.candidateVersion } }
+          : candidate.reason.cause instanceof RegistryFetchErrorV1 && candidate.reason.cause.status.state === 'rate_limited'
+          ? { state: 'unchecked', reason: candidate.reason.cause.status }
           : { state: 'unchecked', reason: { state: candidate.reason.code === 'authentication_required' || candidate.reason.code === 'authentication_failed'
             ? 'auth_failed' : candidate.reason.code === 'rate_limited' ? 'rate_limited'
             : candidate.reason.code === 'server_error' || candidate.reason.code === 'request_failed' ? 'unreachable' : 'invalid_source' } };
