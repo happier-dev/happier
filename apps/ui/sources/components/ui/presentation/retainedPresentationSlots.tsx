@@ -11,7 +11,7 @@ import { useRetainedDetailsTabNode } from '@/components/appShell/panes/details/w
 import { RightSidebarActionsContext } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import { SessionCockpitBottomChromeHeightContext, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { RetainedPresentationEntryLifetime, RetainedPresentationInlineLifetime } from './retainedPresentationEntryLifetime';
-import { intersectRetainedPresentationRects, observeWebRetainedPresentationLayout, readWebRetainedPresentationGeometry } from './retainedPresentationGeometry';
+import { intersectRetainedPresentationRects, observeWebRetainedPresentationLayout, readWebRetainedPresentationGeometry, scrollTargetCanMoveNode } from './retainedPresentationGeometry';
 import { requireReactDOM } from '@/utils/web/reactDomCjs';
 import { RetainedPresentationSlotGeometryProvider } from './retainedPresentationSlotGeometry';
 import { resolvePaneUnderlayAccessibilityProps } from '@/components/ui/panels/ModalPaneBoundary';
@@ -344,7 +344,7 @@ export const RetainedPresentationPortalHost = React.memo(function RetainedPresen
         if (!store || !geometryDemanded || Platform.OS !== 'web' || typeof window === 'undefined') return;
         const refresh = (event: Event) => {
             store.refreshPortalGeometry(event.target);
-            if (event.type !== 'scroll' || scrollTargetCanMoveOverlay(event.target, overlayRef.current)) {
+            if (event.type !== 'scroll' || scrollTargetCanMoveNode(event.target, overlayRef.current)) {
                 measureOrigin();
             }
         };
@@ -386,15 +386,6 @@ export const RetainedPresentationPortalHost = React.memo(function RetainedPresen
         </View>
     );
 });
-
-function scrollTargetCanMoveOverlay(target: EventTarget | null, overlay: unknown): boolean {
-    if (typeof window !== 'undefined' && target === window) return true;
-    if (typeof document !== 'undefined' && target === document) return true;
-    if (typeof Node !== 'undefined' && target instanceof Node && overlay instanceof Node) {
-        return target === overlay || target.contains(overlay);
-    }
-    return false;
-}
 
 const RetainedPresentationPortalSlot = React.memo(function RetainedPresentationPortalSlot({ entry, origin }: Readonly<{ entry: RetainedPresentationSlotEntry; origin: Readonly<{ x: number; y: number }> }>) {
     const store = React.useContext(RetainedPresentationSlotsContext);

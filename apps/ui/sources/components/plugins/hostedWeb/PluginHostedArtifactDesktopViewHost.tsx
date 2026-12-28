@@ -9,6 +9,7 @@ import { StyleSheet, View } from 'react-native';
 
 import type { BrowserFrameNavigationCommand } from '@/components/browser/frame/types';
 import type { HostedPluginBridgeConfig } from '@/components/browser/adapters/HostedPluginTarget.web';
+import { scrollTargetCanMoveNode } from '@/components/ui/presentation/retainedPresentationGeometry';
 import { invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 
 import {
@@ -492,10 +493,17 @@ function PluginHostedArtifactDesktopViewLifetime(props: DesktopArtifactViewProps
             ? new globalEvents.ResizeObserver(scheduleBoundsSync)
             : null;
         if (node && observer) observer.observe(node as unknown as Element);
+        const syncAfterScroll = (event: Event) => {
+            if (lastVisibleRef.current === true && scrollTargetCanMoveNode(event.target, node)) {
+                scheduleBoundsSync();
+            }
+        };
         globalEvents.addEventListener?.('resize', scheduleBoundsSync);
+        globalEvents.addEventListener?.('scroll', syncAfterScroll, { capture: true, passive: true });
         return () => {
             observer?.disconnect();
             globalEvents.removeEventListener?.('resize', scheduleBoundsSync);
+            globalEvents.removeEventListener?.('scroll', syncAfterScroll, true);
             const pending = pendingBoundsFrameRef.current;
             if (pending !== null) {
                 pendingBoundsFrameRef.current = null;
