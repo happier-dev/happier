@@ -8,7 +8,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WorkflowTriggerSetV1Schema} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
     AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionReconcileRequestSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
@@ -4059,6 +4059,143 @@ describe('Board digest sheet over the Account trigger owner', () => {
             expect(rows).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
+
+    it.each(['body', 'alwaysAtEnd', 'onRunFailure', 'child', 'runtime input'] as const)(
+        'estimates a saved query from an ordinary Workflow schedule (%s)', async location => {
+            const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+            const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+            const { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+            const { parseQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+            const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            const { formatUsageCost } = await import('@/utils/format/usageNumbers');
+            const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+            const { DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+            const execute = vi.fn((raw: unknown) => {
+                const { input } = ActionInvokeInputSchema.parse(raw);
+                const query = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
+                expect(query.pricing).toEqual({ kind: 'estimate' });
+                return { ok: true, operation: 'statement.run', results: [],
+                    cost: { estimatedUsd: query.savedQuery.revision === 1 ? 0.75 : 1.25, estimatedBytesAccuracy: 'upper_bound' } };
+            });
+            await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId,
+                actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
+                execute: (input, context) => execute(context.invocation?.selectedActionInput?.input ?? input) });
+            const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+            const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+            const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+            const identity = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+            const sourceCustody = { kind: 'bundled_first_party' as const,
+                packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'database-build' } };
+            const executionOrigin = { serverIdentityId: homeServerIdentityId!, sourceRef: {
+                machineId: project.machineId, pluginId: identity.pluginId, sourceCustody,
+            } };
+            const installedPackagesById = { [identity.pluginId]: {
+                id: identity.pluginId, displayName: 'Database Workbench', version: '1.0.0', enabled: true,
+                source: { kind: 'bundled' as const, locator: identity.pluginId }, occurrenceId: 'database-install',
+                executionOrigin, sourceCustody, declaresContributionPoints: false,
+            } };
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById,
+                actionsById: { [buildQualifiedPluginContributionKey(identity)]: {
+                    id: identity.localId, pluginId: identity.pluginId, title: 'Run a saved query',
+                    scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' },
+                    dangerLevel: 'safe', readOnly: true, available: true, occurrenceId: 'database-install', executionOrigin,
+                    authorization: { generation: { targetGeneration: 'database-install', desiredGeneration: 'database-install', appliedGeneration: 'database-install' },
+                        resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] },
+                } } });
+            const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+            const { readPluginUiContributionOrigin, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+            const { EMPTY_PLUGIN_UI_PROJECTION, createPluginUiProjectedActionResolver } = await import('@/sync/domains/plugins/ui/projection');
+            const union = unionPluginUiProjections([{ machineId: project.machineId, serverId, serverIdentityId: homeServerIdentityId!,
+                selectableExecutionOrigins: [executionOrigin], phase: 'current', interactionEnabled: true,
+                projection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: projection.actionsById, installedPackagesById } }],
+            new Map([[identity.pluginId, executionOrigin]]));
+            const resolve = createPluginUiProjectedActionResolver(union.pluginUiProjection?.actionsById);
+            expect(readPluginUiContributionOrigin(resolve(identity)!)).toMatchObject({ machineId: project.machineId, phase: 'current', interactionEnabled: true });
+            onTestFinished(publishCommittedAppShellPluginUiProjection(() => union.pluginUiProjection));
+            home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+            installSessionActionRpcBoundary(request => {
+                if (request.method.endsWith(`:${RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ}`)) {
+                    return { ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
+                }
+                if (request.method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)) {
+                    return { protocolVersion: 1, projection };
+                }
+                throw new Error(`Unexpected saved query fixture RPC: ${request.method}`);
+            });
+            type Definition = NonNullable<React.ComponentProps<typeof WorkflowTriggerSection>['definition']>;
+            const savedQuery = (revision: number) => ({ ownerAccountId: 'account-a', rowId: 'weekly-orders', revision });
+            const query = (revision: number): Definition['blocks'][number] => ({
+                kind: 'action', id: 'query', actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+                input: { operation: { kind: 'literal', value: 'statement.run' }, mode: { kind: 'literal', value: 'read' },
+                    parameters: { kind: 'literal', value: [] },
+                    savedQuery: location === 'runtime input'
+                        ? { kind: 'result', producer: { blockId: 'pick-query', scope: { kind: 'current' } }, path: [] }
+                        : { kind: 'literal', value: savedQuery(revision) } },
+            });
+            const definitionId = '12000000-0000-4000-8000-000000000001';
+            const child = (revision: number) => ({ version: 1, blocks: [query(revision)] });
+            const metadata = { title: 'Read weekly orders' };
+            const created = location === 'child' ? await createWorkflowDefinition({
+                definitionId, definition: child(1), metadata,
+            }) : null;
+            const definition: Definition = {
+                defaults: {},
+                blocks: location === 'body' || location === 'runtime input' ? [query(1)]
+                    : location === 'child' ? [{ kind: 'workflow', id: 'child', workflowRef: definitionId, input: {} }] : [],
+                ...(location === 'alwaysAtEnd' || location === 'onRunFailure' ? { [location]: [query(1)] } : {}),
+            };
+            function Editor() {
+                const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>(
+                    { adds: [], updates: {}, removes: [] });
+                return <WorkflowTriggerSection testIDPrefix="query-workflow" set={null} presentation="sentence"
+                    draft={draft} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+                    whereTarget={project} whereSummary={null} inputs={[]} definition={definition} />;
+            }
+            const row = 'query-workflow-trigger-query-estimate';
+            const open = async () => {
+                const screen = await renderAccountScreen(<Editor />);
+                const menu = () => screen.findAllByType(DropdownMenu)
+                    .find(node => node.props.testID === 'query-workflow-sentence-add-trigger-menu')!;
+                await act(async () => menu().props.onOpenChange(true));
+                await act(async () => menu().props.onSelect('schedule'));
+                return screen;
+            };
+            const assertEstimate = async (revision: number, amount: number) => {
+                const previousRequests = execute.mock.calls.length;
+                const screen = await open();
+                try {
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(row)?.props.disabled).toBe(false));
+                    expect(execute).toHaveBeenCalledTimes(previousRequests);
+                    await screen.pressByTestIdAsync(row);
+                    await waitForHomeGovernance(() => expect(execute, screen.getTextContent()).toHaveBeenCalledTimes(previousRequests + 1));
+                    const price = t('workflows.triggers.editor.queryEstimateUpperBound', { amount: formatUsageCost(amount, 'USD') });
+                    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(price));
+                    expect(execute.mock.lastCall?.[0]).toEqual({
+                        action: identity,
+                        expectedContributorOccurrenceId: 'database-install',
+                        input: { operation: 'statement.run', mode: 'read', savedQuery: savedQuery(revision),
+                            parameters: [], pricing: { kind: 'estimate' } },
+                    });
+                    expect(rows).toHaveLength(0);
+                } finally { await screen.unmount(); }
+            };
+            if (location === 'runtime input') {
+                const screen = await open();
+                try {
+                    expect(screen.findByTestId(row)?.props.disabled).toBe(true);
+                    expect(screen.getTextContent()).toContain(t('workflows.triggers.editor.queryEstimateUnavailable'));
+                    expect(execute).not.toHaveBeenCalled();
+                } finally { await screen.unmount(); }
+                return;
+            }
+            await assertEstimate(1, 0.75);
+            if (created) {
+                await updateWorkflowDefinition({ definitionId, expectedRevision: created.revision, definition: child(2), metadata });
+                await assertEstimate(2, 1.25);
+            }
+        });
 
     it('quotes the Board widgets chosen in an ordinary Workflow schedule', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');

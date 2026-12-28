@@ -5,7 +5,7 @@ import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/work
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { getWorkflowDefinition, listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { readWorkflowFlowChildren } from './readWorkflowFlowChildren';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -16,9 +16,13 @@ import { affectsSelectedWorkflowDefinition } from '../library/workflowLibraryRea
 const EMPTY_CHILDREN: Readonly<Record<string, WorkflowDefinitionV1>> = Object.freeze({});
 
 /** Demand-only editor preview. It neither changes the draft nor supplies Run snapshot authority. */
-export function useWorkflowFlowChildren(definition: WorkflowDefinitionV1 | null, enabled: boolean) {
-    const accountLifetime = useWorkflowAccountLifetime();
-    const activeLifetime = useActiveServerAccountScopeLifetime();
+export function useWorkflowFlowChildren(
+    definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0] | null,
+    enabled: boolean,
+    explicitLifetime?: ServerAccountScopeLifetime | null,
+) {
+    const accountLifetime = useWorkflowAccountLifetime(explicitLifetime);
+    const activeLifetime = useActiveServerAccountScopeLifetime(accountLifetime === undefined);
     const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const scope = lifetime?.scope ?? null;
     const scopeKey = scope === null ? null : serverAccountScopeKeySuffix(scope);
