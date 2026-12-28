@@ -10,8 +10,12 @@ import type {
   ExternalSessionPriorStableStorageV1,
   LinkedExternalSessionQualifiedIdentityV1,
 } from '@happier-dev/protocol';
+import { projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import {
   createBoundedAgentExternalSessionsContribution,
   EXTERNAL_SESSIONS_INVOCATION_POLICY,
@@ -111,6 +115,7 @@ import {
 
 import { createDefaultExternalSessionMaterializeActionExecutor } from './materializeDefault';
 import { listExternalSessionOperationRecords } from './operationRecordStore';
+import { createDefaultExternalSessionTakeoverStartActionExecutor } from './takeoverStartAction';
 
 const roots: string[] = [];
 const loopbackServers: Server[] = [];
@@ -222,6 +227,48 @@ function createRealContributionProviderOps(input: Readonly<{
   return { pageTranscript, readAfterTranscript, readAfterValues };
 }
 
+function exposeLinkedSource(input: Readonly<{
+  agentId: string;
+  qualifiedIdentity: LinkedExternalSessionQualifiedIdentityV1;
+  remoteSessionId: string;
+  source: AgentExternalSessionSource;
+}>, providerOps: Pick<ExternalSessionExecutionSurface, 'pageTranscript' | 'readAfterTranscript'>) {
+  const metadata = {
+    externalSessionV1: {
+      v: 1,
+      agentId: input.agentId,
+      machineId: 'machine-1',
+      remoteSessionId: input.remoteSessionId,
+      source: input.source,
+      qualifiedIdentity: input.qualifiedIdentity,
+      linkedAtMs: 1,
+    },
+  };
+  loadLinkedExternalSessionMock.mockResolvedValue({
+    ok: true,
+    session: {
+      rawSession: { currentStorageState: 'machine_only', metadataVersion: 7 },
+      metadata,
+      sessionPath: null,
+      agentId: input.agentId,
+      machineId: 'machine-1',
+      remoteSessionId: input.remoteSessionId,
+      linkGeneration: 'link-1',
+      source: input.source,
+    },
+  });
+  resolveSurfaceMock.mockResolvedValue({
+    sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
+    occurrenceId: 'plugin-occurrence-1',
+    resource: {
+      pluginOccurrenceId: 'contribution-1',
+      retirementSignal: new AbortController().signal,
+    },
+    providerOps,
+  });
+  return metadata;
+}
+
 async function runRealContributionMaterialization(input: Readonly<{
   activeServerDir: string;
   agentId: string;
@@ -240,38 +287,7 @@ async function runRealContributionMaterialization(input: Readonly<{
     token: 'token',
     encryption: { type: 'legacy', secret: new Uint8Array([1]) },
   });
-  loadLinkedExternalSessionMock.mockResolvedValue({
-    ok: true,
-    session: {
-      rawSession: { currentStorageState: 'machine_only', metadataVersion: 7 },
-      metadata: {
-        externalSessionV1: {
-          v: 1,
-          agentId: input.agentId,
-          machineId: 'machine-1',
-          remoteSessionId: input.remoteSessionId,
-          source: input.source,
-          qualifiedIdentity: input.qualifiedIdentity,
-          linkedAtMs: 1,
-        },
-      },
-      sessionPath: null,
-      agentId: input.agentId,
-      machineId: 'machine-1',
-      remoteSessionId: input.remoteSessionId,
-      linkGeneration: 'link-1',
-      source: input.source,
-    },
-  });
-  resolveSurfaceMock.mockResolvedValue({
-    sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
-    occurrenceId: 'plugin-occurrence-1',
-    resource: {
-      pluginOccurrenceId: 'contribution-1',
-      retirementSignal: new AbortController().signal,
-    },
-    providerOps: transcriptOps ?? providerOps,
-  });
+  exposeLinkedSource(input, transcriptOps ?? providerOps);
   prepareItemMock.mockImplementation(async ({ item }: { item: { id: string } }) => ({
     localId: `history:${item.id}`,
     sidechainId: null,
@@ -418,6 +434,61 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(async (root) => {
     await rm(root, { recursive: true, force: true });
   }));
+});
+
+it('admits a takeover when the last Cursor record contains text and a tool call', async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), 'happier-cursor-takeover-'));
+  roots.push(homeDir);
+  const history = await openCursorHistory(homeDir);
+  try {
+    history.writeAnswer();
+    const metadata = exposeLinkedSource(history, history.providerOps);
+    readCredentialsMock.mockResolvedValue({ token: 'token', encryption: null });
+    fetchSessionByIdMock.mockResolvedValue({
+      id: 'session-cursor-takeover',
+      currentStorageState: 'machine_only',
+      encryptionMode: 'plain',
+      metadata: JSON.stringify(metadata),
+      metadataVersion: 7,
+      agentState: null,
+      agentStateVersion: 0,
+    });
+    const baseUrl = await startLoopbackJsonServer((url) => url.pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1
+      ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
+      : undefined);
+    const executor = createDefaultExternalSessionTakeoverStartActionExecutor({
+      activeServerDir: homeDir,
+      operationExclusion: createExternalSessionOperationExclusion({
+        activeServerDir: homeDir, ownerId: 'cursor-takeover-test',
+      }),
+      publishProgress: async () => undefined,
+      runAdmitted: async (record) => ({ ok: true, progress: projectExternalSessionOperationProgressV1(record) }),
+      sendHistoricalCommand: async (command) => inspectAuthorityResponse(command, machineOnlyPriorStableStorage)
+        ?? { v: 1, kind: 'error', errorCode: 'invalid_state', message: `Unexpected command: ${command.kind}` },
+    });
+    const result = await runWithServerHttpBaseUrl(baseUrl, () => executor.start({
+      request: {
+        v: 1,
+        idempotencyKey: 'cursor-takeover-history',
+        sessionId: 'session-cursor-takeover',
+        source: {
+          machineId: 'machine-1',
+          remoteSessionId: history.remoteSessionId,
+          qualifiedIdentity: history.qualifiedIdentity,
+          linkGeneration: 'link-1',
+        },
+        plan: 'takeover',
+        targetStorageMode: 'persisted',
+        targetDirectory: homeDir,
+        targetRuntimeMode: 'terminal',
+      },
+    }));
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ok: true, progress: { status: 'awaiting_user_resume' },
+    });
+  } finally {
+    history.close();
+  }
 });
 
 describe('default external session materialize capture', () => {

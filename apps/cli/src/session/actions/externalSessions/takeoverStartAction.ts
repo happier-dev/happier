@@ -43,7 +43,6 @@ type TakeoverSemanticRequest = Extract<
 >;
 type TakeoverStartIntent = ExternalSessionTakeoverStartInputV1['request'];
 const TAKEOVER_SOURCE_CAPTURE_MAX_BYTES = 512 * 1024;
-const TAKEOVER_SOURCE_CAPTURE_MAX_ITEMS = 1;
 
 export async function captureExternalSessionTakeoverSourceSnapshot(
   readPage: () => Promise<Partial<Pick<ExternalSessionTranscriptPage, 'tailCursor' | 'diagnostics'>>>,
@@ -275,7 +274,6 @@ export function createDefaultExternalSessionTakeoverStartActionExecutor(
           remoteSessionId: loaded.session.remoteSessionId,
           direction: 'older',
           maxBytes: TAKEOVER_SOURCE_CAPTURE_MAX_BYTES,
-          maxItems: TAKEOVER_SOURCE_CAPTURE_MAX_ITEMS,
         }),
       );
       return {
