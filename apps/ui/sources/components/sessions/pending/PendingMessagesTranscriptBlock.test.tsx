@@ -3347,7 +3347,16 @@ describe('PendingMessagesTranscriptBlock', () => {
         }
     });
 
-    it('names the missing model for a blocked input even when delivery reports provider unavailable', async () => {
+    it('opens the Session model picker from the missing-model blocked input', async () => {
+        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
+        const openActionChip = vi.fn(() => true);
+        onTestFinished(registerSessionComposerPresentationTarget({ serverId: homeA, sessionId: 's1' }, {
+            readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: '', references: [], attachments: [], layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true }, state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+            readRevision: () => 0, replace: () => 0,
+            submitDraft: async () => ({ ok: true, result: {} }),
+            openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
+        }));
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: true };
         const blocked: PendingMessage = {
@@ -3365,6 +3374,14 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:retired-model')?.props.children)
             .toBe(t('session.startFailure.modelUnavailable'));
+        await screen.pressByTestIdAsync('pendingMessages.chooseModel:retired-model');
+        expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+        expect(pendingWrites).toEqual([]);
+
+        await hoverPendingMessageRow(screen, 'retired-model');
+        await screen.pressByTestIdAsync('pendingMessages.sendNow:retired-model');
+        await expectSendNowAction({ localId: 'retired-model', deliveryIntent: 'interrupt_and_send' });
+        expect(pendingWrites).toHaveLength(1);
     });
 
     it('shows why a Follow report was held before provider delivery', async () => {

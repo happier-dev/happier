@@ -1,8 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AgentSessionRuntimeEventV1Schema, deriveAccountMachineKeyFromRecoverySecret, renderSessionInputContextPromptV1, type AgentSessionRuntimeEvent } from '@happier-dev/protocol';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { decodeBase64 } from 'privacy-kit';
 import Fastify from 'fastify';
 import axios from 'axios';
@@ -984,7 +985,7 @@ describe('consumed ACP input → host turn → Pending', () => {
         }
     });
 
-    it.each(['failed', 'lost', 'blocked', 'historical', 'recovered', 'recovery-lost', 'rejected', 'metadata-only-hard-cap'] as const)('settles only witnessed consumption (%s)', async scenario => {
+    it.each(['failed', 'lost', 'blocked', 'historical', 'recovered', 'recovery-lost', 'rejected', 'metadata-only-hard-cap', 'retired-model'] as const)('settles only witnessed consumption (%s)', async scenario => {
         harness.resetEnv();
         if (scenario === 'metadata-only-hard-cap') vi.stubEnv('HAPPIER_ACP_TURN_HARD_CAP_TIMEOUT_MS', '250');
         const authentication = createPresentUserSessionAccessAuthentication();
@@ -1018,8 +1019,49 @@ describe('consumed ACP input → host turn → Pending', () => {
         const localId = `consumed-${randomUUID()}`;
         const retryLocalId = `${localId}-retry`;
         const responseReleasePath = join(harness.baseDir, `recovery-response-${session.id}`);
+        const attemptsPath = join(harness.baseDir, `model-attempts-${session.id}`);
+        const target = 'agent:happier.agent.custom-acp/custom-acp:definition:qa-fixture';
+        const retired = { agentTargetKey: target, providerConnectionId: null, modelId: 'retired' } as const;
+        const chosen = { ...retired, modelId: 'local' };
+        const later = { ...retired, modelId: 'other' };
+        let armed: typeof chosen | null = null;
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+            mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+        const pendingUrl = origin + '/v2/sessions/' + session.id + '/pending';
+        const headers = { Authorization: 'Bearer ' + token };
+        const mentionToken = '@src/index.ts';
+        const promptText = (id: string) => `${mentionToken} ${id}`;
+        const mention = { kind: 'happier.file', ref: 'file:src/index.ts', token: mentionToken, start: 0, end: mentionToken.length };
+        const attachment = { id: 'report', name: 'report.txt', path: '.happier/uploads/messages/again/report.txt', sizeBytes: 42 };
+        const enqueueModel = async (id: string, model: typeof retired | typeof later) => {
+            const host = buildTrustedHostSessionInputAdmissionV1('ui');
+            const meta = withSessionMessageModelSelectionV1(withSessionInputRequestV1(
+                {
+                    [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance,
+                    permissionMode: 'read-only',
+                    happier: { kind: 'attachments.v1', payload: { attachments: [attachment] } },
+                    happierStructuredInputV1: { v: 1, mentions: [mention] },
+                }, host.request),
+            { v: 1, updatedAt: 1, ref: model });
+            const ciphertext = encodeBase64(encrypt(sessionKey, 'dataKey', {
+                role: 'user', content: { type: 'text', text: promptText(id) }, meta,
+            }));
+            expect((await axios.post(pendingUrl, {
+                localId: id, messageRole: 'user', ciphertext, requestedAction: { v: 1, kind: id === localId ? 'send_now' : 'enqueue' },
+            }, { headers })).data).toMatchObject({ didWrite: true });
+        };
         const request = { actorUserId: owner.id, sessionId: session.id, localId, authentication };
-        expect(await enqueuePendingMessage({ ...request, ciphertext: sealInput('original-input'), requestedAction: { v: 1, kind: 'send_now' } })).toMatchObject({ ok: true });
+        if (scenario === 'retired-model') {
+            registerPermissionModeMessageQueueBinding({ session: client, queue, agentTargetKey: target,
+                getCurrentPermissionMode: () => 'default', getCurrentPermissionModeUpdatedAt: () => 10, setCurrentPermissionMode() {},
+                inFlightSteer: {
+                    readActiveModelSelection: () => retired, readArmedModelSelection: () => armed,
+                    isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+                    steerText: async () => {}, registerProviderAcceptedEffect() {},
+                },
+            });
+            await enqueueModel(localId, retired);
+        } else expect(await enqueuePendingMessage({ ...request, ciphertext: sealInput('original-input'), requestedAction: { v: 1, kind: 'send_now' } })).toMatchObject({ ok: true });
         expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force',
             deliveryTiming: 'after_foreground_ready' })).toMatchObject({ type: 'materialized', localId });
         if (scenario === 'blocked' || scenario === 'historical') {
@@ -1045,15 +1087,35 @@ describe('consumed ACP input → host turn → Pending', () => {
         // error pass through the real transport, producer and host lifecycle.
         const script = writeAcpTestAgentScript({ dir: harness.baseDir, fileName: `consumed-${scenario}.mjs`, source: `
             import { createInterface } from 'node:readline';
-            import { existsSync } from 'node:fs';
+            import { appendFileSync, existsSync } from 'node:fs';
+            let model = 'retired';
+            const modelOptions = () => [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+                options: ['retired', 'local', 'other'].map(value => ({ value, name: value })) }];
             const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
             let promptCount = 0;
             for await (const line of createInterface({ input: process.stdin })) {
                 const request = JSON.parse(line);
                 if (request.method === 'initialize') send({ id: request.id, result: { protocolVersion: 1, agentCapabilities: {} } });
-                else if (request.method === 'session/new') send({ id: request.id, result: { sessionId: 'provider-consumed' } });
+                else if (request.method === 'session/new') send({ id: request.id, result: { sessionId: 'provider-consumed',
+                    ...(${JSON.stringify(scenario)} === 'retired-model' ? { configOptions: modelOptions() } : {}) } });
+                else if (request.method === 'session/set_config_option') {
+                    model = request.params.value;
+                    send({ id: request.id, result: { configOptions: modelOptions() } });
+                }
                 else if (request.method === 'session/prompt') {
                     promptCount += 1;
+                    if (${JSON.stringify(scenario)} === 'retired-model') {
+                        appendFileSync(${JSON.stringify(attemptsPath)}, JSON.stringify([model, request.params.prompt[0]?.text]) + '\\n');
+                        if (model === 'retired') send({ id: request.id, error: {
+                            code: -32602, message: 'Model retired does not exist', data: { reason: 'model_not_found', modelId: model },
+                        } });
+                        else {
+                            send({ method: 'session/update', params: { sessionId: request.params.sessionId,
+                                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply from ' + model } } } });
+                            send({ id: request.id, result: { stopReason: 'end_turn' } });
+                        }
+                        continue;
+                    }
                     if (${JSON.stringify(scenario)} === 'metadata-only-hard-cap') {
                         const metadata = () => {
                             for (const update of [{ sessionUpdate: 'current_mode_update', currentModeId: 'metadata-only-mode' },
@@ -1130,6 +1192,59 @@ describe('consumed ACP input → host turn → Pending', () => {
             turn.observeRuntimeEvent(event);
         });
         try {
+            if (scenario === 'retired-model') {
+                const pending = (id: string) => db.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId: session.id, localId: id } },
+                });
+                const waitForModelRefusal = () => waitForCondition(async () => (await pending(localId))?.deliveryState === 'blocked',
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'native model refusal stored at the Home' });
+                let modelRevision = 0;
+                const dispatch = async (turnId: string, expectedLocalId: string) => {
+                    const input = await waitForNextPermissionModeMessage({ messageQueue: queue, session: client,
+                        abortSignal: AbortSignal.timeout(5_000), pendingQueueDeliveryTiming: 'after_foreground_ready' });
+                    if (!input || !input.mode.modelSelection || !input.message.localId) throw new Error('Pending input had no authored model');
+                    expect(input).toMatchObject({
+                        message: { localId: expectedLocalId, attachments: [attachment], structuredInput: { mentions: [mention] } },
+                    });
+                    const nextModel = input.mode.modelSelection.modelId;
+                    const configured = await providerSession.updateConfiguration({
+                        mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: null, updatedAtMs: 0 },
+                        model: { value: nextModel, updatedAtMs: ++modelRevision, selectionSource: 'explicit' }, options: {},
+                    });
+                    expect(configured).toMatchObject({ status: 'applied' });
+                    await runtime.sendTurnPrompt(input.message.text, { localId: input.message.localId, turnId });
+                    return input.mode.permissionMode;
+                };
+                const readAttempts = async () => (await readFile(attemptsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+                expect(await dispatch('retired-model-first', localId)).toBe('read-only');
+                await waitForModelRefusal();
+                const refused = await pending(localId);
+                expect(refused).toMatchObject({
+                    authorAccountId: owner.id,
+                    deliveryBlockedReason: 'provider_unavailable_before_acceptance',
+                    deliveryFailure: { failureCause: { code: 'provider_model_not_found' } },
+                });
+                expect(await readAttempts()).toEqual([['retired', promptText(localId)]]);
+                await enqueueModel(retryLocalId, later);
+                armed = chosen;
+                expect((await axios.patch(pendingUrl + '/' + localId + '/action', {
+                    requestedAction: { v: 1, kind: 'send_now' },
+                }, { headers })).data).toMatchObject({ didUpdate: true });
+                const rearmed = await pending(localId);
+                const retryMode = await dispatch('retired-model-retry', localId);
+                await waitForCondition(async () => (await readAttempts()).length >= 2,
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'the retained input reaches the ACP agent a second time' });
+                expect(await readAttempts()).toEqual([['retired', promptText(localId)], ['local', promptText(localId)]]);
+                expect(retryMode).toBe('default');
+                expect(rearmed).toMatchObject({ requestedAction: { sentAgainAfterRefusal: true }, content: refused?.content });
+                await waitForCondition(async () => (await pending(localId)) === null,
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'the same retained input settles' });
+                expect(await dispatch('retired-model-later', retryLocalId)).toBe('read-only');
+                await waitForCondition(async () => (await pending(retryLocalId)) === null,
+                    { timeoutMs: 5_000, intervalMs: 10, label: 'the queued follower settles' });
+                expect(await readAttempts()).toEqual([['retired', promptText(localId)], ['local', promptText(localId)], ['other', promptText(retryLocalId)]]);
+                return;
+            }
             await runtime.sendTurnPrompt('reply', { localId, turnId: `turn-${localId}` });
             await waitForCondition(() => events.some(event => scenario === 'metadata-only-hard-cap'
                 ? event.kind === 'input-custody-unknown' || event.kind === 'turn-failed'

@@ -5781,16 +5781,17 @@ describe("pendingMessageService (shared sessions)", () => {
     });
 
     it.each([
-        { name: "a person sends a refused message again", refused: true, person: true, marked: true },
-        { name: "something else sends a refused message again", refused: true, person: false, marked: false },
-        { name: "a person sends a waiting message now", refused: false, person: true, marked: false },
-    ])("tells the computer whether $name", async ({ refused, person, marked }) => {
+        { name: "a person sends a refused message again", reason: "provider_rejected_before_acceptance", person: true, marked: true },
+        { name: "something else sends a refused message again", reason: "provider_rejected_before_acceptance", person: false, marked: false },
+        { name: "a person tries a temporarily unavailable provider again", reason: "provider_unavailable_before_acceptance", person: true, marked: false },
+        { name: "a person sends a waiting message now", reason: null, person: true, marked: false },
+    ] as const)("tells the computer whether $name", async ({ reason, person, marked }) => {
         const owner = await createAccount("pending-sent-again");
         const session = await createSession(owner.id);
         const localId = `pending-sent-again-${randomUUID()}`;
         const input = { actorUserId: owner.id, sessionId: session.id, localId };
         await enqueuePendingMessage({ ...input, ciphertext: "unchanged" });
-        if (refused) await blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance" });
+        if (reason) await blockPendingDelivery({ ...input, reason });
         const press = (kind: "send_now" | "steer_now", byPerson: boolean) => updatePendingRequestedActionWithAuthentication({ ...input,
             requestedAction: { v: 1, kind }, authentication: { ...authentication, ...(byPerson ? { verifiedPresentAccountCredential: true } : {}) } });
         expect(await press("steer_now", person)).toMatchObject({ ok: true, requestedAction: { v: 1, kind: "steer_now" } });

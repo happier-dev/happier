@@ -1348,6 +1348,7 @@ Send now/Steer now controls. The shared `session.pending.action.set` Action can
 also rearm that same original; it clears the previous provider action and block.
 Resuming the Session alone does none of these things.
 
+A blocked `provider_unavailable_before_acceptance` counts as a refusal when its saved failure cause is `provider_model_not_found`.
 A person who sends a refused message again wants it in the mode the Session has now, also when the message
 named its own. Home notes that beside the row's requested action (`wasRefusedInputSentAgain`) and hands the
 computer `sentAgainAfterRefusal` with the claimed message; the sealed text and files don't change. The computer

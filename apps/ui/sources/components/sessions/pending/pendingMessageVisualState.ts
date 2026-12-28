@@ -443,6 +443,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
             ...(requesterSignIn ? { message: requesterSignIn } : {}),
             ...(providerMessage ? { message: providerMessage } : {}),
+            ...(modelRefusal && !message.recipient ? { chooseModel: true as const } : {}),
             ...(followSourceUnavailable ? { message: t('session.follow.notificationBody.sourceUnavailable') } : {}),
             ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn && !followSourceUnavailable ? {
                 message: startupDiagnosticText || providerRefusal?.cause || t('session.startFailure.phase.client_start'),

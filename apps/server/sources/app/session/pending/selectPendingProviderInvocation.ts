@@ -6,7 +6,7 @@ import {
     type PendingRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
-import { isPersonMustActStartRefusal } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isPersonMustActStartRefusal, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { PendingDeliveryFailureV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
@@ -41,8 +41,11 @@ export function isRefusedPendingInput(row: Readonly<{
         const cause = PendingDeliveryFailureV1Schema.safeParse(row.deliveryFailure).data?.errorDetail;
         return cause?.kind === 'launch_error' && isPersonMustActStartRefusal(cause.code);
     }
-    return row.deliveryState === 'blocked'
-        && (row.deliveryBlockedReason === 'provider_rejected_before_acceptance' || row.deliveryBlockedReason === 'runtime_config_blocked');
+    if (row.deliveryState !== 'blocked') return false;
+    if (row.deliveryBlockedReason === 'provider_unavailable_before_acceptance') {
+        return SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data?.failureCause?.code === 'provider_model_not_found';
+    }
+    return row.deliveryBlockedReason === 'provider_rejected_before_acceptance' || row.deliveryBlockedReason === 'runtime_config_blocked';
 }
 
 /** Stored beside the requested action: a person sent this refused message again, so it goes with the Session's current permission mode. */
