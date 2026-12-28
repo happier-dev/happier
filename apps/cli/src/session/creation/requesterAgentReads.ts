@@ -102,10 +102,13 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
     return { ok: true as const, sources: prepared.sources, environment: { selection: projectRunStartEnvironmentSelectorV1(selection),
       values: prepared.environment, ...(profile ? { launchProfile: profile.launchProfile } : {}) } };
   };
-  const readAgentDefinitions = async (): Promise<readonly AcpCatalogDefinitionV1[] | null> => {
+  const readAcpCatalog = async () => {
     const operationContext = await readOperation();
     const { refreshActiveAcpCatalog } = await import('@/agent/acp/catalog/hydrateAcpCatalog');
-    const catalog = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => refreshActiveAcpCatalog({ credentials, signal, operationContext }));
+    return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => refreshActiveAcpCatalog({ credentials, signal, operationContext }));
+  };
+  const readAgentDefinitions = async (): Promise<readonly AcpCatalogDefinitionV1[] | null> => {
+    const catalog = await readAcpCatalog();
     return catalog.status === 'ready' ? catalog.record.definitions : null;
   };
   const readAgentDefinition = async (definitionId: string) =>
@@ -124,5 +127,5 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       references: [...resourceIds].map(resourceId => ({ ref: formatSharedSavedSecretRefV1(resourceId), required: false })) }));
     return { definitions, secretRevisions: new Map(savedSecretResources.map(({ resourceId, revision }) => [resourceId, revision])) };
   };
-  return { readOperation, readSavedSecretValues, readLaunchProfile, prepareRunStartEnvironment, readAgentDefinition, readOwnAgentVersionSource };
+  return { readOperation, readAcpCatalog, readSavedSecretValues, readLaunchProfile, prepareRunStartEnvironment, readAgentDefinition, readOwnAgentVersionSource };
 }

@@ -6,7 +6,7 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionListContributionRegistry, type SessionListRegistryOptions } from './sessionListContributionRegistry';
 import { summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
-import { buildCliSessionRowModel, type CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
+import { buildCliSessionRowModel, createCliSessionResumeRowReader, type CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
   fetchSessionById,
@@ -353,6 +353,12 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
     const projectScope = params.project ? resolveSessionProjectScopeV1(params.project, params.workspaceRefs) : undefined;
     let contributionRegistry: SessionListRegistryOptions['contributionRegistry'];
+    const contributionAccountCredentials = params.resolveAuthorizationHeaders
+      ? params.contributionAccountCredentials ?? null
+      : params.credentials;
+    const readResumeRow = contributionAccountCredentials && (params.view !== 'awareness' || params.resumableOnly)
+      ? createCliSessionResumeRowReader({ credentials: contributionAccountCredentials, ...(params.signal ? { signal: params.signal } : {}) })
+      : buildCliSessionRowModel;
     const appendPageRows = async (rawRows: typeof initialPage.sessions) => {
       for (const rawRow of rawRows) {
         params.signal?.throwIfAborted();
@@ -396,10 +402,10 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         if (contributionRegistry === undefined) {
           contributionRegistry = await resolveSessionListContributionRegistry(
             params,
-            params.resolveAuthorizationHeaders ? params.contributionAccountCredentials ?? null : params.credentials,
+            contributionAccountCredentials,
           );
         }
-        const row = buildCliSessionRowModel({
+        const row = await readResumeRow({
           rawSession: rawRow,
           contributionRegistry,
           accountSettings: accountSettingsContext.settings,

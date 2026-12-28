@@ -46,7 +46,7 @@ import {
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { describeOwnUnreadableKey } from '@/providers/lifecycle/describeOwnUnreadableKey';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
-import { buildCliSessionRowModel, runsOnAnotherComputer } from '@/cli/output/session/buildCliSessionRowModel';
+import { buildCliSessionRowModel, createCliSessionResumeRowReader, runsOnAnotherComputer } from '@/cli/output/session/buildCliSessionRowModel';
 import { handleConfiguredAcpCatalogCliCommand } from '@/agent/acp/catalog/configured/handleCatalogCliCommand';
 import { buildContinueSelectionModel } from './resumeInteractiveSelection';
 import { handleAttachCommand } from './attach';
@@ -134,6 +134,7 @@ async function selectContinuableSessionId(params: Readonly<{
   fetchSessionsPageFn: FetchSessionsPageFn;
   contributionRegistry: ResumeContributionRegistry | null;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  readResumeRow: ReturnType<typeof createCliSessionResumeRowReader>;
   /** The command's recovery-history lease; read only when a listed row current custody cannot open needs it. */
   history?: ResourceDataKeyHistory;
 }>): Promise<ResumableSessionSelection> {
@@ -204,6 +205,7 @@ export async function handleResumeCommand(
   ]);
 
   const accountEncryptionMode = accountEncryptionCurrentness.mode;
+  const readResumeRow = createCliSessionResumeRowReader({ credentials });
   // One lazy recovery-history lease covers choosing and reading the target: nothing is read for Sessions current custody
   // opens, at most one read for one written before a recovery-key replacement. It ends before attach or the Agent runs.
   const plan = await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness }, async (history) => {
@@ -222,6 +224,7 @@ export async function handleResumeCommand(
         fetchSessionsPageFn,
         contributionRegistry,
         accountEncryptionMode,
+        readResumeRow,
         history,
       });
       if (selected.type === 'cancelled') {
@@ -271,12 +274,7 @@ export async function handleResumeCommand(
     const predecessorHistory = sessionMetadata ? undefined
       : await readSessionRowsPredecessorHistory({ ...read, rows: [rawSession], history });
     if (predecessorHistory) sessionMetadata = tryDecryptSessionOwnerMetadataView({ ...read, predecessorHistory });
-    const rowModel = buildCliSessionRowModel({
-      ...read,
-      accountSettings,
-      contributionRegistry,
-      ...(predecessorHistory ? { predecessorHistory } : {}),
-    });
+    const rowParams = { ...read, accountSettings, contributionRegistry, ...(predecessorHistory ? { predecessorHistory } : {}) };
     const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession) === 'plain'
       ? Promise.resolve({ rawSession, ctx: null })
       : openEncryptedSessionForWrite({ credentials, rawSession, accountEncryptionCurrentness, history });
@@ -285,7 +283,7 @@ export async function handleResumeCommand(
       return (await prepareWrite()).rawSession;
     };
     if (background) {
-      return { kind: 'background' as const, rawSession: await prepareHandoff(), rowModel };
+      return { kind: 'background' as const, rawSession: await prepareHandoff(), rowModel: buildCliSessionRowModel(rowParams) };
     }
 
     const savedTerminal = SessionTerminalMetadataSchema.safeParse(sessionMetadata?.terminal);
@@ -300,6 +298,9 @@ export async function handleResumeCommand(
     // runner absence allows normal same-Session resume past stale relay activity.
     const resumeInInheritedHerdrPane = inheritedHerdrMatchesSavedPane
       && (await probeSessionRunnerPresence({ sessionId: rawSession.id, trackedSessions: [] })).state === 'runner_absent';
+    const rowModel = rawSession.active && !resumeInInheritedHerdrPane
+      ? buildCliSessionRowModel(rowParams)
+      : await readResumeRow(rowParams);
     const currentMachine = { currentMachineId: await (deps?.attachDeps?.readActiveMachineIdFn ?? readActiveMachineId)(), currentMachineHost: hostname() };
     let openRestorationCandidate = false;
     if (rowModel.active !== true && !resumeInInheritedHerdrPane) {
@@ -337,13 +338,14 @@ export async function handleResumeCommand(
       ? (sessionMetadata as Record<string, unknown>)
       : null;
     const providerResume = readPersistedProviderResumeState(metadataRecord);
-    const configuredAcpBackendId = resolveConfiguredAcpBackendIdFromMetadata(metadataRecord);
 
     const inferredAgentId = rowModel.agentId;
     if (typeof inferredAgentId !== 'string') {
       throw new Error(`Unknown agentId: ${String(inferredAgentId)}`);
     }
 
+    const configuredAcpBackendId = rowModel.configuredAcpBackendId
+      ?? resolveConfiguredAcpBackendIdFromMetadata(metadataRecord);
     const vendorResume = rowModel.vendorResume;
     if (!vendorResume.eligible) {
       if (vendorResume.reasonCode === 'encryption_material_unavailable') {
