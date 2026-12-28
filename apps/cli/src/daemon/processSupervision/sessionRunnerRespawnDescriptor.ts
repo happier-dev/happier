@@ -88,8 +88,7 @@ function pickPersistedEnvironmentVariables(value: unknown): Record<string, strin
   const persisted = Object.fromEntries(
     Object.entries(value as Record<string, unknown>).flatMap(([key, raw]) => {
       if (typeof key !== 'string' || typeof raw !== 'string') return [];
-      const trimmed = raw.trim();
-      return trimmed ? [[key, trimmed]] : [];
+      return [[key, raw]];
     }),
   );
 
@@ -106,8 +105,7 @@ function pickSafeRespawnEnvironmentVariables(value: unknown): Record<string, str
     SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS.flatMap((key) => {
       const raw = record[key];
       if (typeof raw !== 'string') return [];
-      const trimmed = raw.trim();
-      return trimmed ? [[key, trimmed]] : [];
+      return [[key, raw]];
     }),
   );
 

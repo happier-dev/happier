@@ -88,7 +88,7 @@ export function readFlagValueUnlessFlagToken(argv: readonly string[], flag: stri
 export function readRepeatedFlagValues(
   argv: readonly string[],
   flag: string,
-  options: Readonly<{ valueName?: string }> = {},
+  options: Readonly<{ valueName?: string; preserveWhitespace?: boolean }> = {},
 ): readonly string[] {
   const optionArgs = argvBeforeOptionTerminator(argv);
   const values: string[] = [];
@@ -104,7 +104,7 @@ export function readRepeatedFlagValues(
     if (!value || value.startsWith('-')) {
       throw new Error(`${flag} requires a ${options.valueName ?? 'value'}`);
     }
-    values.push(value);
+    values.push(options.preserveWhitespace && typeof raw === 'string' ? raw : value);
     if (argument === flag) index += 1;
   }
   return Object.freeze(values);

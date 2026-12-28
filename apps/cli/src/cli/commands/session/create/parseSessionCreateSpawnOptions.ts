@@ -141,7 +141,7 @@ function readParsedJsonFlag<T>(
 }
 
 function parseEnvironmentVariables(argv: readonly string[]): Record<string, string> | null {
-  const values = readRepeatedFlagValues(argv, '--env');
+  const values = readRepeatedFlagValues(argv, '--env', { preserveWhitespace: true });
   if (values.length === 0) return null;
   const environmentVariables: Record<string, string> = {};
   for (const raw of values) {
