@@ -963,7 +963,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
             att.preview?.kind === 'image' && typeof att.preview.uri === 'string' && att.preview.uri.trim().length > 0
                 ? att.preview.uri
                 : null;
-        const imagePreviewIndex = attachmentImagePreviewItems.findIndex((item) => item.uri === imagePreviewUri && item.title === att.label);
+        const imagePreviewIndex = attachmentImagePreviewItems.findIndex((item) => item.key === att.key);
 
         const openImageStage = (annotate: boolean) => {
             const openIndex = imagePreviewIndex >= 0 ? imagePreviewIndex : 0;
