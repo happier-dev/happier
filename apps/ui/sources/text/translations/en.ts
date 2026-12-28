@@ -10963,7 +10963,7 @@ const enSession = {
       controller_pairing_required: "The Machine that creates your cloud computers can’t approve this one. Pair it again from a device where you signed in with your recovery key, then try again.",
       terms_acceptance_required: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE,
       insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
-      spend_limit_reached: "This Home has reached its limit for cloud computers. Try again later or ask its admin.",
+      spend_limit_reached: "This Home or your Team has reached its limit for cloud computers. Try again later or ask an admin.",
       concurrent_computer_limit_reached: "You’ve reached the limit for cloud computers running at the same time. Stop one and try again.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",
       provider_bill_unpaid: "The account at the cloud provider has no credit left or an unpaid bill. Check the billing there, then try again.",

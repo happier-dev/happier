@@ -9979,7 +9979,7 @@ export const zhHans: TranslationStructure = {
         controller_pairing_required: "负责创建云机器的那台机器无法批准此机器。请在你用恢复密钥登录过的设备上重新配对它，然后重试。",
         terms_acceptance_required: "请接受 Happier Cloud 条款，然后重试。",
         insufficient_credits: "本月已没有可用于这台云电脑的时长。下月初会有新的时长。",
-        spend_limit_reached: "此 Home 已达到云电脑的使用上限。请稍后再试，或联系管理员。",
+        spend_limit_reached: "此 Home 或你的团队已达到云电脑的使用上限。请稍后再试，或联系管理员。",
         concurrent_computer_limit_reached: "你已达到可同时运行的云电脑数量上限。请停止一台后重试。",
         plan_lapsed: "为此云机器付费的套餐已结束。请续订后重试。",
         provider_bill_unpaid: "云提供商处的账户余额不足或有未付账单。请在提供商处检查账单，然后重试。",
