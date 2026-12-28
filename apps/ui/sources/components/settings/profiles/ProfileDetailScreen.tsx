@@ -558,7 +558,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                             setSaveRefusal(copied.refusal);
                             return false;
                         }
-                        leaveTo(profileRoute(copied.id), 'ProfileDetail.copied');
+                        openProfileCollectionHref(router, profileRoute(copied.id), true, 'ProfileDetail.copied');
                         return true;
                     },
                 }, intent?.anchor),

@@ -979,7 +979,7 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.getTextContent()).not.toContain('Group reviewer');
     });
 
-    it('copies a saved Preset to a Team without updating its private row', async () => {
+    it.each(['clean', 'dirty'] as const)('copies the saved source from a %s Preset editor without updating its row', async state => {
         const source = { ...createEmptyCustomProfile(), name: 'Release prep', description: 'Release checklist' };
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
@@ -995,6 +995,10 @@ describe('Profile editor acknowledged save', () => {
             expect(node).toBeDefined();
             return node!;
         });
+        if (state === 'dirty') {
+            await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'Local release notes'); });
+            expect(navigation.dirty).toBe(true);
+        }
         vi.mocked(Modal.show).mockClear();
         await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
         const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
@@ -1014,6 +1018,19 @@ describe('Profile editor acknowledged save', () => {
         });
         expect(copied.id).not.toBe(source.id);
         expect(copied.description).toBe(source.description);
+        if (state === 'dirty') {
+            const keepEditing = await vi.waitFor(() => {
+                const button = alerts.mock.calls.at(-1)?.[2]?.find(entry => entry.text === t('common.keepEditing'));
+                expect(button).toBeDefined();
+                return button!;
+            });
+            await act(async () => { keepEditing.onPress?.(); });
+            expect(navigation.replace).not.toHaveBeenCalled();
+            expect(navigation.dirty).toBe(true);
+            expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('Local release notes');
+        } else {
+            expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${copied.id}`, undefined);
+        }
         expect(save.writtenId()).toBeNull();
     });
 
