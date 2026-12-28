@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { View } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
@@ -58,7 +59,7 @@ async function openComposer(input: Readonly<{ host: typeof HOSTS[number]; mode: 
     const wizard = createNewSessionWizardTestProps();
     const simplePanelProps = {
         // Native refs begin unmounted; this fixture does not measure the popover boundary.
-        popoverBoundaryRef: React.createRef() as NewSessionSimplePanelProps['popoverBoundaryRef'],
+        popoverBoundaryRef: React.createRef<View>(),
         headerHeight: 0, safeAreaTop: 0, safeAreaBottom: 0, newSessionTopPadding: 0, newSessionSidePadding: 0, newSessionBottomPadding: 0,
         containerStyle: {}, promptStore: createNewSessionPromptStore('Fix the build'), setSessionPrompt: () => {}, handleCreateSession: () => {},
         canCreate: true, isCreating: false, emptyAutocompleteKinds: [], emptyAutocompleteSuggestions: async () => [],

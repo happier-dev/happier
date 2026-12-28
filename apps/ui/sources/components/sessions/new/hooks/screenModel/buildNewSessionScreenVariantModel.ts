@@ -1,4 +1,3 @@
-import type { View } from 'react-native';
 import type { NewSessionTemporaryComputerLaunch } from '../../components/NewSessionLaunchSurface';
 
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
@@ -39,7 +38,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         /** What an inherited Team model does to the Session; a chosen one said it in the picker. */
         inheritedConsequence?: string | null;
     }>;
-    popoverBoundaryRef: React.RefObject<View>;
+    popoverBoundaryRef: NewSessionSimplePanelProps['popoverBoundaryRef'];
     /** A Session that continues another says what comes along. */
     carriedOver?: string | null;
     temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;

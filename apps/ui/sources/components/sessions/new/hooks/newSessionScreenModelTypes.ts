@@ -1,4 +1,3 @@
-import type { View } from 'react-native';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { NewSessionTemporaryComputerLaunch } from '../components/NewSessionLaunchSurface';
@@ -122,7 +121,7 @@ export type NewSessionScreenModel =
     | Readonly<{
         variant: 'simple';
         requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
-        popoverBoundaryRef: React.RefObject<View>;
+        popoverBoundaryRef: NewSessionSimplePanelProps['popoverBoundaryRef'];
         temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
         managedMachineDraft?: NewSessionManagedMachineDraftModel;
         botCreation?: NewSessionBotCreationModel;
@@ -132,7 +131,7 @@ export type NewSessionScreenModel =
     | Readonly<{
         variant: 'wizard';
         requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
-        popoverBoundaryRef: React.RefObject<View>;
+        popoverBoundaryRef: NewSessionSimplePanelProps['popoverBoundaryRef'];
         temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
         managedMachineDraft?: NewSessionManagedMachineDraftModel;
         botCreation?: NewSessionBotCreationModel;
