@@ -971,6 +971,53 @@ await import('./collection/remoteHostsCollectionController');
         }));
     });
 
+    it('names native SSH tunnel cards and stops the selected host’s lease', async () => {
+        setTauriDesktop(false);
+        systemTaskState.mode = 'native';
+        systemTaskState.nativeSshAvailable = true;
+        featureGateState.managementEnabled = true;
+
+        remoteHostsState.value = [
+            { id: 'host-b', name: 'Build server', target: 'dev@10.0.0.2' },
+            { id: 'host-a', name: 'Dev box', target: 'dev@10.0.0.1' },
+        ].map(({ id, name, target }) => ({
+            id,
+            name,
+            ssh: { target, port: 2222, authMode: 'password' },
+            linkedMachineId: null,
+            linkedRelayProfileId: null,
+            createdAt: 1,
+            updatedAt: 1,
+            lastUsedAt: null,
+        }));
+        nativeTunnelState.leases = [
+            { remoteHostId: 'host-a', key: 'key-a', leaseId: 'lease-102', localUrl: 'http://127.0.0.1:49153' },
+            { remoteHostId: 'host-b', key: 'key-b', leaseId: 'lease-101', localUrl: 'http://127.0.0.1:49154' },
+        ].map(lease => ({
+            ...lease,
+            channelMode: 'loopback-port',
+            purpose: 'server-http',
+            status: 'ready',
+            startedAt: '2026-05-06T10:00:00.000Z',
+        }));
+
+        const { RemoteHostsScreen } = await loadRemoteHostsScreen();
+        const screen = await renderSettingsView(React.createElement(RemoteHostsScreen));
+        const firstCardId = 'settings.server.accessEndpoints.channel:access-channel:ssh-tunnel-native:host-a:key-a';
+        const secondCardId = 'settings.server.accessEndpoints.channel:access-channel:ssh-tunnel-native:host-b:key-b';
+
+        expect.soft(screen.findRow(firstCardId)?.props.subtitle).toBe('Dev box');
+        expect.soft(screen.findRow(secondCardId)?.props.subtitle).toBe('Build server');
+
+        const stop = screen.findByTestId(`${secondCardId}.action:ssh-tunnel-native:lease-101:stop`);
+        expect(stop).toBeTruthy();
+        stop!.props.onPress();
+        await vi.waitFor(() => {
+            expect(nativeTunnelState.retireTunnel).toHaveBeenCalledExactlyOnceWith('lease-101');
+        });
+        expect(nativeTunnelState.leases.map(({ leaseId }) => leaseId)).toEqual(['lease-102']);
+    });
+
     it('shows native SSH tunnel access channels after connecting from this device', async () => {
         setTauriDesktop(false);
         systemTaskState.mode = 'native';

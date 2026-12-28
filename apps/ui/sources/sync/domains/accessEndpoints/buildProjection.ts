@@ -154,6 +154,7 @@ export function buildAccessEndpointProjection(
         }),
         ...buildNativeSshTunnelAccessEndpoints({
             snapshot: params.nativeSshTunnelSnapshot,
+            remoteHosts: params.remoteHosts,
         }),
     ];
     const endpointRemediationActions = endpoints.flatMap((endpoint): readonly AccessEndpointRemediationAction[] => (
