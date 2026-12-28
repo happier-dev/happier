@@ -225,6 +225,8 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                 chipOpen={chipOpen}
                 onChipOpenChange={setChipOpen}
                 resolveCandidatePresentation={resolveCandidatePresentation}
+                chipAlternativeSelected={usingDevice}
+                chosenTitle={usingDevice ? t('localModels.thisDevice') : undefined}
                 chipPickerFooter={<>{deviceChoice}{targetOwnerNote}</>}
             />
         </View>
