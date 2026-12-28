@@ -407,7 +407,7 @@ export function NpmRegistryProfilesSection({
                 testID="settings.plugins.registries.add"
                 title={t('settingsPlugins.registriesAdd')}
                 onPress={() => { void openProfileEditor(null); }}
-                disabled={!daemonOperationsAvailable || !targetSelection.canExecute || loading || busyProfileId !== null}
+                disabled={!daemonOperationsAvailable || !targetSelection.canExecute || !snapshot || loading || busyProfileId !== null}
                 showChevron={false}
             />
             {loading && !snapshot ? <Item title={t('common.loading')} mode="info" showChevron={false} /> : null}
