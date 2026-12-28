@@ -9,6 +9,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
+import type { TeamPagedList } from '@/hooks/teams/useTeamPagedList';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
@@ -27,7 +28,7 @@ import {
     TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS,
     availableTeamCredentialLimitMetrics,
     teamCredentialLimitMaximumValid,
-    teamCredentialLimitSubjectSelected,
+    type TeamCredentialLimitEditor,
     type TeamCredentialLimitDraft,
     type TeamCredentialResourceDraft,
 } from './teamCredentialEditorDraft';
@@ -41,18 +42,20 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
     resource: TeamCredentialResourceSummaryV1 | null;
     usageCapabilities: TeamCredentialUsageCapabilitiesV1 | undefined;
     draft: TeamCredentialResourceDraft;
+    editor: TeamCredentialLimitEditor | null;
+    onEditorChange: (editor: TeamCredentialLimitEditor | null) => void;
+    stagedLimits: readonly TeamCredentialLimitDraft[] | null;
+    page?: Pick<TeamPagedList<TeamCredentialLimitDraft>, 'status' | 'error' | 'hasMore' | 'loadMore'>;
     busy: boolean;
     onRequestDraftChange: (nextDraft: TeamCredentialResourceDraft) => void;
 }>) {
-    const { context, resource, usageCapabilities, draft, busy, onRequestDraftChange } = props;
-    const [editor, setEditor] = React.useState<Readonly<{ kind: 'add' } | { kind: 'edit'; index: number }> | null>(null);
+    const { context, resource, usageCapabilities, draft, editor, onEditorChange, stagedLimits, page, busy, onRequestDraftChange } = props;
     const [pickedNames, setPickedNames] = React.useState<ReadonlyMap<string, string>>(() => new Map());
     const [pickedSubjectMembershipId, setPickedSubjectMembershipId] = React.useState<string | null>(null);
     const targetKey = `${context.scope.serverId}:${context.scope.accountId}:${context.address.teamId}:${resource?.id ?? 'new'}`;
     const metrics = availableTeamCredentialLimitMetrics(usageCapabilities);
 
     React.useEffect(() => {
-        setEditor(null);
         setPickedNames(new Map());
         setPickedSubjectMembershipId(null);
     }, [targetKey]);
@@ -117,7 +120,7 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
         onRequestDraftChange({ ...draft, pendingLimit });
     };
     const closeEditor = () => {
-        setEditor(null);
+        onEditorChange(null);
         setPickedSubjectMembershipId(null);
     };
     const exposure = resource === null ? null : resourceDirectExposure(resource);
@@ -162,7 +165,7 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
                                 onPress={() => {
                                     requestPendingChange(limit);
                                     setPickedSubjectMembershipId(null);
-                                    setEditor({ kind: 'edit', index });
+                                    onEditorChange({ kind: 'edit', index });
                                 }}
                                 showChevron={false}
                             />
@@ -180,12 +183,25 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
                                         ...(closesCurrent ? { pendingLimit: EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT } : {}),
                                     });
                                     if (closesCurrent) closeEditor();
+                                    else if (editor?.kind === 'edit' && index < editor.index) {
+                                        onEditorChange({ kind: 'edit', index: editor.index - 1 });
+                                    }
                                 }}
                                 showChevron={false}
                             />
                         </React.Fragment>
                     );
                 })}
+                {page?.hasMore && !page.error ? (
+                    <Item
+                        testID="team-credential-limits-load-more"
+                        title={t('homeGovernance.loadMore')}
+                        loading={page.status === 'loading_more'}
+                        disabled={busy || page.status !== 'ready'}
+                        onPress={() => void page.loadMore()}
+                        showChevron={false}
+                    />
+                ) : null}
                 {missingGroups && groups.error ? <Item testID="team-credential-limit-groups-retry"
                     title={t('common.retry')} subtitle={t('teams.credentials.limits.subject.group')}
                     onPress={() => { void groups.reload(); }} showChevron={false} /> : null}
@@ -203,7 +219,7 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
                         onPress={() => {
                             requestPendingChange(EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT);
                             setPickedSubjectMembershipId(null);
-                            setEditor({ kind: 'add' });
+                            onEditorChange({ kind: 'add' });
                         }}
                         showChevron={false}
                     />
@@ -344,28 +360,12 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
                             title={editor.kind === 'add'
                                 ? t('teams.credentials.limits.add')
                                 : t('common.save')}
-                            disabled={busy
-                                || !metrics.includes(draft.pendingLimit.metric)
-                                || !teamCredentialLimitMaximumValid(draft.pendingLimit)
-                                || !teamCredentialLimitSubjectSelected(draft.pendingLimit)}
+                            disabled={busy || stagedLimits === null}
                             onPress={() => {
-                                if (busy
-                                    || !metrics.includes(draft.pendingLimit.metric)
-                                    || !teamCredentialLimitMaximumValid(draft.pendingLimit)
-                                    || !teamCredentialLimitSubjectSelected(draft.pendingLimit)) return;
-                                const nextLimit = {
-                                    ...draft.pendingLimit,
-                                    subjectId: draft.pendingLimit.subjectKind === 'team_group'
-                                        || draft.pendingLimit.subjectKind === 'team_member'
-                                        ? draft.pendingLimit.subjectId
-                                        : '',
-                                };
-                                const limits = editor.kind === 'add'
-                                    ? [...draft.limits, nextLimit]
-                                    : draft.limits.map((limit, index) => index === editor.index ? nextLimit : limit);
+                                if (busy || stagedLimits === null) return;
                                 onRequestDraftChange({
                                     ...draft,
-                                    limits,
+                                    limits: stagedLimits,
                                     pendingLimit: EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT,
                                 });
                                 closeEditor();

@@ -633,13 +633,14 @@ export async function deleteTeamCredentialResource(params: Readonly<{
 export function listTeamCredentialUsageLimits(params: Readonly<{
     scope: ServerAccountScope;
     resourceId: string;
+    cursor: string | null;
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialUsageLimitListOutputV1>> {
     return runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.limits.list',
         signal: params.signal,
-        input: { resourceId: params.resourceId },
+        input: { resourceId: params.resourceId, ...(params.cursor === null ? {} : { cursor: params.cursor }) },
         parse: (value) => TeamCredentialUsageLimitListOutputV1Schema.parse(value),
     });
 }

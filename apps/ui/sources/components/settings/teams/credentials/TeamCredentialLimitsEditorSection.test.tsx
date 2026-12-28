@@ -7,7 +7,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 import type { TeamSectionContext } from '../teamSectionContext';
-import type { TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
+import type { TeamCredentialLimitEditor, TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,7 +16,7 @@ installSettingsViewCommonModuleMocks({
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-const { EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT } = await import('./teamCredentialEditorDraft');
+const { EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, stageTeamCredentialLimit } = await import('./teamCredentialEditorDraft');
 const { TeamCredentialLimitsEditorSection } = await import('./TeamCredentialLimitsEditorSection');
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
@@ -60,6 +60,7 @@ async function mount(initial: TeamCredentialResourceDraft) {
     let latest = initial;
     function ControlledEditor() {
         const [draft, setDraft] = React.useState(initial);
+        const [editor, setEditor] = React.useState<TeamCredentialLimitEditor | null>(null);
         latest = draft;
         return (
             <TeamCredentialLimitsEditorSection
@@ -67,6 +68,9 @@ async function mount(initial: TeamCredentialResourceDraft) {
                 resource={teamCredentialResourceFixture({ usageCapabilities })}
                 usageCapabilities={usageCapabilities}
                 draft={draft}
+                editor={editor}
+                onEditorChange={setEditor}
+                stagedLimits={stageTeamCredentialLimit(draft, editor, usageCapabilities)}
                 busy={false}
                 onRequestDraftChange={setDraft}
             />

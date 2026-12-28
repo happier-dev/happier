@@ -43,10 +43,12 @@ import {
     needsTeamCredentialDisclosureConfirmation,
     teamCredentialDisclosureRecipients,
     narrowTeamCredentialResourceDraftToBrokeredOnly,
+    stageTeamCredentialLimit,
     teamCredentialPolicyFromDraft,
     teamCredentialResourceDraftFingerprint,
     teamCredentialResourceDraftFromSummary,
     teamCredentialUsageLimitDeltaFromDraft,
+    type TeamCredentialLimitEditor,
     useTeamCredentialResourceDraft,
 } from './teamCredentialEditorDraft';
 import { useTeamCredentialPoolAccounts } from '@/hooks/teams/useTeamCredentialPoolAccounts';
@@ -158,6 +160,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
      */
     const [basis, setBasis] = React.useState<number | null>(null);
     const [saving, setSaving] = React.useState(false);
+    const [limitEditor, setLimitEditor] = React.useState<TeamCredentialLimitEditor | null>(null);
     const [notice, setNotice] = React.useState<string | null>(null);
     const targetKey = `${context.scope.serverId}:${context.scope.accountId}:${context.address.teamId}:${resourceId}`;
     const resourceDraft = useTeamCredentialResourceDraft({ targetKey });
@@ -170,7 +173,6 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         brokerPlacement,
         audience,
         requestPolicy: policyDraft,
-        limits: limitDrafts,
     } = resourceDraft.draft;
     const nativeAllowed = deliveryPolicy.preferredAllowedModes.includes('vendor-native');
     const ceiling = deliveryPolicy.preferredAllowedModes.includes('direct') ? 'direct_allowed' : 'brokered_only';
@@ -222,6 +224,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
 
     React.useEffect(() => {
         setBasis(null);
+        setLimitEditor(null);
         resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT);
         setSaving(false);
         setNotice(null);
@@ -230,7 +233,13 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     // The Home's answer seeds the draft once. Re-seeding on every refresh would
     // reset the fields under someone who is typing in them.
     React.useEffect(() => {
-        if (!resource || basis !== null || view.displayName === null) return;
+        if (!resource || view.displayName === null) return;
+        if (basis !== null) {
+            if (showLimits && resource.revision === basis && limits.status === 'ready') {
+                resourceDraft.appendLoadedLimits(limits.rows);
+            }
+            return;
+        }
         if (showLimits && resource.capabilities.manageLimits && limits.status !== 'ready') return;
         // The readable-copies choice starts from what the sharer chose, never from a guess.
         if (showFull && shareState?.kind === 'loading') return;
@@ -245,6 +254,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const discardDraft = React.useCallback(() => {
         if (resource === null) return;
         if (view.displayName === null) return;
+        setLimitEditor(null);
         resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName, limits.rows, recordedReadableCopies(shareState)));
         setNotice(null);
     }, [limits.rows, resource, resourceDraft, shareState, view.displayName]);
@@ -259,7 +269,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const limitsRefusal = limitsFailure && resource?.capabilities.manageLimits
         ? presentCredentialReadFailure(limitsFailure, () => readFailureAction(limitsFailure, {
             testIDPrefix: 'team-credential-edit-limits',
-            onPress: () => void limits.reload(),
+            onPress: () => void (limits.failedContinuation ? limits.loadMore() : limits.reload()),
         }))
         : null;
     const showLimitsRefusal = limitsRefusal && limitsRefusal.message !== view.refusal?.message;
@@ -372,7 +382,10 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const requestPolicyChangeSupported = !requestPolicyChanged
         || (requestPolicyEditorProjection !== null
             && (requestPolicy === null || !requestPolicyEditorProjection.storedPolicyUnsupported));
-    const usageLimitDelta = teamCredentialUsageLimitDeltaFromDraft(limitDrafts, resourceDraft.baseline.limits);
+    const stagedLimits = stageTeamCredentialLimit(resourceDraft.draft, showLimits ? limitEditor : null, resource.usageCapabilities);
+    const usageLimitDelta = stagedLimits === null
+        ? 'invalid'
+        : teamCredentialUsageLimitDeltaFromDraft(stagedLimits, resourceDraft.baseline.limits);
     const quotaVisibilityChanged = canSetQuotaVisibility && quotaVisible !== resource.quotaVisible;
     const quotaVisibilityOnly = quotaVisibilityChanged && teamCredentialResourceDraftFingerprint({
         ...resourceDraft.draft, quotaVisible: resourceDraft.baseline.quotaVisible,
@@ -611,6 +624,10 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     resource={resource}
                     usageCapabilities={resource.usageCapabilities}
                     draft={resourceDraft.draft}
+                    editor={limitEditor}
+                    onEditorChange={setLimitEditor}
+                    stagedLimits={stagedLimits}
+                    page={limits}
                     busy={busy}
                     onRequestDraftChange={resourceDraft.setDraft}
                 />
@@ -740,6 +757,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                             // Adopting the Home's current values is an explicit
                             // choice, never something a refresh does silently.
                             if (view.displayName === null) return;
+                            setLimitEditor(null);
                             resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName, limits.rows, recordedReadableCopies(shareState)));
                             setBasis(resource.revision);
                             setNotice(null);

@@ -64,7 +64,7 @@ import {
 } from '@/sync/store/teams/teamsSnapshots';
 
 import { useTeamObservedPagedList } from './useTeamObservedPagedList';
-import type { TeamPagedList } from './useTeamPagedList';
+import { useTeamPagedList, type TeamPagedList } from './useTeamPagedList';
 import {
     composeTeamCredentialProviderSourceOffer,
     type TeamCredentialSourceCandidatePresentationV1,
@@ -414,13 +414,6 @@ export function useTeamCredentialSourceCandidates(params: Readonly<{
     }), [error, load, params.providerSourceOffers, result, status]);
 }
 
-export type TeamCredentialLimitsProjection = Readonly<{
-    rows: readonly TeamCredentialUsageLimitV1[];
-    status: 'loading' | 'ready' | 'error';
-    error: HomeDomainFailure | null;
-    reload: () => Promise<void>;
-}>;
-
 export type TeamCredentialRequestPolicySupportProjection = Readonly<{
     result: TeamCredentialRequestPolicySupportOutputV1 | null;
     status: 'loading' | 'ready' | 'error';
@@ -470,53 +463,41 @@ export function useTeamCredentialRequestPolicySupport(params: Readonly<{
     return React.useMemo(() => ({ ...state, reload: load }), [load, state]);
 }
 
+const teamCredentialLimitId = (row: TeamCredentialUsageLimitV1) => row.id;
+
 /** Limits are an on-demand read. Pending reviews can name a limit from the same observed revision. */
 export function useTeamCredentialUsageLimits(params: Readonly<{
     scope: ServerAccountScope | null;
     resourceId: string;
     resourceRevision: number | null;
     enabled: boolean;
-}>): TeamCredentialLimitsProjection {
-    const requestEpoch = React.useRef(0);
-    const request = React.useRef<AbortController | null>(null);
-    const [state, setState] = React.useState<Readonly<{
-        rows: readonly TeamCredentialUsageLimitV1[];
-        status: TeamCredentialLimitsProjection['status'];
-        error: HomeDomainFailure | null;
-    }>>({ rows: Object.freeze([]), status: 'loading', error: null });
-    const scope = params.scope;
-    const active = params.enabled && scope !== null && params.resourceId !== '';
+}>): TeamPagedList<TeamCredentialUsageLimitV1> {
+    const { scope, resourceId, resourceRevision } = params;
+    const active = params.enabled && scope !== null && resourceId !== '';
     const { binding } = useServerCredentialAccountScopeBinding(active ? scope.serverId : null);
     const currentBinding = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, scope) ? binding : null;
-    const load = React.useCallback(async () => {
-        if (!currentBinding) return;
-        const scope = currentBinding.scope;
-        const epoch = ++requestEpoch.current;
-        request.current?.abort();
-        const controller = new AbortController();
-        request.current = controller;
-        setState((previous) => ({ ...previous, status: 'loading', error: null }));
-        const outcome = await listTeamCredentialUsageLimits({ scope, resourceId: params.resourceId, signal: controller.signal }).catch(error => {
-            if (controller.signal.aborted) return null;
-            throw error;
-        });
-        if (!outcome || epoch !== requestEpoch.current || !currentBinding.isCurrent()) return;
-        const key = teamCredentialLimitsObservationKey(scope, params.resourceId);
-        if (outcome.kind === 'succeeded') {
-            if (params.resourceRevision !== null) {
-                teamCredentialLimitObservations.apply(key, currentBinding, { resourceRevision: params.resourceRevision, limits: outcome.value.limits });
+    const key = scope ? teamCredentialLimitsObservationKey(scope, resourceId) : '';
+
+    return useTeamPagedList<TeamCredentialUsageLimitV1>({
+        key: JSON.stringify([key, currentBinding?.credentialKey, resourceRevision]),
+        enabled: currentBinding !== null,
+        getRowKey: teamCredentialLimitId,
+        loadPage: async (cursor, signal) => {
+            if (!currentBinding) return null;
+            const outcome = await listTeamCredentialUsageLimits({ scope: currentBinding.scope, resourceId, cursor, signal });
+            return outcome.kind === 'succeeded'
+                ? { kind: 'succeeded', value: { items: outcome.value.limits, nextCursor: outcome.value.nextCursor } }
+                : { kind: 'failed', failure: outcome.failure };
+        },
+        onStateChange: state => {
+            if (!currentBinding) return;
+            if (state.status === 'ready' && resourceRevision !== null) {
+                teamCredentialLimitObservations.apply(key, currentBinding, { resourceRevision, limits: state.rows });
+            } else if (state.error && isAuthoritativeScopedSnapshotRefusalKind(state.error.kind)) {
+                teamCredentialLimitObservations.apply(key, currentBinding, null);
             }
-            setState({ rows: outcome.value.limits, status: 'ready', error: null });
-        } else {
-            if (isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind)) teamCredentialLimitObservations.apply(key, currentBinding, null);
-            setState((previous) => ({ ...previous, status: 'error', error: outcome.failure }));
-        }
-    }, [currentBinding, params.resourceId, params.resourceRevision]);
-    React.useEffect(() => {
-        void load();
-        return () => { requestEpoch.current += 1; request.current?.abort(); };
-    }, [load]);
-    return React.useMemo(() => Object.freeze({ ...state, reload: load }), [load, state]);
+        },
+    });
 }
 
 type TeamCredentialUsageSelection = Readonly<{

@@ -9,7 +9,7 @@ import {
     MachinePoolPrivateLabelProjectionV1Schema,
     type MachinePoolViewV1,
 } from '@happier-dev/protocol/machines/pools/v1';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, type TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
@@ -173,6 +173,7 @@ async function renderEditor(params?: Readonly<{
     roster?: readonly ReturnType<typeof teamMembershipFixture>[];
     sourceReadFails?: boolean;
     limitsRefusal?: Readonly<{ status: number; error: string }>;
+    usageLimits?: readonly TeamCredentialUsageLimitV1[];
     requestPolicySupportUnavailable?: boolean;
     resourceOverrides?: Parameters<typeof teamCredentialResourceFixture>[0];
     automationScopeBoundary?: Readonly<{ current: () => boolean; allow: () => void }>;
@@ -270,9 +271,26 @@ async function renderEditor(params?: Readonly<{
         });
     }
     harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [], nextCursor: null, failures: [] }) });
+    let savedLimits = params?.usageLimits ?? [];
     harness.answer(serverId, LIMITS_LIST_PATH, params?.limitsRefusal
         ? { status: params.limitsRefusal.status, body: { error: params.limitsRefusal.error } }
-        : { body: { limits: [], nextCursor: null } });
+        : { select: input => {
+            const { cursor, limit } = TeamCredentialUsageLimitListInputV1Schema.parse(input);
+            const start = cursor === undefined ? 0 : savedLimits.findIndex(row => row.id === cursor) + 1;
+            const limits = savedLimits.slice(start, start + limit);
+            return { body: { limits, nextCursor: start + limit < savedLimits.length ? limits.at(-1)!.id : null } };
+        } });
+    if (params?.usageLimits) {
+        harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { select: input => {
+            const delta = TeamCredentialResourceUpdateInputV1Schema.parse(input).replacement?.usageLimitDelta;
+            const upserts = delta?.upserts ?? [];
+            savedLimits = savedLimits.filter(row => !delta?.deleteIds.includes(row.id)).map(row => {
+                const update = upserts.find(limit => limit.id === row.id);
+                return update ? { ...row, ...update } : row;
+            });
+            return { body: { resourceId: resource.id, revision: resource.revision } };
+        } });
+    }
     if (params?.sourceReadFails) {
         harness.answer(serverId, '/v1/teams/credential-resources/sources/list', { status: 503 });
     }
@@ -297,7 +315,7 @@ async function renderEditor(params?: Readonly<{
         await harness.requireUiApproval(serverId, 'teams.credentials.update');
     }
     const { TeamCredentialEditScreen } = await import('./TeamCredentialEditScreen');
-    const screen = await renderScreen(
+    const mount = () => renderScreen(
         <TeamCredentialEditScreen
             serverId={serverId}
             teamId="team-1"
@@ -305,7 +323,8 @@ async function renderEditor(params?: Readonly<{
             {...(params?.section ? { section: params.section } : {})}
         />,
     );
-    if (params?.limitsRefusal) return { screen, firstPoolId, secondPoolId, resource, serverId };
+    const screen = await mount();
+    if (params?.limitsRefusal) return { screen, firstPoolId, secondPoolId, resource, serverId, mount };
     await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON()), JSON.stringify({
         text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
     }))
@@ -319,8 +338,112 @@ async function renderEditor(params?: Readonly<{
             }
         });
     }
-    return { screen, firstPoolId, secondPoolId, resource, serverId };
+    return { screen, firstPoolId, secondPoolId, resource, serverId, mount };
 }
+
+const requestLimitCapabilities = {
+    inferenceRequests: 'available', totalTokens: 'unavailable', costUsd: 'unavailable', limitCoverage: 'brokered_only',
+} as const;
+
+function usageLimit(id: string, subject?: string): TeamCredentialUsageLimitV1 {
+    return {
+        id,
+        subjectKind: subject === undefined ? 'resource' : 'team_member',
+        subjectId: subject ?? '',
+        metric: 'inference_requests',
+        period: 'month',
+        maximum: '100',
+        enabled: true,
+        currentWindow: { recorded: '0', resetsAtUtc: '2026-02-01T00:00:00.000Z' },
+    };
+}
+
+describe('TeamCredentialEditScreen limits', () => {
+    it('saves a later-page rule while keeping changes from the first page', async () => {
+        const { screen, mount } = await renderEditor({
+            section: 'limits',
+            roster: [],
+            resourceOverrides: { usageCapabilities: requestLimitCapabilities },
+            usageLimits: Array.from({ length: 51 }, (_, index) => usageLimit(`rule-${index + 1}`, `account-${index + 1}`)),
+        });
+        expect(harness.requestsFor(LIMITS_LIST_PATH)).toHaveLength(1);
+        await screen.pressByTestIdAsync('team-credential-limit-edit:rule-2');
+        act(() => screen.changeTextByTestId('team-credential-limit-maximum', '80'));
+        await screen.pressByTestIdAsync('team-credential-limit-save');
+        await screen.pressByTestIdAsync('team-credential-limit-remove:rule-1');
+        await screen.pressByTestIdAsync('team-credential-limits-load-more');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-limit-edit:rule-51')).not.toBeNull());
+        expect(harness.requestsFor(LIMITS_LIST_PATH).at(-1)?.input).toMatchObject({ cursor: 'rule-50' });
+        expect(screen.findByTestId('team-credential-limit-edit:rule-1')).toBeNull();
+        await screen.pressByTestIdAsync('team-credential-limit-edit:rule-51');
+        act(() => screen.changeTextByTestId('team-credential-limit-maximum', '50'));
+        await screen.pressByTestIdAsync('team-credential-limit-save');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(lastCredentialUpdateInput().replacement?.usageLimitDelta).toEqual({
+            deleteIds: ['rule-1'],
+            upserts: [
+                expect.objectContaining({ id: 'rule-2', maximum: '80' }),
+                expect.objectContaining({ id: 'rule-51', maximum: '50' }),
+            ],
+        });
+
+        await screen.unmount();
+        const reopened = await mount();
+        await vi.waitFor(() => expect(reopened.findByTestId('team-credential-limit-edit:rule-51')).not.toBeNull());
+        expect(reopened.findByTestId('team-credential-limit-edit:rule-1')).toBeNull();
+        await reopened.pressByTestIdAsync('team-credential-limit-edit:rule-51');
+        expect(reopened.findByTestId('team-credential-limit-maximum')?.props.value).toBe('50');
+    });
+
+    it('replaces an open unsaved rule after removing the row before it', async () => {
+        const { screen } = await renderEditor({
+            section: 'limits',
+            resourceOverrides: { usageCapabilities: requestLimitCapabilities },
+            usageLimits: [usageLimit('monthly')],
+        });
+        await screen.pressByTestIdAsync('team-credential-limit-add');
+        await screen.pressByTestIdAsync('team-credential-limit-period:week');
+        act(() => screen.changeTextByTestId('team-credential-limit-maximum', '100'));
+        await screen.pressByTestIdAsync('team-credential-limit-save');
+        await screen.pressByTestIdAsync('team-credential-limit-edit:new-1');
+        act(() => screen.changeTextByTestId('team-credential-limit-maximum', '50'));
+        await screen.pressByTestIdAsync('team-credential-limit-remove:monthly');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(lastCredentialUpdateInput().replacement?.usageLimitDelta).toEqual({
+            deleteIds: ['monthly'],
+            upserts: [expect.objectContaining({ period: 'week', maximum: '50' })],
+        });
+    });
+
+    it('saves the open rule once and keeps incomplete input open on reopen', async () => {
+        const { screen, mount } = await renderEditor({
+            section: 'limits',
+            resourceOverrides: { usageCapabilities: requestLimitCapabilities },
+            usageLimits: [usageLimit('monthly')],
+        });
+        await screen.pressByTestIdAsync('team-credential-limit-edit:monthly');
+        act(() => screen.changeTextByTestId('team-credential-limit-maximum', '50'));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1);
+        expect(lastCredentialUpdateInput().replacement?.usageLimitDelta?.upserts).toEqual([
+            expect.objectContaining({ id: 'monthly', maximum: '50' }),
+        ]);
+
+        await screen.unmount();
+        const reopened = await mount();
+        await vi.waitFor(() => expect(reopened.findByTestId('team-credential-limit-edit:monthly')).not.toBeNull());
+        await reopened.pressByTestIdAsync('team-credential-limit-edit:monthly');
+        expect(reopened.findByTestId('team-credential-limit-maximum')?.props.value).toBe('50');
+        act(() => reopened.changeTextByTestId('team-credential-limit-maximum', ''));
+        expect(reopened.findByTestId('team-credential-limit-save')?.props.disabled).toBe(true);
+        expect(reopened.findByTestId('team-credential-edit-save')?.props.disabled).toBe(true);
+        expect(reopened.findByTestId('team-credential-limit-maximum')?.props.value).toBe('');
+        expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1);
+    });
+});
 
 beforeEach(async () => {
     resetTeamsSnapshotsForTests();

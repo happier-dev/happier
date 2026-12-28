@@ -100,6 +100,11 @@ export const EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT: TeamCredentialResourceDraft =
     unencryptedRecipients: false,
 });
 
+function teamCredentialLimitDraftFromRow(limit: TeamCredentialUsageLimitV1): TeamCredentialLimitDraft {
+    const { id, subjectKind, subjectId, metric, period, maximum, enabled } = limit;
+    return { id, subjectKind, subjectId, metric, period, maximum, enabled };
+}
+
 /**
  * Converts the Home's authorized administration projection into form state.
  * A masked field remains null and must be omitted by the capability-aware
@@ -125,15 +130,7 @@ export function teamCredentialResourceDraftFromSummary(
             members: new Map(resource.memberGrants.map((grant) => [grant.teamMembershipId, grant.allowedRoutes])),
         },
         requestPolicy: teamCredentialPolicyDraftFromPolicy(resource.requestPolicy),
-        limits: limits.map((limit) => ({
-            id: limit.id,
-            subjectKind: limit.subjectKind,
-            subjectId: limit.subjectId,
-            metric: limit.metric,
-            period: limit.period,
-            maximum: limit.maximum,
-            enabled: limit.enabled,
-        })),
+        limits: limits.map(teamCredentialLimitDraftFromRow),
         pendingLimit: EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT,
         unencryptedRecipients,
     };
@@ -331,11 +328,21 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
         setDraftState(next);
         setBaseline(next);
     }, []);
+    const appendLoadedLimits = (rows: readonly TeamCredentialUsageLimitV1[]) => {
+        // A removed row is still known to the baseline.
+        const knownIds = new Set(baseline.limits.map(limit => limit.id));
+        const added = rows.filter(row => !knownIds.has(row.id)).map(teamCredentialLimitDraftFromRow);
+        if (added.length === 0) return;
+        const append = (current: TeamCredentialResourceDraft) => ({ ...current, limits: [...current.limits, ...added] });
+        setDraftState(append);
+        setBaseline(append);
+    };
     return {
         draft,
         baseline,
         setDraft,
         reset,
+        appendLoadedLimits,
         isDirty: teamCredentialResourceDraftFingerprint(draft) !== teamCredentialResourceDraftFingerprint(baseline),
         hasAudienceChanges: () => audienceKey(draft.audience) !== audienceKey(baseline.audience),
     } as const;
@@ -701,6 +708,28 @@ export function availableTeamCredentialLimitMetrics(capabilities: TeamCredential
         ...(capabilities.costUsd === 'available' ? ['cost_usd' as const] : []),
     ];
 }
+export type TeamCredentialLimitEditor = Readonly<{ kind: 'add' } | { kind: 'edit'; index: number }>;
+
+export function stageTeamCredentialLimit(
+    draft: TeamCredentialResourceDraft,
+    editor: TeamCredentialLimitEditor | null,
+    capabilities: TeamCredentialUsageCapabilitiesV1 | undefined,
+): readonly TeamCredentialLimitDraft[] | null {
+    if (editor === null) return draft.limits;
+    const pending = draft.pendingLimit;
+    if (!availableTeamCredentialLimitMetrics(capabilities).includes(pending.metric)
+        || !teamCredentialLimitMaximumValid(pending)
+        || !teamCredentialLimitSubjectSelected(pending)) return null;
+
+    const next = {
+        ...pending,
+        subjectId: pending.subjectKind === 'team_group' || pending.subjectKind === 'team_member' ? pending.subjectId : '',
+    };
+    return editor.kind === 'add'
+        ? [...draft.limits, next]
+        : draft.limits.map((limit, index) => index === editor.index ? next : limit);
+}
+
 export const TEAM_CREDENTIAL_LIMIT_PERIODS: readonly TeamCredentialUsageLimitPeriodV1[] = ['day', 'week', 'month'];
 export const EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT: TeamCredentialLimitDraft = Object.freeze({ subjectKind: 'resource', subjectId: '', metric: 'inference_requests', period: 'month', maximum: '', enabled: true });
 export function teamCredentialLimitMaximumValid(draft: TeamCredentialLimitDraft) { const value = draft.maximum.trim(); return draft.metric === 'cost_usd' ? /^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/u.test(value) && Number(value) > 0 : /^[1-9]\d*$/u.test(value); }
