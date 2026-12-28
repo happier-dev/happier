@@ -222,6 +222,55 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect({ happierOpens, combinedOpensBeforeSettlement }).toEqual({ happierOpens: 0, combinedOpensBeforeSettlement: 1 });
   });
 
+  it('reports an unavailable MCP catalog and can search again after the catalog recovers', async () => {
+    const credentials = {
+      token: makeToken('acct-installed'),
+      encryption: null,
+      credentialProvenance: 'stored_session' as const,
+    };
+    const ready = makeSnapshot({
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      revision: 1,
+      catalog: { v: 1, servers: [], bindings: [] },
+    });
+    let snapshot: ActiveAccountSettingsSnapshot = {
+      ...ready,
+      mcpServerCatalog: { status: 'unavailable', reason: 'unreachable' },
+    };
+    const operationContext = createInvocationSavedSecretOperationContextV1({
+      credentials,
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      snapshot,
+      readSourceSnapshot: () => snapshot,
+      isCurrent: async () => true,
+    });
+    const connection = createWorkflowCodeModeConnection({
+      executor: createActionExecutor({}),
+      context: { surface: 'agent', authority: 'account_automation', serverId: 'server-1',
+        runtimeAccountId: 'acct-installed', expectedAccountId: 'acct-installed' },
+      openMcpBroker: ({ context, signal }) => openWorkflowCodeModeMcpBroker({
+        directory: process.cwd(), context, signal,
+        installedAccountId: 'acct-installed', installedCredentials: credentials,
+        installedSavedSecretOperationContext: operationContext, machineOwnRuntime: true,
+        machineId: 'machine-1', serverId: 'server-1', isAcceptedAuthorizationCurrent: async () => true,
+      }),
+    });
+    cleanups.push(() => connection.close());
+    const { tools } = createCodeModeBroker({ connection, signal: new AbortController().signal });
+    const catalogUnavailable = { code: 'mcp_catalog_unavailable', details: { reason: 'unreachable' } };
+
+    await expect.soft(tools.search({ source: 'fixture' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.search({ query: 'session' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
+      warnings: [{ source: 'mcp', error: 'mcp_catalog_unavailable' }],
+    });
+    await expect.soft(tools.describe({ id: 'fixture/echo' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject(catalogUnavailable);
+
+    snapshot = ready;
+    await expect(tools.search({ source: 'fixture' })).resolves.toEqual({ tools: [] });
+  });
+
   it('N2-F4: aborts the held Home settings request and closes the combined search', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'workflow-mcp-abort-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' } }, async ({ homeDir }) => {
       const settingsStarted = Promise.withResolvers<void>();

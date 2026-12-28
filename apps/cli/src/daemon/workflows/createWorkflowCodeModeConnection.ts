@@ -16,6 +16,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { describeSessionTool, projectSessionToolSearch } from '@/mcp/runtime/sessionToolActions';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
+import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import type {
   ScriptToolConnection,
   ScriptToolOperation,
@@ -183,6 +184,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     return await openedMcpBrokerPromise.then(handle => handle.bridge, (error: unknown): WorkflowCodeMcpBrokerFailure => {
       const refusal = parseActionExecuteFailure(error);
       if (refusal) return { failure: toScriptToolFailure(refusal) };
+      if (error instanceof McpServerCatalogUnavailableError) {
+        return { failure: { ok: false, errorCode: error.code, error: error.message, details: { reason: error.reason } } };
+      }
       if (isPluginError(error)) return { failure: { ok: false, errorCode: error.code, error: error.message,
         failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) } };
       throw error;
