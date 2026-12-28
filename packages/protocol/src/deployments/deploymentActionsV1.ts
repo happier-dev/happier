@@ -1540,7 +1540,8 @@ export async function resolveDeploymentEnvironmentExecutionPlacementV1(
     return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   }
   const controller = await options.readEnvironmentController({ serverId: input.serverId, environmentId: input.environmentId });
-  if (!controller.ok) return controller;
+  // Controller lookup only reads placement. The Action has not been dispatched.
+  if (!controller.ok) return { ...controller, effectAttempted: false };
   // An admitted native read addresses an installed member or its captured builder.
   if (authoredMachineId && isDeploymentNativeReadActionIdV1(actionId)) return { ok: true, machineId: authoredMachineId };
   // Without a controller, Home settles a cancel and a saved Check runs where it was asked.

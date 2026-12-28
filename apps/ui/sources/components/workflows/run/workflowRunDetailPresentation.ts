@@ -271,6 +271,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     invocationHistoryComplete?: boolean;
     recoveryAvailability?: WorkflowInvocationRecoveryAvailabilityV1 | null;
     machine?: Readonly<{ name: string; reachable: boolean; lastSeenAt?: number | null }>;
+    machineName?: string | null;
     nowMs?: number;
 }>): WorkflowInvocationRecoveryPresentation {
     const workspaceUnavailable = params.progress?.reason?.code !== undefined
@@ -346,7 +347,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ...(params.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1 ? { ended: true as const } : {}) } : null;
     // A step runs in its Workflow's own Session: the person retries the step or the Run, never restarts that Session.
     const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable' });
-    const reportedMessage = issue.message ?? params.progress?.reason?.message ?? null;
+    const deploymentRefusal = reason?.code === 'deployment_unavailable'
+        ? describeKnownWorkflowRunFailure(reason.code, undefined, params.machineName)?.message ?? null : null;
+    const reportedMessage = deploymentRefusal === null ? issue.message ?? reason?.message ?? null : null;
     const preparationFailure = params.progress?.reason?.code === WORKFLOW_STEP_PREPARATION_FAILED
         ? describeWorkflowOperationProblem(WORKFLOW_STEP_PREPARATION_FAILED).message : null;
     // Contributed Actions own the remedy that accompanies their typed refusal.
@@ -360,7 +363,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         ? presentSessionStartupFailureRecovery([runtimeIssue?.code, reason?.failureCause?.errorCode, reason?.code, reason?.message])
         : null;
     const headline = failed && params.progress?.reason
-        ? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
+        ? deploymentRefusal ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)
             ?? describeWorkflowStepSignInRefusal(params.progress.reason.code, params.progress.reason.message)
             ?? preparationFailure ?? (reviewSettingsRefusal ? t(reviewSettingsRefusal.messageKey) : null)
@@ -429,8 +432,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     const rootFailureCode = invocation?.lifecycle === 'failed' && invocation.parentRecordId === null
         && (params.progress === null || params.progress.blockKind === 'root') && reason === undefined
         ? params.run.errorCode : null;
+    const rootMachineName = rootFailureCode === 'deployment_unavailable' ? params.machineName : params.machine?.name;
     const runProblem = rootFailureCode == null
-        ? null : resolveWorkflowRunProblemPresentation(params.run, undefined, params.machine?.name);
+        ? null : resolveWorkflowRunProblemPresentation(params.run, undefined, rootMachineName);
     const failureCause: WorkflowInvocationRecoveryPresentation['failureCause'] = failed && params.progress?.reason
         ? { kind: 'reported_failure', blockKind: params.progress.blockKind, code: params.progress.reason.code,
             message: reportedMessage,

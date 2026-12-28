@@ -327,6 +327,32 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline: t('machineAgents.agentNotReady') });
         expect(recovery.canRunWithAnotherAgent).toBe(true);
     });
+    it('explains a refused Deploy using only the visible Run Machine name', () => {
+        const code = 'deployment_unavailable';
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code, machineId: 'opaque-runner' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0',
+            logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'deploy', scope: [] },
+            reason: { code, message: 'Private Environment on private-controller' },
+        });
+        const params = { run, invocation, progress, machineHomeDirectory: null };
+        const machineName = 'Build computer';
+        const step = projectWorkflowInvocationRecovery({ ...params, machineName });
+        const message = resolveWorkflowRunProblemPresentation(run, undefined, machineName)?.message;
+        expect(message).toContain(machineName);
+        expect(message).toMatch(/environment.*deploy/i);
+        expect(step).toMatchObject({ failureCause: { kind: 'reported_failure', code, headline: message, message: null }, repairGuidance: null });
+        expect(message).not.toMatch(/private|uncertain|check/i);
+
+        const unnamed = projectWorkflowInvocationRecovery({ ...params, machine: { name: run.machineId!, reachable: true } });
+        const generic = resolveWorkflowRunProblemPresentation(run)?.message;
+        expect(generic).toMatch(/environment.*deploy/i);
+        expect(generic).not.toMatch(/opaque-runner|private|check/i);
+        expect(unnamed.failureCause).toMatchObject({ headline: generic });
+    });
+
     it('shows the person why a computer was refused, without the words meant for the Agent', () => {
         const reason = { code: 'machine_reach_denied', message: OTHER_PERSON_MACHINE_REACH_ERROR_V1 };
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });

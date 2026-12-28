@@ -1032,13 +1032,14 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             progress: failureInvocation === null ? null : structureProgressById?.get(failureInvocation.id) ?? null,
             recoveryAvailability: failureInvocation?.id === props.selectedInvocationId ? props.selectedInvocationRecoveryAvailability : null,
             structure: derivedStructure, projection: flowProjection,
+            machineName: props.machineName,
             machineHomeDirectory: props.workspaceHomeDirectory ?? null,
             ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: { name: machineLabel,
                 reachable: props.machineReachable, lastSeenAt: props.machineLastSeenAt ?? null } }),
             invocations: props.invocations, invocationHistoryComplete: props.invocationHistoryComplete,
         }), [props.failurePresentation, props.run, failureInvocation, structureProgressById, props.selectedInvocationId,
             props.selectedInvocationRecoveryAvailability, derivedStructure, flowProjection, props.workspaceHomeDirectory,
-            props.machineReachable, machineLabel, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
+            props.machineReachable, machineLabel, props.machineName, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
     // One dominant action per state (UX §1, §3.3): the lifecycle owner resolves it, every other eligible
     // action stays secondary. A failed Run leads with Run again next to its failure, or with the Machine
     // setting its typed refusal names when running again unchanged would fail the same way.
@@ -1240,7 +1241,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 if (!parent) return [];
                 if (parent.kind === 'stepFailure' || parent.kind === 'groupAlways' || parent.kind === 'onRunFailure' || parent.kind === 'alwaysAtEnd') {
                     const failure = projectWorkflowRunFailure({ run: props.run, invocation, progress: progress ?? null,
-                        structure: derivedStructure, projection: flowProjection, machineHomeDirectory: props.workspaceHomeDirectory ?? null });
+                        structure: derivedStructure, projection: flowProjection, machineName: props.machineName,
+                        machineHomeDirectory: props.workspaceHomeDirectory ?? null });
                     const cause = failure && formatWorkflowRunFailureCauseLine(failure);
                     return [{ invocationId: invocation.id, blockId: node.blockId, label: node.label,
                         cause: cause ?? t('workflows.runState.failed') }];
@@ -1249,7 +1251,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             }
             return [];
         });
-    }, [props.run, props.invocations, flowProjection, structureProgressById, derivedStructure, props.workspaceHomeDirectory, primaryFailureId]);
+    }, [props.run, props.invocations, flowProjection, structureProgressById, derivedStructure, props.machineName, props.workspaceHomeDirectory, primaryFailureId]);
     const runQueued = props.run.state === 'queued';
     // Until a Run starts, its creation timestamp only records admission.
     const waitsToStart = runQueued || (props.run.state === 'claimed' && machineWaitIsWhole);
@@ -1313,6 +1315,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             invocation: selectedInvocation,
             progress: props.selectedInvocationProgress ?? null,
             recoveryAvailability: props.selectedInvocationRecoveryAvailability ?? null,
+            machineName: props.machineName,
             ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: {
                 name: machineLabel, reachable: props.machineReachable,
                 lastSeenAt: props.machineLastSeenAt ?? null,
@@ -1324,7 +1327,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         return props.preparedRecovery === undefined || props.preparedRecovery === projected.preparedRecovery
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
-    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory]);
+    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory]);
     const selectedWorkspace = recovery.workspace;
     const workspaceSourceBlockLabel = selectedWorkspace?.sourceBlockId === null
         || selectedWorkspace?.sourceBlockId === undefined

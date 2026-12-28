@@ -26455,6 +26455,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         scheduledDeliveryStopped: 'Autorise de nouveau Happier à utiliser la clé du bot. Si cela ne suffit pas, recrée-le avec une nouvelle vue, puis désactive celui-ci.',
         scheduledKeyNotAllowed: 'Happier ne peut plus utiliser cette clé. Autorise-la de nouveau ou choisis-en une autre.',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `Ce Home n’a pas le droit de lire « ${name} ». Ouvre le déclencheur du workflow et autorise-le là, ou choisis autre chose pour cette étape.`,
+        deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `Cet environnement ne peut pas être déployé depuis ${machine}.` : 'Cet environnement n’est pas disponible pour le déploiement.',
         automationResourceConsentRequired: 'Une ressource partagée nécessite une autorisation pour être utilisée sans supervision. Demande à son propriétaire ou à un administrateur de l’équipe d’autoriser les automatisations de l’équipe.',
         encryptedContentUnavailable: 'L’ordinateur qui exécute ceci n’a pas pu ouvrir ou enregistrer un élément chiffré nécessaire ici. S’il n’a pas ta clé de chiffrement, une automatisation qui attend ta réponse avant le démarrage d’une session n’y fonctionne que si tu lances ceci toi-même dans l’app Happier. Une étape ne peut y utiliser une session que si elle s’exécute sur cet ordinateur et que le workflow la désigne.',
         runMovedOn: 'L’exécution a avancé. Actualise et réessaie.',

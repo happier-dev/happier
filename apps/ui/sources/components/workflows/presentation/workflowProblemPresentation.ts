@@ -689,6 +689,10 @@ export function describeWorkflowStepSignInRefusal(code: string, recordedMessage:
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
 ): WorkflowProblemPresentation | null {
+    if (code === 'deployment_unavailable') return {
+        ...present(null, GENERIC_RUN_FAILURE),
+        message: t('workflows.problem.deploymentEnvironmentUnavailable', { machine: machineLabel?.trim() || null }),
+    };
     const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
     const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);

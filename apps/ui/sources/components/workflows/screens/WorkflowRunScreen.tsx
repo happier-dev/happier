@@ -1507,6 +1507,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         progress: failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null,
         recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
         structure: invocationStructure, projection: announcementProjection,
+        machineName: runMachineName,
         machineHomeDirectory: runMachineHomeDir ?? null,
         ...(summary.machineId === null || runMachineReachable === undefined ? {} : { machine: {
             name: runMachineName ?? summary.machineId, reachable: runMachineReachable, lastSeenAt: runMachineLastSeenAt,
@@ -2175,6 +2176,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             recoveryAvailability: selectedInvocationId === null
                 ? null
                 : recoveryAvailabilityByInvocationId.get(selectedInvocationId) ?? null,
+            machineName: runMachineName,
             machineHomeDirectory: runMachineHomeDir ?? null,
             ...(summary.machineId === null || runMachineReachable === undefined ? {} : { machine: {
                 name: runMachineName ?? summary.machineId, reachable: runMachineReachable,

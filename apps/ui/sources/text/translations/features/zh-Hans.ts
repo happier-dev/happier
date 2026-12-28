@@ -26254,6 +26254,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         scheduledDeliveryStopped: '请重新允许 Happier 使用机器人的密钥。如果仍未解决，请使用新视图重新创建，并关闭此项。',
         scheduledKeyNotAllowed: 'Happier 无法再使用此密钥。请重新允许或选择其他密钥。',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `这个 Home 不能读取“${name}”。请打开此工作流的触发器并在那里允许，或为此步骤选择其他项。`,
+        deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `无法从 ${machine} 部署此环境。` : '此环境无法部署。',
         automationResourceConsentRequired: '共享资源需要获得许可才能在无人值守时使用。请让资源所有者或团队管理员允许团队自动化使用该资源。',
         encryptedContentUnavailable: '执行此操作的电脑无法打开或保存所需的加密内容。如果那台电脑没有你的加密密钥，在会话开始前等待你回答的自动化，只有当你自己在 Happier 应用中启动此操作时才能在那里运行。步骤只能在那里使用在那台电脑上运行且由工作流指定的会话。',
         runMovedOn: '运行已继续推进。请刷新后重试。',

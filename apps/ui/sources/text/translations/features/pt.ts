@@ -26363,6 +26363,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         scheduledDeliveryStopped: 'Permita que o Happier volte a usar a chave do bot. Se isso não resolver, crie de novo com uma nova vista e desative este.',
         scheduledKeyNotAllowed: 'O Happier não pode mais usar esta chave. Permita de novo ou escolha outra.',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `Este Home não pode ler “${name}”. Abre o acionador do fluxo de trabalho e permite-o aí, ou escolhe outro para este passo.`,
+        deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `Este ambiente não está disponível para implementação a partir de ${machine}.` : 'Este ambiente não está disponível para implementação.',
         automationResourceConsentRequired: 'Um recurso compartilhado precisa de permissão para uso sem supervisão. Peça ao proprietário ou a um administrador da equipe que permita as automações da equipe.',
         encryptedContentUnavailable: 'O computador que executa isto não conseguiu abrir ou salvar algo criptografado necessário aqui. Se esse computador não tiver sua chave de criptografia, uma automação que espera sua resposta antes de iniciar uma sessão só funciona nele se você mesmo iniciar isto no app Happier. Lá, um passo só pode usar uma sessão se ela estiver em execução nesse computador e o fluxo de trabalho a indicar.',
         runMovedOn: 'A execução avançou. Atualize e tente novamente.',

@@ -127,12 +127,12 @@ describe('Environment controller placement', () => {
       .resolves.toEqual({ ok: true, machineId: 'member-b' });
   });
 
-  it('preserves a Home refusal before placing an addressed native read', async () => {
+  it('preserves a Home refusal and records that no native effect was attempted', async () => {
     const refusal = { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' } as const;
     const input = { serverId: 'home', environmentId: 'environment', machineId: 'member' };
     await expect(resolveDeploymentEnvironmentExecutionMachineIdV1('deployments.drift.read', input, {
       readEnvironmentController: async () => refusal,
-    })).resolves.toEqual(refusal);
+    })).resolves.toEqual({ ...refusal, effectAttempted: false });
   });
 
   it('uses the exact service receiver already carried by a Restart', async () => {
