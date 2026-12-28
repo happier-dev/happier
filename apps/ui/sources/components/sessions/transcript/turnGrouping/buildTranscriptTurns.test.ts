@@ -319,6 +319,27 @@ describe('buildTranscriptTurns', () => {
         }
     });
 
+    it.each(['consecutive_tools', 'all_tools_in_turn'] as const)('keeps the output of a user-run shell command out of the agent tool group (%s)', (toolCallsGroupStrategy) => {
+        const messages: Message[] = [
+            userMessage('u1', 1),
+            toolMessage({ id: 'shell', createdAt: 2, state: 'completed', name: 'Bash', input: { _happier: { userShell: true } } }),
+            toolMessage({ id: 't1', createdAt: 3, state: 'completed' }),
+            toolMessage({ id: 't2', createdAt: 4, state: 'completed' }),
+        ];
+
+        const turns = buildTranscriptTurns({
+            messageIdsOldestFirst: messages.map((message) => message.id),
+            messagesById: Object.fromEntries(messages.map((message) => [message.id, message])),
+            groupToolCalls: true,
+            toolCallsGroupStrategy,
+        });
+
+        expect(turns[0]?.content).toMatchObject([
+            { kind: 'message', messageId: 'shell' },
+            { kind: 'tool_calls', toolMessageIds: ['t1', 't2'] },
+        ]);
+    });
+
     it('keeps one consecutive Activity section when a long tool run is appended in small batches', () => {
         const user = userMessage('u1', 1);
         const allTools = Array.from({ length: 200 }, (_, index) => (

@@ -9,8 +9,10 @@ import {
     markSyntheticNoResponseMeta,
     SYNTHETIC_NO_RESPONSE_TEXT,
 } from '../domains/messages/syntheticNoResponseMessageMeta';
+import { USER_SHELL_TOOL_INPUT } from '../domains/messages/userShellToolInput';
 import { markUnsupportedContentMeta } from '../domains/messages/unsupportedContentMeta';
 import { hasSessionMediaRenderItems } from '../domains/sessionMedia/sessionMediaMessageMeta';
+import { readClaudeShellRow } from './claudeShellRows';
 import { rawRecordSchema, type AgentEvent, type RawAgentContent, type RawRecord, type UsageData } from './schemas';
 import { isSessionToolAnswerDeliveryMeta, normalizeClaudeActivityStatusSignal, readClaudeAgentToolResultModelId, readClaudeAssistantModelId, readClaudePeerMessage } from '@happier-dev/protocol';
 import { buildUsageDataFromTokenCountMessage } from './tokenCountUsage';
@@ -461,13 +463,39 @@ export function normalizeRawMessage(
         if (isClaudeLocalCommandTranscriptValue(raw.content)) {
             return null;
         }
+        const shellRow = readClaudeShellRow(raw.content.text);
+        if (shellRow?.kind === 'output') {
+            // The row does not name its command, which can also be a prompt sent from the app, so the
+            // output gets its own card below the user's command.
+            const toolUseId = `claude-shell:${id}`;
+            return {
+                id,
+                ...(seq !== undefined ? { seq } : {}),
+                localId,
+                createdAt,
+                role: 'agent',
+                isSidechain: false,
+                content: [
+                    { type: 'tool-call', id: toolUseId, name: 'Bash', input: USER_SHELL_TOOL_INPUT, description: null, uuid: id, parentUUID: null },
+                    {
+                        type: 'tool-result',
+                        tool_use_id: toolUseId,
+                        content: { stdout: shellRow.stdout, stderr: shellRow.stderr },
+                        is_error: false,
+                        uuid: id,
+                        parentUUID: null,
+                    },
+                ],
+                meta: raw.meta,
+            };
+        }
         return {
             id,
             ...(seq !== undefined ? { seq } : {}),
             localId,
             createdAt,
             role: 'user',
-            content: raw.content,
+            content: shellRow ? { ...raw.content, text: shellRow.command } : raw.content,
             isSidechain: false,
             meta: raw.meta,
         };

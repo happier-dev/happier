@@ -70,7 +70,7 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
                     stdout={state === 'running' ? streamingStdout : (state === 'completed' ? completedStdout : null)}
                     stderr={state === 'running' ? streamingStderr : (state === 'completed' ? completedStderr : null)}
                     error={error}
-                    hideEmptyOutput
+                    hideEmptyOutput={command.length > 0 || state !== 'completed'}
                     fullWidth={isFullView}
                 />
                 {cwd ? (

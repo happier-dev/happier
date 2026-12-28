@@ -102,10 +102,12 @@ export const CommandView = React.memo<CommandViewProps>(({
             fullWidth ? { width: '100%' } : undefined
         ]}>
             {/* Command Line */}
-            <View style={styles.line}>
-                <Text selectable style={styles.promptText}>{prompt} </Text>
-                <Text selectable style={styles.commandText}>{command}</Text>
-            </View>
+            {command ? (
+                <View style={styles.line}>
+                    <Text selectable style={styles.promptText}>{prompt} </Text>
+                    <Text selectable style={styles.commandText}>{command}</Text>
+                </View>
+            ) : null}
 
             {hasNewProps ? (
                 <>
