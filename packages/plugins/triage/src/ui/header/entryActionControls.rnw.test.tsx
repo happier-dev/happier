@@ -374,8 +374,6 @@ describe('the mounted configured entry action controls', () => {
       <TriageEntryActionControls
         target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ entryId: 'pr-preferred', kindId: 'pull-request' }),
           sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
-        // A repository no earlier entry in this document settled, so no last-known default answers for it.
-        repository={{ kind: 'github', deployment: 'github.com', repository: 'acme/preferred-agent' }}
         actions={PR_AGENT_ACTIONS}
         workflowSubject="pullRequest"
         viewerIsAuthor={false}

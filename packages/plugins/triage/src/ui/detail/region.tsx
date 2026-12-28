@@ -713,7 +713,6 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         starting={starting || reviewBusy}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
-        {...(props.repository === undefined ? {} : { repository: props.repository })}
         {...(props.leading === undefined ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
         {...(props.withoutRepository === true ? { withoutRepository: true } : {})}

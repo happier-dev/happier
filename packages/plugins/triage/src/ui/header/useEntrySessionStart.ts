@@ -5,9 +5,10 @@ import { usePluginHostApi, usePluginTranslation, usePluginUiEphemeralSharedScope
 import { createTriageEntrySessionStartController, type TriageStartHostV1, type TriageEntrySessionStartOptionsV1, type TriageEntrySessionStartControllerV1, type TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import {
     readTriageEntrySessionStartTargetV1,
-    type TriageEntrySessionStartChoiceInputV1, type TriageEntrySessionStartChoicesHostV1,
+    type TriageEntrySessionStartChoicesHostV1,
     type TriageEntrySessionStartTargetV1,
 } from '../../sessions/entryStartChoices.js';
+import type { TriageActionV1 } from '../../settings/actions.js';
 export * from '../../sessions/entrySessionStartController.js';
 export type { TriageEntrySessionStartTargetV1 } from '../../sessions/entryStartChoices.js';
 
@@ -79,49 +80,39 @@ export function useTriageEntrySessionStart(
 }
 
 export function useTriageEntrySessionStartChoices(
-    input: TriageEntrySessionStartChoiceInputV1,
+    input: Readonly<{ action: Pick<TriageActionV1, 'profileId'> | null }>,
 ): Readonly<{ defaultTarget: TriageEntrySessionStartTargetV1; settlingAgentLabel?: string }> {
     const host = usePluginHostApi() as unknown as TriageEntrySessionStartChoicesHostV1;
     const scope = usePluginUiEphemeralSharedScope();
     const profileId = input.action?.profileId;
     const preferredAgentLabel = useSurfaceContext().preferredAgent?.label;
     const hasAccountPreferredAgent = profileId === null && preferredAgentLabel !== undefined;
-    const workspaceMode = input.action?.workspaceMode;
-    const kind = input.repository?.kind;
-    const deployment = input.repository?.deployment;
-    const repository = input.repository?.repository;
-    const targetKey = JSON.stringify([profileId, workspaceMode, kind, deployment, repository]);
     const [settled, setSettled] = React.useState<Readonly<{
-        host: typeof host; scope: typeof scope; key: string; target: TriageEntrySessionStartTargetV1;
+        host: typeof host; scope: typeof scope; profileId: TriageActionV1['profileId']; target: TriageEntrySessionStartTargetV1;
         profileLabel?: string;
     }> | null>(null);
-    const current = settled?.host === host && settled.scope === scope && settled.key === targetKey ? settled : null;
+    const current = settled?.host === host && settled.scope === scope && settled.profileId === profileId ? settled : null;
     const defaultTarget: TriageEntrySessionStartTargetV1 = hasAccountPreferredAgent ? { status: 'idle' }
         : current?.target ?? { status: 'idle' };
     React.useLayoutEffect(() => {
-        if (profileId === undefined || workspaceMode === undefined || hasAccountPreferredAgent) return;
+        if (profileId === undefined || hasAccountPreferredAgent) return;
         const lifetime = new AbortController();
         const profileLabels = profileId === null ? null : scope?.acquire('triage.entry-profile-labels.v1', () => {
             const labels = new Map<string, string>();
             return { value: labels, retainWhenIdle: true, dispose: () => labels.clear() };
         });
         const profileLabel = profileId === null ? undefined : profileLabels?.value.get(profileId);
-        setSettled({ host, scope, key: targetKey, target: { status: 'loading' },
+        setSettled({ host, scope, profileId, target: { status: 'loading' },
             ...(profileLabel === undefined ? {} : { profileLabel }) });
-        // Repository and placement are current only once this entry's read settles.
-        void readTriageEntrySessionStartTargetV1(host, {
-            action: { profileId, workspaceMode },
-            ...(kind === undefined || deployment === undefined || repository === undefined ? {}
-                : { repository: { kind, deployment, repository } }),
-        }, { signal: lifetime.signal }).then((result) => {
+        void readTriageEntrySessionStartTargetV1(host, profileId, { signal: lifetime.signal }).then((result) => {
             if (lifetime.signal.aborted) return;
             if (profileId !== null && result.status === 'ready' && result.agent !== null) {
                 profileLabels?.value.set(profileId, result.agent.label);
             }
-            setSettled({ host, scope, key: targetKey, target: result });
+            setSettled({ host, scope, profileId, target: result });
         });
         return () => { lifetime.abort(); profileLabels?.release(); };
-    }, [host, scope, profileId, workspaceMode, kind, deployment, repository, targetKey, hasAccountPreferredAgent]);
+    }, [host, scope, profileId, hasAccountPreferredAgent]);
     // The host's Account choice already names the default. Placement is resolved when someone actually presses.
     const settlingAgentLabel = defaultTarget.status === 'loading' || defaultTarget.status === 'idle'
         ? profileId === null ? preferredAgentLabel : current?.profileLabel

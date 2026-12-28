@@ -158,8 +158,6 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
    * fixing code, so the seeded Fix reads "Start" (lab t1). A renamed action keeps the person's own words.
    */
   withoutRepository?: boolean;
-  /** The entry's repository, which decides the Start split's default Machine. */
-  repository?: Parameters<typeof useTriageEntrySessionStartChoices>[0]['repository'];
   /** Starts the action; resolves to a refusal when the press could start nothing. */
   onAction: (request: TriageEntryActionRequestV1) => void | Promise<TriageEntryActionRefusalV1 | null | void>;
   /** Prepares the exact Send operand for a host press and receives its settlement. */
@@ -355,7 +353,6 @@ export function TriageEntryActionControls(
   // instead of drawing "Review" and growing once the workspace is ready (F10).
   const startChoices = useTriageEntrySessionStartChoices({
     action: agentPrimary?.target.kind === 'agent' ? agentPrimary : null,
-    ...(props.repository === undefined ? {} : { repository: props.repository }),
   });
   const prepareSend = React.useCallback(async (request: TriageEntryActionRequestV1,
     options: Parameters<PluginUiActionControlController['prepare']>[0]) => {
