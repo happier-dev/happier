@@ -9,6 +9,7 @@ import {
 let browserWindow: Window | null = null;
 let releaseBrowserHistoryNavigation: (() => void) | null = null;
 let admittedEntryHref: string | null = null;
+const admittedEntryListeners = new Set<() => void>();
 const WORKSPACE_ENTRY_KEY = '__happierWorkspaceBrowserEntry';
 const WIZARD_ENTRY_KEY = '__happierWizardBrowserEntry';
 let currentBrowserPosition: number | undefined;
@@ -52,8 +53,15 @@ export function readAdmittedWorkspaceEntryHref(): string | null {
     return admittedEntryHref;
 }
 
+export function subscribeAdmittedWorkspaceEntryHref(listener: () => void): () => void {
+    admittedEntryListeners.add(listener);
+    return () => { admittedEntryListeners.delete(listener); };
+}
+
 export function setAdmittedWorkspaceEntryHref(href: string | null): void {
+    if (admittedEntryHref === href) return;
     admittedEntryHref = href;
+    for (const listener of admittedEntryListeners) listener();
 }
 
 function returnFromWizardEntry(from: number, to: number): void {
@@ -94,7 +102,7 @@ function onWorkspacePopState(event: PopStateEvent): void {
     }
     const previousPosition = currentBrowserPosition;
     currentBrowserPosition = position;
-    admittedEntryHref = null;
+    setAdmittedWorkspaceEntryHref(null);
     const wizard = armedWizardBrowserEntry;
     if (wizard && position !== undefined && previousPosition === position + 1
         && wizard.position === previousPosition) {
@@ -153,7 +161,7 @@ export function installWorkspaceBrowserHistory(): void {
     browserWindow?.removeEventListener('popstate', onWorkspacePopState, true);
     releaseBrowserHistoryNavigation?.();
     browserWindow = window;
-    admittedEntryHref = null;
+    setAdmittedWorkspaceEntryHref(null);
     restoringOverlayPosition = undefined;
     returningFromDiscardedWizardEntry = undefined;
     const target = window;
@@ -163,7 +171,7 @@ export function installWorkspaceBrowserHistory(): void {
             const wizard = armedWizardBrowserEntry;
             if (wizard && readWizardEntryPosition(target.history.state) !== wizard.position) wizard.position = undefined;
             const { pathname, search, hash } = target.location;
-            if (admittedEntryHref !== null && pathname + search + hash !== admittedEntryHref) admittedEntryHref = null;
+            if (admittedEntryHref !== null && pathname + search + hash !== admittedEntryHref) setAdmittedWorkspaceEntryHref(null);
             target.dispatchEvent(new Event(BROWSER_HISTORY_NAVIGATION_CHANGED));
         },
         (state, url) => {

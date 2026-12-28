@@ -13,6 +13,7 @@ import { MODAL_Z_INDEX, MODAL_Z_INDEX_STEP, SCREEN_OVERLAY_Z_INDEX } from '@/com
 import { ModalContentIdProvider, useModalContentId, VisibleModalIdContext } from './context/ModalContentIdContext';
 import { ModalCoveredProvider } from './context/ModalCoveredContext';
 import { ModalRoutePresentationContext } from './context/ModalRoutePresentationContext';
+import { readAdmittedWorkspaceEntryHref, subscribeAdmittedWorkspaceEntryHref } from '@/components/appShell/workspace/workspaceBrowserHistory';
 import { normalizeCurrentRouteHref, useCurrentRouteHref } from '@/components/appShell/workspace/currentRouteLocation';
 
 export type ModalKeyboardLiftStore = Readonly<{
@@ -24,6 +25,7 @@ const ModalContext = createContext<ModalContextValue | undefined>(undefined);
 const ModalKeyboardLiftStoreContext = createContext<ModalKeyboardLiftStore | null>(null);
 const subscribeModalNoop = () => () => {};
 const readModalFalse = () => false;
+const readNoBrowserEntry = () => null;
 // Consumers that only need presentation context must not receive titles,
 // prompts, callbacks, or custom modal props from the modal host state.
 const VisibleModalKindContext = createContext<ModalType | null>(null);
@@ -183,7 +185,15 @@ const ModalRouteHrefBridge = React.memo(function ModalRouteHrefBridge(props: Rea
     trackChanges: boolean;
     onRouteHrefChange: (href: string) => void;
 }>) {
-    const routeHref = useCurrentRouteHref();
+    const projectedHref = useCurrentRouteHref();
+    // The browser workspace can show the destination before its React route projection commits.
+    // Yield to that admitted entry before any focus or pointer event can dismiss the retained dialog.
+    const admittedHref = React.useSyncExternalStore(
+        props.trackChanges ? subscribeAdmittedWorkspaceEntryHref : subscribeModalNoop,
+        props.trackChanges ? readAdmittedWorkspaceEntryHref : readNoBrowserEntry,
+        readNoBrowserEntry,
+    );
+    const routeHref = (admittedHref && normalizeCurrentRouteHref(admittedHref, '/')) || projectedHref;
     props.routeHrefRef.current = routeHref;
     React.useLayoutEffect(() => {
         props.routeHrefRef.current = routeHref;
