@@ -507,6 +507,7 @@ describe("W37-A Live P2029 Database Crash & Portable Chunks Regression Suite (re
             expect(await count(member.id)).toEqual({
                 ok: true,
                 counts: { projectDocuments: 0, prompts: 1_050, workflows: 0, reviews: 0, otherArtifacts: 2 },
+                exactCounts: { documents: 1_050 },
             });
 
             const adminPage = await list(admin.id);
@@ -514,11 +515,13 @@ describe("W37-A Live P2029 Database Crash & Portable Chunks Regression Suite (re
             expect(await count(admin.id)).toEqual({
                 ok: true,
                 counts: { projectDocuments: 0, prompts: 1_050, workflows: 0, reviews: 0, otherArtifacts: 1 },
+                exactCounts: { documents: 1_050 },
             });
             expect(await list(outsider.id)).toEqual([]);
             expect(await count(outsider.id)).toEqual({
                 ok: true,
                 counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 },
+                exactCounts: {},
             });
             const wallMs = performance.now() - started;
 
