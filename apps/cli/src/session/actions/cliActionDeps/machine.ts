@@ -91,7 +91,6 @@ export function createCliMachineActionDeps(
         ...(response.stderrTruncated === undefined ? {} : { stderrTruncated: response.stderrTruncated }),
       });
       if (!output.success) return { ok: false, errorCode: 'action_failed', error: 'Command result is invalid' };
-      if (response.success) return output.data;
       const cancelled = response.error === 'Command cancelled';
       const timedOut = response.error === 'Command timed out';
       const refusalCode = typeof response.errorCode === 'string' && response.errorCode.trim() ? response.errorCode : undefined;
