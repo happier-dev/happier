@@ -1,4 +1,4 @@
-import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isOwnWorkflowStartV1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
@@ -323,9 +323,11 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
     }
     const initiatingCaller = readInitiatingActionCallerV1(context.actionCaller);
+    const accountWorkflowPost = isPost && initiatingCaller?.kind === 'workflowRun'
+      && initiatingCaller.authorization?.principal.kind === 'host' && isOwnWorkflowStartV1(initiatingCaller);
     // A returned answer is the Agent's, also when an API token started its Run and the saved request names the API.
-    const agentOrigin = !workflowCanvas && (context.surface === 'agent' || initiatingCaller?.kind === 'session'
-      || context.discussionReplyReturn !== undefined);
+    const agentOrigin = !workflowCanvas && ((context.surface === 'agent' && !accountWorkflowPost)
+      || initiatingCaller?.kind === 'session' || context.discussionReplyReturn !== undefined);
     const workflowReturn = context.discussionReplyReturn && 'kind' in context.discussionReplyReturn
       ? context.discussionReplyReturn : undefined;
     const admittedSessionId = initiatingCaller?.kind === 'session' ? initiatingCaller.sessionId : context.defaultSessionId;

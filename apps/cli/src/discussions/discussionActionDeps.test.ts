@@ -2377,6 +2377,28 @@ describe('Home Discussion resource transport', () => {
     expect(axiosPost).not.toHaveBeenCalled();
   });
 
+  it.each(['discussion.post', 'discussion.reply'] as const)(
+    'uses the admitted account for a Workflow %s without a Session, including a Home refusal', async actionId => {
+      const workflowContext = { ...context, ...buildWorkflowActionContext({
+        runId: 'workflow-run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        origin: { kind: 'direct', actionPolicy: { surface: 'ui', authority: 'present_user' },
+          authenticatedStarterV1: { requestRef: 'run-now', requester: { serverId: context.serverId, accountId: 'account-1' } } },
+      }) };
+      const input = {
+        discussionId, localId: 'workflow-message', content,
+        ...(actionId === 'discussion.reply' ? { replyTarget: { kind: 'message', messageId: 'message-1' } } : {}),
+      };
+      const publish = action();
+      await expect(publish({ actionId, input, context: workflowContext })).resolves.toMatchObject({ message: { content } });
+
+      const ordinaryRequest = axiosRequest.getMockImplementation()!;
+      axiosRequest.mockImplementation(async request => request.method === 'POST'
+        ? { status: 403, data: { error: 'discussion_post_denied' } } : ordinaryRequest(request));
+      await expect(publish({ actionId, input, context: workflowContext }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
+    },
+  );
+
   it('never publishes an Agent result through a human HTTP fallback', async () => {
     const result = await action()({ actionId: 'discussion.post',
       input: { discussionId, localId: 'post-1', content },
