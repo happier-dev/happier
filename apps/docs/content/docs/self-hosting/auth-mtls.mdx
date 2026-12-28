@@ -241,7 +241,11 @@ If your enterprise wants:
 
 then pair mTLS with **plaintext storage mode** (encryption opt-out). In that mode, new sessions can be stored without E2EE.
 
-Note: switching encryption mode does not retroactively decrypt or re-encrypt historical data.
+Switching an account's encryption mode leaves the messages of existing Sessions as they are: encrypted
+ones stay encrypted, unencrypted ones stay unencrypted. The other things a person keeps, such as
+Documents, Workflows, saved secrets and settings, are converted in one step. Automations tied to an
+encrypted Session stay encrypted too. See [Encryption](/security/encryption) for what to check
+before switching.
 
 ## Environment variables for unattended setups
 
