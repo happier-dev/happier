@@ -616,6 +616,74 @@ describe('resource proposal card', () => {
     await screen.unmount();
   });
 
+  it.each([
+    { checkExpect: 'claimed-wt-merged', kept: true },
+    { checkExpect: 'changed-work', kept: false },
+  ])('reconciles an Include it pressed during the first check ($checkExpect)', async ({ checkExpect, kept }) => {
+    const reason = { code: 'changed_files' } as const;
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    let releaseCheck: () => void = () => {};
+    const held = new Promise<void>(resolve => { releaseCheck = resolve; });
+    daemonRpc.mockImplementation(async call => {
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      await held;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, items: review.items.map(item => ({
+        ...item, expect: checkExpect, verdict: 'keep' as const, reason, loses: [reason],
+      })) };
+    });
+    const request = signed({ ...proposal(), actionArgs: {
+      ...proposalArgs, items: [{ ...proposalArgs.items[0]!, claimedVerdict: 'keep', reason }],
+    } });
+    const screen = await render(request);
+    try {
+      await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+      await screen.pressByTestIdAsync('resource-proposal-item-wt-merged');
+      expect(screen.getTextContent()).toContain(t('machineStorage.loses.changed_files', { count: 0 }));
+      await screen.pressByTestIdAsync('resource-proposal-include-wt-merged');
+      expect(screen.findByTestId('resource-proposal-include-wt-merged')).toBeNull();
+      await act(async () => { releaseCheck(); });
+      await flushHookEffects();
+      expect(Boolean(screen.findByTestId('resource-proposal-include-wt-merged'))).toBe(!kept);
+      expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(!kept);
+    } finally {
+      releaseCheck();
+      await screen.unmount();
+    }
+  });
+
+  it('disables Include it until the check can name a loss for a reasonless Keep claim', async () => {
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    let releaseCheck: () => void = () => {};
+    const held = new Promise<void>(resolve => { releaseCheck = resolve; });
+    daemonRpc.mockImplementation(async call => {
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      await held;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, items: review.items.map(item => ({
+        ...item, verdict: 'keep' as const, reason: { code: 'changed_files' as const },
+      })) };
+    });
+    const request = signed({ ...proposal(), actionArgs: {
+      ...proposalArgs, items: [{ ref: ref('wt-merged'), expect: 'claimed-wt-merged', claimedVerdict: 'keep' }],
+    } });
+    const screen = await render(request);
+    try {
+      await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+      await screen.pressByTestIdAsync('resource-proposal-item-wt-merged');
+      expect(screen.findByTestId('resource-proposal-include-wt-merged')?.props.disabled).toBe(true);
+      await act(async () => { releaseCheck(); });
+      await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-include-wt-merged')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('resource-proposal-include-wt-merged');
+      expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+    } finally {
+      releaseCheck();
+      await screen.unmount();
+    }
+  });
+
   it('keeps the tick the person removed while the current-facts check was still running', async () => {
     const previousRpc = daemonRpc.getMockImplementation()!;
     let releaseCheck: () => void = () => {};

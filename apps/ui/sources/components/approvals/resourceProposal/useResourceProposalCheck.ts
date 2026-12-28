@@ -95,7 +95,7 @@ export type ResourceProposalController = Readonly<{
 }>;
 
 function isSameKeep(
-  before: ResourceProposalItemFacts | null | undefined,
+  before: Pick<ResourceProposalItemFacts, 'verdict' | 'expect' | 'reason' | 'loses' | 'keptByGuard'> | null | undefined,
   after: ResourceProposalItemFacts | undefined,
 ): boolean {
   if (!before || !after || after.status !== 'present' || after.verdict !== 'keep') return false;
@@ -106,6 +106,18 @@ function isSameKeep(
     && before.keptByGuard?.ref === after.keptByGuard?.ref
     && before.keptByGuard?.label === after.keptByGuard?.label
     && before.keptByGuard?.reason === after.keptByGuard?.reason;
+}
+
+function isSameKeepAfterCheck(before: ResourceProposalRow | undefined, after: ResourceProposalItemFacts | undefined): boolean {
+  if (before?.facts) return isSameKeep(before.facts, after);
+  if (!before?.reason) return false;
+  return isSameKeep({
+    verdict: before.verdict,
+    expect: before.item.operand.expect,
+    reason: before.reason,
+    // The card shows the primary reason as the loss when no explicit losses are available.
+    loses: after?.loses.length === 0 ? [] : [before.reason],
+  }, after);
 }
 
 type CheckClients = Readonly<{
@@ -392,7 +404,7 @@ export function useResourceProposalCheck(
       runRef.current?.abort();
       const controller = new AbortController();
       runRef.current = controller;
-      const previousFacts = new Map(rowsRef.current.map(row => [row.item.key, row.facts]));
+      const previousRows = new Map(rowsRef.current.map(row => [row.item.key, row]));
       setCheck((previous) => ({
         kind: 'checking',
         previous:
@@ -416,11 +428,9 @@ export function useResourceProposalCheck(
           if (result) {
             const { facts } = result;
             // Confirmation names a current loss. A different owner/work state needs fresh consent.
-            setConfirmedKeep(current => new Set([...current].filter(key => {
-              const before = previousFacts.get(key);
-              const after = facts.get(key);
-              return isSameKeep(before, after);
-            })));
+            setConfirmedKeep(current => new Set([...current].filter(key =>
+              isSameKeepAfterCheck(previousRows.get(key), facts.get(key)),
+            )));
             // A changed item keeps its tick only while it is still something the person can approve.
             setSelection(
               (current) => {

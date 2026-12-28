@@ -353,6 +353,7 @@ const ProposalRow = React.memo(function ProposalRow(
                     size="small"
                     display="secondary"
                     title={t('resourceProposal.includeAnyway')}
+                    disabled={!skipped && row.facts === null && row.reason === null}
                     onPress={() => {
                       if (skipped && props.onRetry) {
                         setRevealLoss(false);
