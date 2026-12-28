@@ -25,6 +25,7 @@ installDisconnectedServerSocketBoundary();
 // Load the real Action graph during collection, outside the individual operation's test deadline.
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { useWorkspaceReplace } = await import('@/sync/domains/workspaces/files/workspaceFileReplace');
+const { buildReplaceReviewSections } = await import('./replaceReview');
 const { useReplaceUndoOnClose } = await import('./useReplaceUndoOnClose');
 
 const rpc = vi.hoisted(() => ({ call: vi.fn() }));
@@ -114,6 +115,29 @@ describe('useReplaceUndoOnClose', () => {
     retirePresentationNotice();
   });
   afterEach(async () => { standardCleanup(); await homes.reset(); });
+
+  it.each([
+    { coverage: 'partial', notText: 0 },
+    { coverage: 'partial', notText: 1 },
+    { coverage: 'complete', notText: 0 },
+  ] as const)('presents a zero-file $coverage preview with $notText non-text skips', async ({ coverage, notText }) => {
+    // The Machine can omit a whole file when it cannot supply the reviewed text.
+    rpc.call.mockResolvedValueOnce({ ok: true, files: [], skipped: { notText }, hasMore: false, coverage });
+    const hook = await renderHook(() => useSurface());
+    await waitForHomeGovernance(() => expect(hook.getCurrent().preview).toMatchObject({ coverage, notText }));
+    const sections = buildReplaceReviewSections({
+      model: hook.getCurrent(), matcher, scopeLabel: 'Example', machineLabel: 'Machine',
+      available: true, reachable: true, compact: false, commitOpen: () => {},
+    });
+    const labels = sections.flatMap(section => section.kind === 'static' ? section.options.map(option => option.label) : []);
+    if (coverage === 'complete') {
+      expect(labels).toEqual([t('universalSearch.replace.noMatches', { query: matcher.query, scope: 'Example' })]);
+    } else {
+      expect(labels).toEqual([[notText ? t('universalSearch.replace.notText', { count: notText }) : null,
+        t('universalSearch.replace.partial')].filter(Boolean).join(' ')]);
+    }
+    await hook.unmount();
+  });
 
   it('retains the terminal partial receipt and original Undo when closed before Apply settles', async () => {
     let completeTerminal: (value: unknown) => void = () => {};

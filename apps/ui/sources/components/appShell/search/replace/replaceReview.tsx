@@ -592,7 +592,20 @@ function reviewSections(
       },
     ];
   }
-  if (model.files.length === 0 && model.unsavedFiles.length === 0) {
+  const noFiles = model.files.length === 0 && model.unsavedFiles.length === 0;
+  const coverageNote = [
+    preview.notText > 0 ? t('universalSearch.replace.notText', { count: preview.notText }) : null,
+    preview.coverage === 'partial' && (noFiles || !preview.hasMore)
+      ? t('universalSearch.replace.partial')
+      : null,
+  ].filter(Boolean).join(' ');
+  const notes: SelectionListSectionDescriptor | null = coverageNote ? {
+    kind: 'static',
+    id: 'replace:notes',
+    options: [staticLine('notes', coverageNote, <QuietLine icon="info" label={coverageNote} />)],
+  } : null;
+  if (noFiles) {
+    if (notes) return [notes];
     return [
       {
         kind: 'static',
@@ -758,25 +771,7 @@ function reviewSections(
       })),
     });
   }
-  if (preview.notText > 0 || preview.coverage === 'partial') {
-    const label = [
-      preview.notText > 0
-        ? t('universalSearch.replace.notText', { count: preview.notText })
-        : null,
-      preview.coverage === 'partial' && !preview.hasMore
-        ? t('universalSearch.replace.partial')
-        : null,
-    ]
-      .filter(Boolean)
-      .join(' ');
-    sections.push({
-      kind: 'static',
-      id: 'replace:notes',
-      options: [
-        staticLine('notes', label, <QuietLine icon="info" label={label} />),
-      ],
-    });
-  }
+  if (notes) sections.push(notes);
   return sections;
 }
 
