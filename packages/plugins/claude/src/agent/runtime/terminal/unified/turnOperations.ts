@@ -1711,11 +1711,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }),
           telemetry: createClaudeTuiControlTelemetrySink({ logger: params.ctx.logger }),
           ...(params.tuiControl?.timings ? { timings: params.tuiControl.timings } : {}),
+          ownComposerTexts: ownInjectedTextLog,
           onControlCommandTyped: (commandText) => {
-            // Controller-typed slash commands must never surface as user messages: register them
-            // both as own-injected text (leftover-draft recognition) and as accepted-prompt echoes
-            // (terminal-origin materialization suppression).
-            ownInjectedTextLog.record(commandText);
             promptEchoSuppressor.recordAcceptedPrompt({ text: commandText });
           },
           onControlCommandTextEntered: (commandText) => {
@@ -1853,6 +1850,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       });
       // Nothing was written, so no row comes for this attempt.
       if (result.status === 'deferred' || (result.status === 'failed' && result.duplicateRisk === 'none')) {
+        ownInjectedTextLog.relinquish(input.text, { once: true });
         unechoedTextLog.relinquish(input.text, { once: true });
       }
       if (result.status === 'failed'
@@ -3178,15 +3176,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return arbiter.snapshot().queuedCount > 0 || state.dispatchAttemptInFlight;
   }
 
-  // Bounded clear of an OWN injection leftover: only when the draft EXACTLY matches text this
-  // runtime injected, and NEVER while the screen is generating (Escape would interrupt the
-  // running turn — deliberate fail-safe). A genuine user draft can never match. Registry fallback
-  // (ported HF-4): controller-typed slash residue from the finite /model//effort vocabulary is
-  // provably our own even when the persisted registry cannot match after a respawn.
-  function isOwnLeftoverDraft(screen: ReturnType<typeof parseClaudeScreenState>): boolean {
+  function classifyComposerDraft(screen: ReturnType<typeof parseClaudeScreenState>) {
     return classifyClaudeOwnComposerDraft({
       screen, rawText: screen.text, ownComposerTexts: ownInjectedTextLog,
-    }) === 'own';
+    });
   }
 
   async function maybeClearOwnLeftoverDraft(
@@ -3194,7 +3187,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     screen: ReturnType<typeof parseClaudeScreenState>,
   ): Promise<ReturnType<typeof parseClaudeScreenState> | null> {
     if (screen.generating || isClaudeUsageLimitWaitBlockingComposerClear(screen)) return null;
-    if (!isOwnLeftoverDraft(screen)) return null;
+    if (classifyComposerDraft(screen) !== 'own') return null;
     for (let attempt = 1; attempt <= MAX_OWN_LEFTOVER_DRAFT_CLEAR_ATTEMPTS; attempt += 1) {
       try {
         await params.ctx.agentRuntime.terminalHost.interruptTurn(handle);
@@ -3214,7 +3207,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         resetUserDraftStarvation();
         return next;
       }
-      if (next.generating || !isOwnLeftoverDraft(next)) return null;
+      if (next.generating || classifyComposerDraft(next) !== 'own') return null;
     }
     return null;
   }
@@ -3468,7 +3461,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }
         }
         lastReadinessKind = 'deferred';
-        if (isClaudeUsageLimitWaitBlockingComposerClear(screen) && isOwnLeftoverDraft(screen)) {
+        if (isClaudeUsageLimitWaitBlockingComposerClear(screen) && classifyComposerDraft(screen) === 'own') {
           resetUserDraftStarvation();
           arbiter.observeReadiness({
             status: 'defer_provider_starting',
@@ -3481,7 +3474,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           });
           return;
         }
-        if (screen.userDraftPresent) {
+        if (screen.userDraftPresent || classifyComposerDraft(screen) === 'foreign') {
           if (captureStyleUnavailablePlaceholder) {
             resetUserDraftStarvation();
             if (turnRunning) {

@@ -5,14 +5,6 @@ const CLAUDE_IMAGE_MARKER = /\[Image\s*#\d+\]/gu;
 const CLAUDE_IMAGE_MARKER_PREFIX = /^(?:\[Image\s*#\d+\]\s*)+/u;
 const CLAUDE_PASTE_BLOCKS = /\[[^\]]+\]/g;
 
-export function countPromptNewlines(value: string): number {
-  let count = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    if (value.charCodeAt(index) === 10) count += 1;
-  }
-  return count;
-}
-
 export function parseClaudePastedTextMarkerLineCount(text: string): number | null {
   const match = CLAUDE_PASTED_TEXT_MARKER.exec(text);
   if (!match) return null;
@@ -47,7 +39,7 @@ export function readClaudeImageMarkerPrefix(composer: string): Readonly<{ count:
 /**
  * During an active paste, Claude can render a collapsed text block alongside native images.
  * Require a text block (with or without a line count) and account for the entire composer.
- * These markers do not identify a historical draft. Its ownership uses the line-count parser.
+ * These markers provide evidence only for the paste currently being verified.
  */
 export function isClaudeCollapsedPasteComposer(text: string): boolean {
   const blocks = text.match(CLAUDE_PASTE_BLOCKS);
@@ -55,15 +47,4 @@ export function isClaudeCollapsedPasteComposer(text: string): boolean {
   const textBlocks = blocks.filter(block => !isClaudeImageMarkerSequence(block));
   return textBlocks.length > 0 && textBlocks.every(block => parseExactClaudePastedTextMarkerLineCount(block) !== null
     || CLAUDE_PASTED_TEXT_MARKER_WITHOUT_COUNT_ONLY.test(block));
-}
-
-export function pastedTextLineCountMatchesPrompt(params: Readonly<{
-  promptText: string;
-  pastedLineCount: number;
-}>): boolean {
-  const expectedNewlines = countPromptNewlines(params.promptText.replace(/\r\n?/g, '\n'));
-  const lowerBound = Math.max(1, expectedNewlines - 2);
-  const upperBound = expectedNewlines + 3;
-  return expectedNewlines > 0
-    && params.pastedLineCount >= lowerBound && params.pastedLineCount <= upperBound;
 }

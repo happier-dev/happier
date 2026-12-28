@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { createClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import { createClaudeUnifiedTuiControlController } from './controller.js';
 import { createFakeControlPort, type FakeControlPort } from './fakeControlPort.js';
 import { createClaudeSettingsGuard, type SettingsGuard } from './settingsGuard.js';
@@ -232,9 +233,13 @@ describe('createClaudeUnifiedTuiControlController — prompt gating', () => {
   it('blocks the prompt when a required control fails (B7, C7)', async () => {
     // The command never leaves the slash picker (genuinely not delivered). A clean composer with a
     // missing confirmation is no longer a definitive failure (L2: delivered-but-unverified).
-    const STUCK = ['\u256d\u2500\u2500\u256e', '\u2502 > /model son \u2502', '\u2570\u2500\u2500\u256f', '  /model \u2014 switch the active model'].join('\n');
+    const STUCK = ['\u256d\u2500\u2500\u256e', '\u2502 > /model sonnet \u2502', '\u2570\u2500\u2500\u256f', '  /model \u2014 switch the active model'].join('\n');
     const port = createFakeControlPort({ captures: [IDLE, IDLE, STUCK] });
-    const controller = await controllerFor(port);
+    const ownComposerTexts = createClaudeUnifiedOwnInjectedTextLog();
+    const controller = await controllerFor(port, {
+      ownComposerTexts,
+      onControlCommandTextEntered: ownComposerTexts.record,
+    });
     const outcome = await controller.applyDesiredRuntimeConfig({ desired: { model: 'sonnet' } });
     expect(outcome.status).toBe('failed');
     expect(outcome.promptMayProceed).toBe(false);

@@ -7844,7 +7844,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       }
     });
 
-    it('withholds exact prompt bytes when an own effort residue clear is followed by no composer', async () => {
+    it('withholds exact prompt bytes when clearing an exact recorded prompt is followed by no composer', async () => {
       const { terminalHost, runtime, envelope } = createDraftRuntime({
         startupReadiness: {
           pollIntervalMs: 1_000,
@@ -7868,7 +7868,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         await runtime.waitForTurnCompletion();
 
         const captures = [
-          '│ > /effort low │',
+          '│ > first prompt │',
           [
             'Applied runtime control; transcript is redrawing',
             '  ⏵⏵ accept edits on (shift+tab to cycle)',

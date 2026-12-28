@@ -95,53 +95,14 @@ describe('createClaudeUnifiedOwnInjectedTextLog', () => {
     expect(log.matches(`${prompt}\nd`)).toBe(false);
   });
 
-  it('matches a recent Claude collapsed paste marker for a recorded multiline injection', () => {
-    let nowMs = 10_000;
-    const log = createClaudeUnifiedOwnInjectedTextLog(undefined, {
-      nowMs: () => nowMs,
-      prefixResidueWindowMs: 5_000,
-    });
-    const prompt = Array.from({ length: 41 }, (_, index) => `line ${index}`).join('\n');
+  it('matches recorded paste text but cannot identify opaque markers by line count', () => {
+    const log = createClaudeUnifiedOwnInjectedTextLog();
+    const prompt = Array.from({ length: 13 }, (_, index) => `line ${index}`).join('\n');
     log.record(prompt);
 
-    expect(log.matches('[Pasted text #1 +40 lines]')).toBe(true);
-    expect(log.matches('[Pasted text +40 lines]')).toBe(true);
-    expect(log.matches('[Pasted text #1 +39 lines]')).toBe(true);
-    expect(log.matches('[Pasted text #1 +43 lines]')).toBe(true);
-    expect(log.matches('[Pasted text #1 +44 lines]')).toBe(false);
-
-    nowMs += 5_001;
-    expect(log.matches('[Pasted text #1 +40 lines]')).toBe(false);
-  });
-
-  it('keeps large collapsed paste markers matchable through the scaled provider-acceptance wait', () => {
-    let nowMs = 10_000;
-    const log = createClaudeUnifiedOwnInjectedTextLog(undefined, { nowMs: () => nowMs });
-    const prompt = Array.from({ length: 3_663 }, (_, index) => `line ${index}`).join('\n');
-    log.record(prompt);
-
-    nowMs += 181_000;
-    expect(log.matches('[Pasted text #1 +3662 lines]')).toBe(true);
-
-    nowMs += 10 * 60_000;
-    expect(log.matches('[Pasted text #1 +3662 lines]')).toBe(false);
-  });
-
-  it.each(['record', 'recordPossiblePartialResidue'] as const)('preserves pasted newlines before semantic normalization through %s', (recordMethod) => {
-    const body = Array.from({ length: 14 }, (_, index) => `line ${index}`).join('\n');
-    for (const prompt of [
-      `\n\n${body}\n\n\n`,
-      `\n\n<pasted_content id="probe">\n${body}\n</pasted_content id="probe">\n`.replace(/\n/g, '\r\n'),
-    ]) {
-      const log = createClaudeUnifiedOwnInjectedTextLog();
-      log.record(body);
-      log[recordMethod](prompt);
-
-      expect(log.matches('[Pasted text #1 +18 lines]')).toBe(true);
-      expect(log.matches(body)).toBe(true);
-      expect(log.matches('[Pasted text #1 +22 lines]')).toBe(false);
-      expect(log.matches('my draft [Pasted text #1 +18 lines]')).toBe(false);
-    }
+    expect(log.matches(prompt)).toBe(true);
+    expect(log.matches('[Pasted text #1 +12 lines]')).toBe(false);
+    expect(log.matches('[Pasted text #2 +12 lines]')).toBe(false);
   });
 
   it('matches a soft-wrapped rendering of a recorded text (whitespace-collapse; ported S-2)', () => {
@@ -216,7 +177,7 @@ describe('createPersistedClaudeUnifiedOwnInjectedTextLog (ported S-1)', () => {
     expect(second.matches('a genuine user draft')).toBe(false);
   });
 
-  it('preserves the actual pasted line count across a runner respawn', async () => {
+  it('hydrates paste text without assigning ownership to a collapsed marker', async () => {
     const { scope } = memoryStorage();
     const body = Array.from({ length: 14 }, (_, index) => `line ${index}`).join('\n');
     const first = createPersistedClaudeUnifiedOwnInjectedTextLog({ storage: scope });
@@ -226,9 +187,8 @@ describe('createPersistedClaudeUnifiedOwnInjectedTextLog (ported S-1)', () => {
 
     const second = createPersistedClaudeUnifiedOwnInjectedTextLog({ storage: scope });
     await second.hydrated;
-    expect(second.matches('[Pasted text #1 +18 lines]')).toBe(true);
+    expect(second.matches('[Pasted text #1 +18 lines]')).toBe(false);
     expect(second.matches(body)).toBe(true);
-    expect(second.matches('[Pasted text #1 +22 lines]')).toBe(false);
   });
 
   it('persists a BOUNDED set and tolerates malformed stored values (fail-open to empty)', async () => {

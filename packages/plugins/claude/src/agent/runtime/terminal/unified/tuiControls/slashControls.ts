@@ -6,6 +6,8 @@ import {
 } from './controlRuntime.js';
 import type { ControlAttemptResult } from './outcome.js';
 import { isClaudeUsageLimitWaitBlockingComposerClear, isSafeWindowForSlashControl, type ClaudeScreenState } from '../screenState.js';
+import { classifyClaudeOwnComposerDraft } from '../ownComposerDraftClassification.js';
+import type { ClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import type { SettingsGuard } from './settingsGuard.js';
 import type { ClaudeTuiControlTelemetrySink } from './telemetry.js';
 import type { ApplyRuntimeConfigReason } from './types.js';
@@ -27,6 +29,7 @@ export type SlashControlContext = Readonly<{
   settingsGuard: SettingsGuard;
   reason: ApplyRuntimeConfigReason;
   supportsInFlightSettings?: boolean;
+  ownComposerTexts?: Pick<ClaudeUnifiedOwnInjectedTextLog, 'matches'> | undefined;
   telemetry?: ClaudeTuiControlTelemetrySink | undefined;
   /**
    * Fired when a command was actually SUBMITTED to the TUI (Enter sent). Used to register the
@@ -70,39 +73,6 @@ const EFFORT_CHANGE_DIALOG = getClaudeUnifiedRecognizedDialogRegistryEntry('effo
  * command such as `/effort medium/effort medium` ("Invalid argument").
  */
 export const COMPOSER_CONTENT_MISMATCH_REASON = 'composer_content_mismatch';
-
-/**
- * Registry fallback for controller-typed slash residue (ported HF-4 / A2-HIGH-1): after a respawn
- * the persisted own-injected-text registry can fail to match (storage broken, bounded log
- * evicted), leaving OUR OWN failed `/model`/`/effort` residue classified as a foreign user draft —
- * permanently deadlocking idle prompt delivery. The controller's command vocabulary is FINITE, so
- * residue matching it (including the concatenated double-typed form, incident cmq7pyqkj U1) is
- * provably controller-typed. Anything else — `/compact …`, model args containing `/` — fails safe
- * to foreign.
- */
-export function isControllerTypedSlashCommandResidue(text: string | null | undefined): boolean {
-  const trimmed = typeof text === 'string' ? text.trim() : '';
-  if (!trimmed.startsWith('/')) return false;
-  // Split a possible concatenated form into individual commands; every segment must match.
-  const segments = trimmed.split(/(?=\/(?:model|effort)\b)/u).filter((segment) => segment.length > 0);
-  if (segments.length === 0) return false;
-  return segments.every((segment) => {
-    const match = /^\/(model|effort)\s+(\S+)\s*$/u.exec(segment.trim());
-    if (!match) return false;
-    // An argument containing '/' cannot be proven controller-typed (it could swallow a foreign
-    // command); fail safe to foreign.
-    return !match[2].includes('/');
-  });
-}
-
-/**
- * A slash-prefixed composer draft is OUR OWN failed control (a genuine user draft is non-slash —
- * `userDraftPresent` — and is never escaped away). With the picker CLOSED it passes the
- * safe-window check, so it must be detected from the composer content itself.
- */
-function hasLeftoverSlashDraft(state: ClaudeScreenState): boolean {
-  return typeof state.composerContent === 'string' && state.composerContent.startsWith('/');
-}
 
 /**
  * Fail-closed reason for a confirmation dialog the controller does not recognize (P-B): typing
@@ -199,14 +169,13 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     return unrecognizedDialogResult();
   }
 
+  // A previous failed control may leave its text behind even after the picker closes.
+  const isOwnSlashDraft = (state: ClaudeScreenState): boolean =>
+    state.inputBoxInteractive && state.composerContent?.startsWith('/') === true
+    && classifyClaudeOwnComposerDraft({ screen: state, rawText: state.text, ownComposerTexts: ctx.ownComposerTexts }) === 'own';
+
   if (!leftoverDialog) {
-    // Leftover slash-draft recovery (incidents cmq8y3nlx L5, cmq7pyqkj U1): OUR OWN command left in
-    // the composer after an Enter that never submitted. With the picker OPEN it blocks the safe
-    // window and hot-loops the before-prompt apply; with the picker CLOSED (a cleanup Escape closes
-    // the picker but can leave the text) it PASSES the safe-window check and typing into it submits
-    // a concatenated command (`/effort medium/effort medium`). Bounded Escapes clear it before any
-    // typing; a GENUINE user draft (non-slash text) is never escaped away.
-    if (!startedWhileGenerating && state0.inputBoxInteractive && hasLeftoverSlashDraft(state0)) {
+    if (!startedWhileGenerating && isOwnSlashDraft(state0)) {
       for (let attempt = 0; attempt < MAX_LEFTOVER_SLASH_DRAFT_CLEAR_ATTEMPTS; attempt += 1) {
         await port.sendSpecialKey('Escape');
         await wait(timings.slashPickerSettleMs);
@@ -220,9 +189,9 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           return { kind: 'scheduled', timing: 'next_idle', reason: 'generating' };
         }
         leftoverDialog = spec.ownsDialog?.(state0) === true && spec.resolveLeftoverDialog !== undefined;
-        if (leftoverDialog || !hasLeftoverSlashDraft(state0)) break;
+        if (leftoverDialog || !isOwnSlashDraft(state0)) break;
       }
-      if (!leftoverDialog && hasLeftoverSlashDraft(state0)) {
+      if (!leftoverDialog && isOwnSlashDraft(state0)) {
         // The draft survived the bounded clears: defer with a precise reason — the controller's
         // stuck-window escalation surfaces it once as requires_interactive_control.
         return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'leftover_slash_draft' };
@@ -294,11 +263,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
 
       await wait(timings.slashPickerSettleMs);
       const afterType = await captureScreenState(port);
-      if (afterType.kind !== 'state') {
-        // Capture failure does not revoke the last observed provider-owned wait.
-        if (!startedWhileGenerating && !state0.usageLimitWaitVisible) await port.sendSpecialKey('Escape');
-        return captureFailureToResult(afterType);
-      }
+      if (afterType.kind !== 'state') return captureFailureToResult(afterType);
       if (afterType.state.unrecognizedConfirmationDialogVisible) {
         // An unrecognized dialog swallowed the typed command (P-B): never blind-Enter (it would
         // answer the dialog) and never Escape (it would decline it). Fail closed.
@@ -309,16 +274,12 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       }
       // TOCTOU: a turn started or a user draft replaced the command between typing and submitting.
       if ((!startedWhileGenerating && afterType.state.generating) || afterType.state.userDraftPresent) {
-        if (!startedWhileGenerating && !isClaudeUsageLimitWaitBlockingComposerClear(afterType.state)) {
-          await port.sendSpecialKey('Escape');
-        }
         return { kind: 'failed', reason: 'toctou_drift_before_submit' };
       }
       // Pre-Enter composer EQUALITY (incident cmq7pyqkj, U1): the recapture must show EXACTLY the
       // typed command. Anything else non-empty (e.g. a leftover draft the typing appended to —
-      // `/effort medium/effort medium`) would submit a malformed command; bounded Escape + precise
-      // failure instead. An EMPTY composer stays on the existing path: captures can lag the render
-      // and the post-Enter verification poll owns that ambiguity.
+      // `/effort medium/effort medium`) would submit a malformed command. An empty capture can lag
+      // the render, so the existing post-Enter verification handles that case.
       const composerAfterType = afterType.state.composerContent;
       if (startedWhileGenerating && !isSafeWindowForSlashControl(afterType.state, spec.commandText)) {
         return { kind: 'failed', reason: COMPOSER_CONTENT_MISMATCH_REASON };
@@ -328,9 +289,6 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           name: 'unified.control.verification_mismatch',
           properties: { key: spec.key, expected: spec.commandText, observed: composerAfterType },
         });
-        if (!isClaudeUsageLimitWaitBlockingComposerClear(afterType.state)) {
-          await port.sendSpecialKey('Escape');
-        }
         return { kind: 'failed', reason: COMPOSER_CONTENT_MISMATCH_REASON };
       }
 
@@ -426,8 +384,9 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           reason: restore.ok ? 'control_dialog_unresponsive' : `settings_guard:${restore.reason}`,
         };
       }
-      if (!startedWhileGenerating && finalState !== null && (finalState.slashPickerOpen || finalState.userDraftPresent)) {
-        // The command never left the composer: genuinely not delivered. Clear it and fail.
+      if (!startedWhileGenerating && preVerifyState === null && finalState !== null
+        && finalState.composerContent === spec.commandText && isOwnSlashDraft(finalState)) {
+        // The recorded command we just wrote is still visible in the composer.
         ctx.telemetry?.emit({
           name: 'unified.control.verification_mismatch',
           properties: { key: spec.key, expected: spec.commandText, observed: undefined },
@@ -439,7 +398,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
           reason: restore.ok ? 'not_delivered' : `settings_guard:${restore.reason}`,
         };
       }
-      // Clean composer, no confirmation within the ceiling: the command WAS submitted and may have
+      // No confirmation or owned residue: the command may have
       // executed (or render its confirmation late). Never emit a definitive failure and never send
       // Escape (it could cancel the executing command), but do not greenlight a required prompt
       // under an unverified model/effort; later evidence (UserPromptSubmit metadata /

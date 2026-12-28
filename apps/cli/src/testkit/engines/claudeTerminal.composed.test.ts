@@ -37,6 +37,11 @@ type TerminalVendor = SimulatedVendor & {
   readPermissionMode(): string;
   readModeCaptures(): number;
   readModeChanges(): readonly string[];
+  writeDraft(text: string): void;
+  readDraft(): string;
+  readDraftCaptures(): number;
+  readAppliedEffort(): string | null;
+  failNextSettingSubmit(): void;
 };
 
 const withTerminal = (
@@ -59,12 +64,28 @@ const withTerminal = (
   let running = 0;
   let stops = 0;
   let lastRowId: string | undefined;
+  let draft = '';
+  let draftCaptures = 0;
+  let appliedEffort: string | null = null;
+  let failSettingSubmit = false;
+  const captureComposer = () =>
+    ['╭───────────────────────────────────────────────╮', `│ > ${draft} │`, '╰───────────────────────────────────────────────╯', '  ' + modeMarkers[permissionMode]].join('\n');
   let permissionMode = 'default';
   const modeChanges: string[] = [];
   const terminalModes = ['default', 'acceptEdits', 'plan', 'auto'];
   const control = createFakeControlPort({
     captures: [],
+    onSendLiteralText(text) { draft += text; },
     onSendSpecialKey(key) {
+      if (key === 'Escape') draft = '';
+      if (key === 'Enter' && draft.startsWith('/effort ')) {
+        if (failSettingSubmit) {
+          failSettingSubmit = false;
+          return;
+        }
+        appliedEffort = draft.slice('/effort '.length);
+        draft = '';
+      }
       if (key !== 'ShiftTab') return;
       permissionMode = terminalModes[(terminalModes.indexOf(permissionMode) + 1) % terminalModes.length]!;
       modeChanges.push(permissionMode);
@@ -81,10 +102,15 @@ const withTerminal = (
     async captureScreen() {
       const result = await control.captureScreen();
       if (result.status !== 'captured') return result;
-      const text = ['╭─────╮', '│ >   │', '╰─────╯', '  ' + modeMarkers[permissionMode]].join('\n');
+      const text = appliedEffort === null ? captureComposer() : `Set effort level to ${appliedEffort}\n${captureComposer()}`;
       return { ...result, capture: { ...result.capture, text } };
     },
   } : null);
+  vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
+    stable: true,
+    currentInput: captureComposer(),
+    observedAt: ++draftCaptures,
+  }));
   let startup = Promise.resolve();
   let input = Promise.resolve();
   const configDir = join(engine.cwd, '.claude');
@@ -167,6 +193,10 @@ const withTerminal = (
     return receipt;
   });
   vi.mocked(terminal.service.interruptTurn).mockImplementation(async () => {
+    if (draft) {
+      draft = '';
+      return;
+    }
     stops++;
     await row({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
   });
@@ -210,6 +240,11 @@ const withTerminal = (
       readPermissionMode: () => permissionMode,
       readModeCaptures: control.captureCount,
       readModeChanges: () => modeChanges.slice(),
+      writeDraft(text) { draft = text; },
+      readDraft: () => draft,
+      readDraftCaptures: () => draftCaptures,
+      readAppliedEffort: () => appliedEffort,
+      failNextSettingSubmit() { failSettingSubmit = true; },
       async askForTool({ name, input }, runAllowedTool) {
         const tool = { ...scope(), tool_name: name, tool_input: input, tool_use_id: randomUUID(), permission_mode: permissionMode };
         await hook({ hook_event_name: 'PreToolUse', ...tool });
@@ -497,3 +532,66 @@ it.each(['claude-opus-5-5', 'default'])('resumes through the Unified Terminal wi
       await session.dispose();
     }
   }));
+
+it('preserves a terminal slash draft while App effort waits, then applies on an empty composer', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start the session');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      const update = { configOption: { id: engine.effortOption, value: 'high' } };
+      const draft = '/compact Keep current decisions';
+      vendor.writeDraft(draft);
+
+      await session.updateConfiguration(update);
+      expect(vendor.readDraft()).toBe(draft);
+      expect(vendor.readAppliedEffort()).toBeNull();
+
+      vendor.writeDraft('');
+      const next = { configOption: { id: engine.effortOption, value: 'medium' } };
+      await expect(session.updateConfiguration(next)).resolves.toMatchObject({ status: 'applied' });
+      expect(vendor.readAppliedEffort()).toBe('medium');
+      expect(vendor.readDraft()).toBe('');
+    } finally { await session.dispose(); }
+  }, true));
+
+it.each([
+  { name: 'an unrecorded effort command', draft: '/effort low' },
+  { name: 'a different paste with the same line count', draft: '[Pasted text #2 +12 lines]' },
+])('leaves $name in the composer while an App prompt waits', ({ draft }) =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const firstPaste = Array.from({ length: 9 }, (_, index) => `first paste line ${index + 1}`).join('\n');
+    const session = await openSession(engine, firstPaste);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.text).toContain(firstPaste));
+      expect(vendor.prompts[0]?.text.split('\n')).toHaveLength(13);
+      await vendor.finishTurn();
+      await session.outcome();
+
+      vendor.writeDraft(draft);
+      const capturesBeforeSend = vendor.readDraftCaptures();
+      await session.send('Continue from the App');
+      await vi.waitFor(() => expect(vendor.readDraftCaptures()).toBeGreaterThan(capturesBeforeSend));
+      expect(vendor.readDraft()).toBe(draft);
+      expect(vendor.prompts).toHaveLength(1);
+    } finally { await session.dispose(); }
+  }, true));
+
+it('clears the command left in the composer by a failed App setting submit', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start the session');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+
+      vendor.failNextSettingSubmit();
+      const failed = await session.updateConfiguration({ configOption: { id: engine.effortOption, value: 'high' } });
+      expect(vendor.readDraft()).toBe('');
+      expect(failed).toMatchObject({ status: 'failed' });
+    } finally { await session.dispose(); }
+  }, true));

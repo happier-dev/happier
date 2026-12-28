@@ -201,6 +201,7 @@ export function createClaudeUnifiedTuiControlController(
     settingsGuard: deps.settingsGuard,
     reason,
     telemetry,
+    ownComposerTexts: deps.ownComposerTexts,
     onCommandSubmitted: deps.onControlCommandTyped,
     onCommandTyped: deps.onControlCommandTextEntered,
   });

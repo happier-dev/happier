@@ -1,5 +1,6 @@
 import type { TerminalControlPort } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import type { ClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import type { ClaudeTuiModeMarker } from '../screenState.js';
 import type {
   ClaudeProviderConfigurationOutcomeStatus,
@@ -209,6 +210,7 @@ export type ClaudeTuiControlControllerDeps = Readonly<{
   timings?: Partial<ClaudeTuiControlTimings> | undefined;
   /** Bounded ShiftTab cycle attempts before declaring a mode unreachable. */
   maxModeCycleAttempts?: number | undefined;
+  ownComposerTexts?: Pick<ClaudeUnifiedOwnInjectedTextLog, 'matches'> | undefined;
   /**
    * Fired whenever the controller actually submits a slash command to the TUI: the integration
    * layer registers it for transcript echo suppression so controller-typed command rows never
