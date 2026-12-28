@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from "@happier-dev/protocol";
+import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1, AutomationReplyHandoffDispatchRequestV1Schema } from "@happier-dev/protocol";
 import type { Server } from "socket.io";
 import { describe, expect, it, vi } from "vitest";
 
@@ -29,7 +29,7 @@ const thirdPartyDeliveryActionRef = {
     localId: "automation/reply-deliver-v1",
 } as const;
 
-const request = {
+const request = AutomationReplyHandoffDispatchRequestV1Schema.parse({
     v: 1,
     kind: "automation.replyHandoff.dispatch",
     target: {
@@ -70,7 +70,7 @@ const request = {
             },
         },
     },
-} as const;
+});
 
 function createTarget(params: Readonly<{
     id: string;

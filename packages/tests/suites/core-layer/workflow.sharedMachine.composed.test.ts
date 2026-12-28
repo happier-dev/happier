@@ -367,7 +367,7 @@ it('preserves the typed refusal when a shared Workflow computer cannot prepare s
     const f = await fixture('e2ee', [], splitOwners());
     const target = f.server.machines[1]!;
     expect(new Set([f.machine.accountId, target.accountId, f.server.guest.accountId]).size).toBe(3);
-    const start = await f.prepareGuestStart(undefined, undefined, { definition: { version: 1, defaults: {}, blocks: [{
+    const start = await f.prepareGuestStart(undefined, undefined, { definition: { version: 1, inputs: [], defaults: {}, blocks: [{
         kind: 'action', id: 'plan', actionId: 'machines.setup.plan', input: {
             homeId: { kind: 'literal', value: f.server.homeId },
             machineId: { kind: 'literal', value: target.id },

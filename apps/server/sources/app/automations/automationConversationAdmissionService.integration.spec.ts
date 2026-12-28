@@ -31,6 +31,8 @@ import {
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
     serializeAutomationRunExecutionRecipeV1,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
+    type AccountScopedCryptoMaterial,
+    type AccountScopedCryptoMaterialSnapshotV1,
     type AutomationConversationResultDeliveryV1,
     type AutomationConversationScopedTriggerEvidenceV1,
     type PluginJsonValueV2,
@@ -211,7 +213,7 @@ async function admitAutomationConversationV1(
 }
 
 type E2eeAccountFixture = Readonly<{
-    snapshot: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>;
+    snapshot: Extract<AccountScopedCryptoMaterialSnapshotV1, { material: AccountScopedCryptoMaterial }>;
     accountCurrentness: Readonly<{
         mode: "e2ee";
         version: number;

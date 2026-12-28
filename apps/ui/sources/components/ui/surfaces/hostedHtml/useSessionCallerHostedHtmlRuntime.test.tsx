@@ -1,3 +1,4 @@
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -178,9 +179,9 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         } };
         storage.setState(state => ({
             settingsScope: scope,
-            settings: { ...state.settings, actionsSettingsV1: { v: 1, actions: {
-                [actionKey]: { disabledSurfaces: ['ui' as const] },
-            } } },
+            settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+                [actionKey]: { disabledSurfaces: ['ui'] },
+            } }) },
         }));
         const hook = await renderHook(() => useSessionCallerHostedHtmlRuntime(scope.serverId, 'session-a', runtime));
         await vi.waitFor(() => expect(hook.getCurrent()).not.toBeNull());

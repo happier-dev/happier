@@ -327,8 +327,9 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       await expect(materializeSessionAccessGrantEnvelope({
         token, credentials: f.credentials, serverHttpBaseUrl: f.home.origin, input,
       })).resolves.toMatchObject({ retainedEnvelopeFallback: false });
-      const written = f.home.state.sessions.get(id)!;
-      expect(decrypt(key.dataKey!, 'dataKey', decodeBase64(written.metadata!))).toMatchObject({
+      const written = f.home.state.sessions.get(id);
+      if (typeof written?.metadata !== 'string') throw new Error('Expected the refreshed Session metadata ciphertext');
+      expect(decrypt(key.dataKey!, 'dataKey', decodeBase64(written.metadata))).toMatchObject({
         teamShareStatementV1: { accountIds: [recipient] },
       });
       expect(f.home.state.sessionKeyRefreshes).toHaveLength(1);

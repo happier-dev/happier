@@ -299,7 +299,6 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
         // plus the production machine RPC handler roots registered on a real manager.
         const directTransferLifecycle = createDirectTransferServerLifecycle({
             bindPort: await reserveLoopbackPort(),
-            bindHost: '127.0.0.1',
             listenerClasses: ['loopback_http'],
             advertisedHosts: ['127.0.0.1'],
             idleStopMs: 120_000,
@@ -311,7 +310,7 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
         const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
         registerMachineDirectTransferImportRpcHandlers({
             rpcHandlerManager,
-            prepareImportSession: directTransferLifecycle.prepareImportSession,
+            prepareImportSession: (request, scope) => directTransferLifecycle.prepareImportSession(request, scope),
             abortImportSession: directTransferLifecycle.abortImportSession,
         });
         registerMachineDirectTransferExportRpcHandlers({

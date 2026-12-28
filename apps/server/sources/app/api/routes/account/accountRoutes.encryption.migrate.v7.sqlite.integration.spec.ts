@@ -1103,8 +1103,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const owner = await createRecipient("plain", 37);
         const accountId = owner.id;
         const homeId = await getOrCreateServerIdentityId();
+        const contentRoot = deriveAccountContentRootV2(owner.recoverySecret);
         const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
-            material: { type: "legacy", secret: owner.recoverySecret, contentRoot: deriveAccountContentRootV2(owner.recoverySecret) } });
+            material: { type: "legacy", secret: owner.recoverySecret, contentRoot } });
         const targetAccountRecipient = projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding);
         const machineId = randomUUID();
         const runId = randomUUID();
@@ -1176,7 +1177,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const witness = run.workflow!.keyCensus.ownerAccountCurrentness;
                 const converted = await convertWorkflowRunAccountEncryptionV1({ accountId, homeId, run,
                     sourceEncryption: encryptionFor(witness),
-                    ...(toMode === "e2ee" ? { targetAccountRecipient, targetContentRoot: material.material.contentRoot }
+                    ...(toMode === "e2ee" ? { targetAccountRecipient, targetContentRoot: contentRoot }
                         : { targetEncryption: { kind: "available" as const,
                             witness: { mode: "plain" as const, version: witness.version + 1, contentKeyFingerprint: null } } }),
                     randomBytes: owner.randomBytes,
