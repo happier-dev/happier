@@ -16022,7 +16022,11 @@ a foreground exact-history fallback. This is an additive development format
 change with a producer-first direct cut: matching Protocol, server, daemon and
 client load together; older strict development readers may reject new fields.
 Day summaries supply daily/reset chart facts; recent exact history supplies current
-pace and reset witnesses. An explicitly requested exact history or page projection
+pace and reset witnesses. If the maintainer cannot open the preceding summary,
+it leaves coverage pending only when a meter's first reading can witness a reset
+with that predecessor and the summary's retained endpoint for that window cannot.
+Home keeps those details until coverage is written. Other days can still be compacted.
+An explicitly requested exact history or page projection
 still supplies earlier curves and ended-window unused-capacity facts, including
 distinct sample counts and exclusion reasons. A summary-only read leaves these
 unrequested exact facts `not_loaded`; it never substitutes endpoint estimates.
