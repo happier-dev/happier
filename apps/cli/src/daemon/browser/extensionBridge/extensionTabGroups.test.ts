@@ -528,7 +528,8 @@ describe('browser extension tab groups', () => {
 
       expect(await opening).toMatchObject([{ status: 'rejected', reason: { code: 'user_revoked' } }]);
       const next = await ext.open('https://example.test/fresh');
-      const fresh = [...ext.controller.getAttachedTabs().values()].find(tab => tab.targetId === next.targetId);
+      const attached = ext.controller.getAttachedTabs() as ReadonlyMap<number, Readonly<{ targetId: string; groupId: number }>>;
+      const fresh = [...attached.values()].find(tab => tab.targetId === next.targetId);
       expect(fresh?.groupId).not.toBe(oldGroupId);
       expect([...ext.mock.tabs.values()].map(tab => tab.groupId)).toEqual([oldGroupId, oldGroupId, fresh?.groupId]);
     } finally { ext.dispose(); }

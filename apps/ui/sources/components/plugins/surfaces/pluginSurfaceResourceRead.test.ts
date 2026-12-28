@@ -449,7 +449,7 @@ it('answers a one-time host read with what finished while nobody was watching', 
             if (offline) throw Object.assign(new Error('offline'), { code: 'plugin_resource_transport_unavailable' });
             return { contentType: 'text/plain', digest: `sha256:${body.repeat(64)}` as const, bytes: new TextEncoder().encode(body) };
         },
-        async watchResource() { return { close: () => {} }; },
+        async watchResource() { return { dispose() {} }; },
     } });
     const open = async () => {
         const answer = await createPluginSurfaceResourceReadHandler({ pluginId: 'acme.preview', hostResourceStore: store })(
