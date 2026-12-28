@@ -63,6 +63,34 @@ describe('createLocalServiceInventoryRoutes', () => {
         } finally { abort.abort(); await pending; }
     });
 
+    it('counts only the ports a guest can open and keeps the rest as running work', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        const base = snapshotAt(1_000).entries[0]!;
+        const program = (id: string, pid: number, port: number) => ({
+            id, sessionId: 'session-a', pid, label: id, command: id, cwd: '/repo', status: 'running' as const,
+            ports: [{ port, address: '127.0.0.1', addressLabel: `localhost:${port}`, protocol: 'tcp' as const, inventoryId: `entry-${port}` }],
+        });
+        const classified = (port: number, kind: string, lowSignal: boolean) => ({
+            ...base, id: `entry-${port}`, port,
+            classification: { kind, displayName: kind, confidence: 'high' as const, lowSignal, signals: [] },
+        });
+        const database = classified(5432, 'system', true);
+        registry.replaceSnapshot({ ...snapshotAt(1_000), entries: [database], backgroundPrograms: [program('database', 10, 5432)] });
+        const routes = createLocalServiceInventoryRoutes({ registry });
+        const read = async (guest: boolean) => {
+            const result = await routes.watchSessionProgramSummary({ sessionId: 'session-a', guest });
+            if (!result.changed) throw new Error('missing summary');
+            return result.snapshot;
+        };
+
+        expect(await read(true)).toEqual({ runningCount: 1, ports: [] });
+        expect(await read(false)).toEqual({ runningCount: 1, ports: [5432] });
+
+        registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [database, classified(5173, 'vite', false)],
+            backgroundPrograms: [program('database', 10, 5432), program('web', 11, 5173)] });
+        expect(await read(true)).toEqual({ runningCount: 2, ports: [5173] });
+    });
+
     afterEach(() => {
         vi.useRealTimers();
     });

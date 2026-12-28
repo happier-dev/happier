@@ -99,9 +99,16 @@ describe("Services ingress admission of a guest's own Session", () => {
       port, inventoryId: `listener-${index}`, address: index === 1 ? '::1' : '127.0.0.1',
       addressLabel: `:${port}`, protocol: 'tcp' as const,
     })) };
+    const listenerEntries = listener.ports.map(({ port, inventoryId, address, protocol }) => ({
+      id: inventoryId, machineId: 'machine_1', port, protocol, detectedAt: 1_000, lastSeenAt: 1_000,
+      address: { kind: 'loopback' as const, host: address, family: address === '::1' ? 'ipv6' as const : 'ipv4' as const },
+      state: 'listening' as const, source: 'detected' as const, labels: [], confidence: 'high' as const,
+      classification: { kind: 'vite', displayName: 'Vite', confidence: 'high' as const, lowSignal: false, signals: [] },
+      processOwnershipConfidence: 'high' as const, workspaceAssociationConfidence: 'high' as const, diagnostics: [],
+    }));
     let generatedAt = 1_000;
     const publishPrograms = (listening: boolean, privateWorkers: number) => inventoryRegistry.replaceSnapshot({
-      v: 1, machineId: 'machine_1', generatedAt: generatedAt++, refreshState: 'idle', entries: [], diagnostics: [],
+      v: 1, machineId: 'machine_1', generatedAt: generatedAt++, refreshState: 'idle', entries: listening ? listenerEntries : [], diagnostics: [],
       backgroundPrograms: [
         ...(listening ? [listener] : []),
         ...Array.from({ length: privateWorkers }, (_, index) => ({

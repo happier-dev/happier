@@ -1,4 +1,4 @@
-import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { isLocalServiceInventoryTargetV1, projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -136,29 +136,35 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
         watchSessionProgramSummary(request) {
             let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
             let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];
+            let previousEntries: ReturnType<typeof input.registry.getSnapshot>['entries'] | undefined;
             let summary: LocalServiceSessionProgramSummaryV1 = { runningCount: 0, ports: [] };
             const isNewer = () => {
-                const { backgroundPrograms: programs, recordedProgramFailures } = input.registry.getSnapshot();
+                const { backgroundPrograms: programs, recordedProgramFailures, entries: inventoryEntries } = input.registry.getSnapshot();
                 const failures = request.guest ? undefined : recordedProgramFailures;
-                if (programs !== previousPrograms || failures !== previousFailures) {
+                // A guest opens ports from the launcher list, so only the ports listed there count for them.
+                const entries = request.guest ? inventoryEntries : undefined;
+                if (programs !== previousPrograms || failures !== previousFailures || entries !== previousEntries) {
                     previousPrograms = programs;
                     previousFailures = failures;
+                    previousEntries = entries;
+                    const listedIds = entries && new Set(entries.filter(isLocalServiceInventoryTargetV1).map(entry => entry.id));
                     let runningCount = 0;
                     let exitedCount = 0;
-                    let hasPortlessProgram = false;
+                    let hasUnlistedProgram = false;
                     const ports = new Set<number>();
                     for (const program of programs ?? []) {
                         if (program.sessionId !== request.sessionId) continue;
                         runningCount += 1;
-                        hasPortlessProgram ||= program.ports.length === 0;
-                        for (const port of program.ports) ports.add(port.port);
+                        const programPorts = listedIds ? program.ports.filter(port => listedIds.has(port.inventoryId)) : program.ports;
+                        hasUnlistedProgram ||= programPorts.length === 0;
+                        for (const port of programPorts) ports.add(port.port);
                     }
                     for (const failure of failures ?? []) {
                         if (failure.sessionId === request.sessionId) exitedCount += 1;
                     }
                     summary = {
                         // The guest notice compares this count with the Session's visible ports.
-                        runningCount: request.guest ? ports.size + Number(hasPortlessProgram) : runningCount,
+                        runningCount: request.guest ? ports.size + Number(hasUnlistedProgram) : runningCount,
                         ...(exitedCount > 0 ? { exitedCount } : {}),
                         ports: [...ports].sort((a, b) => a - b),
                     };
