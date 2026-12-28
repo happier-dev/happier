@@ -550,9 +550,10 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
     // An explicit address is a new intent even when it names the retained mount hint.
     const terminalRouteIntent = !presentsDetails && (routeSurface === 'terminal' || explicitSurfaceHint === 'terminal'
         || (explicitSurfaceHint === null && paneUrlState?.rightTabId === 'terminal'));
+    const requestedPaneIntent = terminalRouteIntent ? null
+        : presentsDetails ? paneUrlState?.details ?? null : paneUrlState ?? null;
     const requestedRouteIntent = JSON.stringify([explicitSurfaceHint, terminalRouteIntent,
-        explicitSurfaceHint === null ? props.requestedInitialSurface : null,
-        presentsDetails ? paneUrlState?.details ?? null : paneUrlState ?? null, presentsDetails]);
+        explicitSurfaceHint === null ? props.requestedInitialSurface : null, requestedPaneIntent, presentsDetails]);
     const consumedRouteIntentRef = React.useRef<string | null>(null);
     React.useEffect(() => {
         if (!props.cockpit || (terminalRouteIntent && props.terminalDecisionPending)) return;

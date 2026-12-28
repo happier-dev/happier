@@ -37,6 +37,7 @@ const navigatorState = vi.hoisted(() => ({
     registeredChrome: null as null | {
         activeSurface: string;
         switchSurface: (surface: SessionMobileSurface) => void;
+        returnToPreviousSurface: () => boolean | void;
     },
     navigationContainerRenderCount: 0,
     persistedSurfaces: [] as Array<Readonly<{ sessionId: string; surface: string }>>,
@@ -74,7 +75,9 @@ const BoardOwnerContext = React.createContext<Readonly<{
 
 const BottomTabNavigationContext = React.createContext<{
     navigate: (name: string) => void;
-}>({ navigate: () => {} });
+    goBack: () => void;
+    canGoBack: () => boolean;
+}>({ navigate: () => {}, goBack: () => {}, canGoBack: () => false });
 
 const navigationFocusState = vi.hoisted(() => {
     let focused = true;
@@ -223,7 +226,7 @@ vi.mock('@react-navigation/bottom-tabs', () => ({
                 : navigatorState.registeredChrome;
             return React.createElement(
                 BottomTabNavigationContext.Provider,
-                { value: { navigate } },
+                { value: { navigate, goBack, canGoBack: () => historyRef.current.length > 1 } },
                 React.createElement('BottomTabNavigator', { screenOptions }, [
                     React.createElement(React.Fragment, { key: 'screens' }, children),
                     React.createElement(React.Fragment, { key: 'tab-bar' }, tabBar?.({
@@ -264,7 +267,7 @@ vi.mock('./SessionCockpitSurfaceScreen', async () => {
         const owner = React.useContext(BoardOwnerContext);
         const surface = String(props.surface ?? '');
         if (navigation && surface === navigatorState.activeRouteName) {
-            navigatorState.registeredChrome = { activeSurface: surface, switchSurface: navigation.switchSurface };
+            navigatorState.registeredChrome = { activeSurface: surface, ...navigation };
         }
         if (owner && surface === navigatorState.activeRouteName) {
             navigatorState.activeBoardOwnerObservations.push({ surface, ...owner });
@@ -1143,8 +1146,8 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
             );
         }
 
-        return (surface?: SessionMobileSurface, experience: 'cockpit' | 'classic' = 'cockpit', initialSurface?: SessionMobileSurface, terminalTabAvailable = true, terminalDecisionPending = false) => {
-            const route = { sessionId: 's1', serverId };
+        return (surface?: SessionMobileSurface, experience: 'cockpit' | 'classic' = 'cockpit', initialSurface?: SessionMobileSurface, terminalTabAvailable = true, terminalDecisionPending = false, right?: 'terminal') => {
+            const route = { sessionId: 's1', serverId, query: { right } };
             const href = surface === 'collaboration'
                 ? buildSessionCollaborationRouteHref({ ...route, cockpitEnabled: experience === 'cockpit', focusTarget: 'access' })
                 : surface ? resolveSessionRoutePathForSurface(route.sessionId, surface, route)
@@ -1186,6 +1189,22 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
 
         await screen.update(body('terminal', 'cockpit', available ? 'terminal' : 'chat', available));
         expect(navigatorState.activeRouteName).toBe(available ? 'terminal' : 'chat');
+    });
+
+    it('returns from a cold Terminal to Chat when the pane URL clears the mirrored sidebar', async () => {
+        const body = await makeNavigator('server-session');
+        const screen = await renderScreen(body('terminal', 'cockpit', undefined, true, false, 'terminal'));
+        expect(navigatorState.activeRouteName).toBe('terminal');
+
+        await act(async () => { expect(navigatorState.registeredChrome?.returnToPreviousSurface()).toBe(true); });
+        expect(navigatorState.activeRouteName).toBe('chat');
+
+        await screen.update(body('terminal'));
+        expect(navigatorState.activeRouteName).toBe('chat');
+
+        await screen.update(body('git'));
+        await screen.update(body('terminal'));
+        expect(navigatorState.activeRouteName).toBe('terminal');
     });
 
     it('opens explicit Collaboration on mount and keeps the selected tab across a plain Session open', async () => {
