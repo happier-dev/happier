@@ -265,7 +265,7 @@ describe('SelectionListSearchHeader web keydown bridge', () => {
         }
     });
 
-    it('preserves native DOM Tab traversal for a populated search until Arrow navigation focuses a row', async () => {
+    it('leaves candidate arrows to the IME and preserves native Tab until Arrow navigation focuses a row', async () => {
         const container = document.createElement('div');
         document.body.append(container);
         const root = createRoot(container);
@@ -314,6 +314,13 @@ describe('SelectionListSearchHeader web keydown bridge', () => {
             expect((await press(input!, { key: 'Tab', code: 'Tab' })).defaultPrevented).toBe(false);
             expect((await press(input!, { key: 'Tab', code: 'Tab', shiftKey: true })).defaultPrevented).toBe(false);
             expect(onSelect).not.toHaveBeenCalled();
+
+            const beforeComposition = input!.getAttribute('aria-activedescendant');
+            for (const key of ['ArrowDown', 'ArrowUp']) {
+                expect((await press(input!, { key, code: key, isComposing: true })).defaultPrevented).toBe(false);
+                expect(input!.getAttribute('aria-activedescendant')).toBe(beforeComposition);
+            }
+            expect((await press(input!, { key: 'Tab', code: 'Tab' })).defaultPrevented).toBe(false);
 
             expect((await press(input!, { key: 'ArrowDown', code: 'ArrowDown' })).defaultPrevented).toBe(true);
             expect((await press(input!, { key: 'Tab', code: 'Tab' })).defaultPrevented).toBe(true);
