@@ -46,12 +46,14 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { ApprovalExecutionV2Schema, type ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDaemonExternalActionTargetResolver, createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionDaemonDispatchRequestSchema, ExternalActionMachineBootstrapV1Schema, parseExternalActionDaemonDispatchResult,
   bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, type ExternalActionRequestEnvelope,
   type ExternalActionExecutionAuthorizationV1, type ExternalActionExecutionAuthorizationRequestV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ACTION_API_SERVER_ORIGIN, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
   MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -791,9 +793,15 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
             installationId: installed.installation.installationId, role, encryptionMode: sourceResourceMode } },
           undefined, 'authenticated_home_socket');
         const result = parseExternalActionDaemonDispatchResult(received);
-        if (result?.kind !== 'response') {
-          homeActionRefusals.push(readRpcErrorCode(received) ?? result?.errorCode ?? `invalid_response ${JSON.stringify(received)}`);
-          throw new Error('Original Home Action receiver refused');
+        if (!result) {
+          homeActionRefusals.push(readRpcErrorCode(received) ?? `invalid_response ${JSON.stringify(received)}`);
+          throw new Error('Invalid original Home Action response');
+        }
+        if (result.kind === 'invalid_request') {
+          homeActionRefusals.push(result.errorCode);
+          const refusal = projectExternalActionHttpError(result.errorCode, request.envelope.requestId, undefined, undefined,
+            'phase' in result ? result.phase : undefined, undefined, result.failureCause, 'daemon');
+          return { status: refusal.statusCode, data: refusal.payload };
         }
         return { status: 200, data: result.prepared.response };
       }
@@ -1137,6 +1145,10 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       receivingCustody: testAccountActionCustody,
       currentServerId: installed.serverId, currentServerHttpBaseUrl: installed.serverHttpBaseUrl,
       prepareRequesterAccountContext,
+      resolveEncryption: async () => {
+        const own = projectInstalledAccountEncryption(installed.bootstrap.credentials);
+        return own && installed.isHomeCurrent() ? { ...own, serverIdentityId: installed.homeServerIdentityId } : null;
+      },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installed.bootstrap.credentials,
         serverApiUrl: installed.serverHttpBaseUrl }),
       externalActionMachineRequestPrivateKey: installed.installation.privateKey,
