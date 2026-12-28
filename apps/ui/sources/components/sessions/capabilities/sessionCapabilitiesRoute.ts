@@ -9,19 +9,22 @@ import {
 export const SESSION_CAPABILITIES_OPEN_PARAM = 'capabilities';
 export const SESSION_CAPABILITIES_OPEN_VALUE = 'open';
 
-/** The route's request to open "This session gets" once; `consume` clears the param so a later visit doesn't reopen it. */
-export function useSessionCapabilitiesOpenRequest(): Readonly<{
-  requested: boolean;
-  consume: () => void;
-}> {
+/** Offers a pending sign-in return to the focused composer and clears it after admission. */
+export function useSessionCapabilitiesOpenRequest(open: () => boolean): () => void {
   const params = useLocalSearchParams<{ capabilities?: string | string[] }>();
   const router = useRouter();
   const value = params[SESSION_CAPABILITIES_OPEN_PARAM];
   const requested =
     (Array.isArray(value) ? value[0] : value) ===
     SESSION_CAPABILITIES_OPEN_VALUE;
-  const consume = React.useCallback(() => {
+  const consumed = React.useRef(false);
+  React.useEffect(() => {
+    if (!requested) consumed.current = false;
+  }, [requested]);
+
+  return React.useCallback(() => {
+    if (!requested || consumed.current || !open()) return;
+    consumed.current = true;
     router.setParams({ [SESSION_CAPABILITIES_OPEN_PARAM]: undefined });
-  }, [router]);
-  return { requested, consume };
+  }, [open, requested, router]);
 }

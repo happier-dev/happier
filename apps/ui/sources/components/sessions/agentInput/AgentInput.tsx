@@ -3982,7 +3982,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             const chip = extraActionChips.find(candidate => candidate.key === openActionChipRequest.chipKey);
             const id = chip?.placement?.id;
             const inRow = id !== undefined && (resolvedControls.header.includes(id) || resolvedControls.primary.includes(id) || resolvedControls.secondary.includes(id));
-            if (!inRow) chip?.onIntent?.();
+            chip?.onIntent?.();
             openSelectionOverlay('collapsedExtra', inRow ? 'chip' : 'actionMenu', openActionChipRequest.chipKey);
         }, [extraActionChips, openActionChipRequest, openSelectionOverlay, resolvedControls]),
     });

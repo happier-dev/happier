@@ -29,7 +29,6 @@ import {
   type SessionCapabilitiesModel,
   type SessionCapabilitiesModelInput,
 } from './sessionCapabilitiesModel';
-import { useSessionCapabilitiesOpenRequest } from './sessionCapabilitiesRoute';
 import { useSessionCapabilityRestart } from './sessionCapabilityRestart';
 import {
   useExistingSessionCapabilitiesPopover,
@@ -153,7 +152,6 @@ function useCapabilitiesChip(
     onChange: SessionCapabilitiesChange;
     onRetry: (factsKey?: string) => void;
     demandPreview: () => void;
-    openRequest?: Readonly<{ consume: () => void }> | null;
     target: SheetTarget;
     undo?: SessionCapabilitiesUndo | null;
   }>,
@@ -170,7 +168,6 @@ function useCapabilitiesChip(
     onChange,
     onRetry,
     demandPreview,
-    openRequest,
     target,
     undo,
   } = params;
@@ -259,7 +256,6 @@ function useCapabilitiesChip(
         attention,
         stabilityKey,
         onIntent,
-        openRequest,
         popoverContent: ({ maxHeight }) => (
           <SessionCapabilitiesSheet
             store={sheetStoreBox.store}
@@ -273,7 +269,6 @@ function useCapabilitiesChip(
       attention,
       stabilityKey,
       onIntent,
-      openRequest,
       sheetStoreBox,
       params.placementId,
       params.attachedSkills,
@@ -421,12 +416,6 @@ export function useExistingSessionCapabilitiesChip(
         : null,
     [undoReceipt, undoLast, sessionId],
   );
-  const route = useSessionCapabilitiesOpenRequest();
-  const { consume } = route;
-  const openRequest = React.useMemo(
-    () => (route.requested ? { consume } : null),
-    [route.requested, consume],
-  );
   const chip = useCapabilitiesChip({
     summary: popover.summary,
     modelInput: popover.modelInput,
@@ -437,7 +426,6 @@ export function useExistingSessionCapabilitiesChip(
     onChange,
     onRetry,
     demandPreview: popover.demandPreview,
-    openRequest,
     target,
     undo,
   });

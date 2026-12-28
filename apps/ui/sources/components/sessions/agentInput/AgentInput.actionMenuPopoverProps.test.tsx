@@ -4,7 +4,6 @@ import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
-import type { AgentInputExtraActionChip } from './agentInputContracts';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -641,26 +640,32 @@ describe('AgentInput (action menu popover props)', () => {
         expect(contentPopoverProps?.boundaryRef).toBeNull();
     });
 
-    it('opens an overflowed chip when another surface asks for it, instead of closing it at once', async () => {
-        captured.last = null;
+    it.each(['overflow', 'pinned'] as const)('opens a %s Connections chip once for a composer request', async (placement) => {
         const { AgentInput } = await import('./AgentInput');
-        const chip = {
-            key: 'session-account',
-            controlId: 'capabilities',
-            placement: { id: 'capabilities', title: 'newSession.mcpChipLabel', defaultPlacement: 'overflow' as const },
-            collapsedContentPopover: {
-                title: 'newSession.mcpChipLabel', maxHeightCap: 520, maxWidthCap: 480,
-                renderContent: () => React.createElement('View', { testID: 'account-chooser' }),
-            },
-            render: () => React.createElement('View', { testID: 'session-account-chip' }),
-        } satisfies AgentInputExtraActionChip;
+        const { createCapabilitiesActionChip } = await import('../capabilities/createCapabilitiesActionChip');
+        const onIntent = vi.fn();
+        const chip = createCapabilitiesActionChip({
+            label: 'Connections',
+            attention: false,
+            stabilityKey: 'session:s1',
+            onIntent,
+            popoverContent: ({ requestClose }) => React.createElement('Pressable', {
+                testID: 'dismiss-connections',
+                onPress: requestClose,
+            }),
+        });
+        setComposerPlacements({ capabilities: placement });
         const props = { value: '', placeholder: 'Type', onChangeText: () => {}, onSend: () => {}, autocompleteKinds: [],
-            autocompleteSuggestions: async () => [], agentType: 'codex' as any, onAgentClick: () => {},
+            autocompleteSuggestions: async () => [], agentType: 'codex' as const, onAgentClick: () => {},
             extraActionChips: [chip], onMachineClick: () => {}, machineName: 'Builder' };
         const screen = await renderScreen(<AgentInput {...props} />);
-        await screen.update(<AgentInput {...props} openActionChipRequest={{ chipKey: 'session-account', key: '1' }} />);
-        expect(screen.findByTestId('account-chooser')).toBeTruthy();
-        expect((captured.last as CapturedPopoverProps | null)?.open).toBe(true);
+        expect(Boolean(screen.findByTestId('session-capabilities-chip'))).toBe(placement === 'pinned');
+        const request = { chipKey: chip.key, key: '1' };
+        await screen.update(<AgentInput {...props} openActionChipRequest={request} />);
+        await screen.pressByTestIdAsync('dismiss-connections');
+        await screen.update(<AgentInput {...props} openActionChipRequest={{ ...request }} />);
+        expect(screen.findByTestId('dismiss-connections')).toBeFalsy();
+        expect(onIntent).toHaveBeenCalledTimes(1);
     });
 
     it('toggles a visible extra-chip content popover closed when the chip is pressed twice', async () => {

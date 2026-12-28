@@ -74,6 +74,8 @@ import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessi
 import { type PluginContributedActionController, type PluginContributedActionDescriptor, type PluginContributedActionOpenOutcome } from "@/components/plugins/actions/pluginContributedActionController";
 import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch";
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
+import { SESSION_CAPABILITIES_CHIP_KEY } from "@/components/sessions/capabilities/capabilitiesActionChipPlacement";
+import { useSessionCapabilitiesOpenRequest } from "@/components/sessions/capabilities/sessionCapabilitiesRoute";
 import { executeSessionLifecycleAction } from "@/components/sessions/actions/sessionActionExecution";
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
@@ -7255,12 +7257,18 @@ export function useSessionComposerController({
             [composerActionChipKeySignature],
         );
         composerActionChipKeysRef.current = composerActionChipKeys;
+        const openSessionCapabilitiesFromRoute = useSessionCapabilitiesOpenRequest(
+            useEventCallback(() => requestComposerActionChipOpen(SESSION_CAPABILITIES_CHIP_KEY)),
+        );
         React.useEffect(() => {
             notifySessionComposerPresentationTargetChanged(sessionId);
             return followSignal(presence, (current) => {
-                if (current.visible && current.focused && current.presented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
+                if (current.visible && current.focused && current.presented) {
+                    flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
+                    openSessionCapabilitiesFromRoute();
+                }
             });
-        }, [canSelectModel, composerActionChipKeys, presence, sessionComposerAddress, sessionId]);
+        }, [canSelectModel, composerActionChipKeys, openSessionCapabilitiesFromRoute, presence, sessionComposerAddress, sessionId]);
 
     const { openFilesFromComposer: openFileViewer } = useSessionFilePaneNavigation({
         scopeId: pane.scopeId,
