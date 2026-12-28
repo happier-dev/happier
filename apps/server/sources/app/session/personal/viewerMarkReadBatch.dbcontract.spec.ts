@@ -66,11 +66,14 @@ describe("Viewer mark-read batches", () => {
                 cursor: change.cursor,
             });
         }
+        expect(measurements.map(({ cursor }) => cursor)).toEqual([1, 1, 1]);
+        // The harness reports the statements of SQLite and PostgreSQL only.
+        if (process.env.HAPPIER_DB_PROVIDER === "mysql") return;
         console.info("Viewer mark-read statement counts", measurements);
-        expect(measurements.map(({ count, follow, cursor }) => ({ count, follow, cursor }))).toEqual([
-            { count: 2, follow: 2, cursor: 1 },
-            { count: 20, follow: 2, cursor: 1 },
-            { count: 1001, follow: 5, cursor: 1 },
+        expect(measurements.map(({ count, follow }) => ({ count, follow }))).toEqual([
+            { count: 2, follow: 2 },
+            { count: 20, follow: 2 },
+            { count: 1001, follow: 5 },
         ]);
         expect(measurements[1]?.operation).toBe(measurements[0]?.operation);
     });
