@@ -3282,7 +3282,7 @@ it('presents the restore step and leaves storage encrypted when a data-key devic
         })).rejects.toMatchObject({ code: 're_link_required' });
         await withEncryptionSettings(fixture, async (toggle, alert) => {
             await toggle(false);
-            expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyMissing');
+            expect(alert).toHaveBeenCalledWith('common.error', 'machineSignIn.needsRecoveryKeyDevice');
             expect(migrations).toEqual([]);
             await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
         });
