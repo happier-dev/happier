@@ -6,6 +6,7 @@ import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentReq
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readAccountNameFromLegacyProfileV1, resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readSessionFullPublicationUpdatedAt } from '../sessionRuntimeObservation';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { buildStableJsonSignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
@@ -48,6 +49,12 @@ export {
     type TranscriptRequestStatesCache,
 } from '@happier-dev/session-core/pending';
 
+/** An Embed's visitor reaches the Session through the owner's key and still isn't the owner. */
+function readPermissionRelationship(session: Omit<Session, 'presence'>): PendingRequestFacts['permissionRelationship'] {
+    if (!session.access) return null;
+    return session.access.level === 'owner' && !isEmbedWindowContext() ? 'owner' : 'sharedApprover';
+}
+
 export function readPendingRequestFactsFromSession(session: Omit<Session, 'presence'>): PendingRequestFacts {
     const permissionOwnerLabel = session.ownerProfile ? resolveAccountDisplayLabelV1({
         name: readAccountNameFromLegacyProfileV1(session.ownerProfile), username: session.ownerProfile.username,
@@ -60,7 +67,7 @@ export function readPendingRequestFactsFromSession(session: Omit<Session, 'prese
         latestTurnId: session.latestTurnId ?? null,
         latestTurnStatus: session.latestTurnStatus ?? null,
         agentState: session.agentState ?? null,
-        permissionRelationship: session.access?.level === 'owner' ? 'owner' : session.access ? 'sharedApprover' : null,
+        permissionRelationship: readPermissionRelationship(session),
         ...(permissionOwnerLabel ? { permissionOwnerLabel } : {}),
         requestCoverage: readSessionRequestCoverage(session),
         actionConfirmations: readSharedMetadataActionConfirmationState(session.metadata, session.metadataLayoutVersion),
@@ -248,7 +255,7 @@ export function buildPendingSessionRequestsSourceSignature(session: Session): st
         requestCoverage: readSessionRequestCoverage(session),
         presentationCompletedRequests: readSessionPresentationCompletedRequests(session),
         agentStateRequests: session.agentState?.requests ?? null,
-        permissionRelationship: session.access?.level === 'owner' ? 'owner' : session.access ? 'sharedApprover' : null,
+        permissionRelationship: readPermissionRelationship(session),
         ownerProfile: session.ownerProfile ?? null,
         sharedActionRequests: sharedActionState?.requests ?? null,
         pendingPermissionRequestCount: buildProjectedPendingRequestCountSignature(session.pendingPermissionRequestCount),

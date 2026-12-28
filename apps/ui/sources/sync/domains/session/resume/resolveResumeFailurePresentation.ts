@@ -8,6 +8,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeSessionSharedModelRefusal, type SharedModelSession } from '@/providers/connection/sharedModelRefusal';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { readMachineAvailabilityReason, resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 
 export type ResumeFailurePresentation = Readonly<
@@ -22,7 +23,7 @@ export type ResumeFailurePresentation = Readonly<
 /** Only the Session's owner can go on from this refusal: any recovery step, or any kind of its own, is theirs. */
 export function resumeFailureNeedsOwner(presentation: ResumeFailurePresentation): boolean {
     return presentation.kind !== 'alert' || presentation.errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-        || presentation.recovery !== undefined;
+        || presentation.recovery !== undefined || presentation.reasonCode === 'machine_offline';
 }
 
 export function resolveResumeFailurePresentation(result: Readonly<{
@@ -37,6 +38,10 @@ export function resolveResumeFailurePresentation(result: Readonly<{
         const signInTeamId: unknown = result.details && typeof result.details === 'object' ? Reflect.get(result.details, 'signInTeamId') : undefined;
         return { kind: 'alert', message: t('session.access.authenticationRequired'), errorCode, recovery: 'team_sign_in',
             signInTeamId: typeof signInTeamId === 'string' && signInTeamId ? signInTeamId : null };
+    }
+    if (errorCode === 'target_unavailable' && readMachineAvailabilityReason(result.details) === 'machine_offline') {
+        return { kind: 'alert', errorCode, reasonCode: 'machine_offline',
+            message: resolveMachineTargetUnavailableReasonCopy(result.details) ?? fallbackMessage };
     }
     const detail = normalizeSpawnSessionErrorDetail(result.errorDetail ?? (result.details && typeof result.details === 'object'
         ? Reflect.get(result.details, 'errorDetail') : undefined));

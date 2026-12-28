@@ -267,7 +267,7 @@ start it, after a start failed, or when no start is on its way because
 somebody stopped the chat. The frame then says that nobody can answer right now and that the message
 waits. It never names a computer, provider or price, and shows none of the wake's stages. The text goes with the reason.
 The frame also puts the message in Home's queue when a start is refused for something only the owner can
-repair (a sign-in, a plugin, a missing folder); it shows neither the reason nor a way to repair it.
+repair (a sign-in, a plugin, a missing folder, a computer that is off); it shows neither the reason nor a way to repair it.
 Any other refused start, message or new chat ends in one neutral sentence and stays in the text field, with only
 codes under "Technical details" (`readableActionFailure`). Only a refusal of the visitor's own message, attachment,
 choice or access keeps its fixed words, by its code. A new chat otherwise learns only whether trying again can help.

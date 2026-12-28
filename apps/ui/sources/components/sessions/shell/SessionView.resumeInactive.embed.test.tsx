@@ -12,7 +12,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
-import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -90,6 +90,7 @@ let directoryMissing = false;
 let signedOut = false;
 let runtimeReloadRequired = false;
 let revoked = false;
+let computerOff = false;
 /** A refusal whose words name the owner's provider, computer, folder and account. */
 const OWNER_REASON = 'Acme Models on studio-mac could not open /srv/private for owner@example.test';
 let namedRefusalAt: 'open' | 'send' | null = null;
@@ -155,7 +156,10 @@ const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
         if (actionId === (namedRefusalAt === 'open' ? 'session.open' : namedRefusalAt === 'send' ? 'session.message.send' : null)) {
             return Response.json({ v: 1, actionId, execution: { ok: false, errorCode: namedRefusalCode, error: OWNER_REASON } });
         }
-        if (actionId === 'session.open') return Response.json({ v: 1, actionId, execution: runtimeReloadRequired
+        if (actionId === 'session.open') return Response.json({ v: 1, actionId, execution: computerOff
+            ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }
+            : runtimeReloadRequired
             ? { ok: false, errorCode: 'SPAWN_VALIDATION_FAILED', error: 'Private validation detail', details: {
                 errorDetail: { kind: 'launch_error', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', message: 'Private validation detail' },
             } }
@@ -205,6 +209,7 @@ describe('inactive Session in the admitted frame realm', () => {
         signedOut = false;
         runtimeReloadRequired = false;
         revoked = false;
+        computerOff = false;
         namedRefusalAt = null;
         waitsForPerson = null;
         queue.length = 0;
@@ -215,12 +220,12 @@ describe('inactive Session in the admitted frame realm', () => {
         storage.setState({ machines: {}, machineListByServerId: {} });
     });
     afterEach(() => { resetRuntimeFetch(); storage.setState(previous, true); });
-    it.each(['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked', 'named-open', 'named-send', 'own-choice'] as const)(
+    it.each(['allowed', 'refused', 'computer-off', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'view-only', 'resume-only', 'other-session', 'revoked', 'named-open', 'named-send', 'own-choice'] as const)(
         'shows the inactive composer under Send and retains the draft on typed refusal (%s)', async controls => {
         expect(isEmbedWindowContext()).toBe(true);
         const encryption = await createEmbedEncryption();
         const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
-        const canSubmit = ['allowed', 'refused', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'revoked', 'named-open', 'named-send', 'own-choice'].includes(controls);
+        const canSubmit = ['allowed', 'refused', 'computer-off', 'reconnect', 'pool', 'folder-missing', 'signed-out', 'runtime-reload', 'send-only', 'revoked', 'named-open', 'named-send', 'own-choice'].includes(controls);
         const parentGrant = buildEmbedParentGrantV1({ send: controls !== 'view-only', approve: false,
             changeModel: false, models: null, permissionModes: null, sites: [], create: null }, {
             v: 1, ui: { attachments: false }, newChat: null,
@@ -234,6 +239,7 @@ describe('inactive Session in the admitted frame realm', () => {
         };
         admittedGrant = grant;
         refuseResume = controls === 'refused';
+        computerOff = controls === 'computer-off';
         reconnectRequired = controls === 'reconnect';
         poolUnavailable = controls === 'pool';
         directoryMissing = controls === 'folder-missing';
@@ -242,7 +248,7 @@ describe('inactive Session in the admitted frame realm', () => {
         namedRefusalAt = controls === 'named-open' ? 'open' : controls === 'named-send' || controls === 'own-choice' ? 'send' : null;
         namedRefusalCode = controls === 'own-choice' ? 'permission_mode_not_granted' : 'spawn_failed';
         const refusalCode = namedRefusalAt ? namedRefusalCode : controls === 'send-only' ? 'credential_scope_denied'
-            : runtimeReloadRequired ? 'SOURCE_RUNTIME_RELOAD_REQUIRED'
+            : computerOff ? 'target_unavailable' : runtimeReloadRequired ? 'SOURCE_RUNTIME_RELOAD_REQUIRED'
             : controls === 'revoked' ? 'invalid_token' : reconnectRequired || poolUnavailable ? 'SPAWN_VALIDATION_FAILED'
             : directoryMissing ? 'SESSION_DIRECTORY_MISSING' : signedOut ? 'agent_signed_out'
                 : refuseResume ? 'vendor_resume_id_missing' : null;
@@ -290,7 +296,7 @@ describe('inactive Session in the admitted frame realm', () => {
             expect(resumeAndSendActions()[0]?.body).toMatchObject({ target: { kind: 'session', sessionId: 's1' }, input: { sessionId: 's1', intent: 'resume' } });
             // The computer that passes it on keeps this, so the visitor's message still reads as their own.
             if (!refusalCode) expect(resumeAndSendActions()[1]?.body).toMatchObject({ input: { messageMeta: { sentFrom: 'web' } } });
-            if (reconnectRequired || poolUnavailable || directoryMissing || signedOut || runtimeReloadRequired) {
+            if (computerOff || reconnectRequired || poolUnavailable || directoryMissing || signedOut || runtimeReloadRequired) {
                 // Only the owner can go on. Home keeps the message; the visitor reads no reason and finds no way into settings.
                 await vi.waitFor(() => expect(queue).toHaveLength(1));
                 expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
@@ -325,6 +331,20 @@ describe('inactive Session in the admitted frame realm', () => {
             sync.disposeEmbedSession();
             encryption.dispose();
         }
+    });
+
+    it('keeps from a visitor the permission answer that only the owner may give', async () => {
+        const { listPendingPermissionRequestsFromSession } = await import('@/sync/domains/session/pending/listPendingSessionRequests');
+        const [request] = listPendingPermissionRequestsFromSession(createSessionFixture({ id: 's1', active: true,
+            access: createSessionAccessFixture(),
+            agentState: { requests: { r1: { tool: 'edit', arguments: {}, createdAt: 1, nativeChoices: { requirementId: 'q1', source: 'opencode', choices: [
+                { id: 'once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+                { id: 'session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+                    response: { approved: true, decision: 'approved_for_session', allowedTools: ['edit(*)'] } },
+            ] } } } },
+        }));
+        expect(request?.nativeChoiceAvailability).toEqual([{ choiceId: 'once', allowed: true },
+            { choiceId: 'session', allowed: false, reason: 'owner_required' }]);
     });
 
     it('says only that nobody can answer when sending a queued message now is refused', async () => {
