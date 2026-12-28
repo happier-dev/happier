@@ -1,5 +1,5 @@
 import * as nodeCrypto from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import * as nodeFsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -112,6 +112,7 @@ describe('CodeBuddy external sessions performance cost contracts', () => {
       }
       lines.push(JSON.stringify({ type: 'summary', summary: `Session Title ${i}` }) + '\n');
       await writeFile(file, lines.join(''));
+      await utimes(file, 1700000000 + i, 1700000000 + i);
     }
 
     const contribution = createCodeBuddyExternalSessionsContribution({ CODEBUDDY_CONFIG_DIR: home });
@@ -127,6 +128,11 @@ describe('CodeBuddy external sessions performance cost contracts', () => {
       managedEndpointRead: async () => { throw new Error('unused'); },
       ripgrep: { run: rgRun },
     };
+
+    resetCounters();
+    const first = await contribution.listCandidates({ ...invocation, source: { kind: 'codebuddyHome' }, maxItems: 1 });
+    expect(first).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: 'session-23' }] } });
+    expect(counters.opens).toBe(1);
 
     // 1. Metadata listing across 24 sessions (~140KB each, ~3.4MB total)
     resetCounters();
@@ -144,8 +150,8 @@ describe('CodeBuddy external sessions performance cost contracts', () => {
     expect(metaRes.ok).toBe(true);
     if (!metaRes.ok) throw new Error(metaRes.code);
     expect(metaRes.value.candidates).toHaveLength(sessionCount);
-    expect(metaRes.value.candidates[0]).toMatchObject({ remoteSessionId: 'session-00', title: 'Session Title 0', cwd: '/work/proj-0' });
-    expect(metaRes.value.candidates[sessionCount - 1]).toMatchObject({ remoteSessionId: 'session-23', title: 'Session Title 23', cwd: '/work/proj-23' });
+    expect(metaRes.value.candidates[0]).toMatchObject({ remoteSessionId: 'session-23', title: 'Session Title 23', cwd: '/work/proj-23' });
+    expect(metaRes.value.candidates[sessionCount - 1]).toMatchObject({ remoteSessionId: 'session-00', title: 'Session Title 0', cwd: '/work/proj-0' });
 
     // 2. Content search with ripgrep prefilter admitting only 1 of 24 files
     resetCounters();

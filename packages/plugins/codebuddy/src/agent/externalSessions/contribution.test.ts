@@ -41,6 +41,70 @@ async function setup() {
 }
 
 describe('CodeBuddy native conversation reader', () => {
+  it('browses by latest activity across one-row pages, including ties', async () => {
+    const t = await setup();
+    const older = join(t.project, 'a-old.jsonl');
+    const tied = join(t.project, 'z-tied.jsonl');
+    await copyFile(t.file, older);
+    await copyFile(t.file, tied);
+    await utimes(older, 100, 100);
+    await utimes(t.file, 200, 200);
+    await utimes(tied, 200, 200);
+    const first = await t.list();
+    expect(first).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: 'fixture-session' }] } });
+    if (!first.ok || !first.value.nextCursor) throw new Error('Missing first Browse cursor');
+    const second = await t.list(undefined, first.value.nextCursor);
+    expect(second).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: 'z-tied' }] } });
+    if (!second.ok || !second.value.nextCursor) throw new Error('Missing second Browse cursor');
+    expect(await t.list(undefined, second.value.nextCursor)).toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId: 'a-old' }], nextCursor: null },
+    });
+  });
+
+  it.each([true, false])('fits a partial native row on a one-item page (readable: %s)', async readable => {
+    const t = await setup();
+    const content = [...(readable ? [{ type: 'output_text', text: 'Readable answer' }] : []), { type: 'unknown' }];
+    await appendFile(t.file, JSON.stringify({ type: 'message', role: 'assistant', id: 'mixed', content }) + '\n');
+    expect(await t.page(undefined, 1)).toMatchObject({ ok: true, value: {
+      items: readable ? [{ id: 'mixed', raw: { content: { data: { message: 'Readable answer' } } } }]
+        : [{ id: 'mixed:unsupported' }],
+      tailCursor: expect.any(String),
+      diagnostics: [{ code: 'unsupported_native_record', severity: 'required' }],
+    } });
+  });
+
+  it.each(['history', 'follow', 'branch follow'] as const)('shortens an over-budget %s envelope without skipping records', async operation => {
+    const t = await setup();
+    const initial = await t.page(undefined, 10);
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Missing original tail');
+    const readAfter = (cursor: string) => t.contribution.readAfterTranscript({
+      ...t.invocation, source: t.source, remoteSessionId: 'fixture-session', maxItems: 2, cursor,
+    });
+    const records = [
+      ...(operation === 'branch follow' ? [{ id: 'branch', type: 'resend-fork-notice', parentId: 'result1' }] : []),
+      ...['first', 'second'].map((id, index) => ({
+        id, parentId: index === 0 ? 'result1' : 'first', type: 'message', role: 'assistant', content: 'a'.repeat(2800),
+      })),
+    ];
+    await appendFile(t.file, records.map(record => JSON.stringify(record) + '\n').join(''));
+    const read = () => operation === 'history' ? t.page() : readAfter(initial.value.tailCursor!);
+    const wide = await read();
+    expect(wide).toMatchObject({ ok: true, value: { items: [{ id: 'first' }, { id: 'second' }] } });
+    t.invocation.maxSerializedBytes = Buffer.byteLength(JSON.stringify(wide)) - 1;
+    const first = await read();
+    expect(first).toMatchObject({ ok: true, value: {
+      items: [{ id: operation === 'history' ? 'second' : 'first' }], hasMore: true, nextCursor: expect.any(String),
+    } });
+    if (!first.ok || !('nextCursor' in first.value) || !first.value.nextCursor) throw new Error('Missing fitted continuation');
+    if (operation === 'history') {
+      expect(await t.page(first.value.nextCursor, 1)).toMatchObject({ ok: true, value: { items: [{ id: 'first' }] } });
+    } else {
+      const second = await readAfter(first.value.nextCursor);
+      expect(second).toMatchObject({ ok: true, value: { items: [{ id: 'second' }], hasMore: false } });
+      if (!second.ok || second.value.outcome !== 'advanced') throw new Error('Missing second append');
+      expect(await readAfter(second.value.nextCursor)).toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+    }
+  });
 
   it.each(['page', 'follow'] as const)('keeps the scanner malformed UTF-8 diagnostic in %s', async operation => {
     const t = await setup();

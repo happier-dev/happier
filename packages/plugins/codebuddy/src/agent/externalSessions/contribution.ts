@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
-import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { createAgentExternalSessionsProducerOverflowFailure, ExternalSessionActivityPageBudgetError, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listCodeBuddyCandidates } from './candidates.js';
 import { CodeBuddySourceError, discoverCodeBuddyFiles, isRecord, resolveCodeBuddyFile, resolveCodeBuddySource } from './source.js';
 import { pageCodeBuddyTranscript, readAfterCodeBuddyTranscript, readCodeBuddyMetadata } from './transcript.js';
@@ -22,7 +22,8 @@ export function createCodeBuddyExternalSessionsContribution(env: NodeJS.ProcessE
         : createAgentExternalSessionsProducerOverflowFailure('CodeBuddy result does not fit the supplied result allowance.');
     } catch (error) {
       const failure = getAgentExternalSessionsInvocationFailure(invocation); if (failure) return failure;
-      if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return { ok: false, code: error.code, message: error.message, retryable: error.retryable };
+      if (isPluginError(error) && (error.code === 'JSONL_RECORD_TOO_LARGE' || error.code === 'agent_error')) return { ok: false, code: error.code, message: error.message, retryable: error.retryable };
+      if (error instanceof ExternalSessionActivityPageBudgetError) return createAgentExternalSessionsProducerOverflowFailure(error.message);
       if (error instanceof CodeBuddySourceError) return { ok: false, code: error.code === 'source_unavailable' ? 'unavailable' : error.code === 'source_discontinuity' ? 'source_invalid' : error.code, message: error.message };
       if (error instanceof Error && error.name === 'AbortError') return { ok: false, code: 'cancelled' };
       return { ok: false, code: 'agent_error', message: 'CodeBuddy native history read failed.', retryable: true };
@@ -121,13 +122,7 @@ export function createCodeBuddyExternalSessionsContribution(env: NodeJS.ProcessE
         if (request.direction !== 'older') throw new CodeBuddySourceError('invalid_request', 'CodeBuddy transcript pages use older direction.');
         const resolved = await resolveCodeBuddySource(request.source, env);
         const file = await resolveCodeBuddyFile(resolved.root, resolved.source, request.remoteSessionId, request.signal);
-        const page = await pageCodeBuddyTranscript({ ...request, file });
-        return { items: page.items, nextCursor: page.nextCursor, tailCursor: page.tailCursor, hasMore: page.nextCursor !== null,
-          ...(page.partial ? { truncated: true } : {}),
-          ...(page.sourceDiagnostics || page.partial ? { diagnostics: [
-            ...(page.sourceDiagnostics ?? []),
-            ...(page.partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : []),
-          ] } : {}) };
+        return pageCodeBuddyTranscript({ ...request, file });
       });
     },
     readAfterTranscript: async request => {

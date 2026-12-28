@@ -1,20 +1,30 @@
-import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
+import {
+  createExternalSessionCandidateArrayByteCounter,
+  createExternalSessionCandidateMetadataMatcher,
+  pageExternalSessionCandidatesByActivity,
+  parseExternalSessionActivityPosition,
+  type ExternalSessionActivityPosition,
+} from '@happier-dev/plugin-sdk/sessions/external';
 import { basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, prefilterExternalSessionContentPaths, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, discoverCodeBuddyFiles, isRecord, resolveCodeBuddySource } from './source.js';
-import { pageCodeBuddyTranscript, readCodeBuddyMetadata } from './transcript.js';
+import { readCodeBuddyTranscriptWindow, readCodeBuddyMetadata } from './transcript.js';
 import type { CodeBuddyTranscriptPreparation } from './transcript.js';
 
 const METADATA_BATCH_SIZE = 16;
 
 type SearchCursor = { v: 1; root: string; query: string; target: string; after: string; partial?: boolean; file?: string; progress?: ExternalSessionContentSearchPageProgress; preparation?: string };
-const encode = (value: SearchCursor) => Buffer.from(JSON.stringify(value)).toString('base64url');
+const encode = (value: SearchCursor | { root: string; activity: ExternalSessionActivityPosition }) => Buffer.from(JSON.stringify(value)).toString('base64url');
+function parseCursor(raw: string): unknown {
+  try { return JSON.parse(Buffer.from(raw, 'base64url').toString()); }
+  catch { throw new CodeBuddySourceError('invalid_request', 'Invalid CodeBuddy candidate cursor.'); }
+}
 function decode(raw: string): SearchCursor {
-  let value: unknown;
-  try { value = JSON.parse(Buffer.from(raw, 'base64url').toString()); } catch { throw new CodeBuddySourceError('invalid_request', 'Invalid CodeBuddy search cursor.'); }
+  const value = parseCursor(raw);
   if (!isRecord(value) || value.v !== 1 || typeof value.root !== 'string' || typeof value.query !== 'string' || typeof value.target !== 'string' || typeof value.after !== 'string'
     || (value.file !== undefined && typeof value.file !== 'string') || (value.partial !== undefined && typeof value.partial !== 'boolean')
     || (value.preparation !== undefined && typeof value.preparation !== 'string')) throw new CodeBuddySourceError('invalid_request', 'Invalid CodeBuddy search cursor.');
@@ -34,7 +44,7 @@ function decode(raw: string): SearchCursor {
   }
   return { v: 1, root: value.root, query: value.query, target: value.target, after: value.after, ...(value.partial === true ? { partial: true } : {}), ...(typeof value.file === 'string' ? { file: value.file } : {}), ...(progress ? { progress } : {}), ...(typeof value.preparation === 'string' ? { preparation: value.preparation } : {}) };
 }
-function visibleText(item: Awaited<ReturnType<typeof pageCodeBuddyTranscript>>['items'][number]): string | null {
+function visibleText(item: Awaited<ReturnType<typeof readCodeBuddyTranscriptWindow>>['records'][number]['item']): string | null {
   const content: unknown = item.raw.content;
   if (item.id.endsWith(':unsupported')) return null;
   if (isRecord(content) && content.type === 'text' && typeof content.text === 'string') return content.text;
@@ -44,6 +54,39 @@ function visibleText(item: Awaited<ReturnType<typeof pageCodeBuddyTranscript>>['
   }
   return null;
 }
+
+async function browseCodeBuddyCandidates(root: string, files: readonly string[], request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
+  const cursor = request.cursor ? parseCursor(request.cursor) : undefined;
+  const after = isRecord(cursor) && cursor.root === root ? parseExternalSessionActivityPosition(cursor.activity) : null;
+  if (request.cursor && !after) throw new CodeBuddySourceError('invalid_request', 'CodeBuddy cursor does not match this source and query.');
+  const entries = (await mapWithConcurrency(files, METADATA_BATCH_SIZE, async file => {
+    const info = await stat(file).catch((error: unknown) => {
+      if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+      throw error;
+    });
+    return info?.isFile()
+      ? { file, size: info.size, updatedAtMs: Math.max(0, Math.trunc(info.mtimeMs)), remoteSessionId: basename(file, '.jsonl') }
+      : null;
+  }, { signal: request.signal })).filter(entry => entry !== null);
+  const nextCursor = (activity: ExternalSessionActivityPosition | null) => activity ? encode({ root, activity }) : null;
+  const candidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
+    candidate => Buffer.byteLength(JSON.stringify(candidate)),
+  );
+  const page = await pageExternalSessionCandidatesByActivity({
+    entries, after, limit: request.maxItems, signal: request.signal,
+    readRows: rows => mapWithConcurrency(rows, METADATA_BATCH_SIZE, async ({ file, size, remoteSessionId, updatedAtMs }) => {
+      const { title, cwd } = await readCodeBuddyMetadata(file, request.signal, size);
+      return { remoteSessionId, updatedAtMs, linkData: { sessionFile: file },
+        ...(title ? { title } : {}), ...(cwd ? { cwd } : {}) };
+    }, { signal: request.signal }),
+    fitsAppend: (candidates, proposed, next) => {
+      const envelope = { ok: true, value: { candidates: [], nextCursor: nextCursor(next) } };
+      return Buffer.byteLength(JSON.stringify(envelope)) + candidateBytes(candidates, proposed) <= request.maxSerializedBytes;
+    },
+  });
+  return { candidates: page.candidates, nextCursor: nextCursor(page.next) };
+}
+
 export async function listCodeBuddyCandidates(request: AgentExternalSessionsListCandidatesRequest, env: NodeJS.ProcessEnv): Promise<AgentExternalSessionsListCandidatesResult> {
   const resolved = await resolveCodeBuddySource(request.source, env).catch((error: unknown) => {
     if (request.logFacts && error instanceof CodeBuddySourceError && error.code === 'source_unavailable') return null;
@@ -52,9 +95,10 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
   if (!resolved) return { candidates: [], nextCursor: null };
   const query = request.searchTerm ?? '';
   const target = request.logFacts ? 'localHistory' : request.searchTarget ?? 'metadata';
+  const files = (await discoverCodeBuddyFiles(resolved.root, request.signal)).files;
+  if (target === 'metadata' && !query.trim()) return browseCodeBuddyCandidates(resolved.root, files, request);
   const prior = request.cursor ? decode(request.cursor) : null;
   if (prior && (prior.root !== resolved.root || prior.query !== query || prior.target !== target)) throw new CodeBuddySourceError('invalid_request', 'CodeBuddy cursor does not match this source and query.');
-  const files = (await discoverCodeBuddyFiles(resolved.root, request.signal)).files;
   const candidates: AgentExternalSessionCandidate[] = [];
   const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
   let after = prior?.after ?? '';
@@ -152,12 +196,12 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
           // The outer maxItems counts Sessions, not native messages. Native
           // batches use the containing byte allowance, so a one-hit query
           // does not reread/hash a whole source for every individual row.
-          const page = await pageCodeBuddyTranscript({ file, cursor, maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: request.maxSerializedBytes,
+          const page = await readCodeBuddyTranscriptWindow({ file, cursor, maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: request.maxSerializedBytes,
             signal: request.signal, preparation, control });
           delete preparation.cursor;
-          partial ||= page.partial || Boolean(page.sourceDiagnostics?.length);
+          partial ||= page.tornTail || page.incompleteChain || page.records.some(record => record.partial) || page.sourceDiagnostics.length > 0;
           candidate = { ...candidate, ...(page.title ? { title: page.title } : {}), ...(page.cwd ? { cwd: page.cwd } : {}) };
-          return { records: page.items.map(item => { const text = visibleText(item); const snippet = text === null ? null : matchText(text); return { id: item.id, ...(snippet === null ? {} : { snippet }) }; }), partial: false, nextCursor: page.nextCursor };
+          return { records: page.records.map(({ item }) => { const text = visibleText(item); const snippet = text === null ? null : matchText(text); return { id: item.id, ...(snippet === null ? {} : { snippet }) }; }), partial: false, nextCursor: page.nextCursor };
         } });
       partial ||= result.partial;
       if (!result.match) { after = file; continue; }
