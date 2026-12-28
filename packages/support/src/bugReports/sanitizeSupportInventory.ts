@@ -22,8 +22,6 @@ function sanitizeServiceEntry(entry: SupportServiceEntry): SupportServiceEntry {
     executablePath: sanitizeBugReportArtifactPath(entry.executablePath) ?? entry.executablePath,
     linkedInstallationPath: sanitizeBugReportArtifactPath(entry.linkedInstallationPath) ?? entry.linkedInstallationPath,
     linkedRuntimeTargetPath: sanitizeBugReportArtifactPath(entry.linkedRuntimeTargetPath) ?? entry.linkedRuntimeTargetPath,
-    serverUrl: sanitizeBugReportArtifactPath(entry.serverUrl) ?? entry.serverUrl,
-    publicServerUrl: sanitizeBugReportArtifactPath(entry.publicServerUrl) ?? entry.publicServerUrl,
   };
 }
 
