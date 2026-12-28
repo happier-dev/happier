@@ -23,7 +23,8 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { t } from '@/text';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { useWorkBoardSaveState } from './model/useWorkBoards';
+import { useDispatchWorkBoardIntent, useWorkBoardSaveState } from './model/useWorkBoards';
+import { projectBoardMembership } from './model/boardMembership';
 import { BoardScreen, FilteredBoardScreen } from './BoardScreen';
 import { readFilteredBoardRoute } from './boardsRoutes';
 
@@ -108,6 +109,29 @@ const sharedTextWidget = () => WidgetDefinitionV1Schema.parse({ v: 1, id: 'share
     sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
     inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
     body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'The shared body rendered' } } },
+});
+
+it('says a removed Board card is gone and offers no Retry', async () => {
+    const board = createWorkBoardV1({ id: 'qa43-board', name: 'QA43 Board' });
+    const isHomeMounted = () => true;
+    const membership = projectBoardMembership(board, { isHomeMounted, sections: {}, filtered: null });
+    let move: ReturnType<typeof useDispatchWorkBoardIntent> | undefined;
+    function MoveObserver() {
+        move = useDispatchWorkBoardIntent({ board, membership, isHomeMounted });
+        return null;
+    }
+    const screen = await mountBoard(undefined, undefined, undefined, true, undefined, 'edit', value => value, <MoveObserver />);
+    try {
+        await screen.expectReady('board-header');
+        const key = buildWorkBoardItemKeyV1({ kind: 'session', qualifiedId: { serverId: screen.serverId, id: 'removed-session' } });
+        let result;
+        await act(async () => { result = await move!({ kind: 'set_positions', boardId: board.id, positionsByItemRef: { [key]: { x: 48, y: 24 } } }); });
+        expect(result).toMatchObject({ status: 'refused', code: 'board-item-gone' });
+        await screen.expectReady('board-save-failed');
+        const failure = screen.find('board-save-failed')!;
+        expect(failure.textContent).toContain(t('entityDragDrop.reasons.gone'));
+        expect(failure.textContent).not.toContain(t('boards.saveFailed.retry'));
+    } finally { await screen.dispose(); }
 });
 
 it('renders the shared inline widget inside a Work Board opened by another Account', async () => {
@@ -302,14 +326,14 @@ describe('What a person may do on a Board somebody shared with them', () => {
                 expect(field()?.value).toBe(edited);
                 if (phase === 'refused write') {
                     await screen.expectReady('board-save-failed');
-                    expect(saveState?.failure).not.toBeNull();
+                    expect(saveState?.failures.at(-1)).not.toBeUndefined();
                     const dismiss = [...screen.find('board-save-failed')!.querySelectorAll<HTMLElement>('[role="button"],button')]
                         .find(button => button.textContent?.includes(t('boards.saveFailed.dismiss')));
                     expect(dismiss).toBeDefined();
                     await act(async () => { dismiss!.click(); });
                 }
                 await screen.expectReady('board-save-failed', false);
-                expect(saveState?.failure).toBeNull();
+                expect(saveState?.failures.at(-1)).toBeUndefined();
 
                 await changeAccess('edit');
                 await screen.expectReady('board-header.settings');
@@ -319,7 +343,7 @@ describe('What a person may do on a Board somebody shared with them', () => {
                 expect(field()!.value).toBe(edited);
                 expect(field()?.readOnly).toBe(false);
                 expectTitle(savedName);
-                expect(saveState).toEqual({ pending: [], failure: null });
+                expect(saveState).toEqual({ pending: [], failures: [] });
                 expect(writes).toHaveLength(phase === 'draft' ? 0 : 1);
             } finally {
                 await act(async () => { releaseWrite.resolve(); });

@@ -71,6 +71,7 @@ import { BoardUndeterminedLine } from './BoardUndeterminedLine';
 import { BoardsInboxBoundary } from './BoardsInboxBoundary';
 import { BOARDS_ROUTE } from './boardsRoutes';
 import { BoardSaveFailureLine, describeBoardSaveFailure } from './BoardSaveFailureLine';
+import { canRetryWorkBoardSaveFailure } from './model/workBoardSaveQueue';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { PopoverScope } from '@/components/ui/popover';
@@ -152,7 +153,7 @@ const MissingBoard = React.memo(function MissingBoard(props: Readonly<{ boardId:
                 iconName="squares-four"
                 title={t('boards.saveFailed.createTitle')}
                 subtitle={describeBoardSaveFailure(failure.reason)}
-                primaryAction={failure.reason === 'not_found' ? undefined : { label: t('boards.saveFailed.retry'), onPress: () => { void saveQueue.retry(); } }}
+                primaryAction={canRetryWorkBoardSaveFailure(failure) ? { label: t('boards.saveFailed.retry'), onPress: () => { void saveQueue.retry(failure); } } : undefined}
             />
         );
     }

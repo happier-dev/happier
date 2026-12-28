@@ -1,6 +1,7 @@
 import { BoardItemRefV1Schema, WorkBoardPositionV1Schema, buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, resolveWorkBoardItemOrderV1, type BoardItemRefV1, type WorkBoardV1, type WorkBoardsV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WorkBoardActionInputSchemasV1 } from '@happier-dev/protocol/boards/actionsV1';
 import { WorkBoardMutationErrorV1, type WorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { WidgetInstanceRefV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { resolveWorkBoardWidgetPlacementV1 } from '@happier-dev/protocol/widgets';
@@ -27,8 +28,8 @@ export type WorkBoardEntityContext = Readonly<{
 
 const refused = (code: string, message: string): EntityDropAdmissionV1 => ({ status: 'refused', reason: { code, message } });
 
-export class WorkBoardUiAdmissionError extends Error {
-    constructor(readonly code: string) { super(code); this.name = 'WorkBoardUiAdmissionError'; }
+function boardActionFailure(code: string) {
+    return createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
 }
 
 /** Menu and external carries admit only the Board reference owner's actual kinds. */
@@ -161,19 +162,19 @@ export function createWorkBoardUiActionPort(
                 if (!context) throw new WorkBoardMutationErrorV1('board_scope_retired');
                 if (parsed.intent.kind === 'create' || parsed.intent.boardId !== context.board.id) throw new WorkBoardMutationErrorV1('board_not_found');
             }
-            if (parsed.intent.kind === 'set_positions' && !context) throw new WorkBoardUiAdmissionError('board_context_unavailable');
+            if (parsed.intent.kind === 'set_positions' && !context) throw boardActionFailure('board_context_unavailable');
             if (context && parsed.intent.kind === 'set_positions') {
                 const keys = new Set([...context.membership.members.map(member => member.key),
                     ...(context.board.widgets ?? []).map(item => buildWorkBoardWidgetKeyV1(item.ref))]);
-                if (Object.keys(parsed.intent.positionsByItemRef).some(key => !keys.has(key))) throw new WorkBoardUiAdmissionError('board-item-gone');
+                if (Object.keys(parsed.intent.positionsByItemRef).some(key => !keys.has(key))) throw boardActionFailure('board-item-gone');
             }
             const currentIntent = context && (parsed.intent.kind === 'set_positions' || parsed.intent.kind === 'remove_item')
                 ? { ...parsed.intent, membership: resolveBoardPruneMembership(context.board, context.membership, context.isHomeMounted) } : parsed.intent;
             const outcome = await queue.dispatch(currentIntent);
             if (outcome.status === 'applied') return outcome.boards;
-            if (outcome.status === 'refused') throw new WorkBoardUiAdmissionError(outcome.code);
+            if (outcome.status === 'refused') throw boardActionFailure(outcome.code);
             // Queue recovery owns the uncertain write; carry its disposition across the Action boundary.
-            throw Object.assign(new Error(outcome.code), { code: 'outcome_unknown' });
+            throw boardActionFailure('outcome_unknown');
         },
     };
 }

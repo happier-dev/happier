@@ -203,7 +203,7 @@ describe('mounted WorkBoard Action settlement', () => {
         expect(stored.widgets?.[0]?.instance).toMatchObject(disposition === 'applied'
             ? { displayName: 'Release checks', bindings: { repo: { kind: 'value', value: 'release' } } } : instance);
         if (disposition === 'declined') {
-            expect(binding.getCurrent().save).toMatchObject({ pending: [], failure: null });
+            expect(binding.getCurrent().save).toMatchObject({ pending: [], failures: [] });
             expect(b.rows.size).toBe(1); // No Inbox request beside the Board.
         }
     });
@@ -242,7 +242,7 @@ describe('mounted WorkBoard Action settlement', () => {
         await act(async () => { expect(await hook.getCurrent().dispatch(intent)).toMatchObject({ status: 'applied' }); });
         expect(b.rows.get(board.id)).toBe(committed);
         expect(hook.getCurrent().board?.widgets?.map(item => item.instance.id)).toEqual([instance.id]);
-        expect(hook.getCurrent().save).toEqual({ pending: [], failure: null });
+        expect(hook.getCurrent().save).toEqual({ pending: [], failures: [] });
     });
     it('offers another copy after acknowledgement and asks once while button or keyboard Add repeat under the open question', async () => {
         const board = createWorkBoardV1({ id: 'board-add-pending', name: 'Add' });
@@ -365,7 +365,7 @@ describe('mounted WorkBoard Action settlement', () => {
         if (declined) expect(b.rows.get(board.id)).toBe(before);
         else expect(b.rows.get(board.id)).not.toBe(before);
         expect(hook.getCurrent().board?.widgets?.[0]?.size).toBe(declined ? 'medium' : 'wide');
-        expect(hook.getCurrent().save).toMatchObject({ pending: [], failure: null });
+        expect(hook.getCurrent().save).toMatchObject({ pending: [], failures: [] });
         expect(readPresentationNotice()).toBeNull();
     });
     it('admits mounted size edits through the universal widget Action rather than bypassing its disabled policy', async () => {
@@ -379,7 +379,7 @@ describe('mounted WorkBoard Action settlement', () => {
             ref: { surface: { serverId: b.home.id, accountId: 'board-account', owner: { kind: 'workBoard', boardId: board.id } }, instanceId: 'copy' },
             size: 'wide' })).toMatchObject({ status: 'refused', code: 'action_disabled' }); });
         expect(b.rows.get(board.id)).toBe(before);
-        expect(hook.getCurrent().save.failure?.intent.kind).toBe('widget_size');
+        expect(hook.getCurrent().save.failures.at(-1)?.intent.kind).toBe('widget_size');
     });
     it('creates through the shared ingress and refuses an invalid widget configuration before persistence', async () => {
         const b = await mountAccount('create-widget', []);
@@ -395,7 +395,7 @@ describe('mounted WorkBoard Action settlement', () => {
             details: { fields: [expect.objectContaining({ path: 'session', status: 'invalid' })] } }); });
         expect(b.rows.get('22222222-2222-4222-8222-222222222224')).toBe(before);
         expect(hook.getCurrent().board?.widgets ?? []).toEqual([]);
-        expect(hook.getCurrent().save.failure).toMatchObject({ reason: 'invalidValue', intent: { kind: 'widget_add' } });
+        expect(hook.getCurrent().save.failures.at(-1)).toMatchObject({ reason: 'invalidValue', intent: { kind: 'widget_add' } });
     });
 
     it('refuses create, settings, delete, widget and drop at the same disabled UI Action ingress', async () => {
@@ -414,7 +414,7 @@ describe('mounted WorkBoard Action settlement', () => {
             let outcome;
             await act(async () => { outcome = await hook.getCurrent().dispatch(intent); });
             expect.soft(outcome).toMatchObject({ status: 'refused', code: 'action_disabled' });
-            expect.soft(hook.getCurrent().save.failure?.intent).toEqual(intent);
+            expect.soft(hook.getCurrent().save.failures.at(-1)?.intent).toEqual(intent);
         }
         let drop;
         await act(async () => { drop = await hook.getCurrent().binding!.execute({ actionId: 'boards.apply', input: { intent: { kind: 'add_items', boardId: board.id,
@@ -423,7 +423,7 @@ describe('mounted WorkBoard Action settlement', () => {
         expect(b.rows.size).toBe(1);
         expect(b.rows.get(board.id)).toBe(before);
         expect(hook.getCurrent().save.pending).toEqual([]);
-        expect(hook.getCurrent().save.failure).not.toBeNull();
+        expect(hook.getCurrent().save.failures.at(-1)).not.toBeUndefined();
     });
 
     it('rechecks Action policy on save-failure retry and preserves acknowledged state', async () => {
@@ -511,6 +511,6 @@ describe('mounted WorkBoard Action settlement', () => {
         await act(async () => { outcome = await binding.execute({ actionId: 'boards.apply', input: { intent: { kind: 'set_positions', boardId: board.id,
             positionsByItemRef: { [key]: { x: 48, y: 24 } } } }, preview: { verb: 'Move', target: 'Board' } }); });
         expect(outcome).toMatchObject({ status: disposition });
-        expect(hook.getCurrent().save.failure).not.toBeNull();
+        expect(hook.getCurrent().save.failures.at(-1)).not.toBeUndefined();
     });
 });

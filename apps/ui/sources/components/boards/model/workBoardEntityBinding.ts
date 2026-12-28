@@ -5,6 +5,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import { t } from '@/text';
 import { workBoardWidgetSurface, type WorkBoardEntityContext } from './workBoardEntityDrop';
 import { useDispatchWorkBoardIntent } from './useWorkBoards';
+import { isGoneBoardItem } from './workBoardSaveQueue';
 import { WorkBoardActionInputSchemasV1 } from '@happier-dev/protocol/boards/actionsV1';
 import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
 import { executeWidgetEntityMovement } from '@/sync/ops/actions/widgetEntityMovement';
@@ -58,9 +59,11 @@ export function useWorkBoardEntityBinding(
                 if (result.status === 'unknown') return { status: 'unknown', reason: {
                     code: 'board_write_unknown', message: t('entityDragDrop.preview.unknownDetail'),
                 } };
-                return { status: 'refused', reason: { code: result.code, message: t('entityDragDrop.reasons.generic') } };
+                return { status: 'refused', reason: {
+                    code: result.code, message: t(isGoneBoardItem(result.code) ? 'entityDragDrop.reasons.gone' : 'entityDragDrop.reasons.generic'),
+                } };
             } catch {
-                return { status: 'unknown', reason: { code: 'board_write_unknown', message: t('entityDragDrop.preview.unknownDetail') } };
+                return { status: 'unknown', reason: { code: 'board_action_unavailable', message: t('entityDragDrop.preview.unknownDetail') } };
             }
         } } satisfies WorkBoardEntityBinding;
     }, [runtime, scope?.serverId, scope?.accountId, lifetime, dispatch, context.board.id, widgetSurface]);

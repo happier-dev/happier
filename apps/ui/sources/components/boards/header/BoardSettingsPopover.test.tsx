@@ -92,11 +92,11 @@ describe('Board settings picked items', () => {
             await screen.pressByTestIdAsync('board-settings.delete');
             await waitForHomeGovernance(() => {
                 if (disposition === 'applied') expect(home.boundary.read(board.id)).toBeNull();
-                else if (disposition === 'refused') expect(saveState?.failure).toMatchObject({ intent: { kind: 'delete', boardId: board.id }, reason: 'unavailable' });
+                else if (disposition === 'refused') expect(saveState?.failures.at(-1)).toMatchObject({ intent: { kind: 'delete', boardId: board.id }, reason: 'unavailable' });
                 else expect(confirmation).toHaveBeenCalledTimes(1);
             });
             // The person's own No is not a failed save.
-            if (disposition === 'canceled') expect(saveState?.failure).toBeNull();
+            if (disposition === 'canceled') expect(saveState?.failures.at(-1)).toBeUndefined();
             expect(confirmation).toHaveBeenCalledTimes(1);
             expect(departures).toBe(disposition === 'applied' ? 1 : 0);
             expect(leftBeforeAcknowledgement).toBe(false);
