@@ -263,6 +263,15 @@ const HomeTeams = React.memo(function HomeTeams(
                     </ItemGroup>
                 ));
             }
+            if (archived.hasMore) {
+                add('archived-load-more', () => (
+                    <ItemGroup surface="none">
+                        <SectionButtonRow>
+                            <RoundButton testID="home-teams-archived-load-more" size="small" display="inverted" title={t('homeGovernance.loadMore')} onPress={archived.loadMore} />
+                        </SectionButtonRow>
+                    </ItemGroup>
+                ));
+            }
         }
 
         if (directory.partial && directory.rows.length > 0) {

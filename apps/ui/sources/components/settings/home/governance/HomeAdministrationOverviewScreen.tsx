@@ -234,6 +234,9 @@ const HomeOverviewHeader = React.memo(function HomeOverviewHeader(props: Readonl
 type OverviewReads = ReturnType<typeof useHomeSettings> & Readonly<{
     mail: ReturnType<typeof useHomeAdministrationRead<HomeMailDeliveryReadinessV1>>['snapshot'];
     reach: ReturnType<typeof useHomeAdministrationRead<HomeReachabilityV1>>['snapshot'];
+    refreshMail: () => void;
+    refreshReach: () => void;
+    reloadOverview: ReturnType<typeof useHomeSettings>['reload'];
 }>;
 
 const HomeOverview = React.memo(function HomeOverview(props: Readonly<{ context: HomeAdministrationContext }>) {
@@ -244,12 +247,15 @@ const HomeOverview = React.memo(function HomeOverview(props: Readonly<{ context:
     const settings = useHomeSettings(context.scope, enabled);
     const { snapshot: mail, refresh: refreshMail } = useHomeAdministrationRead(homeMailDeliveryRead, enabled ? context.scope : null);
     const { snapshot: reach, refresh: refreshReach } = useHomeAdministrationRead(homeReachabilityRead, enabled ? context.scope : null);
-    const reload = React.useCallback(async (reason?: Parameters<typeof settings.reload>[0]) => {
+    const reloadOverview = React.useCallback(async (reason?: Parameters<typeof settings.reload>[0]) => {
         refreshMail();
         refreshReach();
         await settings.reload(reason);
     }, [refreshMail, refreshReach, settings.reload]);
-    const reads = React.useMemo(() => ({ ...settings, mail, reach, reload }), [settings, mail, reach, reload]);
+    const reads = React.useMemo(
+        () => ({ ...settings, mail, reach, refreshMail, refreshReach, reloadOverview }),
+        [settings, mail, reach, refreshMail, refreshReach, reloadOverview],
+    );
     const router = useRouter();
     const features = useHomeConsoleFeatures(context.scope.serverId, context.scope, context.projection);
     const destinations = React.useMemo(() => resolveHomeConsoleDestinations(context.projection, features).flat(),
@@ -284,10 +290,22 @@ const HomeOverviewAttention = React.memo(function HomeOverviewAttention(props: R
     const items = resolveHomeOverviewAttention({ serverId, settings: reads.settings, mail, reach });
     const homeServerIds = [serverId];
     const failures = [
-        reads.failure && !reads.settings ? { id: 'settings', reason: t('homeGovernance.overviewPage.settingsFailed') } : null,
-        reads.mail?.failure ? { id: 'email', reason: t('homeGovernance.overviewPage.emailFailed') } : null,
-        reads.reach?.failure ? { id: 'reach', reason: t('homeGovernance.overviewPage.reachFailed') } : null,
-    ].filter((failure): failure is { id: string; reason: string } => failure !== null);
+        reads.failure ? {
+            id: 'settings',
+            reason: t('homeGovernance.overviewPage.settingsFailed'),
+            onRetry: reads.failure.retryable ? reads.reload : undefined,
+        } : null,
+        reads.mail?.failure ? {
+            id: 'email',
+            reason: t('homeGovernance.overviewPage.emailFailed'),
+            onRetry: reads.mail.failure.retryable ? reads.refreshMail : undefined,
+        } : null,
+        reads.reach?.failure ? {
+            id: 'reach',
+            reason: t('homeGovernance.overviewPage.reachFailed'),
+            onRetry: reads.reach.failure.retryable ? reads.refreshReach : undefined,
+        } : null,
+    ].filter((failure) => failure !== null);
     // Until every owner has answered once, the section keeps its place with quiet placeholders.
     const loading = (reads.loading && !reads.settings && !reads.failure) || (!mail && !reads.mail?.failure) || (!reach && !reads.reach?.failure);
     if (!loading && items.length === 0 && failures.length === 0) return null;
@@ -330,7 +348,7 @@ const HomeOverviewAttention = React.memo(function HomeOverviewAttention(props: R
                 <ItemLoadStateRows
                     key={failure.id}
                     testID={`home-overview-attention-failed:${failure.id}`}
-                    state={{ kind: 'failed', reason: failure.reason, onRetry: reads.reload, homeServerIds }}
+                    state={{ kind: 'failed', reason: failure.reason, onRetry: failure.onRetry, homeServerIds }}
                 />
             ))}
             {loading ? (
@@ -363,7 +381,7 @@ const HomeOverviewPendingRestart = React.memo(function HomeOverviewPendingRestar
             executor={executor}
             pendingCount={reads.settings?.entries.filter((entry) => entry.applied?.pending === true).length ?? 0}
             pendingSummary={props.summary}
-            onRestarted={reads.reload}
+            onRestarted={reads.reloadOverview}
             onReview={props.onReview}
         />
     );

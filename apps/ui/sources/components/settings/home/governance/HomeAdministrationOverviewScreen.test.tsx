@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
 // Imported from their own testkit modules rather than the `@/dev/testkit` barrel: see
 // `HomeAdministrationPeopleScreen.test.tsx` for why the barrel would bind the real transports first.
@@ -231,6 +232,33 @@ describe('Home console Overview (A)', () => {
 
         await act(async () => screen.pressByTestId('home-overview-attention:email.action'));
         expect(routerPush).toHaveBeenCalledWith(`/settings/home/${home}/email`);
+    });
+
+    it('keeps settings attention after a failed refresh and retries only settings', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_PATH, {
+            body: homeSettingsProjectionFixture({ entries: [], configurationWarning: 'server_sample_master_secret' }),
+        });
+        const screen = await renderOverview(home);
+        const warning = 'home-overview-attention:sampleSecret';
+        const failure = 'home-overview-attention-failed:settings';
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain(warning));
+
+        harness.answer(home, SETTINGS_PATH, { status: 503, body: { error: 'unavailable' } });
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain(failure));
+        expect(ids(screen)).toContain(warning);
+        const otherReads = () => [MAIL_PATH, REACH_PATH].map(path => harness.requestsFor(path).length);
+        const beforeRetry = otherReads();
+
+        harness.answer(home, SETTINGS_PATH, { body: homeSettingsProjectionFixture({ entries: [], revision: 8 }) });
+        await screen.pressByTestIdAsync(`${failure}-retry`);
+        await waitForHomeGovernance(() => {
+            expect(ids(screen)).not.toContain(failure);
+            expect(ids(screen)).not.toContain(warning);
+        });
+        expect(otherReads()).toEqual(beforeRetry);
     });
 
     it('revisits Overview, Email and Reach without reading settled snapshots or the People roster again', async () => {

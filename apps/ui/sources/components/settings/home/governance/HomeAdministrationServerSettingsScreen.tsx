@@ -21,6 +21,7 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
@@ -457,6 +458,15 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
 
     return (
         <>
+            {home.failure ? (
+                <SurfaceFreshnessLine
+                    testID="home-server-settings-stale"
+                    tone="warning"
+                    busy={home.loading}
+                    reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
+                    action={home.failure.retryable ? { testID: 'home-server-settings-retry', label: t('homeGovernance.retry'), onPress: () => reload() } : undefined}
+                />
+            ) : null}
             {readOnly ? (
                 <AttentionBanner
                     testID="home-server-settings-admin-read-only"

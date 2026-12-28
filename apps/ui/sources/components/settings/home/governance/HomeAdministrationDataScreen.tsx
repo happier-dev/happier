@@ -18,6 +18,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -42,6 +43,7 @@ import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGov
 import {
     buildHomeRetentionWrite,
     homeRetentionDomainDays,
+    homeRetentionPreviewRules,
     isHomeRetentionDomainWritable,
     readHomeRetentionDeleteModes,
     selectHomeRetentionSettings,
@@ -55,10 +57,10 @@ type WriteValues = (values: Readonly<Record<string, unknown>>) => Promise<boolea
 
 type DryRunState =
     | Readonly<{ kind: 'idle' }>
-    | Readonly<{ kind: 'running'; last: HomeRetentionDryRunResultV1 | null }>
-    | Readonly<{ kind: 'answered'; result: HomeRetentionDryRunResultV1 }>
-    | Readonly<{ kind: 'busy'; last: HomeRetentionDryRunResultV1 | null }>
-    | Readonly<{ kind: 'refused'; failure: HomeDomainFailure; last: HomeRetentionDryRunResultV1 | null }>;
+    | Readonly<{ kind: 'running'; rules: string; last: HomeRetentionDryRunResultV1 | null }>
+    | Readonly<{ kind: 'answered'; rules: string; result: HomeRetentionDryRunResultV1 }>
+    | Readonly<{ kind: 'busy'; rules: string; last: HomeRetentionDryRunResultV1 | null }>
+    | Readonly<{ kind: 'refused'; rules: string; failure: HomeDomainFailure; last: HomeRetentionDryRunResultV1 | null }>;
 
 type DomainError = 'daysRequired' | 'daysInvalid';
 
@@ -422,6 +424,10 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
 
     const settings: HomeSettingsProjectionV1 | null = home.settings;
     const retention = React.useMemo(() => (settings ? selectHomeRetentionSettings(settings) : null), [settings]);
+    const previewRules = React.useMemo(() => retention ? homeRetentionPreviewRules(retention) : null, [retention]);
+    const preview: DryRunState = dryRun.kind === 'idle' || dryRun.rules === previewRules
+        ? dryRun
+        : dryRun.kind === 'running' ? { ...dryRun, last: null } : IDLE;
     const disabled = !context.mutationsAvailable || saving;
 
     const write: WriteValues = useEventCallback(async (values: Parameters<WriteValues>[0]) => {
@@ -460,15 +466,19 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
     });
 
     const runDryRun = React.useCallback(async () => {
-        setDryRun((current) => ({ kind: 'running', last: lastDryRun(current) }));
+        if (previewRules === null) return;
+        setDryRun((current) => ({
+            kind: 'running', rules: previewRules,
+            last: current.kind !== 'idle' && current.rules === previewRules ? lastDryRun(current) : null,
+        }));
         const outcome = await runHomeRetentionDryRun({ scope: context.scope });
         setDryRun((current) => {
             const last = lastDryRun(current);
-            if (outcome.kind === 'succeeded') return { kind: 'answered', result: outcome.value };
-            if (outcome.failure.code === 'retention_sweep_in_progress') return { kind: 'busy', last };
-            return { kind: 'refused', failure: outcome.failure, last };
+            if (outcome.kind === 'succeeded') return { kind: 'answered', rules: previewRules, result: outcome.value };
+            if (outcome.failure.code === 'retention_sweep_in_progress') return { kind: 'busy', rules: previewRules, last };
+            return { kind: 'refused', rules: previewRules, failure: outcome.failure, last };
         });
-    }, [context.scope]);
+    }, [context.scope, previewRules]);
     const handleRunDryRun = React.useCallback(() => { void runDryRun(); }, [runDryRun]);
 
     const readOnly = !isOwner;
@@ -510,9 +520,18 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
         );
     }
 
-    const results = lastDryRun(dryRun);
+    const results = lastDryRun(preview);
     return (
         <>
+            {home.failure ? (
+                <SurfaceFreshnessLine
+                    testID="home-data-stale"
+                    tone="warning"
+                    busy={home.loading}
+                    reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
+                    action={home.failure.retryable ? { testID: 'home-data-retry', label: t('homeGovernance.retry'), onPress: () => reload() } : undefined}
+                />
+            ) : null}
             {readOnlyNote}
 
             <ItemGroup title={t('homeGovernance.data.deletion')} description={t('homeGovernance.data.deletionDescription')}>
@@ -536,7 +555,7 @@ const DataPage = React.memo(function DataPage(props: Readonly<{ context: HomeAdm
                     onWrite={write}
                 />
                 {isOwner ? (
-                    <DryRunRow state={dryRun} disabled={!context.mutationsAvailable} onRun={handleRunDryRun} />
+                    <DryRunRow state={preview} disabled={!context.mutationsAvailable} onRun={handleRunDryRun} />
                 ) : null}
                 {retention.user.map((domain) => (
                     <RetentionDomainRow

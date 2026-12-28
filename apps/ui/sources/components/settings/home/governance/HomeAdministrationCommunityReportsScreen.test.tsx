@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
 /**
  * Imported from their own testkit modules rather than the `@/dev/testkit` barrel, for the reason
@@ -266,6 +267,28 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     });
     expect(screen.findByTestId('home-community-reports-unavailable')).toBeNull();
     expect(harness.requestsFor(REPORTS_PATH)).toHaveLength(1);
+  });
+
+  it.each([
+    { reports: [], retained: 'home-community-reports-empty' },
+    { reports: REPORTS, retained: 'home-community-reports-row:report-spam' },
+  ])('keeps $retained visible after a failed refresh and retries the queue read', async ({ reports, retained }) => {
+    const home = await addHome();
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports } });
+    resetHomeGovernanceEngineForTests();
+    const screen = await renderScreen(reportsPage(home));
+    await waitForHomeGovernance(() => expect(screen.findByTestId(retained)).not.toBeNull());
+
+    harness.answer(home, `GET ${REPORTS_PATH}`, { status: 503, body: { error: 'unavailable' } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-stale')).not.toBeNull());
+    expect(screen.findByTestId(retained)).not.toBeNull();
+
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports } });
+    await screen.pressByTestIdAsync('home-community-reports-retry');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-stale')).toBeNull());
+    expect(screen.findByTestId(retained)).not.toBeNull();
   });
 
   it('purges the selected listing through its captured Home with one confirmation', async () => {

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { HomeSettingEntryV1, HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
 
 /**
@@ -259,6 +260,31 @@ describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-server-setting:METRICS_PORT');
             expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-server-settings-error');
         });
+    });
+
+    it('keeps settings after a failed refresh, retries, and withdraws them after a refusal', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: serverProjection() });
+        const screen = await renderServerSettings(home);
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const refresh = () => act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        const row = 'home-server-setting:METRICS_PORT';
+
+        harness.answer(home, SETTINGS_GET, { status: 503, body: { error: 'unavailable' } });
+        await refresh();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-server-settings-stale')).not.toBeNull());
+        expect(screen.findByTestId(row)).not.toBeNull();
+
+        harness.answer(home, SETTINGS_GET, { body: serverProjection({ revision: 8 }) });
+        await screen.pressByTestIdAsync('home-server-settings-retry');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-server-settings-stale')).toBeNull());
+        expect(screen.findByTestId(row)).not.toBeNull();
+
+        harness.answer(home, SETTINGS_GET, { status: 403, body: { error: 'home_governance_forbidden' } });
+        await refresh();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-server-settings-error')).not.toBeNull());
+        expect(screen.findByTestId(row)).toBeNull();
+        expect(screen.findByTestId('home-server-settings-retry')).toBeNull();
     });
 
     it('renders the registry keys no other page owns, and every bootstrap key read-only with its reason', async () => {

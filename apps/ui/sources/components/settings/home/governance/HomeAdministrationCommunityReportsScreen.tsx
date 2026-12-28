@@ -19,6 +19,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
 import { Modal } from '@/modal';
@@ -456,22 +457,6 @@ function CommunityReportsQueue(
         });
       }
     }
-    if (snapshot.failure) {
-      const notice = homeGovernanceFailureNotice(snapshot.failure, {
-        effect: 'read',
-      });
-      result.push({
-        key: 'refresh-failed',
-        render: () => (
-          <ItemGroup surface="none">
-            <ItemLoadStateRows
-              testID="home-community-reports-failed"
-              state={{ kind: 'failed', reason: notice.body, onRetry: refresh }}
-            />
-          </ItemGroup>
-        ),
-      });
-    }
     return result;
   }, [reports, snapshot.failure, refresh, openId]);
 
@@ -530,7 +515,21 @@ function CommunityReportsQueue(
           data={rows}
           keyExtractor={(item) => item.key}
           renderItem={renderRow}
-          ListHeaderComponent={<>{props.header}<CommunityListingVerificationControls context={context} onRestored={refresh} /></>}
+          ListHeaderComponent={(
+            <>
+              {props.header}
+              {reports !== null && snapshot.failure ? (
+                <SurfaceFreshnessLine
+                  testID="home-community-reports-stale"
+                  tone="warning"
+                  busy={snapshot.loading}
+                  reason={homeGovernanceFailureNotice(snapshot.failure, { effect: 'read' }).body}
+                  action={snapshot.failure.retryable ? { testID: 'home-community-reports-retry', label: t('homeGovernance.retry'), onPress: refresh } : undefined}
+                />
+              ) : null}
+              <CommunityListingVerificationControls context={context} onRestored={refresh} />
+            </>
+          )}
           initialNumToRender={6}
           maxToRenderPerBatch={4}
           windowSize={7}

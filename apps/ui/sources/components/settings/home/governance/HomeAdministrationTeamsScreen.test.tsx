@@ -357,6 +357,37 @@ describe('HomeAdministrationTeamsScreen', () => {
         expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${home}/archived-team`);
     });
 
+    it('opens a Team from the next archived page without paging active Teams', async () => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
+        harness.answer(home, TEAMS_LIST_PATH, { select: input => {
+            if (typeof input !== 'object' || input === null || !('archived' in input)) throw new Error('Missing archived filter');
+            if (input.archived !== 'archived') {
+                return { body: { items: [teamSummary('active-team', 'Active')], nextCursor: 'active-page-two' } };
+            }
+            if ('cursor' in input && input.cursor === 'archive-page-two') {
+                return { body: { items: [teamSummary('archived-two', 'Archived two', 1_700_000_000_000)], nextCursor: null } };
+            }
+            return { body: { items: [teamSummary('archived-one', 'Archived one', 1_700_000_000_000)], nextCursor: 'archive-page-two' } };
+        } });
+
+        const screen = await renderHomeTeams(home);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`teams-row:${home}:active-team`)).not.toBeNull());
+        await screen.pressByTestIdAsync('home-teams-toggle-archived');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`teams-row:${home}:archived-one`)).not.toBeNull());
+        await screen.pressByTestIdAsync('home-teams-archived-load-more');
+        const row = `teams-row:${home}:archived-two`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        expect(harness.requestsFor(TEAMS_LIST_PATH).map(request => request.input)).toMatchObject([
+            { archived: 'active', cursor: null },
+            { archived: 'archived', cursor: null },
+            { archived: 'archived', cursor: 'archive-page-two' },
+        ]);
+        await screen.pressByTestIdAsync(row);
+        expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${home}/archived-two`);
+    });
+
     it('announces archived loading and retries an archived read failure', async () => {
         const home = await harness.addHome({
             name: 'Home A',
