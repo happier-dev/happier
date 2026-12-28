@@ -322,6 +322,58 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
     expect(writes).toEqual([]);
   });
 
+  it.each(['keyboard', 'touch', 'empty'] as const)('keeps only the failed Discussion state actionable (%s)', async (activation) => {
+    seedRelations();
+    const discussion = {
+      id: 'release-thread', ownerAccountId: 'alice', encryptionMode: 'plain', access: 'owner',
+      keyReadiness: true, dataEncryptionKey: null, anchor: { kind: 'session', sessionId: 'api' },
+      creationLocalId: null, titleContent: { t: 'plain', v: { v: 1, title: 'Release discussion' } },
+      latestMessage: { id: 'release-root', localId: null, seq: 1, authorAccountId: 'alice',
+        accountActor: null, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
+      recentAuthorAccountIds: ['alice'], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+        askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    };
+    const first = createDeferred<void>();
+    let reads = 0;
+    homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
+      if (new URL(request.url).searchParams.get('anchorSessionId') !== 'api') return { body: { discussions: [], nextCursor: null } };
+      reads++;
+      if (reads === 1 && activation !== 'empty') return { respondAfter: first.promise, status: 503, body: { error: 'unavailable' } };
+      return { respondAfter: first.promise, body: { discussions: activation === 'empty' ? [] : [discussion], nextCursor: null } };
+    } });
+    const { screen } = await renderPicker();
+    await screen.pressByTestIdAsync('session-talk-target:discussion');
+    const stateId = 'session-talk-discussion-state';
+    const stateRow = () => screen.findHostByTestId(stateId);
+    try {
+      await vi.waitFor(() => expect(reads).toBe(1));
+      expect(stateRow()?.props.onPress).toBeUndefined();
+      expect(stateRow()?.props.tabIndex).toBeUndefined();
+    } finally {
+      first.resolve();
+    }
+    if (activation === 'empty') {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.participants.talk.noDiscussions'));
+      expect(stateRow()?.props.onPress).toBeUndefined();
+      expect(stateRow()?.props.tabIndex).toBeUndefined();
+      expect(reads).toBe(1);
+      return;
+    }
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.retry'));
+    if (activation === 'keyboard') {
+      expect(stateRow()?.props.tabIndex).toBe(0);
+      await act(async () => stateRow()?.props.onKeyDown({ key: ' ', preventDefault() {} }));
+    } else {
+      const press = stateRow()?.props.onPress;
+      expect(press).toBeTypeOf('function');
+      await act(async () => press({}));
+    }
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Release discussion'));
+    expect(reads).toBe(2);
+  });
+
   it('chooses Matching sessions with the shared filter editor in the same picker and writes the selector, not the rows', async () => {
     seedRelations();
     const requestedFilter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId] });

@@ -112,7 +112,6 @@ function DiscussionChoiceRows(
       <Item
         testID="session-talk-discussion-state"
         rowRole="menu"
-        mode="info"
         showChevron={false}
         showDivider={false}
         loading={loading}
