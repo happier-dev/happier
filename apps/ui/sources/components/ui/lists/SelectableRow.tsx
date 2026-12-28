@@ -191,6 +191,7 @@ const stylesheet = StyleSheet.create((theme) => {
     subtitle: {
         ...Typography.default(),
         flexShrink: 1,
+        minWidth: 0,
         color: paint.secondary.color,
         fontSize: HAPPIER_MENU_ROW_TEXT.subtitle.fontSize,
         lineHeight: HAPPIER_MENU_ROW_TEXT.subtitle.lineHeight,
