@@ -178,6 +178,53 @@ it('resolves a notification destination picker through the current provider with
   } finally { await fixture.dispose(); }
 });
 
+it('drops the found alert destinations when another connection is chosen and its search is refused', async () => {
+  const operation = { ...providerSetupOperationSnapshot(), role: 'notificationDestinationSetup',
+    action: { pluginId: providerContributor().pluginId, localId: 'notification-destination-setup' } } as const;
+  const [first] = (JSON.parse(new TextDecoder().decode(connectionsResource.bytes)) as { connections: Record<string, JsonValue>[] }).connections;
+  const connections = jsonResource({ connections: [
+    { ...first, integrationPrincipalLabel: 'First bot' },
+    { ...first, connectionId: 'connection-2', integrationPrincipalLabel: 'Second bot' },
+  ] }, '9');
+  const executeAction = vi.fn(async () => ({ kind: 'resolved', destinations: [
+    { connectionId: 'connection-1', endpoint: { kind: 'shared', audience: 'shared', id: 'room-1', label: 'Deploy alerts' } },
+  ] }));
+  let refused = false;
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'notification-destination-switch', mountNonce: 'notification-destination-switch' },
+    authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' },
+      targetedContributions: { target: { pluginId: 'happier.channels', occurrenceId: 'channels-target-occurrence-a',
+        sourceCustody: { kind: 'development', registeredRootId: 'channels-target-root-a' } },
+        points: [{ pointId: operation.point.pointId, protocols: [{ protocol: providerProtocol(), contributions: [{
+          contributor: providerContributor(), protocol: providerProtocol(), operations: [operation], surfaces: [],
+        }] }] }] } }),
+    launchInput: { inputType: { pluginId: 'happier.channels', localId: 'notification-destination' }, semantic: 'notificationDestination',
+      value: { channelId: 'com.example.conversation-provider/alerts' } }, adapter: createChannelsSemanticAdapter(),
+    handlers: { executeAction, settleEphemeralInput: vi.fn(async () => {}),
+      selectActionInput: async () => {
+        if (refused) throw new PluginError({ code: 'machine_unreachable', message: 'The machine did not answer.' });
+        return { kind: 'submitted' as const, action: operation.action, input: { connectionId: 'connection-1', query: 'deploys' },
+          selection: { target: { pluginId: 'happier.channels', sourceCustody: { kind: 'development' as const, registeredRootId: 'channels-target-root-a' } },
+            point: operation.point, contributor: providerPortableContributor() },
+          connectedAccount: { kind: 'none' as const }, presentation: { connectedAccountLabel: null, machineDisplayName: null } };
+      },
+      readResource: async ({ resource }) => resourceFixtureLocalId(resource) === CONNECTIONS_RESOURCE.localId ? connections : bindingsResource },
+  });
+  try {
+    await fixture.press(await fixture.findByRole('button', { name: 'First bot' }));
+    expect(await fixture.findByRole('button', { name: 'Deploy alerts' })).toBeDefined();
+    refused = true;
+    await fixture.press(await fixture.getByRole('button', { name: 'First bot' }));
+    // The same connection's earlier result stays usable beside the refusal.
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Destinations could not be loaded'));
+    expect(await fixture.queryByRole('button', { name: 'Deploy alerts' })).toBeDefined();
+    await fixture.press(await fixture.getByRole('button', { name: 'Second bot' }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Destinations could not be loaded'));
+    expect(await fixture.queryByRole('button', { name: 'Deploy alerts' })).toBeUndefined();
+  } finally { await fixture.dispose(); }
+});
+
 it('selects a configured channel in the notification destination picker without a provider setup operation', async () => {
   const settleEphemeralInput = vi.fn(async () => {});
   const executeAction = vi.fn(async () => { throw new Error('An existing channel needs no provider setup'); });
