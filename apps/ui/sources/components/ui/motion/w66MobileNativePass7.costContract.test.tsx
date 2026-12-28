@@ -159,11 +159,7 @@ vi.mock('@shopify/react-native-skia', () => ({
     },
 }));
 
-vi.mock('react-native-svg', () => ({
-    Svg: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
-        React.createElement('Svg', props, props.children),
-    Path: (props: Record<string, unknown>) => React.createElement('SvgPath', props),
-}));
+vi.mock('react-native-svg', async () => import('@/dev/testkit/mocks/reactNativeSvg'));
 
 vi.mock('react-native-webview', () => ({
     WebView: React.forwardRef((props: Record<string, unknown>, ref: React.ForwardedRef<unknown>) => {
@@ -253,10 +249,6 @@ vi.mock('@/sync/domains/state/storage', async () => {
         useActiveServerAccountScope: () => ({ serverId: 'server-a', accountId: 'account-a' }),
     });
 });
-
-vi.mock('@/components/ui/popover', () => ({
-    Popover: () => null,
-}));
 
 vi.mock('@/components/settings/appearance/useApplyThemeSelection', () => ({
     resolveThemeMode: (value: string) => value,
