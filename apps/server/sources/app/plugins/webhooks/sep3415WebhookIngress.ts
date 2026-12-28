@@ -833,9 +833,12 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             targets.set(`${accountId}:${machineId}:${installationId}`, { accountId, machineId, installationId });
         }
         if (targets.size > 0) {
+            const expiryBefore = new Map(endpoints.map(({ id, routingPolicy }) => [id, readStoredSep3415SubscriptionMetadata(routingPolicy)?.expiresAt]));
             await Promise.allSettled([...targets.values()].map(target => renewManagedSep3415WebhooksOnMachineOnline({ target, forward, now, shortGrants })));
             endpoints = (await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize, shortGrants }))
-                .filter(({ id }) => nextEndpointId === undefined || id <= nextEndpointId);
+                // A grant of an hour is due again at once. One just renewed waits for the next pass and gets no warning.
+                .filter(({ id, routingPolicy }) => (nextEndpointId === undefined || id <= nextEndpointId)
+                    && readStoredSep3415SubscriptionMetadata(routingPolicy)?.expiresAt === expiryBefore.get(id));
         }
     }
     const evaluated = endpoints.flatMap((endpoint) => {
