@@ -22,7 +22,7 @@ function normalizeResolvedText(entry: TranscriptSelectableMessageText): Transcri
 export function resolveSelectableMessageText(input: {
     message: Message;
     isStructuredOnly: boolean;
-    hasAttachmentBlockToStrip: boolean;
+    hasAttachmentBlockToStrip?: boolean;
     /** The transcript source's answer: copy says what the row says. */
     sessionRestart?: 'unavailable';
 }): TranscriptSelectableMessageText | null {

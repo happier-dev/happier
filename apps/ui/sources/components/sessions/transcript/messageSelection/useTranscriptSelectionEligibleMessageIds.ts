@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import { isSessionDebugInformationEnabled } from '@/components/sessions/debug/sessionDebugInformation';
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
 import type { Message } from "@happier-dev/session-core/messages";
 import { sortTranscriptMessagesOldestFirst } from "@happier-dev/session-core/messages";
@@ -145,16 +144,9 @@ function resolveMessageEligibility(message: Message, discarded: boolean, hiddenT
         })) {
             token = `${message.id}:${message.kind}:thinking-hidden`;
         } else {
-            const parsedSessionMediaMeta = message.kind === 'user-text'
-                ? parseSessionMediaMessageMeta(message.meta)
-                : null;
-            const hasLegacyAttachments = parsedSessionMediaMeta != null
-                && 'legacyAttachments' in parsedSessionMediaMeta
-                && parsedSessionMediaMeta.legacyAttachments != null;
             const selectable = resolveSelectableMessageText({
                 message,
                 isStructuredOnly: false,
-                hasAttachmentBlockToStrip: message.kind === 'user-text' && hasLegacyAttachments,
             });
             eligible = selectable != null;
             token = `${message.id}:${message.kind}:${eligible ? 'eligible' : 'empty'}`;

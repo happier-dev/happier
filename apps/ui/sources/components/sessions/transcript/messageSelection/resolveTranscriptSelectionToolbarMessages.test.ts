@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 
+import { prepareTranscriptMessageBody } from '../messageDisplayText';
 import { resolveTranscriptSelectionToolbarMessages } from './resolveTranscriptSelectionToolbarMessages';
 
 function message(input: Readonly<{ id: string; kind: Message['kind']; text: string; displayText?: string; meta?: unknown; isThinking?: boolean; localId?: string }>): Message {
@@ -29,6 +30,24 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
         expect(resolved).toEqual([
             { id: 'u1', role: 'user', text: 'hello' },
             { id: 'a1', role: 'assistant', text: 'hi' },
+        ]);
+    });
+
+    it('copies the visible prompt and omits messages containing only attachment instructions', () => {
+        const meta = {
+            happier: {
+                kind: 'attachments.v1',
+                payload: { attachments: [
+                    { name: 'file.txt', path: '.happier/uploads/messages/m1/file.txt', mimeType: 'text/plain', sizeBytes: 10, sha256: 'hash' },
+                ] },
+            },
+        };
+        const instructions = '[attachments]\n- .happier/uploads/messages/m1/file.txt\n[/attachments]';
+        const prompt = message({ id: 'prompt', kind: 'user-text', text: `Read this\n\n${instructions}`, meta });
+        const attachmentOnly = message({ id: 'attachment', kind: 'user-text', text: instructions, meta });
+        expect(prepareTranscriptMessageBody(prompt).text).toBe('Read this');
+        expect(resolveTranscriptSelectionToolbarMessages([prompt, attachmentOnly])).toEqual([
+            { id: 'prompt', role: 'user', text: 'Read this' },
         ]);
     });
 
