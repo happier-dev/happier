@@ -187,11 +187,11 @@ it('shows the owner refusal and recovers through explicit Refresh', async () => 
 });
 
 it('opens the saved Source editor when the Project has no repository selection', async () => {
-  const { screen } = await readinessScreen([{ kind: 'ci', owner: 'forgeCI', status: 'actionNeeded', reason: 'project_repository_required' }]);
+  const { screen, identity } = await readinessScreen([{ kind: 'ci', owner: 'forgeCI', status: 'actionNeeded', reason: 'project_repository_required' }]);
   try {
     await vi.waitFor(() => expect(screen.findByTestId('readiness.ci.fix')).toBeTruthy());
     await act(async () => screen.pressByTestId('readiness.ci.fix'));
-    expect(navigation.push).toHaveBeenCalledWith('/projects/sources?source=project');
+    expect(navigation.push).toHaveBeenCalledWith(`/projects/sources?source=project&serverId=${identity}`);
     expect(homes.requests.filter(request => request.method === 'POST' && new URL(request.path, 'https://home.test').pathname === '/v1/sessions')).toEqual([]);
   } finally { await screen.unmount(); }
 });

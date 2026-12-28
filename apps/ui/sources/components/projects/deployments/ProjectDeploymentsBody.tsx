@@ -56,7 +56,7 @@ import { DeploymentEnvironmentDetail, type DeploymentReviewHandle } from './Depl
 import { DeploymentEnvironmentDraft } from './DeploymentEnvironmentDraft';
 import type { DeploymentCopyBackupRequest } from './deploymentRestore';
 import { DeploymentReceiptDetail } from './DeploymentReceiptDetail';
-import { projectSourceRoute } from '@/components/projects/sources/ProjectSourcesScreen';
+import { projectSourceRoute } from '@/components/projects/sources/projectSourceNavigation';
 import { DeploymentDatabasePage } from './DeploymentDatabasePage';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import {
@@ -466,7 +466,7 @@ const ProjectDeploymentsPage = React.memo(
       setSelection(next ? { environmentId: next, deploymentId: null } : NOTHING_SELECTED);
       void refresh();
     }, [phone, props.sourceId, refresh, setSelection]);
-    const openHostProject = React.useCallback(() => router.push(projectSourceRoute(props.sourceId)), [props.sourceId, router]);
+    const openHostProject = React.useCallback(() => router.push(projectSourceRoute(props.sourceId, props.serverId)), [props.sourceId, props.serverId, router]);
     const hostProjectName = sourceRead.source?.source.name ?? null;
     const hostProject = React.useMemo(
       () => props.workspaceRef == null && hostProjectName !== null ? { name: hostProjectName, onOpen: openHostProject } : null,
@@ -774,7 +774,7 @@ const ProjectDeploymentsPage = React.memo(
                     <CorePluginUiPresentationScope>
                       <Button testID="project-deployments.project.addRepository" variant="secondary" size="small"
                         title={t('projects.deployments.preparation.addRepository')}
-                        onPress={() => router.push(projectSourceRoute(props.sourceId))} />
+                        onPress={openHostProject} />
                     </CorePluginUiPresentationScope>
                   )} />
               </ItemGroup>

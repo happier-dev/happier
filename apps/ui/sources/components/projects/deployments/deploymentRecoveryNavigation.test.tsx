@@ -108,7 +108,11 @@ describe('useOpenDeploymentRecoveryDestination', () => {
       openEnvironmentTab.mockReset();
       openRecovery!('source');
       expect(openEnvironmentTab).not.toHaveBeenCalled();
-      expect(routerPush).toHaveBeenCalledWith('/projects/sources?source=src_1');
+      expect(routerPush).toHaveBeenLastCalledWith('/projects/sources?source=src_1&serverId=srv_1');
+
+      routerPush.mockClear();
+      openRecovery!('project');
+      expect(routerPush).toHaveBeenLastCalledWith('/projects/sources?source=src_1&serverId=srv_1');
     } finally {
       await screen.unmount();
       standardCleanup();

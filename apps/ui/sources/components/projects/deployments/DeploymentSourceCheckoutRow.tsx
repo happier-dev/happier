@@ -69,7 +69,7 @@ export function DeploymentSourceCheckoutRow(
         title={t('projects.deployments.editors.openSourceCheckout')}
         subtitle={props.purpose}
         onPress={() =>
-          router.push(projectSourceRoute(props.projectSourceId) as never)
+          router.push(projectSourceRoute(props.projectSourceId, props.serverId) as never)
         }
       />
     );

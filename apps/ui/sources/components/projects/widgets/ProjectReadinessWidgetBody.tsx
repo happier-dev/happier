@@ -165,7 +165,7 @@ function ReadinessFact(props: Readonly<{ fact: ProjectReadinessFactV1; deploymen
     const kind = props.fact.kind;
     if (kind === 'health' || kind === 'alerts') { setOpeningChecks(true); return; }
     if (kind === 'ci' || kind === 'security') {
-      if (props.fact.reason === 'project_repository_required') { router.push(projectSourceRoute(props.projectId)); return; }
+      if (props.fact.reason === 'project_repository_required') { router.push(projectSourceRoute(props.projectId, props.serverId)); return; }
       if (props.fact.setupSurface) {
         if (navigation?.targetKind !== 'project') { setSetupFailure('plugin_surface_open_owner_unavailable'); return; }
         const result = await navigation.openSurface({ destination: props.fact.setupSurface });

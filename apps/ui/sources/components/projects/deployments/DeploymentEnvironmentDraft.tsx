@@ -139,6 +139,8 @@ import { MachineSetupPlanReview, describeMachineSetupPlanFailure, describeMachin
 import { MachineSetupRecipeInputs } from '@/components/settings/machines/managed/MachineSetupRecipeInputs';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
+import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
+import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -946,26 +948,50 @@ export const DeploymentEnvironmentDraft = React.memo(
     const readHostSetup = !stepped || configureVisited;
     const host = useDeployHostReadiness(!readHostSetup || onPlatform || creatingMachine ? null : props.lifetime,
       onPlatform || creatingMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
-    const [hostApply, setHostApply] = React.useState<Readonly<{ pending: boolean; error: string | null }>>(HOST_APPLY_IDLE);
-    React.useEffect(() => setHostApply(HOST_APPLY_IDLE), [chosen?.id]);
+    const [hostApplyState, setHostApply] = React.useState<HostSetupApply | null>(null);
+    const hostApply = hostApplyState?.lifetime === props.lifetime ? hostApplyState : null;
+    const hostApplyPending = hostApply?.pending === true;
+    const hostApplyError = hostApply?.machineId === chosen?.id ? hostApply?.error : null;
+    const acceptedHostSetup = hostApply?.operationId ? hostApply : null;
+    const hostSetupOperation = useActionOperation(acceptedHostSetup?.operationId
+      ? { serverId: acceptedHostSetup.lifetime.scope.serverId, operationId: acceptedHostSetup.operationId } : null,
+      acceptedHostSetup ? { machineId: acceptedHostSetup.machineId, actionId: HOST_SETUP_APPLY_ACTION, lifetime: acceptedHostSetup.lifetime } : undefined);
+    const refreshHostReadiness = host.refresh;
+    React.useEffect(() => {
+      if (!acceptedHostSetup?.lifetime.isCurrent() || !hostSetupOperation || !isActionOperationTerminal(hostSetupOperation.snapshot.state)) return;
+      if (hostSetupOperation.snapshot.state === 'succeeded') refreshHostReadiness(acceptedHostSetup.lifetime, acceptedHostSetup.machineId);
+      setHostApply(previous => previous === acceptedHostSetup ? null : previous);
+    }, [acceptedHostSetup, hostSetupOperation, refreshHostReadiness]);
     const applyHostSetup = async () => {
       const lifetime = props.lifetime;
-      if (!host.prepared?.ok || !lifetime || hostApply.pending) return;
-      setHostApply({ pending: true, error: null });
+      if (!host.prepared?.ok || !lifetime || !chosen || hostApplyPending) return;
+      const request: HostSetupApply = { lifetime, machineId: chosen.id, pending: true, error: null };
+      setHostApply(request);
+      const settle = (next: HostSetupApply | null) => setHostApply(previous => previous === request ? next : previous);
       let result;
       try {
-        result = await hostSetupExecute.confirmed('machines.setup.apply', host.prepared.input, { surface: 'ui',
+        result = await hostSetupExecute.confirmed(HOST_SETUP_APPLY_ACTION, host.prepared.input, { surface: 'ui',
           serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId });
       } catch {
-        setHostApply({ pending: false, error: 'managed_request_failed' });
+        settle({ ...request, pending: false, error: 'managed_request_failed' });
         return;
       }
+      if (!lifetime.isCurrent()) return;
       const outcome = classifyHomeActionOutcome(result);
-      if (outcome.kind === 'failed') { setHostApply({ pending: false, error: homeDomainFailureCode(outcome.failure) }); return; }
-      setHostApply(HOST_APPLY_IDLE);
-      if (outcome.kind === 'approval_pending') { props.onApprovalRequested(outcome.artifactId); return; }
-      const output = ManagedMachineActionOutputSchemasV1['machines.setup.apply'].safeParse(outcome.result);
-      if (output.success) openActionOperationDetail({ serverId: lifetime.scope.serverId, operationId: output.data.operationId });
+      if (outcome.kind === 'failed') {
+        settle({ ...request, pending: false, error: homeDomainFailureCode(outcome.failure) });
+        return;
+      }
+      if (outcome.kind === 'approval_pending') {
+        settle(null);
+        props.onApprovalRequested(outcome.artifactId);
+        return;
+      }
+      const output = ManagedMachineActionOutputSchemasV1[HOST_SETUP_APPLY_ACTION].safeParse(outcome.result);
+      if (!output.success) { settle(null); return; }
+      const operationId = output.data.operationId;
+      settle({ ...request, operationId });
+      openActionOperationDetail({ serverId: lifetime.scope.serverId, operationId });
     };
     const reusableBindings = copyChoices?.secrets.filter(choice => choice.kind !== 'omit' && choice.binding.purpose === 'variable')
       .map(choice => choice.binding) ?? [];
@@ -2440,7 +2466,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   else if (props.lifetime) router.pushRetainingCurrent(machinePageHref({ door: 'rail',
                     target: { machineId: chosen.id, serverId: props.lifetime.scope.serverId }, tab: { id: 'setup' } }));
                 }, loading: host.reviewing,
-                disabled: hostApply.pending || (host.setup ? !host.canReview : !props.lifetime),
+                disabled: hostApplyPending || (host.setup ? !host.canReview : !props.lifetime),
                 display: 'secondary', testID: 'project-deployments.draft.hostSetup.prepare' }}
             />
           ) : null}
@@ -2452,14 +2478,14 @@ export const DeploymentEnvironmentDraft = React.memo(
               tone="warning"
               title={t('projects.deployments.platformLink.hostNeedsSetup')}
               description={t('projects.deployments.platformLink.hostSetupBody')}
-              {...(hostApply.error ? { details: [hostApply.error] } : {})}
+              {...(hostApplyError ? { details: [hostApplyError] } : {})}
               action={{ label: t('projects.deployments.platformLink.hostSetupAction', { machine: machineName(chosen.id) }),
-                onPress: () => { void applyHostSetup(); }, loading: hostApply.pending,
-                disabled: hostApply.pending || describeMachineSetupReviewUnavailable(host.prepared, machineName) !== undefined,
+                onPress: () => { void applyHostSetup(); }, loading: hostApplyPending && hostApply?.machineId === chosen.id,
+                disabled: hostApplyPending || describeMachineSetupReviewUnavailable(host.prepared, machineName) !== undefined,
                 display: 'secondary', testID: 'project-deployments.draft.hostSetup.apply' }}
             />
             <MachineSetupPlanReview testID="project-deployments.draft.hostSetup.review" prepared={host.prepared}
-              nameOf={machineName} disabled={hostApply.pending}
+              nameOf={machineName} disabled={hostApplyPending}
               onReplan={() => { void host.review(); }} />
           </> : !onPlatform && host.setup && host.prepared?.ok === false ? awayMachine ? null : (
             <AttentionBanner testID="project-deployments.draft.hostSetup.failed" tone="warning" title={t('machinePresets.setup.title')}
@@ -3346,7 +3372,14 @@ function targetTileColumns(count: number): number {
   return count <= 3 ? Math.max(count, 1) : count % 3 === 1 ? 2 : 3;
 }
 
-const HOST_APPLY_IDLE = Object.freeze({ pending: false, error: null });
+const HOST_SETUP_APPLY_ACTION = 'machines.setup.apply';
+type HostSetupApply = Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  machineId: string;
+  pending: boolean;
+  error: string | null;
+  operationId?: string;
+}>;
 const NO_PRESS = () => {};
 const HANDOFF_DEPLOYING = Object.freeze({ phase: 'deploying' as const, address: null });
 const NO_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = [];

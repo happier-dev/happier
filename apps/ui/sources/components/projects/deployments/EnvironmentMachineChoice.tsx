@@ -36,6 +36,16 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
   const [settledByLifetime] = React.useState(() => ({ current: new WeakMap<ServerAccountScopeLifetime, Map<string, HostCurrentState>>() }));
   const readSettled = (targetLifetime: ServerAccountScopeLifetime | null, targetMachineId: string | null) =>
     targetLifetime && targetMachineId ? settledByLifetime.current.get(targetLifetime)?.get(targetMachineId) ?? null : null;
+  const [refreshRequest, setRefreshRequest] = React.useState<Readonly<{
+    lifetime: ServerAccountScopeLifetime; machineId: string;
+  }> | null>(null);
+  const refresh = React.useCallback((targetLifetime: ServerAccountScopeLifetime, targetMachineId: string) => {
+    settledByLifetime.current.get(targetLifetime)?.delete(targetMachineId);
+    setReviewState(previous => previous?.current.lifetime === targetLifetime && previous.current.machineId === targetMachineId
+      ? null : previous);
+    setRefreshRequest({ lifetime: targetLifetime, machineId: targetMachineId });
+  }, [settledByLifetime]);
+  const selectedRefresh = refreshRequest?.lifetime === lifetime && refreshRequest.machineId === machineId ? refreshRequest : null;
   React.useEffect(() => {
     if (!lifetime || !machineId) return;
     const cached = readSettled(lifetime, machineId);
@@ -83,7 +93,7 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
     }
     void observe().catch(error => settle(readHostReadinessFailure(error)));
     return () => { controller.abort(); reviewController.current?.abort(); };
-  }, [lifetime, machineId]);
+  }, [lifetime, machineId, selectedRefresh]);
   const current = state?.machineId === machineId && state.lifetime === lifetime
     ? state
     : readSettled(lifetime, machineId);
@@ -133,5 +143,5 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
   };
   return { prepared, readiness,
     setup: editable && current ? current.setup : null, inputProjection: editable ? projection.pluginUiProjection : null,
-    setSetup, canReview, reviewing, review };
+    setSetup, canReview, reviewing, review, refresh };
 }

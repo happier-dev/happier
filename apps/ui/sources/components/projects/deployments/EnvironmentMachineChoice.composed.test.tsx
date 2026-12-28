@@ -13,12 +13,18 @@ import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixture
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
+import { createDeploymentActions } from './deploymentActions';
+import type { DeploymentDraftFrame } from './DeploymentEnvironmentDraft';
 import { dockerEngine } from '../../../../../../packages/plugins/machine-recipes/src/dockerEngine';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
 vi.mock('expo-router', () => router.module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 const native = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
   (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(native.rpc));
@@ -392,8 +398,8 @@ it('preserves settled host readiness by (lifetime, machineId) across target togg
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });
 
-it('says a fresh Machine\'s setup in Setup as one line with its action, and opens the recipe questions only behind it', async () => {
-  const serverId = await homes.addHome({ name: 'Host fresh', serverUrl: 'https://deploy-host-fresh.test',
+it.each(['succeeded', 'failed', 'switched Machine'] as const)('settles Docker setup inside the draft (%s)', async outcome => {
+  const serverId = await homes.addHome({ name: 'Host fresh', serverUrl: `https://deploy-host-fresh-${outcome === 'switched Machine' ? 'switched' : outcome}.test`,
     accountId: 'alice', serverIdentityId: `srv_${'b'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
@@ -406,32 +412,60 @@ it('says a fresh Machine\'s setup in Setup as one line with its action, and open
       } } } } });
   native.rpc.mockImplementation(async (request: { method: string }) => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
     ? projection : { ok: false, code: 'unsupported' });
-  let frame: { step: string; press: () => void } | null = null;
+  const frames: DeploymentDraftFrame[] = [];
+  const frame = () => frames.at(-1)!;
+  const operationId = `docker-install-${outcome.replaceAll(' ', '-')}`;
+  const otherMachine = { machineId: 'other-host', installationId: 'other-installation' };
+  const observations: string[] = [];
+  let installed = false;
+  let applied = false;
   try {
     storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
       nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
     await answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
+      actionId: 'machines.setup.apply', tokenEpoch: 0, requesterInvocation: 'optional', execute: raw => {
+        ManagedMachineActionInputSchemasV1['machines.setup.apply'].parse(raw);
+        applied = true;
+        return { operationId };
+      } });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
+      additionalMachines: [otherMachine],
       actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none', execute: raw => {
         const input = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
         if (!('targets' in input)) throw new Error('Expected the production combined Plan request');
         const target = input.targets[0]!;
+        if (target.mode !== 'effects') observations.push(target.machineId);
         return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
           desiredRevision: 0, sources: target.sources ?? [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }], exclusions: [],
-          support: [{ sourceIndex: 0, itemIndex: 0, status: 'drifted' }],
-        } }], review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] } };
+          support: [{ sourceIndex: 0, itemIndex: 0, status: installed && target.machineId === 'host' ? 'satisfied' : 'drifted' }],
+          ...(target.mode === 'effects' ? { recipePlans: [] } : {}),
+        } }], review: { machineId: target.machineId, machines: [{ machineId: target.machineId, online: true }] } };
       } });
-    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
-      id: 'host', installationId: 'host-installation', activeAt: Date.now(),
-    })]);
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [
+      createMachineFixture({ id: 'host', installationId: 'host-installation', activeAt: Date.now() }),
+      createMachineFixture({ id: otherMachine.machineId, installationId: otherMachine.installationId, activeAt: Date.now() }),
+    ]);
     const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
-      definitionKind="compose" phone={false} actions={null}
-      steps={{ onFrame: next => { frame = next as typeof frame; }, onExit: () => {} }}
+      initialMachineId="host" definitionKind="compose" phone={false} actions={createDeploymentActions(account.accountLifetime)}
+      steps={{ onFrame: next => frames.push(next), onExit: () => {} }}
       onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
     try {
-      await waitForHomeGovernance(() => expect(frame?.step).toBe('where'));
-      await waitForHomeGovernance(async () => {
-        await act(async () => frame?.press());
-        expect(frame?.step).toBe('configure');
+      const field = (id: string) => screen.findAllByType(FieldTextInput).find(node => node.props.testID === id)!;
+      const enterSetup = async () => {
+        await waitForHomeGovernance(() => expect(frame()?.step).toBe('where'));
+        await act(async () => frame().press());
+        await waitForHomeGovernance(() => expect(frame()?.step).toBe('configure'));
+      };
+      const chooseMachine = async (id: string) => {
+        await act(async () => frame().toWhere());
+        const machine = () => screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine')!;
+        await act(async () => machine().props.onSelectMachine({ id }));
+        await enterSetup();
+      };
+      await enterSetup();
+      await act(async () => {
+        field('project-deployments.draft.nameField').props.onChangeText('Staging');
+        field('project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n');
       });
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostSetup.open'), screen.getTextContent()).not.toBeNull());
       // At rest: the one line and its action; no recipe form under the map.
@@ -442,6 +476,51 @@ it('says a fresh Machine\'s setup in Setup as one line with its action, and open
         expect(screen.findAllByType(MachineSetupRecipeInputs)).toHaveLength(1);
         expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')).not.toBeNull();
       });
+      const applyId = 'project-deployments.draft.hostSetup.apply';
+      const applyButton = () => screen.findAllByType(RoundButton).find(node => node.props.testID === applyId);
+      await act(async () => screen.findAllByType(SoftwareInputFields)[0]!.props.onPatch({ daemonConfig: {} }));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('project-deployments.draft.hostSetup.prepare');
+      await waitForHomeGovernance(() => expect(screen.findByTestId(applyId)?.props.disabled, screen.getTextContent()).toBe(false));
+      const { Modal } = await import('@/modal');
+      vi.mocked(Modal.show).mockClear();
+      await screen.pressByTestIdAsync(applyId);
+      await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+        props: expect.objectContaining({ serverId: account.accountLifetime.scope.serverId, operationId }),
+      })));
+      expect(applied).toBe(true);
+      expect(frame().primary.disabled).toBe(true);
+      await waitForHomeGovernance(() => expect(applyButton()?.props.loading).toBe(true));
+      if (outcome === 'switched Machine') {
+        await chooseMachine(otherMachine.machineId);
+        await waitForHomeGovernance(() => expect(observations).toContain(otherMachine.machineId));
+      }
+      const observedBeforeSettlement = [...observations];
+      installed = outcome !== 'failed';
+      const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+      await act(async () => actionOperationStore.mergeSnapshots({ serverId: account.accountLifetime.scope.serverId, snapshotComplete: true, snapshots: [{
+        version: 1, revision: 1, operationId, actionId: 'machines.setup.apply', title: 'Install Docker',
+        scope: { accountId: account.accountLifetime.scope.accountId, machineId: 'host' },
+        state: installed ? 'succeeded' : 'failed', createdAt: 1, settledAt: 2, cancellation: 'unsupported',
+      }] }));
+
+      if (outcome === 'failed') {
+        await waitForHomeGovernance(() => expect(applyButton()?.props).toMatchObject({ loading: false, disabled: false }));
+        expect(frame().primary.disabled).toBe(true);
+        expect(observations).toEqual(observedBeforeSettlement);
+      } else {
+        if (outcome === 'switched Machine') {
+          expect(frame().primary.disabled).toBe(true);
+          expect(observations.filter(id => id === otherMachine.machineId))
+            .toEqual(observedBeforeSettlement.filter(id => id === otherMachine.machineId));
+          await chooseMachine('host');
+        }
+        await waitForHomeGovernance(() => {
+          expect(observations.slice(observedBeforeSettlement.length)).toEqual(['host']);
+          expect(frame().primary.disabled).toBe(false);
+          expect(screen.findByTestId(applyId)).toBeNull();
+        });
+      }
     } finally { await screen.unmount(); }
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });

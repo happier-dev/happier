@@ -647,7 +647,7 @@ function DeclaredScripts(
   const binding = props.binding ?? null;
   const decideSharedSetupUpdate = props.controller.decideSharedSetupUpdate;
   const router = useRouter();
-  const openSource = React.useCallback((sourceId: string) => router.push(projectSourceRoute(sourceId)), [router]);
+  const openSource = React.useCallback((sourceId: string) => router.push(projectSourceRoute(sourceId, props.workspace.serverId)), [router, props.workspace.serverId]);
   const useSharedLink = React.useCallback(() => {
     fireAndForget((async () => {
       const raw = await Modal.prompt(t('projects.scripts.sharedUpdate.titlePending'), undefined, {

@@ -12,6 +12,7 @@ import { DeploymentEnvironmentUpdatePatchV1Schema, type DeploymentEnvironmentUpd
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
 import { joinHappierFacts, type HappierDecisionBlockItem } from '@happier-dev/plugin-ui/presentation';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
+import { joinList } from '@/utils/text/joinList';
 import { Icon } from '@/components/ui/icons/Icon';
 import { areDeploymentSourceLabelsEqualV1, DeploymentApprovalReviewV1Schema, DeploymentRemovalApprovalReviewV1Schema, type DeploymentRemovalReviewV1, type DeploymentApprovalReviewV1, type DeploymentFolderReviewRevisionV1, type DeploymentPlatformCreateReviewV1, type DeploymentMachineReviewV1, type DeploymentReviewRevisionV1, type DeploymentReviewRiskKindV1, type DeploymentReviewServiceV1, type DeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -1082,8 +1083,18 @@ export function describeDeploymentEnvironmentUpdateApprove(
   return previewsOn === true ? null : t('projects.deployments.review.approvePreviewsOn');
 }
 
+function PreviewRuntimeMachineNames(props: Readonly<{
+  serverId: string | null;
+  ids: readonly string[];
+  children: (machineNames: string | null) => React.ReactNode;
+}>) {
+  return <NamedMachines serverId={props.serverId} ids={props.ids}>
+    {names => props.children(joinList(props.ids.flatMap(id => names[id] ? [names[id]] : [])) || null)}
+  </NamedMachines>;
+}
+
 /**
- * A preview Create's approval: the template by name, the pull request by number and the Machine its copy runs on.
+ * A preview Create's approval: the template by name, the pull request by number and the Machines its copy runs on.
  * The request's ids, request key and placement stay under Technical details.
  */
 export const DeploymentPreviewCreateApprovalFacts = React.memo(function DeploymentPreviewCreateApprovalFacts(props: Readonly<{
@@ -1099,15 +1110,16 @@ export const DeploymentPreviewCreateApprovalFacts = React.memo(function Deployme
   const record = useEnvironmentRecord(props.serverId, approval.templateEnvironmentId);
   const reviewed = React.useMemo(() => readDeploymentReviewedNames(props.preview), [props.preview]);
   const name = deploymentEnvironmentSubject(reviewed?.projectName, reviewed?.environmentName) ?? record.value?.content?.name ?? null;
-  const machineId = record.value?.targetLinks.find(row => row.targetLink.id === approval.runtimeTargetLinkId)
-    ?.targetLink.machines[0] ?? null;
-  const machine = useReviewMachineName(props.serverId, machineId);
-  const presentation = React.useMemo(() => {
-    const facts = describeDeploymentPreviewCreateFields(approval, { name, machine }, reviewed);
-    return { ...facts, rows: [...facts.rows, ...props.technicalRows ?? []] };
-  }, [approval, name, machine, reviewed, props.technicalRows]);
-  return <ActionApprovalFieldsCard {...props.card} presentation={presentation} anatomy={props.card ? 'card' : 'page'} serverId={props.serverId}
-    title={t('projects.deployments.review.updateWhatTitle')} testID={`${props.testID}.fields`} />;
+  const machineIds = record.value?.targetLinks.find(row => row.targetLink.id === approval.runtimeTargetLinkId)
+    ?.targetLink.machines ?? [];
+  return <PreviewRuntimeMachineNames serverId={props.serverId} ids={machineIds}>
+    {machine => {
+      const facts = describeDeploymentPreviewCreateFields(approval, { name, machine }, reviewed);
+      const presentation = { ...facts, rows: [...facts.rows, ...props.technicalRows ?? []] };
+      return <ActionApprovalFieldsCard {...props.card} presentation={presentation} anatomy={props.card ? 'card' : 'page'} serverId={props.serverId}
+        title={t('projects.deployments.review.updateWhatTitle')} testID={`${props.testID}.fields`} />;
+    }}
+  </PreviewRuntimeMachineNames>;
 });
 
 type EnvironmentNames = Readonly<Record<string, string>>;
@@ -1218,14 +1230,16 @@ export const DeploymentEnvironmentUpdateApprovalFacts = React.memo(function Depl
   const services = content ? content.definition.kind === 'stored' ? content.definition.services : null : null;
   const previewsOn = content ? content.previewTemplate?.enabled === true : null;
   const previewLinkId = approval.previewTemplate?.runtimeTargetLinkId ?? null;
-  const previewMachine = useReviewMachineName(props.serverId, previewLinkId === null ? null
-    : record.value?.targetLinks.find(row => row.targetLink.id === previewLinkId)?.targetLink.machines[0] ?? null);
+  const machineIds = previewLinkId === null ? []
+    : record.value?.targetLinks.find(row => row.targetLink.id === previewLinkId)?.targetLink.machines ?? [];
   const referenced = React.useMemo(() => [...new Set((approval.bindings?.set ?? []).flatMap(binding =>
     binding.purpose === 'variable' && binding.source.kind === 'reference' ? [binding.source.environmentId] : []))], [approval.bindings]);
   return <NamedEnvironments serverId={props.serverId} ids={referenced}>
-    {(names) => <EnvironmentUpdateFields approval={approval} name={name} services={services} names={names}
-      previewsOn={previewsOn} previewMachine={previewMachine}
-      serverId={props.serverId} testID={props.testID} technicalRows={props.technicalRows} card={props.card} />}
+    {names => <PreviewRuntimeMachineNames serverId={props.serverId} ids={machineIds}>
+      {previewMachine => <EnvironmentUpdateFields approval={approval} name={name} services={services} names={names}
+        previewsOn={previewsOn} previewMachine={previewMachine}
+        serverId={props.serverId} testID={props.testID} technicalRows={props.technicalRows} card={props.card} />}
+    </PreviewRuntimeMachineNames>}
   </NamedEnvironments>;
 });
 

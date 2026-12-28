@@ -2,7 +2,11 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createDeploymentServingReleaseVariablesRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -57,7 +61,10 @@ vi.mock('@/text', async () => {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const { DeploymentReviewApprovalFacts, describeDeploymentMachineReviewItems, describeDeploymentReviewDecision, readDeploymentReviewApproval,
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { DeploymentReviewApprovalFacts, DeploymentEnvironmentUpdateApprovalFacts, DeploymentPreviewCreateApprovalFacts, describeDeploymentMachineReviewItems, describeDeploymentReviewDecision, readDeploymentReviewApproval,
   readDeploymentReviewRailpackSetupMachineId,
   readDeploymentEnvironmentUpdateApproval, describeDeploymentEnvironmentUpdateFields, describeDeploymentEnvironmentUpdateDecision,
   readDeploymentPreviewCreateApproval, describeDeploymentPreviewCreateFields, describeDeploymentPreviewCreateDecision,
@@ -782,6 +789,38 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
   const previewsArgs = { serverId: 'server-1', environmentId: 'env-fg', expectedRevision: 3,
     contentArtifactId: '786dc6c9-0f58-831a-be04-e2fe84052d00', contentHeaderVersion: 1, contentBodyVersion: 1,
     patch: { previewTemplate } };
+
+  it.each(['enable', 'create'] as const)('names both runtime Machines in the preview %s confirmation', async kind => {
+    const homeId = `srv_preview_${kind}`;
+    const serverId = await homes.addHome({ name: 'Preview Home', serverUrl: `https://preview-review-${kind}.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+      const fixture = createDeploymentEnvironmentDetailV1();
+      const environment = { ...fixture.environment, id: previewsArgs.environmentId, serverId: homeId };
+      const machines = ['machine-east', 'machine-west'];
+      const targetLink = createDeploymentTargetLinkHeaderV1({ id: previewTemplate.runtimeTargetLinkId,
+        environmentId: environment.id, machines,
+        members: machines.map(machineId => ({ machineId, installationId: `${machineId}-installation`, state: 'active' as const })) });
+      await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: fixture.content.name }, body: JSON.stringify(fixture.content) });
+      homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, machines.map((id, index) => createMachineFixture({
+        id, metadata: createMachineMetadataFixture({ host: index === 0 ? 'East Runner' : 'West Runner' }),
+      })));
+      const update = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update', actionArgs: previewsArgs })!;
+      const create = { templateEnvironmentId: environment.id, runtimeTargetLinkId: targetLink.id, pullRequestNumber: 3 };
+      const screen = await renderScreen(kind === 'enable'
+        ? <DeploymentEnvironmentUpdateApprovalFacts approval={update} serverId={serverId} testID="preview-review" />
+        : <DeploymentPreviewCreateApprovalFacts approval={create} serverId={serverId} testID="preview-review" />);
+      try {
+        await waitForHomeGovernance(() => {
+          expect(screen.getTextContent()).toContain('East Runner');
+          expect(screen.getTextContent()).toContain('West Runner');
+        });
+      } finally { await screen.unmount(); }
+    } finally { account.dispose(); await homes.reset(); }
+  });
 
   it('says a previews switch turns previews on for the Environment, where each copy runs, with no ids or booleans', () => {
     const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update', actionArgs: previewsArgs });
