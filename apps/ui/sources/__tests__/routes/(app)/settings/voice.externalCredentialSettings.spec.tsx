@@ -277,7 +277,7 @@ describe('VoiceSettingsScreen external provider credentials', () => {
     });
 
     expect(credentialStatus()).toMatchObject({ status: 'missing', reference: null });
-    expect(screen.getTextContent()).toContain(t('settingsVoice.local.voiceCredential.notSetOnAccount'));
+    expect(screen.getTextContent()).toContain(t('settingsVoice.local.notSet'));
     expect(screen.tree.findByType(VoiceCredentialItem).props)
       .not.toHaveProperty('machineId');
   });

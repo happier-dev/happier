@@ -22071,7 +22071,7 @@ const voiceLocalCredentialTranslations = { fr: defineVoiceLocalCredential({
       notSetOnAccount: 'Non enregistrée dans ton compte',
       setOnMachineOverride: ({ machine }) => `Ta clé de compte · sur ${machine}`,
       notSetWithFallback: ({ machine }) => `Non définie pour ${machine} ; un identifiant de compte sera utilisé lorsqu’il est disponible`,
-      deleteAccountBody: 'Supprimer cette clé API enregistrée ? Les autres liaisons qui référencent le même secret enregistré la conservent.',
+      deleteAccountBody: 'Retire cette liaison Voice. La clé reste dans Secrets enregistrés.',
       machineUnavailableBody: 'Choisis une machine d’exécution vocale en ligne avant d’enregistrer ou d’utiliser cet identifiant.',
       statusUnavailable: ({ machine }) => `État de l’identifiant indisponible sur ${machine}. Touche pour réessayer.`,
       importAvailable: ({ machine }) => `Ancienne clé disponible à importer vers ${machine}`,

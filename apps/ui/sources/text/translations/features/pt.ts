@@ -21983,7 +21983,7 @@ const voiceLocalCredentialTranslations = { pt: defineVoiceLocalCredential({
       notSetOnAccount: 'Não guardada na sua conta',
       setOnMachineOverride: ({ machine }) => `A sua chave da conta · em ${machine}`,
       notSetWithFallback: ({ machine }) => `Não definida para ${machine}; será usada uma credencial da conta quando estiver disponível`,
-      deleteAccountBody: 'Remover esta chave de API guardada? As outras associações que referenciam o mesmo segredo guardado mantêm-na.',
+      deleteAccountBody: 'Remove este vínculo do Voice. A chave permanece em Segredos salvos.',
       machineUnavailableBody: 'Escolha uma máquina de execução de voz online antes de guardar ou usar esta credencial.',
       statusUnavailable: ({ machine }) => `Estado da credencial indisponível em ${machine}. Toque para tentar de novo.`,
       importAvailable: ({ machine }) => `Há uma chave anterior disponível para importar para ${machine}`,

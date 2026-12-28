@@ -468,8 +468,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             const removing = credential.operation === 'remove';
             const title = t(removing ? 'settingsVoice.local.voiceCredential.deleteTitle'
                 : 'settingsVoice.local.voiceCredential.useSavedSecretTitle');
-            return { title, summary: null, confirmLabel: input.kind === 'confirmation'
-                ? removing ? t('common.remove') : title : t('approvals.approve') };
+            return { title, summary: removing ? t('settingsVoice.local.voiceCredential.deleteAccountBody') : null,
+                confirmLabel: input.kind === 'confirmation'
+                    ? removing ? t('common.remove') : title : t('approvals.approve') };
         }
     }
     // Create names a new machine, not its routing Home. The review owner projects the same name for pending and retained asks.

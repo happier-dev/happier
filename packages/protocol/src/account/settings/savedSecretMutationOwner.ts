@@ -1950,20 +1950,9 @@ export function applyAccountSettingsVoiceCredentialSourceMutation(
     }
   }
 
-  let withSecret = settings;
-  if (mutation.savedSecretMutation?.kind === 'replaceVoiceCredentialSecret') {
-    if (catalogs !== undefined) {
-      if (!('profileRecords' in catalogs) || !Array.isArray(catalogs.profileRecords)) {
-        invalidReferenceRoot('Voice SavedSecret replacement requires the complete opened reference inventory');
-      }
-      listSavedSecretReferenceCatalogRefsV1(catalogs);
-    }
-    withSecret = applyAccountSettingsSavedSecretMutation(settings, mutation.savedSecretMutation, catalogs).settings;
-  } else if (mutation.savedSecretMutation) {
-    // Binding selects an existing resource and retains every old personal secret;
-    // it needs no deletion census or fabricated Profile inventory.
-    withSecret = applyAccountSettingsSavedSecretMutation(settings, mutation.savedSecretMutation).settings;
-  }
+  const withSecret = mutation.savedSecretMutation
+    ? applyAccountSettingsSavedSecretMutation(settings, mutation.savedSecretMutation).settings
+    : settings;
   const withSource = writeVoiceCredentialSource({
     settings: withSecret,
     contribution: identity.contribution,
@@ -2089,9 +2078,6 @@ export function applySavedSecretCatalogVoiceCredentialSourceMutationV1(
   declaration: VoiceProviderContribution,
   catalogs: SavedSecretReferenceCatalogsV1 | Pick<SavedSecretReferenceCatalogsV1, 'connectedPurposes'>,
 ): ReturnType<typeof applyAccountSettingsVoiceCredentialSourceMutation> {
-  if (mutation.savedSecretMutation?.kind === 'replaceVoiceCredentialSecret' && catalogs === undefined) {
-    invalidReferenceRoot('Voice SavedSecret replacement requires the complete opened reference inventory');
-  }
   return applyAccountSettingsVoiceCredentialSourceMutation(settings, mutation, declaration, catalogs);
 }
 
@@ -3403,21 +3389,10 @@ function applySavedSecretMutation(
       state: targetState,
       secretId: replacementSecret.data.id,
     });
-    const keepPrevious = mutation.expectedSecretId !== null
-      && listAccountSettingsSavedSecretReferences(
-        rebound,
-        mutation.expectedSecretId,
-        catalogs,
-      ).length > 0;
     return Object.freeze({
       settings: Object.freeze({
         ...rebound,
-        secrets: Object.freeze([
-          mutation.secret,
-          ...secrets.filter((candidate) => (
-            keepPrevious || candidate.id !== mutation.expectedSecretId
-          )),
-        ]),
+        secrets: Object.freeze([mutation.secret, ...secrets]),
       }),
     });
   }
@@ -3481,23 +3456,7 @@ function applySavedSecretMutation(
       state: targetState,
       secretId: null,
     });
-    const keepSecret = listAccountSettingsSavedSecretReferences(
-      unbound,
-      mutation.expectedSecretId,
-      catalogs,
-    ).length > 0;
-    return Object.freeze({
-      settings: Object.freeze({
-        ...unbound,
-        secrets: keepSecret
-          ? Object.freeze([...secrets])
-          : Object.freeze(
-              secrets.filter(
-                (candidate) => candidate.id !== mutation.expectedSecretId,
-              ),
-            ),
-      }),
-    });
+    return Object.freeze({ settings: unbound });
   }
 
   const current = findSecret(

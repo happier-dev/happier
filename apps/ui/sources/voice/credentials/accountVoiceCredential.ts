@@ -374,7 +374,7 @@ export async function replaceScopedAccountVoiceCredential(params: Readonly<{
     replacement: params.replacement,
     expectedSettingsVersion: params.expectedSettingsVersion,
     mutate: ({ rawSettings, catalogs }, replacement) => ({
-      settings: applyAccountSettingsSavedSecretMutation(rawSettings, replacement, catalogs).settings,
+      settings: applyAccountSettingsSavedSecretMutation(rawSettings, replacement).settings,
       catalogs,
     }),
     ...(params.onApprovalSucceeded ? { onApprovalSucceeded: receipt => params.onApprovalSucceeded!(applied(receipt.settingsVersion)) } : {}),
@@ -722,7 +722,6 @@ export function removeAccountVoiceCredential(params: Readonly<{
 }>): Readonly<{
   settings: Settings;
   accountSettings: Record<string, unknown>;
-  deletedSecret: boolean;
 }> {
   const { voice: _runtimeVoiceProjection, ...accountSettings } = params.settings;
   const result = applyAccountSettingsSavedSecretMutation(accountSettings, {
@@ -735,12 +734,8 @@ export function removeAccountVoiceCredential(params: Readonly<{
     expectedSecretId: params.expectedSecretId,
     expectedSecretUpdatedAt: params.expectedSecretUpdatedAt,
   });
-  const settings = settingsParse(result.settings);
   return {
     accountSettings: { ...result.settings },
-    deletedSecret: !settings.secrets.some(
-      (candidate) => candidate.id === params.expectedSecretId,
-    ),
-    settings,
+    settings: settingsParse(result.settings),
   };
 }

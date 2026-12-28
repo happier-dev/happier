@@ -12647,8 +12647,10 @@ selects existing accounts or pools in the provider's declared configuration
 field; it does not change Account purpose defaults. `voice_saved_secret`
 selects an existing reference, inspects its recipient disclosure, reviews that
 exact binding, or removes it, including for API-key-only services and machine
-overrides. Pickers use these same operations. Inputs carry references and the
-captured Settings version, never credential values or caller-created trust
+overrides. Removing or replacing a Voice binding keeps the previous key in
+Saved Secrets. The Saved Secret owner handles explicit deletion. Pickers use
+these same operations. Inputs carry references and the captured Settings
+version, never credential values or caller-created trust
 approval. Selecting your own Saved Secret grants the provider use of that
 reference. For a shared key, the custodian must approve a change of destination
 before the key is released. Creation and rotation remain with the Saved Secret

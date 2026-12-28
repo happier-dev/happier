@@ -16580,7 +16580,7 @@ settingsSession: {
                 notSetOnAccount: 'Nicht in deinem Konto gespeichert',
                 setOnMachineOverride: ({ machine }: { machine: string }) => `Dein Kontoschlüssel · auf ${machine}`,
                 notSetWithFallback: ({ machine }: { machine: string }) => `Nicht gesetzt für ${machine}; es werden Konto-Zugangsdaten genutzt, sobald welche verfügbar sind`,
-                deleteAccountBody: 'Diesen gespeicherten API-Key entfernen? Andere Bindings, die dasselbe gespeicherte Secret nutzen, behalten es.',
+                deleteAccountBody: 'Entfernt diese Voice-Verknüpfung. Der Schlüssel bleibt unter „Gespeicherte Secrets“.',
                 machineUnavailableBody: 'Wähle einen Online-Ausführungsrechner für Voice, bevor du diese Zugangsdaten speicherst oder nutzt.',
                 statusUnavailable: ({ machine }: { machine: string }) => `Status der Zugangsdaten nicht verfügbar auf ${machine}. Zum erneuten Versuch antippen.`,
                 importAvailable: ({ machine }: { machine: string }) => `Alter Key verfügbar zum Importieren nach ${machine}`,

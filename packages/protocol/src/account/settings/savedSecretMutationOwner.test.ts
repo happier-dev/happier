@@ -1096,18 +1096,14 @@ describe('Voice source mutation resource-use admission', () => {
     expect(resolveVoiceCredentialSource(result.settings, null).savedSecret?.secretId).toBe(sharedA);
   });
 
-  it('refuses replacement without full opened catalogs even when no old slot-local secret needs deletion', () => {
+  it('replaces a Voice binding using only the Connected Account purpose destination', () => {
+    const replacement = { ...secret, id: 'new-voice-secret' };
     const mutation = { ...sourceMutation, savedSecretMutation: { kind: 'replaceVoiceCredentialSecret' as const,
-      target, expectedSecretId: null, expectedSecretUpdatedAt: null, secret: { ...secret, id: 'new-voice-secret' } } };
-    expect(() => savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
-      voiceDeclaration, purposes)).toThrowError(expect.objectContaining({ code: 'saved_secret_reference_invalid' }));
-    const full = { ...purposes, profileRecords: [], mcp: null, acp: null, providerConnections: null,
-      connectedConfigurations: null };
-    expect(savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
-      voiceDeclaration, full).settings.secrets).toEqual([mutation.savedSecretMutation.secret]);
-    expect(() => savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
-      voiceDeclaration, { ...full, profileRecords: [{ invalid: true }] } as never))
-      .toThrowError(expect.objectContaining({ code: 'saved_secret_reference_invalid' }));
+      target, expectedSecretId: null, expectedSecretUpdatedAt: null, secret: replacement } };
+    const result = savedSecretOwner.applySavedSecretCatalogVoiceCredentialSourceMutationV1({}, mutation,
+      voiceDeclaration, purposes);
+    expect(result.settings.secrets).toEqual([replacement]);
+    expect(resolveVoiceCredentialSource(result.settings, null).savedSecret?.secretId).toBe(replacement.id);
   });
 
   it('requires only changed or newly activated next selected shared references, not revoked or unrelated old refs', () => {
@@ -2104,7 +2100,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
     });
 
     expect(result.settings).toMatchObject({
-      secrets: [{ id: replacement.id }],
+      secrets: [{ id: replacement.id }, { id: secret.id }],
       voiceSettingsV1: {
         credentialBindings: [{
           contribution: voiceContribution,
@@ -2854,37 +2850,40 @@ describe('Account Settings SavedSecret mutation owner', () => {
     expect(unbound.settings.secrets).toEqual(before.secrets);
   });
 
-  it('atomically removes one Voice binding and deletes its secret only when no sibling still references it', () => {
-    const exclusive = {
-      ...referencedSettings(),
-      secretBindingsByProfileId: {},
-      providerSettingsV1: { v: 1, secretBindingsByConnectionId: {} },
-      voice: { credentialBindings: [] },
-      mcpServersSettingsV1: { v: 1, servers: [], bindings: [] },
-      acpCatalogSettingsV1: { v: 2, backends: [] },
-      connectedAccountServiceConfigurationsV1: { v: 1, entries: [] },
-    };
-    const result = applyAccountSettingsSavedSecretMutation(exclusive, {
-      kind: 'removeVoiceCredentialSecret',
-      target: {
+  it.each(['remove', 'replace'] as const)(
+    'can %s a Voice binding while retaining the key used by a separate catalog',
+    (operation) => {
+      const target = {
         contribution: voiceContribution,
         credentialSlotId: 'api_key',
         machineId: null,
-      },
-      expectedSecretId: secret.id,
-      expectedSecretUpdatedAt: 1,
-    });
+      };
+      const before = applyAccountSettingsSavedSecretMutation({ secrets: [secret] }, {
+        kind: 'bindVoiceCredentialSavedSecret', target, secretId: secret.id,
+        expectedSecretId: null, expectedSecretUpdatedAt: null,
+      }).settings;
+      const mcp = McpServerCatalogV1Schema.parse({ v: 1, servers: [{
+        id: 'tool', name: 'tool', transport: 'http',
+        remote: { url: 'https://example.test/mcp', headers: { Authorization: { t: 'savedSecret', secretId: secret.id } } },
+        env: {}, createdAt: 1, updatedAt: 1,
+      }], bindings: [] });
+      const catalogs = { profileRecords: [], mcp };
+      expect(listAccountSettingsSavedSecretReferences(before, secret.id, catalogs).map(ref => ref.owner))
+        .toEqual(expect.arrayContaining(['voice', 'mcp']));
 
-    expect(result.settings.secrets).toEqual([]);
-    expect(result.settings.voiceSettingsV1).toMatchObject({
-      credentialBindings: [{
-        contribution: voiceContribution,
-        credentialSlotId: 'api_key',
-        credentialSource: { kind: 'savedSecret' },
-        credentialBindings: {},
-      }],
-    });
-  });
+      const expectation = { target, expectedSecretId: secret.id, expectedSecretUpdatedAt: 1 };
+      const replacement = { ...unrelatedSecret, id: 'replacement-key', createdAt: 2, updatedAt: 2 };
+      const result = applyAccountSettingsSavedSecretMutation(before, operation === 'remove'
+        ? { kind: 'removeVoiceCredentialSecret', ...expectation }
+        : { kind: 'replaceVoiceCredentialSecret', ...expectation, secret: replacement });
+
+      expect(resolveAccountSettingsVoiceCredentialSecret(result.settings, target).exactSecretId)
+        .toBe(operation === 'remove' ? null : replacement.id);
+      expect(listAccountSettingsSavedSecretReferences(result.settings, secret.id, catalogs).map(ref => ref.owner))
+        .toEqual(['mcp']);
+      expect(result.settings.secrets).toEqual(operation === 'remove' ? [secret] : [replacement, secret]);
+    },
+  );
 
   it('rejects a stale Voice target before creating or deleting any SavedSecret', () => {
     expect(() => applyAccountSettingsSavedSecretMutation(referencedSettings(), {

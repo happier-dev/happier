@@ -22011,7 +22011,7 @@ const voiceLocalCredentialTranslations = { ca: defineVoiceLocalCredential({
       notSetOnAccount: 'No desada al teu compte',
       setOnMachineOverride: ({ machine }) => `La clau del teu compte · a ${machine}`,
       notSetWithFallback: ({ machine }) => `No definida per a ${machine}; s’utilitzarà una credencial del compte quan estigui disponible`,
-      deleteAccountBody: 'Vols suprimir aquesta clau de l’API desada? Els altres enllaços que fan referència al mateix secret desat la conservaran.',
+      deleteAccountBody: 'Suprimeix aquest enllaç de Voice. La clau es conserva a Secrets desats.',
       machineUnavailableBody: 'Tria una màquina d’execució de veu en línia abans de desar o utilitzar aquesta credencial.',
       statusUnavailable: ({ machine }) => `L’estat de la credencial no està disponible a ${machine}. Toca per tornar-ho a provar.`,
       importAvailable: ({ machine }) => `Hi ha una clau anterior per importar a ${machine}`,

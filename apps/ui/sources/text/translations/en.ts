@@ -18400,8 +18400,7 @@ const enSettingsVoice = {
         `Your account key · on ${machine}`,
       notSetWithFallback: ({ machine }: { machine: string }) =>
         `Not set for ${machine}; an account credential will be used when available`,
-      deleteAccountBody:
-        'Remove this saved API key? Other bindings that reference the same saved secret will keep it.',
+      deleteAccountBody: 'Removes this Voice binding. The key stays in Saved Secrets.',
       machineUnavailableBody:
         'Choose an online voice execution machine before storing or using this credential.',
       statusUnavailable: ({ machine }: { machine: string }) =>

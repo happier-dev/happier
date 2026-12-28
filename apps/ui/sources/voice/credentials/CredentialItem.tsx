@@ -175,7 +175,7 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
         : t('settingsVoice.local.voiceCredential.setOnAccount')
       : props.machineId && props.machineLabel
         ? t('settingsVoice.local.voiceCredential.notSetWithFallback', { machine: props.machineLabel })
-        : t('settingsVoice.local.voiceCredential.notSetOnAccount');
+        : t('settingsVoice.local.notSet');
 
   // A readable catalog with usable records can offer Saved Secret selection.
   const offersSavedSecretSelection = Boolean(props.contribution)
@@ -327,10 +327,12 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
       id: 'useSavedSecret',
       title: t('secrets.actions.replace'),
     },
-    {
+    // A computer that falls back to the Account's key has no key of its own to remove.
+    ...(props.machineId && reference?.source !== 'machine_override' ? [] : [{
       id: 'remove',
       title: t('common.remove'),
-    },
+      subtitle: t('settingsVoice.local.voiceCredential.deleteAccountBody'),
+    }]),
   ];
 
   const credentialItem = offersSavedSecretSelection && reference

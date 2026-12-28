@@ -22026,7 +22026,7 @@ const voiceLocalCredentialTranslations = { pl: defineVoiceLocalCredential({
       notSetOnAccount: 'Niezapisane na Twoim koncie',
       setOnMachineOverride: ({ machine }) => `Klucz Twojego konta · na ${machine}`,
       notSetWithFallback: ({ machine }) => `Nieustawione dla ${machine}; gdy będzie dostępne, zostanie użyte poświadczenie konta`,
-      deleteAccountBody: 'Usunąć ten zapisany klucz API? Inne powiązania wskazujące ten sam zapisany sekret zachowają go.',
+      deleteAccountBody: 'Usuwa to powiązanie w Voice. Klucz pozostaje w Zapisanych sekretach.',
       machineUnavailableBody: 'Zanim zapiszesz lub użyjesz tego poświadczenia, wybierz maszynę wykonawczą głosu, która jest online.',
       statusUnavailable: ({ machine }) => `Status poświadczenia na ${machine} jest niedostępny. Dotknij, aby ponowić.`,
       importAvailable: ({ machine }) => `Wcześniejszy klucz można zaimportować na ${machine}`,

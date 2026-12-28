@@ -22037,7 +22037,7 @@ const voiceLocalCredentialTranslations = { ru: defineVoiceLocalCredential({
       notSetOnAccount: 'Не сохранено в вашем аккаунте',
       setOnMachineOverride: ({ machine }) => `Ключ вашего аккаунта · на ${machine}`,
       notSetWithFallback: ({ machine }) => `Не задано для ${machine}; при наличии будут использованы учётные данные аккаунта`,
-      deleteAccountBody: 'Удалить этот сохранённый ключ API? Другие привязки, ссылающиеся на тот же сохранённый секрет, сохранят его.',
+      deleteAccountBody: 'Удаляет эту привязку в Voice. Ключ остаётся в сохранённых секретах.',
       machineUnavailableBody: 'Прежде чем сохранять или использовать эти учётные данные, выберите машину выполнения голоса в сети.',
       statusUnavailable: ({ machine }) => `Статус учётных данных на ${machine} недоступен. Нажмите, чтобы повторить.`,
       importAvailable: ({ machine }) => `Доступен прежний ключ для импорта на ${machine}`,

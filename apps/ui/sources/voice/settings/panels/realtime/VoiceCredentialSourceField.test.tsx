@@ -616,7 +616,7 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
     const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
     const { Modal } = await import('@/modal');
-    // Substitute only the person's confirmation; the Action, catalog, CAS and reducers stay real.
+    // Use the real Action and verify that a direct gesture opens no additional confirmation.
     const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
     onTestFinished(() => confirmation.mockRestore());
     const apiOnly = VoiceProviderContributionSchema.parse({ ...declaration, credentials: {
@@ -688,7 +688,6 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     expect(await invoke('bind', null)).toMatchObject({ status: 'completed', value: { status: 'applied' } });
     // The person's reversible selection needs no additional confirmation.
     expect(confirmation).not.toHaveBeenCalled();
-    confirmation.mockReset().mockResolvedValue(true);
     expect(binding()).toMatchObject({ credentialSource: { kind: 'savedSecret' }, credentialBindings: { account: { api_key: secretId } } });
     const writesAfterBinding = writes.length;
     const settingsWritesAfterBinding = account!.settingsWrites.length;
@@ -712,15 +711,12 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     expect(binding()?.credentialBindings.byMachineId?.['machine-a']?.api_key).toBeUndefined();
     const alternate = await account!.addOwnerResource('plain');
     const beforeChangedSlot = account!.persistedSettings;
-    confirmation.mockImplementationOnce(async () => {
-      account!.replaceSettings(settingsParse({ ...beforeChangedSlot, voiceSettingsV1: {
-        ...beforeChangedSlot.voiceSettingsV1, credentialBindings: [{ contribution,
-          credentialSlotId: credentials.slot.id, credentialSource: { kind: 'savedSecret' },
-          credentialBindings: { account: { api_key: alternate.entry.ref } },
-        }],
-      } }));
-      return true;
-    });
+    account!.replaceSettings(settingsParse({ ...beforeChangedSlot, voiceSettingsV1: {
+      ...beforeChangedSlot.voiceSettingsV1, credentialBindings: [{ contribution,
+        credentialSlotId: credentials.slot.id, credentialSource: { kind: 'savedSecret' },
+        credentialBindings: { account: { api_key: alternate.entry.ref } },
+      }],
+    } }), { version: (storage.getState().settingsVersion ?? 0) + 1, publish: false });
     const changedSlotRemoval = await executor.execute('settings.invoke', { anchor, input: {
       kind: 'voice_saved_secret', operation: 'remove', credentialSlotId: credentials.slot.id,
       expectedSettingsVersion: storage.getState().settingsVersion,
@@ -730,17 +726,14 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     expect(binding()?.credentialBindings.account?.api_key).toBe(alternate.entry.ref);
     account!.replaceSettings(beforeChangedSlot);
     const removalVersion = storage.getState().settingsVersion;
-    confirmation.mockImplementationOnce(async () => {
-      // Another preference can change while the person confirms this exact slot.
-      account!.replaceSettings(settingsParse({ ...account!.persistedSettings, analyticsOptOut: true }),
-        { version: (storage.getState().settingsVersion ?? 0) + 1 });
-      return true;
-    });
+    // The Home can hold a newer revision while the App acts on its current snapshot.
+    account!.replaceSettings(settingsParse({ ...account!.persistedSettings, analyticsOptOut: true }),
+      { version: (removalVersion ?? 0) + 1, publish: false });
     expect(await invoke('remove', secretId, removalVersion)).toMatchObject({ status: 'completed', value: { status: 'applied' } });
     expect(account!.persistedSettings.analyticsOptOut).toBe(true);
     expect(binding()?.credentialBindings.account?.api_key).toBeUndefined();
     expect(account!.resources).toHaveLength(2);
-    expect(confirmation).toHaveBeenCalled();
+    expect(confirmation).not.toHaveBeenCalled();
   });
   it('refuses the exact source operation before either write while adjacent Settings writes remain allowed', async () => {
     account!.replaceSettings(settingsParse({ ...account!.persistedSettings, actionsSettingsV1: {
