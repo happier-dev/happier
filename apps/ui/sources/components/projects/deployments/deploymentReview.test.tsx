@@ -27,8 +27,11 @@ const { buildApprovalHref } = await import('@/components/approvals/approvalNavig
 const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 
-afterEach(async () => { await standardCleanup(); await homes.reset(); route.resetParams(); route.spies.push.mockClear(); });
+afterEach(async () => { await standardCleanup(); publishAppliedActiveServerRuntimeAvailability(false); await homes.reset(); route.resetParams(); route.spies.push.mockClear(); });
 
 describe('Environment Deploy review wiring', () => {
     it.each(['gitIntegration', 'upload'] as const)('opens the canonical review page for the selected %s method before any deploy effect', async sourceMethod => {
@@ -36,6 +39,9 @@ describe('Environment Deploy review wiring', () => {
             serverIdentityId: `srv_${'d'.repeat(32)}`, accountId: 'owner', currentAccount: true });
         const authored = createDeploymentTargetsTestPlugin('com.example.review-upload', undefined, { upload: true });
         const accountContext = await captureLazyActionAccountContext(serverId);
+        // The page belongs to the Home in front, where the plugin is installed.
+        storage.getState().activateProfileScope(accountContext.accountLifetime.scope);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
             activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
             accountLifetime: accountContext.accountLifetime, publishProjection: true });
