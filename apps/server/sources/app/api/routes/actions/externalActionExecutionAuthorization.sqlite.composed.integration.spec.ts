@@ -10175,7 +10175,8 @@ describe("external Action execution authorization", () => {
                     { folderId: checkoutSibling }, { folderId: shop },
                 ] } });
                 projectRowReads.length = 0;
-                await createFolder('Targeted key', shopProject, targeted.token);
+                // A folder belongs to the whole Account, so a key limited to one computer can't add one.
+                await expect(createFolder('Targeted key', shopProject, targeted.token)).rejects.toThrow('credential_scope_denied');
                 expect(projectRowReads).toEqual([]);
                 const copy = await createFolder('Fixes', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'shop-copy' });
                 const other = await createFolder('Other', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'other' });
@@ -13490,10 +13491,8 @@ describe("external Action execution authorization", () => {
                 ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['follow.get', 'follow.list'] },
                 targets: { sessions: [], machines: [fixture.machine.id] },
             } } });
-            const restricted = await mint(app, fixture, 'follow.list', { ...fixture.envelope,
-                requestId: crypto.randomUUID(), input: { receiver, direction: 'following' } });
-            const denied = await request(restricted, 'GET', '/v2/account/session-follow-rules');
-            expect([denied.statusCode, denied.json()]).toEqual([403, { error: 'credential_scope_denied' }]);
+            await expect(mint(app, fixture, 'follow.list', { ...fixture.envelope,
+                requestId: crypto.randomUUID(), input: { receiver, direction: 'following' } })).rejects.toThrow('credential_scope_denied');
             const restrictedReader = await mint(app, fixture, 'follow.get', { ...fixture.envelope,
                 requestId: crypto.randomUUID(), input: { receiver, source } });
             const privateDenied = await request(restrictedReader, 'GET', path);

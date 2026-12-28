@@ -2240,11 +2240,18 @@ For an Account write with an input-selected Machine placement, Home admits the
 sealed request against the declared placement. The daemon passes the placement
 it resolves from the opened input to the same target-scope policy. The Account
 form returns `credential_scope_denied` with `target_not_granted` before dispatch.
-An Account read without a server transport whose input doesn't have to name what it reads (`secrets.list`,
-`workflow.trigger.list`, `usage.query`) answers for the whole Account, so the same policy refuses it for a grant that
+An Account read whose input doesn't have to name what it reads (`secrets.list`, `workflow.trigger.list`,
+`usage.query`, `account.profile.get`) answers for the whole Account, so the same policy refuses it for a grant that
 names targets. This follows from the input schema, not from a list. Session and Machine lists stay open because Home
 narrows them to the grant, Usage stays open to a grant that names Environments, and lists of what Happier itself offers
 stay open. A read that names one thing keeps its own checks.
+The same policy decides account-placed changes, also those Home executes by its own route. A grant that names targets
+keeps a change only when the input names Sessions or Machines, when it runs on the named Machine, or when it starts a
+saved Workflow. An ID of anything else isn't enough: `workflow.trigger.remove` is refused. So is every change to a
+managed computer (`machines.managed.*`), whose Machine is only its controller, and every Store Action that isn't a read
+of one named listing. The computer that opens the
+input checks that each named Session and Machine belongs to the grant; Home checks a list of Sessions on the request. Actions on the grant's Environments keep their
+Environment admission. A grant that names no targets keeps every Action it lists.
 A plugin-composed Review's in-process Machine transport retains its requester's
 private ingress proof through the reviewed-child issuer, including comparison
 capture. It does not classify capture as a local repository read to obtain that

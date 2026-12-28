@@ -1163,6 +1163,42 @@ it('gives a limited remote assistant none of the lists that answer for the whole
   });
 }, 90_000);
 
+it('changes only what belongs to the computer a remote assistant was given, and still starts a saved Workflow', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, machineId, sessionId, connect, saveWorkflow }) => {
+    const automationId = await saveWorkflow();
+    const elsewhere = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'e2ee', metadata: encodeBase64(randomBytes(64)) } });
+    const computer = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'opaque', active: true } });
+    const name = 'Ada Lovelace';
+    const follow = (id: string) => ({ receiver: { kind: 'account' }, source: { kind: 'session', sessionId: id }, policy: { preset: 'important' } }) as const;
+    const calls = { remove: ['workflow.trigger.remove', { automationId }], rename: ['account.name.set', { name }], tag: ['session.tags.create', { tagKey: 'later', sortKey: 'a', display: { t: 'encrypted', c: 'opaque' } }],
+      profile: ['account.profile.get', {}], tags: ['session.tags.list', {}],
+      session: ['follow.set', follow(elsewhere.id)], hours: ['machines.maintenance.get', { machineId: computer.id }] } as const;
+    const ids = ['workflow.trigger.run_now', 'session.tags.set', ...Object.values(calls).map(([actionId]) => actionId)];
+    const limited = await connect(token, true, { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids }, targets: { sessions: [], machines: [machineId] } });
+    for (const [actionId, input] of Object.values(calls)) {
+      const refused = await limited(actionId, input);
+      expect.soft(refused, actionId).toContain('credential_scope_denied');
+      expect.soft(refused, actionId).toContain('This connection is not allowed to use that Action.');
+    }
+    expect.soft(await db.automation.count({ where: { id: automationId } })).toBe(1);
+    expect.soft(await db.account.count({ where: { id: accountId, firstName: { startsWith: 'Ada' } } })).toBe(0);
+    // What belongs to its computer, and the Workflow its person saved, stay open to it.
+    for (const [actionId, input] of [['session.tags.set', { sessionIds: [sessionId], tagIds: [] }], ['follow.set', follow(sessionId)]] as const) {
+      const own = await limited(actionId, input);
+      expect.soft(JSON.parse(own).result.isError, `${actionId}: ${own}`).toBeFalsy();
+    }
+    const both = await limited('session.tags.set', { sessionIds: [sessionId, elsewhere.id], tagIds: [] });
+    expect.soft(JSON.parse(both).result.isError, both).toBe(true);
+    const started = await limited('workflow.trigger.run_now', { automationId });
+    expect(JSON.parse(started).result.isError, started).toBeFalsy();
+    expect(await db.automationRun.count({ where: { accountId } })).toBe(1);
+    // A connection without chosen computers keeps what its person picked.
+    const picked = await connect(token, true, { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } });
+    const removed = await picked('workflow.trigger.remove', { automationId });
+    expect(JSON.parse(removed).result.isError, removed).toBeFalsy();
+  });
+}, 90_000);
+
 it('lists exactly the computers a limited remote assistant was given, and no Workflows', async () => {
   await withRemoteAssistantHome(async ({ accountId, token, machineId, sessionId, connect, own, saveWorkflow }) => {
     const other = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'opaque', active: true } });

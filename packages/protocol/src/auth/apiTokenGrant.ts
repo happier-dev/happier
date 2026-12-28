@@ -9,8 +9,9 @@ import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
 import { projectApprovalProfileCredentialRulesV1, restrictApprovalProfileCredentialRulesV1 } from '../actions/approvalProfileArtifactV1.js';
@@ -27,7 +28,9 @@ import type { SessionPermissionMode } from '../sessions/metadata/sessionPermissi
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { SessionSpawnNewTargetedAuthoringInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '../connect/configurationActionIdsV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
+import { isDeploymentActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isBotTemplateCopyOrUpdateActionIdV1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
@@ -36,6 +39,7 @@ import { isSessionStateFieldActionId } from '../actions/sessionStateFieldActions
 import { isWidgetSessionBoardRootActionIdV1 } from '../widgets/instanceIdsV1.js';
 import type { ManagedAcquireInputV1 } from '../machines/managed/actionsV1.js';
 import type { UsageQueryBatchInput } from '../inputs/usageQuery.js';
+import { isManagedComputerActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { usageAppCallsSourceId } from '../usage/usageVocabularyV1.js';
 import { isUsagePrivateRecapActionIdV1, USAGE_EXPORT_ACTION_ID_V1, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { getBuiltInApprovalProfileV1, resolveApprovalProfileActionDefaultV1, type ReadableApprovalProfileV1 } from '../actions/approvalProfiles.js';
@@ -410,36 +414,52 @@ export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): bo
  * arm keys the effect to that target (derived from those arms' owner predicates; anything else fails closed).
  * An Action whose input can place it on a Machine may name that Machine: admission sees sealed input, so the
  * declared variant decides. The Machine that opens the input passes the placement it resolved.
- * Session- and Machine-placed Actions run inside their target, and server transports are target-checked per
- * request at Home. Decisions keep their own target membership through the decision authority.
+ * Session- and Machine-placed Actions run inside their target. Decisions keep their own target membership through
+ * the decision authority. Home's own routes don't look at the token's targets, so an Action with a server transport
+ * is decided here like any other: a change stays inside only when it names a Session or Machine, whose membership
+ * the executor checks on the opened input, or starts a saved Workflow.
+ * The Machine that manages or creates another computer is only its controller, and a Machine that sends a request to
+ * a Store changes nothing of its own, so neither of them holds that effect.
  * A read that names nothing answers for the whole Account, so it stays inside only where Home narrows it to the
  * grant or it runs on the named Machine.
  */
 export function isApiTokenActionEffectWithinTargetV1(grant: ApiTokenGrantV1, actionId: string, target: ExternalActionTargetV1,
-  placement?: ActionExecutionPlacement): boolean {
+  placement?: ActionExecutionPlacement, input?: unknown): boolean {
   const findSpec = readLoadedActionSpecLookup();
   // Without the loaded catalog the effect is unknown, so the target-restricted token is refused.
   if (!findSpec) return false;
   const spec = findSpec(actionId);
-  if (!spec || spec.executionPlacement !== 'account' || spec.serverTransport
-    || (DECISION_ACTION_IDS as readonly string[]).includes(actionId)) return true;
+  if (spec && spec.sideEffectClass !== 'read' && isManagedComputerActionIdV1(actionId)) return false;
+  const holdsEffect = !isCommunityIndexPublisherActionIdV1(actionId);
+  if (!spec || spec.executionPlacement !== 'account'
+    || (DECISION_ACTION_IDS as readonly string[]).includes(actionId)
+    // Environments keep their own admission, beside any computers the grant also names.
+    || spec.serverTransport && grant.targets?.environments?.length && isDeploymentActionIdV1(actionId)) return true;
   if (spec.sideEffectClass === 'read') {
     return READS_WITHIN_ANY_TARGET.has(actionId) || inputNamesSubject(spec.inputSchema, spec.invocationServerIdForInput !== undefined)
       // Environments narrow Usage to their own (`projectApiTokenUsageQueryV1`).
       || !!grant.targets?.environments?.length && ACTION_ID_FAMILIES_V1.usage.some(id => id === actionId)
-      || target.kind === 'machine' && (placement ? placement === 'machine' : !!spec.executionPlacements?.includes('machine'));
+      || holdsEffect && target.kind === 'machine' && (placement ? placement === 'machine' : !!spec.executionPlacements?.includes('machine'));
   }
-  if (spec.sideEffectClass !== 'write') return true;
+  if (spec.sideEffectClass !== 'write' || spec.serverTransport) {
+    if (actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) return true;
+    // An account connected on any computer belongs to the whole Account.
+    if (CONNECT_ACCOUNT_ACTION_IDS.has(actionId)) return false;
+    if (input === undefined ? inputNamesTarget(spec.inputSchema) : readNamedTargets(input).length > 0) return true;
+  }
   return target.kind === 'session'
     ? isSessionStateFieldActionId(actionId) || isWidgetSessionBoardRootActionIdV1(actionId)
     : isBotTemplateCopyOrUpdateActionIdV1(actionId)
-      || (placement ? placement === 'machine'
+      || holdsEffect && (placement ? placement === 'machine'
         : spec.executionPlacements?.includes('machine') ?? spec.executionPlacementForInput !== undefined);
 }
 
 /** Reads without a subject that stay open: Home narrows both lists to the grant; the others tell nothing about the Account or follow the decision authority. */
 const READS_WITHIN_ANY_TARGET: ReadonlySet<string> = new Set([SESSION_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1,
   ...API_TOKEN_DISCOVERY_ACTION_IDS_V1, ...API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1, ...API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1]);
+
+/** The Home or a period says how much to read, not what. */
+const READ_FILTER_FIELDS: ReadonlySet<string> = new Set(['homeId', 'fromDay', 'toDay', 'monthKey', 'timeZone']);
 
 /** Whether every form of this input must say what to read, or bring it. A choice, a number or the Home itself is only a filter. */
 function inputNamesSubject(schema: z.core.$ZodType, namesHome: boolean): boolean {
@@ -448,7 +468,7 @@ function inputNamesSubject(schema: z.core.$ZodType, namesHome: boolean): boolean
   switch (def.type) {
     case 'string': case 'template_literal': case 'custom': case 'record': case 'any': case 'unknown': return true;
     case 'object': return Object.entries(def.shape).some(([key, value]) => value._zod.optin !== 'optional'
-      && !(namesHome && key === 'serverId') && inner(value));
+      && !(namesHome && key === 'serverId') && !READ_FILTER_FIELDS.has(key) && inner(value));
     case 'union': return def.options.every(inner);
     case 'intersection': return inner(def.left) || inner(def.right);
     case 'array': return inner(def.element);
@@ -457,6 +477,46 @@ function inputNamesSubject(schema: z.core.$ZodType, namesHome: boolean): boolean
     case 'lazy': return inner(def.getter());
     default: return false;
   }
+}
+
+const CONNECT_ACCOUNT_ACTION_IDS: ReadonlySet<string> = new Set(Object.values(CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION));
+
+/** Follow and mute name their Session one level down, a new Environment and Teardown their computers. */
+const NAMED_TARGET_PARENTS: ReadonlySet<string> = new Set(['receiver', 'source', 'scope', 'firstTargetLink', 'machines']);
+
+/** Whether some form of this input must say which Session or Machine it changes. */
+function inputNamesTarget(schema: z.core.$ZodType): boolean {
+  const { def } = (schema as z.core.$ZodTypes)._zod;
+  switch (def.type) {
+    case 'object': return Object.entries(def.shape).some(([key, value]) => value._zod.optin !== 'optional'
+      && (/^(?:sessionIds?|machineId)$/.test(key) || NAMED_TARGET_PARENTS.has(key) && inputNamesTarget(value)));
+    case 'union': return def.options.some(inputNamesTarget);
+    case 'intersection': return inputNamesTarget(def.left) || inputNamesTarget(def.right);
+    case 'nullable': case 'readonly': case 'nonoptional': return inputNamesTarget(def.innerType);
+    case 'pipe': return inputNamesTarget((def.in as z.core.$ZodTypes)._zod.def.type === 'transform' ? def.out : def.in);
+    case 'lazy': return inputNamesTarget(def.getter());
+    default: return false;
+  }
+}
+
+function readNamedTargets(input: unknown): ExternalActionTargetV1[] {
+  if (Array.isArray(input)) return input.flatMap(readNamedTargets);
+  if (!input || typeof input !== 'object') return [];
+  return Object.entries(input).flatMap(([key, value]): ExternalActionTargetV1[] => {
+    if (NAMED_TARGET_PARENTS.has(key)) return readNamedTargets(value);
+    // An expected value is only compared with the current one.
+    const kind = /^(?!expected)\w*(session|machine)Ids?$/i.exec(key)?.[1]?.toLowerCase();
+    return !kind ? [] : (Array.isArray(value) ? value : [value]).flatMap((id): ExternalActionTargetV1[] => typeof id !== 'string' ? []
+      : [kind === 'session' ? { kind: 'session', sessionId: id } : { kind: 'machine', machineId: id }]);
+  });
+}
+
+/** The Sessions and Machines an opened Account Action names besides the target it was sent to. A target-restricted token needs each of them. */
+export function readApiTokenActionNamedTargetsV1(actionId: string, input: unknown): readonly ExternalActionTargetV1[] {
+  const spec = readLoadedActionSpecLookup()?.(actionId);
+  // Home checks each Session of a list itself, with the computer it runs on.
+  return spec?.executionPlacement === 'account' && spec.serverTransport?.sessionBatchOp === undefined && (spec.serverTransport || spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'write')
+    ? readNamedTargets(input) : [];
 }
 
 export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiTokenGrantV1): boolean {

@@ -4,6 +4,7 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import {
   API_TOKEN_FULL_GRANT_V1,
+  type ApiTokenGrantV1,
   MACHINE_PLAIN_DATA_KEY_MARKER,
   MachineOperationProtocolCapabilitiesV1Schema,
   encodePlainMachineStoredContent,
@@ -533,7 +534,7 @@ describe('controllerless managed row owner control through real signed issuance'
     const row = await managedRow(owner.id);
     const action = 'machines.managed.delete';
     const input = deleteInput(row.id);
-    const createApiToken = async (accountId: string, actionId: typeof action | 'machines.managed.power.set') =>
+    const createApiToken = async (accountId: string, actionId: typeof action | 'machines.managed.power.set', targets: ApiTokenGrantV1['targets'] = null) =>
       (await auth.createApiToken({
         accountId,
         tokenId: randomUUID(),
@@ -541,7 +542,7 @@ describe('controllerless managed row owner control through real signed issuance'
         grant: {
           ...API_TOKEN_FULL_GRANT_V1,
           actions: { families: [], ids: [actionId] },
-          targets: { sessions: [], machines: [executor.machine.id], environments: [] },
+          targets,
         },
       })).token;
     const app = await server();
@@ -550,6 +551,11 @@ describe('controllerless managed row owner control through real signed issuance'
       const refused = await issue(app, ungranted, action, executor, input);
       expect(refused.statusCode, refused.body).toBe(403);
       expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+      // The computer that carries out the Delete is chosen; the managed computer isn't its own.
+      const limited = await issue(app, await createApiToken(owner.id, action, { sessions: [], machines: [executor.machine.id] }), action, executor, input);
+      expect(limited.statusCode, limited.body).toBe(403);
+      expect(await readRow(row.id)).toEqual(row);
 
       const foreignToken = await createApiToken(foreign.id, action);
       const foreignRoot = await issue(app, foreignToken, action, executor, input);

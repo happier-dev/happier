@@ -117,6 +117,20 @@ describe('choosing a token’s Actions', () => {
         }
     });
 
+    it.each([['API key', {}], ['assistant', { oauth }]] as const)('says which Actions don’t work with the computers chosen for an %s', async (_name, connection) => {
+        const chosen = await mountGrant({ ...custom, ...connection, targets: { sessions: [], machines: ['computer-1'] } });
+        const fact = async (picker: typeof chosen, id: string) => {
+            await picker.search(id);
+            expect(picker.screen.findByTestId(row(id)), id).toBeTruthy();
+            return picker.screen.findByTestId(`api-token-grant-action-result:${id}`)?.props.children;
+        };
+        for (const id of ['workflow.trigger.remove', 'artifact.list']) expect(await fact(chosen, id), id).toBe(t('actionPicker.outsideLimit'));
+        for (const id of ['session.status.get', 'workflow.run.start']) expect(await fact(chosen, id), id).not.toBe(t('actionPicker.outsideLimit'));
+        await chosen.screen.unmount();
+        const everywhere = await mountGrant({ ...custom, ...connection });
+        for (const id of ['workflow.trigger.remove', 'artifact.list']) expect(await fact(everywhere, id), id).not.toBe(t('actionPicker.outsideLimit'));
+    });
+
     it('replaces stopped Profile rules with only the Action picked by hand', async () => {
         const picker = await mountPicker({ families: [], ids: ['artifact.list'] }, {
             approvalProfile: { profileId: 'profile-1', profileRevision: { headerVersion: 1, bodyVersion: 1 } },

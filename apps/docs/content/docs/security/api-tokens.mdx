@@ -72,8 +72,11 @@ Session leaves the list as soon as the token can't open it any more. A token lim
 computers may also use **List machines**, and gets exactly those computers. Other lists and searches
 that cover your whole Account stay closed to it, such as your Workflows, Runs, triggers, secrets,
 connected accounts, roles, boards and usage. It can still read one item by its ID where an allowed
-Action does that. A token limited only
-by Actions keeps Account-wide scope, so its allowed Actions can read that data.
+Action does that. It changes only the Sessions and computers it was given: Actions that change
+something else in your Account, such as your name, a Tag, a secret or a Workflow trigger, are refused,
+also when you picked them for the token. So are changes to a managed computer that a chosen computer
+only controls. It can still start a saved Workflow. A token limited only
+by Actions keeps Account-wide scope, so its allowed Actions can read and change that data.
 
 In 0.3 development builds, a token whose Actions include setting up computers can set up the
 computers it is limited to without asking. A setup that also installs apps still asks. If you

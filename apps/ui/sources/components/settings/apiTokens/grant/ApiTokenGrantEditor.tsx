@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { hasApiTokenGrantLimitsV1, readApiTokenDeployChoiceV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, hasApiTokenGrantLimitsV1, isApiTokenActionEffectWithinTargetV1, readApiTokenDeployChoiceV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
 import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
@@ -657,8 +657,18 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
         row.enabled === false || row.disabledSurfaces?.includes(audience) ? [id] : []).sort().join('\n'), [audience, value.actionPolicy]);
     const off = React.useMemo(() => new Set(offKey ? offKey.split('\n') : []), [offKey]);
     const resolveMode = React.useCallback((id: string) => off.has(id) ? undefined : 'allowed' as const, [off]);
+    // An Action that Home and the computer refuse for every chosen Session and computer says so where it is picked.
+    const limit = value.targets;
+    const isOutsideLimit = React.useCallback((id: string) => {
+        if (!limit?.sessions.length && !limit?.machines.length) return false;
+        const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: limit };
+        return ![...limit.machines.slice(0, 1).map(machineId => ({ kind: 'machine' as const, machineId })),
+            ...limit.sessions.slice(0, 1).map(sessionId => ({ kind: 'session' as const, sessionId }))]
+            .some(target => isApiTokenActionEffectWithinTargetV1(grant, id, target));
+    }, [limit]);
     const renderStatus = React.useCallback((id: string) => off.has(id) ? <KeyOffResult actionId={id} />
-        : <ApiTokenActionAccountResult actionId={id} audience={audience} target={targets.get(id)} />, [audience, off, targets]);
+        : isOutsideLimit(id) ? <ActionPickerFact testID={`api-token-grant-action-result:${id}`}>{t('actionPicker.outsideLimit')}</ActionPickerFact>
+        : <ApiTokenActionAccountResult actionId={id} audience={audience} target={targets.get(id)} />, [audience, isOutsideLimit, off, targets]);
     const renderAccountAnswers = React.useCallback((id: string) => <ActionPickerAccountAnswers actionId={id} contributedActions={contributedActions} />,
         [contributedActions]);
     return (

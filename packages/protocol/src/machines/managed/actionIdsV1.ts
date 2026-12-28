@@ -268,6 +268,13 @@ export function isManagedAccountPlacedActionIdV1(actionId: string): boolean {
     || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 || isManagedMetadataControlActionIdV1(actionId);
 }
 
+const managedComputerActionIds: ReadonlySet<string> = new Set([...MANAGED_MACHINE_ACTION_IDS_V1, ...MANAGED_CREATOR_ACTION_IDS_V1]
+  .filter(id => !isMachineSetupPlanOrApplyActionIdV1(id) && !isMachineSetupOperationActionIdV1(id)));
+/** Actions about a managed computer, which its input names by managed ID. Setup works on the computer it runs on. */
+export function isManagedComputerActionIdV1(actionId: string): boolean {
+  return managedComputerActionIds.has(actionId);
+}
+
 /** Retained managed controls can execute on either the Account or the admitted Machine. */
 export function isManagedAccountOrMachineControlActionIdV1(actionId: string): boolean {
   return isManagedControlAdmissionActionIdV1(actionId)

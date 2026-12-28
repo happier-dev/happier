@@ -1093,7 +1093,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const tokenGrant = executionAuthorization?.success && 'grant' in executionAuthorization.data.binding
     ? executionAuthorization.data.binding.grant : apiTokenPrincipal?.grant;
   if (tokenGrant?.targets && reconciliation.target && reconciliation.executionPlacement
-    && !isApiTokenActionEffectWithinTargetV1(tokenGrant, actionId.data, reconciliation.target, reconciliation.executionPlacement)) {
+    && !isApiTokenActionEffectWithinTargetV1(tokenGrant, actionId.data, reconciliation.target, reconciliation.executionPlacement, decodedInput)) {
     return prepare({
       v: 1,
       actionId: actionId.data,

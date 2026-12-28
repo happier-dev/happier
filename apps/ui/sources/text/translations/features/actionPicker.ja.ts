@@ -24,6 +24,7 @@ export const actionPicker = createActionPickerTranslations({
     unlisted: "一覧にないもの",
     accountOff: "アカウント設定でオフ",
     accountAsks: "アカウント設定により先に確認",
+    outsideLimit: "セッションやコンピューターを選ぶと使えません",
     askCount: "{count} 件は先に確認",
     showOnly: "表示の絞り込み",
     showAll: "すべて",

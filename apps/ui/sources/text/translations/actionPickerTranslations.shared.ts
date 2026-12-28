@@ -29,6 +29,7 @@ export type ActionPickerCopy = Readonly<{
     unlisted: string;
     accountOff: string;
     accountAsks: string;
+    outsideLimit: string;
     askCount: string;
     showOnly: string;
     showAll: string;

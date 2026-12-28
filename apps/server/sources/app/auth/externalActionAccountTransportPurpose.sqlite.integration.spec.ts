@@ -1150,8 +1150,7 @@ describe('signed Account Action transport purpose', () => {
     } });
     const target = { kind: 'machine', machineId: machine.id } as const;
     const actionId = HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1;
-    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [actionId] },
-      targets: { sessions: [], machines: [machine.id] } };
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [actionId] } };
     const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
       label: plainPrivateLabel('Hosted Data View withdrawal'), grant });
     const principal = await auth.verifyPat(pat.token);

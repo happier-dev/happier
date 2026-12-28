@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '../actions/actionIds.js';
-import { listActionSpecs, projectSessionSpawnNewApiRequest } from '../actions/actionSpecs.js';
+import { getActionSpec, listActionSpecs, projectSessionSpawnNewApiRequest, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -18,6 +18,7 @@ import {
   projectApiTokenSessionSpawnAdmissionV1,
   ApiTokenSessionSpawnAdmissionV1Schema,
   isApiTokenActionEffectWithinTargetV1,
+  readApiTokenActionNamedTargetsV1,
 } from './apiTokenGrant.js';
 
 const modelA = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'a' };
@@ -472,6 +473,93 @@ describe('API token grant admission', () => {
     expect(isApiTokenActionEffectWithinTargetV1(limited, 'providers.connections.describe', machine, 'machine')).toBe(true);
     expect(isApiTokenActionEffectWithinTargetV1(limited, 'providers.connections.describe', machine, 'account')).toBe(false);
     expect(evaluate({ grant: limited, actionId: 'workflow.run.start', target: machine })).toEqual({ ok: true });
+  });
+
+  it('lets a limited token change only what names a Session or Machine, and a full one everything its person picked', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const changes = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && (spec.serverTransport || spec.sideEffectClass === 'danger' || spec.sideEffectClass === 'external')
+      && spec.sideEffectClass !== 'read' && (spec.surfaces.mcp || spec.surfaces.api));
+    expect(changes.filter(spec => evaluate({ grant: limited, actionId: spec.id, target: machine }).ok).map(spec => spec.id).sort()).toEqual([
+      'deployments.environments.create', 'deployments.environments.update', 'deployments.teardown', 'follow.remove',
+      'follow.set', 'machines.access.grant.remove', 'machines.access.grant.set', 'machines.access.leave',
+      'machines.alwaysOn.enrollment.set', 'machines.driveReach.set', 'machines.maintenance.set', 'machines.remove',
+      'machines.replacement.clear', 'machines.replacement.set', 'projects.starters.create', 'session.access.context.set',
+      'session.access.grant.remove', 'session.access.grant.set', 'session.attention.set', 'session.coordinator.enable',
+      'session.delete', 'session.delivery.mute.remove', 'session.delivery.mute.set', 'session.exchange.control',
+      'session.folder.set', 'session.manager.set', 'session.organization.pin.set', 'session.pending.action.set',
+      'session.pending.dismiss', 'session.pending.markHandled', 'session.pending.requeue', 'session.pending.resetStart.cancel',
+      'session.pending.resetStart.set', 'session.pending.sendAsNew', 'session.pending.withdraw', 'session.public_link.create',
+      'session.public_link.remove', 'session.read_state.set', 'session.responsibility.set', 'session.retention.copy.delete',
+      'session.retention.leaving.keep', 'session.tags.set', 'workflow.trigger.run_now',
+    ]);
+    // Without chosen Sessions or computers, every Action its person picked by name stays.
+    // Answering requests is a switch of its own, and a plugin Action is picked by its own name.
+    const byName = listActionSpecs().filter(({ id, surfaces }) => (surfaces.mcp || surfaces.api) && !isApprovalRequestObservationActionIdV1(id)
+      && !DECISION_ACTION_IDS.some(decision => decision === id) && id !== ACTION_INVOKE_ACTION_ID_V1);
+    for (const spec of byName) {
+      expect(evaluate({ grant: grant({ actions: { families: [], ids: [spec.id] } }), actionId: spec.id, target: machine,
+        ...(spec.id === 'deployments.deploy' ? { environmentId: 'staging' } : {}) }), spec.id).toEqual({ ok: true });
+    }
+    // A sealed request shows only the kind of input. The computer that opens it knows whether this one names something.
+    const move = { entityKind: 'workflow', entityId: 'w1', folderId: 'f1' };
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'session.folder.set', machine, 'account', { sessionIds: ['s1'], folderId: 'f1' })).toBe(true);
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'session.folder.set', machine, 'account', move)).toBe(false);
+    // Reads Home answers itself follow the same rule as the others.
+    for (const actionId of ['account.profile.get', 'secrets.shared.list', 'session.tags.list', 'teams.list', 'machines.managed.list']) {
+      expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
+    }
+    for (const actionId of ['teams.get', 'session.access.grants.list', 'machines.maintenance.get', 'media.unsplash.search']) {
+      expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: true });
+    }
+    // Environments keep their own admission.
+    expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'], environments: ['staging'] } }), actionId: 'deployments.environments.list', target: machine })).toEqual({ ok: true });
+  });
+
+  it('gives one answer at Home and on the computer for every Action that can run in more than one place', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const specs = listActionSpecs().filter(spec => (spec.executionPlacements?.length ?? 0) > 1);
+    expect(specs.length).toBeGreaterThan(50);
+    const halfOpen: string[] = [];
+    for (const spec of specs) {
+      // Home reads only the kind of input; the computer has opened it and knows the place. Without a rule
+      // that reads the input, that is always the Action's own place.
+      const places = spec.executionPlacementForInput ? spec.executionPlacements! : [resolveActionExecutionPlacementForInput(spec, {})];
+      for (const target of [machine, session]) {
+        const computer = places.map(place => isApiTokenActionEffectWithinTargetV1(limited, spec.id, target, place));
+        expect(isApiTokenActionEffectWithinTargetV1(limited, spec.id, target), `${spec.id} ${target.kind}`).toBe(computer.includes(true));
+        if (target.kind === 'machine' && computer.includes(true) && computer.includes(false)) halfOpen.push(spec.id);
+      }
+    }
+    // Only here the opened input decides: the Account's own form is refused, the computer's form stays.
+    expect(halfOpen.sort()).toEqual([
+      'deployments.environments.create', 'deployments.environments.update', 'deployments.teardown', 'machines.provisioners.list',
+      'providers.connections.create_contribution', 'providers.connections.describe', 'providers.connections.enabled.set',
+      'providers.connections.endpoint.set', 'providers.connections.secrets.bind',
+    ]);
+  });
+
+  it('keeps managed computers and the Store out of a token limited to the computer that runs them', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const ids = listActionSpecs().map(spec => spec.id);
+    const changes = [...ids.filter(id => id.startsWith('machines.managed.') && getActionSpec(id).sideEffectClass !== 'read'),
+      ...ids.filter(id => id.startsWith('store.') && id !== 'store.listing.engagement.read'), 'community.following.list'] as const;
+    expect(changes).toEqual(expect.arrayContaining(['machines.managed.exec', 'machines.managed.rebuild', 'machines.managed.acquire',
+      'machines.managed.cancel', 'machines.managed.bootstrap.respond', 'store.use', 'store.listing.mine']));
+    for (const actionId of changes) for (const place of [undefined, ...getActionSpec(actionId).executionPlacements ?? [getActionSpec(actionId).executionPlacement]]) {
+      expect(isApiTokenActionEffectWithinTargetV1(limited, actionId, machine, place), `${actionId} ${place}`).toBe(false);
+    }
+    // Reads of a managed computer and Setup of the chosen computer stay as they were.
+    for (const actionId of ['machines.managed.get', 'machines.managed.birth.get', 'machines.managed.inspect', 'machines.managed.references.get',
+      'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove', 'machines.setup.updates.apply', 'machines.setup.updates.rollout']) {
+      expect(isApiTokenActionEffectWithinTargetV1(limited, actionId, machine), actionId).toBe(true);
+    }
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'machines.managed.list', machine)).toBe(false);
+  });
+
+  it('names every computer a new Environment would use', () => {
+    expect(readApiTokenActionNamedTargetsV1('deployments.environments.create', { controllerMachineId: 'm1', buildMachineId: 'm2',
+      firstTargetLink: { machines: [{ machineId: 'm3', installationId: 'i3' }] } }))
+      .toEqual(['m1', 'm2', 'm3'].map(machineId => ({ kind: 'machine', machineId })));
   });
 
   it('admits opaque contributed requests only at the pre-open stage and still requires exact resolved identity', () => {

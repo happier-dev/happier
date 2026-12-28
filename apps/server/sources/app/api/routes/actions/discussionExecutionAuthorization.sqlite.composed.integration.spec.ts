@@ -438,9 +438,8 @@ describe('signed Account Discussion HTTP admission', () => {
                 routeInput: { discussionId: 'selected-discussion' } })).not.toBeNull();
             expect(await f.verify(sessions, { method: 'GET', path: '/v1/discussions/selected-discussion/participants',
                 routeInput: { discussionId: 'another-discussion' } })).toBeNull();
-            const restricted = await scoped.mint('discussion.candidates.list', { source: 'sessions' });
-            expect(await scoped.verify(restricted, { method: 'POST', path: '/v2/sessions/query', body: query })).toBeNull();
-            expect(await scoped.verify(restricted, { method: 'GET', path: '/v1/user/search?query=bob&purpose=collaboration' })).toBeNull();
+            // A token limited to chosen targets can't list what the whole Account sees.
+            await expect(scoped.mint('discussion.candidates.list', { source: 'sessions' })).rejects.toThrow('credential_scope_denied');
         } finally {
             await f.app.close();
             await scoped.app.close();
@@ -1037,7 +1036,7 @@ describe('signed Account Discussion HTTP admission', () => {
 
     it.each(['doc.comment.reply', 'doc.edit.propose'] as const)(
         'spends only the %s root credential on its consumed Discussion effects', async actionId => {
-        const f = await fixture(actionId);
+        const f = await fixture(actionId, [], false, undefined, { accountScopedToken: true });
         const target = { ref: { kind: 'doc', artifactId: 'doc-1' }, revision: { headerVersion: 1, bodyVersion: 1 },
             range: { start: 0, end: 7 }, quote: 'Passage' };
         const input = actionId === 'doc.comment.reply' ? { target, localId: 'comment-1', content }
