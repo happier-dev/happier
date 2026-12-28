@@ -44,12 +44,21 @@ export async function readCommunityFollowingListings(
   if (!registry.ok) return { ok: false, code: 'failed' };
   const { sources } = registry.result as ReturnType<typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']['parse']>;
   const listings: RegistryItemSummaryV1[] = [];
+  let usable = false;
   for (const entry of available) {
-    if (!entry.listings.length) continue;
+    if (!entry.listings.length) {
+      usable = true;
+      continue;
+    }
     const indexUrl = readStorePublishDestinationIndexUrl(entry.destination);
     const source = indexUrl && findCommunityIndexRegistrySourceV1(sources, indexUrl);
-    if (!source) return { ok: false, code: 'failed' };
+    if (!source) {
+      incomplete = true;
+      continue;
+    }
+    usable = true;
     for (const listing of entry.listings) listings.push({ ...listing, sourceId: source.id });
   }
+  if (!usable) return { ok: false, code: 'failed' };
   return { ok: true, listings, ...(incomplete ? { incomplete: true } : {}) };
 }

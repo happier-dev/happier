@@ -338,7 +338,7 @@ describe('Community Index publisher client', () => {
     }
   });
 
-  it('keeps listings from the Home when the linked Index cannot serve Following', async () => {
+  it.each([503, 200])('keeps Home Following listings with a linked Index response of %i', async (status) => {
     const target = { endpoint: 'https://following-index.example.test', serverIdentityId: 'srv_following_index' };
     const directoryAccountId = 'following-reader';
     const homeUrl = 'https://following-home.example.test';
@@ -348,7 +348,10 @@ describe('Community Index publisher client', () => {
     const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
     expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
     const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
-    const catalog = createPromptLibraryCatalogBoundary();
+    const { HAPPIER_COMMUNITY_SOURCE_ID } = await import('@happier-dev/protocol/registries');
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: {
+      v: 2, disabledSourceIds: [HAPPIER_COMMUNITY_SOURCE_ID], sources: [],
+    } }] });
     served = await serveActionHomes({
       homes: [
         { key: 'index', serverUrl: target.endpoint, serverIdentityId: target.serverIdentityId, accountId: directoryAccountId, currentAccount: true },
@@ -361,7 +364,9 @@ describe('Community Index publisher client', () => {
           return Response.json({ token: 'linked-publisher-credential' });
         }
         if (request.path === '/v1/community-index/following') {
-          return request.home === 'home' ? Response.json({ listings: [followed] }) : new Response(null, { status: 503 });
+          if (request.home === 'home') return Response.json({ listings: [followed] });
+          return status === 200 ? Response.json({ listings: [{ ...followed, itemId: 'unmapped-item' }] })
+            : new Response(null, { status });
         }
         return await catalog.handle(request.path, { method: request.method }) ?? undefined;
       },
