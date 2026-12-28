@@ -8891,6 +8891,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.criticalIssues": "problemi critici",
   "plugins.seo.ui.criticalWarnings": "{critical} critici, {warning} avvisi",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} critici, {warning} avvisi, {info} informazioni.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "{critical} critici, {warning} avvisi, {info} informazioni nelle pagine caricate finora. Ce ne sono altre da caricare.",
   "plugins.seo.ui.cruxIsBusyRightNow": "CrUX è occupato in questo momento. Riprova tra un minuto.",
   "plugins.seo.ui.ctr": "CTR {percent}%",
   "plugins.seo.ui.cumulativeLayoutShift": "Spostamento cumulativo del layout",

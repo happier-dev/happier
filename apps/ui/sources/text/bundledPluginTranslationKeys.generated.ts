@@ -8889,6 +8889,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.criticalIssues'
     | 'plugins.seo.ui.criticalWarnings'
     | 'plugins.seo.ui.criticalWarningsInfo'
+    | 'plugins.seo.ui.criticalWarningsInfoSoFar'
     | 'plugins.seo.ui.cruxIsBusyRightNow'
     | 'plugins.seo.ui.ctr'
     | 'plugins.seo.ui.cumulativeLayoutShift'
@@ -20713,6 +20714,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.criticalIssues",
   "plugins.seo.ui.criticalWarnings",
   "plugins.seo.ui.criticalWarningsInfo",
+  "plugins.seo.ui.criticalWarningsInfoSoFar",
   "plugins.seo.ui.cruxIsBusyRightNow",
   "plugins.seo.ui.ctr",
   "plugins.seo.ui.cumulativeLayoutShift",

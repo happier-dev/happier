@@ -8891,6 +8891,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.criticalIssues": "嚴重問題",
   "plugins.seo.ui.criticalWarnings": "{critical} 個嚴重、{warning} 個警告",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} 個嚴重、{warning} 個警告、{info} 個資訊。",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "已載入的頁面中：{critical} 個嚴重、{warning} 個警告、{info} 個資訊。還有頁面未載入。",
   "plugins.seo.ui.cruxIsBusyRightNow": "CrUX 目前忙碌中。請在一分鐘後重試。",
   "plugins.seo.ui.ctr": "CTR {percent}%",
   "plugins.seo.ui.cumulativeLayoutShift": "累計版面配置位移",
