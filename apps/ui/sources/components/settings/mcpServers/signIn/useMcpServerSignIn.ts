@@ -88,6 +88,11 @@ function failureView(
   return { state: 'did_not_finish', ...(code ? { diagnosticCode: code } : {}) };
 }
 
+/** A failure that was thrown rather than answered, for example settings that could not load. */
+function thrownFailureCode(cause: unknown): string | undefined {
+  return cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined;
+}
+
 const EMPTY_MCP_SIGN_IN_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 const MCP_SIGN_IN_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({
   profileScope: true,
@@ -209,7 +214,7 @@ export function useMcpServerSignIn(
         fail('code' in response ? response.code : undefined);
         return false;
       } catch (cause) {
-        fail(cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined);
+        fail(thrownFailureCode(cause));
         return false;
       }
     },
@@ -246,7 +251,7 @@ export function useMcpServerSignIn(
         ...(startOptions?.stepUp ? { stepUp: true } : {}),
         ...(startOptions?.client !== undefined ? { client: startOptions.client } : {}),
         ...(startOptions?.scopes !== undefined ? { scopes: startOptions.scopes } : {}),
-      });
+      }).catch((cause: unknown) => ({ ok: false as const, errorCode: thrownFailureCode(cause) }));
       if (!isLocalCurrent(starting) || !execution.isCurrent()) return;
       if (!result.ok) {
         setLocal({ kind: 'failed', view: failureView(result.errorCode), baseline: fingerprint });

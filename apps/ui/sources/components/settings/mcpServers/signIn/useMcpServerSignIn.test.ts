@@ -459,6 +459,23 @@ describe('useMcpServerSignIn', () => {
     expect(boundary.open).toHaveBeenCalledWith(replacement.authorizationUrl);
   });
 
+  it('offers another try when starting fails before an answer, and only for the attempt on screen', async () => {
+    const response = createDeferred<unknown>();
+    boundary.execute.mockReturnValueOnce(response.promise);
+    const hook = await renderHook(() => useMcpServerSignIn(server, online));
+    let first: Promise<void>;
+    await act(async () => { first = hook.getCurrent().start(); });
+    boundary.execute.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'account_settings_unavailable' }));
+    await act(async () => { await hook.getCurrent().start().catch(() => {}); });
+    expect(hook.getCurrent().busy).toBe(false);
+    expect(hook.getCurrent().view).toEqual({ state: 'did_not_finish', diagnosticCode: 'account_settings_unavailable' });
+
+    boundary.execute.mockResolvedValueOnce({ ok: true, result: started });
+    await act(async () => { await hook.getCurrent().start(); });
+    await act(async () => { response.reject(new Error('late')); await first!.catch(() => {}); });
+    expect(hook.getCurrent().view).toMatchObject({ state: 'signing', authorizationUrl: started.authorizationUrl });
+  });
+
   it('cancel addresses the existing attempt and returns to Not connected', async () => {
     boundary.execute.mockResolvedValueOnce({ ok: true, result: started });
     const hook = await renderHook(() => useMcpServerSignIn(server, online));
