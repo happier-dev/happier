@@ -108,9 +108,9 @@ describe('Session Info departure through its real route', () => {
             expect(boundary.back).toHaveBeenCalledOnce();
             expect(boundary.replace).not.toHaveBeenCalled();
         } else {
-            expect(boundary.replace).toHaveBeenCalledExactlyOnceWith(phone
-                ? (await import('@/hooks/session/sessionRouteServerScope')).buildScopedSessionRouteHref({ sessionId: 'session-info', serverId: boundary.serverId })
-                : '/');
+            expect(boundary.replace).toHaveBeenCalledExactlyOnceWith(
+                `/session/session-info?serverId=${encodeURIComponent(boundary.serverId)}`,
+            );
             expect(boundary.back).not.toHaveBeenCalled();
         }
     });
