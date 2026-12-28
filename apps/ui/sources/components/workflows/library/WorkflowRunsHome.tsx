@@ -418,6 +418,9 @@ export function WorkflowRunsPage(props: Readonly<{
             preferredListRatio={1}
             empty={empty}
           />
+          {model.runs.status === 'failed' && model.rows.length > 0 ? (
+            <WorkflowRunsReadFailure testID="workflow-runs:failed" runs={model.runs} size="line" />
+          ) : null}
           <SelectionActionBarReserve store={collection.selectionStore!} />
         </PageContentColumn>
       </CoreCollectionScope>

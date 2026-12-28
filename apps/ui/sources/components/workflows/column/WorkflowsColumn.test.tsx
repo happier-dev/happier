@@ -1266,6 +1266,36 @@ describe('WorkflowsColumn', () => {
         );
     });
 
+    it.each(['page', 'sidebar-list', 'sidebar-navigation'] as const)(
+        'offers recovery beside retained Runs in %s', async surface => {
+            answerLists();
+            const navigationOnly = surface === 'sidebar-navigation';
+            routeState.pathname = surface === 'sidebar-list' ? '/workflows/runs/run-live' : '/workflows/runs';
+            const screen = await renderScreen(surface === 'page' ? <WorkflowsRunsRoute /> : <WorkflowsColumn />, { wrapper: TestAuth });
+            const prefix = surface === 'page' ? 'workflow-runs' : navigationOnly ? 'workflows-column:runs-nav' : 'workflows-column:runs';
+            const rowId = navigationOnly ? `${prefix}:workflow:automation-1` : `${prefix}:row:run-live`;
+            const row = () => screen.findAllByTestId(rowId).find(node => typeof node.props.onPress === 'function');
+            await vi.waitFor(() => expect(row()).toBeDefined());
+            const retained = row();
+            const { refreshRunWindow } = await import('../library/workflowLibraryReads');
+            const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+            const request = boundary!.request;
+            setRuntimeFetch(async (url, init) => new URL(String(url)).pathname === WORKFLOW_RUN_STORAGE_HTTP_PATH
+                && JSON.parse(String(init?.body)).operation === 'list'
+                ? Response.json({ error: 'storage_unavailable' }, { status: 503 })
+                : request(url, init));
+            await act(async () => { await refreshRunWindow('all'); });
+            expect(row()).toBe(retained);
+            const warning = `${prefix}:failed`;
+            expect(screen.findHostByTestId(warning)).not.toBeNull();
+            expect(screen.findAllHostsByTestId(warning)).toHaveLength(1);
+            setRuntimeFetch(request);
+            await screen.pressByTestIdAsync(`${warning}:retry`);
+            await vi.waitFor(() => expect(screen.findHostByTestId(warning)).toBeNull());
+            expect(row()).toBe(retained);
+        },
+    );
+
     it('opens the Runs table in main beside the column, never a second Sessions list (scene 8 D2)', async () => {
         answerLists();
         routeState.pathname = '/workflows/runs';

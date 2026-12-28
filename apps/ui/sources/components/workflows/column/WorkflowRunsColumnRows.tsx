@@ -89,6 +89,7 @@ export const WorkflowRunsColumnRows = React.memo(
     const framed = (rows: React.ReactNode) => <View style={styles.frame}>
       <ItemList presentation="grouped" style={styles.list}>
         {rows}
+        {model.runs.status === 'failed' ? <WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" /> : null}
         <SelectionActionBarReserve store={selection} />
       </ItemList>
       <WorkflowCollectionSelection kind="workflowRun" store={selection} rows={model.runs.rows}
@@ -121,7 +122,7 @@ export const WorkflowRunsColumnRows = React.memo(
     if (model.rows.length === 0 && model.runs.status === 'loading')
       return framed(<CollectionSkeletonRows count={3} />);
     if (model.rows.length === 0 && model.runs.status === 'failed')
-      return framed(<WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" />);
+      return framed(null);
     if (sections.length === 0) {
       return framed(startingRows ?? (model.runs.status === 'loaded' ? (
         <EmptyState
@@ -329,6 +330,7 @@ export const WorkflowRunsColumnNavigation = React.memo(function WorkflowRunsColu
           index={workflows.length + index} last={index === machines.length - 1} nextKey={machines[index + 1]?.key}
           selected={selected} onSelect={selectNavigation} testIDPrefix={`${props.testIDPrefix}:machine`} />
       ))}
+      {model.runs.status === 'failed' ? <WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" /> : null}
     </>
   );
 });
