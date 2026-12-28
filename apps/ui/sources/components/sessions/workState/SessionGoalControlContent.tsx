@@ -31,6 +31,12 @@ export function SessionGoalControlContent(props: Readonly<{
     goal: SessionWorkStateItem | null;
     draftObjective: string;
     onDraftObjectiveChange: (value: string) => void;
+    budgetEnabled: boolean;
+    draftBudget: string;
+    budgetChanged: boolean;
+    onBudgetEnabledChange: (enabled: boolean) => void;
+    onDraftBudgetChange: (value: string) => void;
+    onResetBudget: () => void;
     onSave: (budgetDraft: GoalSaveBudgetDraft) => void;
     onPause: () => void;
     onResume: () => void;
@@ -64,10 +70,7 @@ export function SessionGoalControlContent(props: Readonly<{
         && (props.goal?.statusReason !== 'budgetLimited' || capabilities.canConfigureBudget);
     const showComplete = capabilities.canStop && canComplete;
     const [editing, setEditing] = React.useState(!props.goal);
-    const [budgetEnabled, setBudgetEnabled] = React.useState(typeof props.goal?.tokenBudget === 'number');
-    const [draftBudget, setDraftBudget] = React.useState(
-        typeof props.goal?.tokenBudget === 'number' ? String(Math.trunc(props.goal.tokenBudget)) : '',
-    );
+    const { budgetEnabled, draftBudget, budgetChanged, onResetBudget } = props;
     const [budgetError, setBudgetError] = React.useState(false);
 
     React.useEffect(() => {
@@ -75,8 +78,6 @@ export function SessionGoalControlContent(props: Readonly<{
     }, [props.goal?.id]);
 
     React.useEffect(() => {
-        setBudgetEnabled(typeof props.goal?.tokenBudget === 'number');
-        setDraftBudget(typeof props.goal?.tokenBudget === 'number' ? String(Math.trunc(props.goal.tokenBudget)) : '');
         setBudgetError(false);
     }, [props.goal?.id, props.goal?.tokenBudget]);
 
@@ -87,11 +88,10 @@ export function SessionGoalControlContent(props: Readonly<{
     // progress tick, so depending on the whole `props` object recreated the callback each render.
     const cancelEdit = React.useCallback(() => {
         onDraftObjectiveChange(goal?.title ?? '');
-        setBudgetEnabled(typeof goal?.tokenBudget === 'number');
-        setDraftBudget(typeof goal?.tokenBudget === 'number' ? String(Math.trunc(goal.tokenBudget)) : '');
+        onResetBudget();
         setBudgetError(false);
         if (goal) setEditing(false);
-    }, [onDraftObjectiveChange, goal]);
+    }, [onDraftObjectiveChange, onResetBudget, goal]);
     // Idle: Cancel just leaves editing. While a Save is in flight it also dismisses the surface through
     // the same onCancel path as the set-first-goal form, releasing the caller wait (the admitted Save may
     // still commit; the next open shows authoritative state).
@@ -100,14 +100,6 @@ export function SessionGoalControlContent(props: Readonly<{
         cancelEdit();
         if (busy) onCancel?.();
     }, [busy, cancelEdit, onCancel]);
-    const budgetChanged = React.useMemo(() => {
-        const currentBudget = typeof props.goal?.tokenBudget === 'number' ? Math.trunc(props.goal.tokenBudget) : null;
-        if (!budgetEnabled) return currentBudget !== null;
-        const trimmedBudget = draftBudget.trim();
-        if (!trimmedBudget) return currentBudget !== null;
-        const parsedBudget = Number(trimmedBudget);
-        return currentBudget !== parsedBudget;
-    }, [budgetEnabled, draftBudget, props.goal?.tokenBudget]);
     const save = React.useCallback(() => {
         setBudgetError(false);
         if (!canSave) return;
@@ -160,11 +152,11 @@ export function SessionGoalControlContent(props: Readonly<{
             budgetError={budgetError}
             busy={props.busy}
             onBudgetEnabledChange={(enabled) => {
-                setBudgetEnabled(enabled);
+                props.onBudgetEnabledChange(enabled);
                 setBudgetError(false);
             }}
             onDraftBudgetChange={(value) => {
-                setDraftBudget(value);
+                props.onDraftBudgetChange(value);
                 setBudgetError(false);
             }}
         />

@@ -1,4 +1,6 @@
 import React from 'react';
+import type { View } from 'react-native';
+import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -326,6 +328,59 @@ describe('SessionWorkStatePopover', () => {
         expect(confirm).toHaveBeenCalled();
         expect(onRequestClose).not.toHaveBeenCalled();
 
+        act(() => tree?.unmount());
+    });
+
+    it('keeps a removed budget in the draft when the user declines to discard it', async () => {
+        confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const onRequestClose = vi.fn();
+        const onSetGoal = vi.fn();
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                open anchorRef={React.createRef()} editableGoal
+                snapshot={{ v: 1, backendId: 'goal-backend', updatedAt: 10, primaryItemId: 'goal-1', items: [{
+                    id: 'goal-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship goals', updatedAt: 10, tokenBudget: 1000,
+                }] }}
+                onRequestClose={onRequestClose} onSetGoal={onSetGoal}
+            />);
+        });
+        const row = (testID: string) => tree!.root.findByProps({ testID });
+        await act(async () => { await row('session-goal-edit-button').props.onPress(); });
+        await act(async () => { await row('session-goal-budget-remove-button').props.onPress(); });
+        await act(async () => { await row('session-work-state-popover-surface').props.onRequestClose(); });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(onRequestClose).not.toHaveBeenCalled();
+        expect(() => row('session-goal-budget-input')).toThrow();
+        await act(async () => { await row('session-work-state-popover-surface').props.onRequestClose(); });
+        expect(onRequestClose).toHaveBeenCalledTimes(1);
+        expect(onSetGoal).not.toHaveBeenCalled();
+        act(() => tree?.unmount());
+    });
+
+    it('keeps the first-goal draft when the chip popover dismiss is cancelled', async () => {
+        confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const { createGoalActionChip } = await import('../agentInput/definitions/createGoalActionChip');
+        const chip = createGoalActionChip({ snapshot: null, editableGoal: true, currentObjective: null });
+        const onRequestClose = vi.fn();
+        const anchorRef = React.createRef<React.ComponentRef<typeof View>>();
+        const renderContent = chip.collapsedContentPopover?.renderContent;
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<>{chip.renderCollapsedPopover?.({ anchorRef, onRequestClose }) ?? (
+                <AgentInputContentPopover open anchorRef={anchorRef} onRequestClose={onRequestClose}
+                    content={typeof renderContent === 'function' ? () => renderContent({ requestClose: onRequestClose, maxHeight: 520 }) : () => renderContent} />
+            )}</>);
+        });
+        const input = () => tree!.root.findByProps({ testID: 'session-goal-objective-input' });
+        const dismiss = () => tree!.root.findByType(AgentInputContentPopover).props.onRequestClose();
+        await act(async () => { input().props.onChangeText('Keep this objective'); });
+        await act(async () => { await dismiss(); });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(onRequestClose).not.toHaveBeenCalled();
+        expect(input().props.value).toBe('Keep this objective');
+        await act(async () => { await dismiss(); });
+        expect(onRequestClose).toHaveBeenCalledTimes(1);
         act(() => tree?.unmount());
     });
 

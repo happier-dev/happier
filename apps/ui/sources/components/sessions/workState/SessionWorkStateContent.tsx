@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { AgentInputContentPopover, type AgentInputContentPopoverProps } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
 import { renderSessionWorkflowActivitySection } from './SessionWorkflowActivitySection';
 import type { GoalActionCapabilities } from './goalActionVisibility';
@@ -25,6 +26,7 @@ export type { SessionWorkStateGoalSetRequest };
  */
 export function SessionWorkStateContent(props: Readonly<{
     open?: boolean;
+    anchorRef?: AgentInputContentPopoverProps['anchorRef'];
     snapshot: SessionWorkStateSnapshot | null;
     // UIW3: live workflow activity. When present with active runs, the Active Workflows section
     // renders between the goal controls and the task list. Omitted for goal-only entry points.
@@ -50,7 +52,7 @@ export function SessionWorkStateContent(props: Readonly<{
     const workflowSection = props.workflowActivity
         ? renderSessionWorkflowActivitySection(props.workflowActivity)
         : null;
-    const { content, dirty } = useSessionWorkStateGoalController({
+    const { content, dirty, guardedRequestClose } = useSessionWorkStateGoalController({
         open: props.open ?? true,
         snapshot: props.snapshot,
         editableGoal: props.editableGoal === true,
@@ -68,5 +70,15 @@ export function SessionWorkStateContent(props: Readonly<{
         onDirtyChange?.(dirty);
     }, [dirty, onDirtyChange]);
 
+    if (props.anchorRef) {
+        return <AgentInputContentPopover
+            open={props.open ?? true}
+            anchorRef={props.anchorRef}
+            content={() => content}
+            onRequestClose={guardedRequestClose}
+            maxWidthCap={420}
+            maxHeightCap={520}
+        />;
+    }
     return <>{content}</>;
 }

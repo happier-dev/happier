@@ -102,6 +102,16 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         enabled: open && continuation !== null && renderGoalControls && goal !== null,
     });
     const [draftObjective, setDraftObjective] = React.useState(goal?.title ?? '');
+    const savedBudget = typeof goal?.tokenBudget === 'number' ? Math.trunc(goal.tokenBudget) : null;
+    const [budgetEnabled, setBudgetEnabled] = React.useState(savedBudget !== null);
+    const [draftBudget, setDraftBudget] = React.useState(savedBudget === null ? '' : String(savedBudget));
+    const resetBudget = React.useCallback(() => {
+        setBudgetEnabled(savedBudget !== null);
+        setDraftBudget(savedBudget === null ? '' : String(savedBudget));
+    }, [savedBudget]);
+    React.useEffect(() => {
+        if (open) resetBudget();
+    }, [goal?.id, open, resetBudget]);
     const [busy, setBusy] = React.useState(false);
     // After an acknowledged set, hold a "setting goal…" pending confirmation keyed by the goal
     // signature at request time, so we can detect when the work-state actually reflects the change.
@@ -167,7 +177,9 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     const mutating = busy || pending;
     // While a mutation is in flight or pending confirmation the draft is committed; do not treat it
     // as unsaved work for the dirty-close guard.
-    const dirty = open && !mutating && draftObjective.trim() !== (goal?.title ?? '').trim();
+    const trimmedBudget = draftBudget.trim();
+    const budgetChanged = savedBudget !== (budgetEnabled && trimmedBudget ? Number(trimmedBudget) : null);
+    const dirty = open && !mutating && (draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged);
 
     const guardedRequestClose = React.useCallback(async () => {
         const lifetime = mutationLifetimeRef.current;
@@ -297,6 +309,12 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     goalActionCapabilityProfile={params.goalActionCapabilityProfile ?? null}
                     draftObjective={draftObjective}
                     onDraftObjectiveChange={setDraftObjective}
+                    budgetEnabled={budgetEnabled}
+                    draftBudget={draftBudget}
+                    budgetChanged={budgetChanged}
+                    onBudgetEnabledChange={setBudgetEnabled}
+                    onDraftBudgetChange={setDraftBudget}
+                    onResetBudget={resetBudget}
                     onSave={(budgetDraft) => {
                         const objective = draftObjective.trim();
                         if (!objective) return;
