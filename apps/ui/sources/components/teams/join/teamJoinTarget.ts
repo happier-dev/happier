@@ -232,7 +232,7 @@ export type PortableHomeAcquisitionOutcome =
      */
     | Readonly<{
         kind: 'rejected';
-        reason: 'identity_mismatch' | 'unreachable' | 'not_adopted';
+        reason: 'identity_mismatch' | 'unreachable' | 'relays_missing' | 'not_adopted';
         certificateRepair?: HomeClientCertificateRepair;
     }>;
 
@@ -276,7 +276,7 @@ export async function acquirePortableHomeLinkTarget(
         // nothing was recorded. That is the retryable state, not a verdict about
         // which Home answers there.
         return {
-            kind: 'rejected', reason: 'unreachable',
+            kind: 'rejected', reason: resolution.reason === 'relays_missing' ? 'relays_missing' : 'unreachable',
             ...(resolution.certificateRepair ? { certificateRepair: resolution.certificateRepair } : {}),
         };
     }

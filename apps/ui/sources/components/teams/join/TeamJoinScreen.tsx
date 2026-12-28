@@ -235,6 +235,19 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
         const repair = target.certificateRepair;
         const problem = repair ? describeHomeCertificateFailure(repair.failure.code) : null;
         const repairAction = createHomeCertificateRepairAction(repair, 'team-join-use-client-certificate');
+        // Adding the Home by hand would meet the same wall; only its owner can give it an address.
+        if (target.reason === 'relays_missing') {
+            return (
+                <TeamJoinStateStep
+                    stepId="acquisition-failed"
+                    testID="team-join-unreachable-home"
+                    title={t('welcome.serverUnavailableTitle')}
+                    subtitle={t('connect.browserHomeUnreachable')}
+                    onBack={exit}
+                    primary={{ testID: 'team-join-retry-home', label: t('common.retry'), onPress: target.retry }}
+                />
+            );
+        }
         return (
             <TeamJoinStateStep
                 stepId="acquisition-failed"

@@ -1084,6 +1084,24 @@ describe('TeamJoinScreen', () => {
             .filter((path) => path === '/v1/auth/entry' || path.startsWith('/v1/team-invitations'))).toEqual([]);
     });
 
+    it('says that a browser cannot reach a Home that has only a private connection', async () => {
+        Object.defineProperty(globalThis, 'SharedWorker', { configurable: true, value: function SharedWorkerStub() {} });
+        try {
+            const homeTarget = JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor: {
+                v: 1, homeServerIdentityId: 'srv_private_home', canonicalServerUrl: 'http://127.0.0.1:28792', revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] } });
+            const rendered = await renderScreen(<TeamJoinScreen token={TOKEN} {...boundTarget(homeTarget)} />);
+
+            await waitForTestId(rendered, 'team-join-unreachable-home');
+            expect(rendered.getTextContent()).toContain('This browser can’t reach this Home');
+            expect(rendered.getTextContent()).not.toContain('then open the link again');
+            expect(rendered.findByTestId('team-join-add-home')).toBeNull();
+            expect(rendered.findByTestId('team-join-retry-home')).not.toBeNull();
+        } finally {
+            Reflect.deleteProperty(globalThis, 'SharedWorker');
+        }
+    });
+
     it('never presents the invitation to endpoints that answer as a different Home', async () => {
         const other = await addCapableHome('Other', 'https://other-home.example');
         await setServerProfileIdentityForUrl('https://other-home.example', 'srv_other_home');

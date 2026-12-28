@@ -95,6 +95,7 @@ function InviteSheet(props: CustomModalInjectedProps & Readonly<{ frame: string 
   return (
     <TeamInvitationDraftBody
       email={{ kind: 'choice' }}
+      noPublicAddress={null}
       linkUnavailable={false}
       delivery={delivery}
       onDelivery={setDelivery}

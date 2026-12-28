@@ -229,6 +229,19 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
         const repair = home.certificateRepair;
         const problem = repair ? describeHomeCertificateFailure(repair.failure.code) : null;
         const repairAction = createHomeCertificateRepairAction(repair, 'team-sign-in-use-client-certificate');
+        if (home.reason === 'relays_missing') {
+            return (
+                <TeamSignInStateStep
+                    stepId="unreachable-home"
+                    testID="team-sign-in-unreachable-home"
+                    title={t('welcome.serverUnavailableTitle')}
+                    subtitle={t('connect.browserHomeUnreachable')}
+                    glyph="house"
+                    onBack={goBackHome}
+                    primary={{ testID: 'team-sign-in-unreachable-home-action', label: t('common.retry'), onPress: home.retry }}
+                />
+            );
+        }
         return (
             <TeamSignInStateStep
                 stepId="unreachable-home"

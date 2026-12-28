@@ -64,10 +64,11 @@ async function addManagedHome(
     emailDelivery: 'available' | 'unavailable' = 'available',
     linkDelivery: 'available' | 'unavailable' = 'available',
     seats: Readonly<{ manageMembers: boolean; manageOwners: boolean }> | null = null,
+    serverUrl = 'https://home-a.example',
 ): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
-        serverUrl: 'https://home-a.example',
+        serverUrl,
         accountId: 'account-ada',
         teamsEnabled: true,
         ...(seats ? { plansEnabled: true, paidPlansEnabled: true } : {}),
@@ -365,6 +366,19 @@ describe('TeamInvitationCreateScreen', () => {
 
         await screen.pressByTestIdAsync('team-invite-submit');
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(0);
+    });
+
+    it.each([
+        ['http://127.0.0.1:3005', true],
+        ['https://home-a.example', false],
+    ])('warns before inviting when only this computer reaches the Home by its address: %s', async (serverUrl, warned) => {
+        const serverId = await addManagedHome('available', 'available', null, serverUrl);
+
+        const screen = await renderCreateScreen(serverId);
+        await waitForTestId(screen, 'team-invite-delivery:email');
+
+        expect(collectRenderedTestIds(screen.tree.toJSON()).includes('team-invite-no-public-address')).toBe(warned);
+        expect(screen.getTextContent().includes('homeGovernance.overviewPage.noAddressBody')).toBe(warned);
     });
 
     it('says why Email is absent when this Home answered that it cannot mail', async () => {

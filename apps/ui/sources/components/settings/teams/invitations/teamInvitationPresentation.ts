@@ -4,10 +4,22 @@ import {
     type TeamInvitationStateV1,
 } from '@happier-dev/protocol/teams';
 
+import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+
+import { buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 
 import { teamRoleLabel } from '../teamLabels';
+
+/** A Home that names neither an address nor a relay another device can use; its links open at most on its own network. */
+export function homeHasNoAddressForInvitations(profile: ServerProfile): boolean {
+    const endpoints = buildHomeConnectionDescriptorForProfile(profile)?.endpoints
+        ?? [{ kind: 'https' as const, url: profile.canonicalServerUrl ?? profile.serverUrl }];
+    return !endpoints.some((endpoint) => endpoint.kind === 'iroh'
+        ? (endpoint.relayUrls?.length ?? 0) > 0
+        : !isLoopbackHostname(new URL(endpoint.url).hostname));
+}
 
 /**
  * How one invitation row is presented, and what may still be done to it.

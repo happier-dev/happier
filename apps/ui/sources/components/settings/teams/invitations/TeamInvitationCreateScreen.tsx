@@ -10,7 +10,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useTeamInvitations } from '@/hooks/teams/useTeamInvitations';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { randomUUID } from '@/platform/randomUUID';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
@@ -22,7 +24,7 @@ import {
 import { getPreferredLanguage, t } from '@/text';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { homeAdministrationEmailPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { homeAdministrationEmailPath, homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 
 import type { TeamSectionContext } from '../teamSectionContext';
 import { askAdministratorsText } from '../collection/teamsCreateGuidanceText';
@@ -43,6 +45,7 @@ import {
     teamInvitationSheetChrome,
     type TeamInvitationDelivery,
 } from './TeamInvitationSheet';
+import { homeHasNoAddressForInvitations } from './teamInvitationPresentation';
 
 /**
  * The one invitation form: delivery, role, history access and the confined bearer, drawn as a one-step flow sheet
@@ -117,6 +120,9 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
      * sheet say that rather than offering a link to share or to reissue.
      */
     const linkUnavailable = linkDelivery === 'unavailable';
+    useServerProfilesGeneration();
+    const home = getServerProfileById(context.scope.serverId);
+    const noPublicAddress = home !== null && homeHasNoAddressForInvitations(home);
     /**
      * The Home's answer outranks a stale local selection. If mail stops being
      * possible while this sheet is open, the sheet falls back to the link rather
@@ -360,6 +366,13 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                     ask: ownsHome ? null : askAdministratorsText(fixer.administratorNames ?? []),
                 } : { kind: 'none' }}
             linkUnavailable={linkUnavailable}
+            noPublicAddress={noPublicAddress ? {
+                setUp: ownsHome ? {
+                    label: t('homeGovernance.overviewPage.setUpReach'),
+                    onPress: () => router.push(homeAdministrationReachPath(context.scope.serverId)),
+                } : null,
+                ask: ownsHome ? null : askAdministratorsText(fixer.administratorNames ?? []),
+            } : null}
             delivery={delivery}
             onDelivery={setDelivery}
             address={email}
