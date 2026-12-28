@@ -1201,6 +1201,8 @@ export function applyTeamCredentialResourcesFailure(params: Readonly<{
     address: TeamAddress;
     queryKey?: string;
     error: ScopedSnapshotError;
+    /** A failed continuation keeps its cursor for Retry; a failed first page starts again. */
+    append?: boolean;
 }>): void {
     const queryKey = params.queryKey ?? '';
     const current = getTeamCredentialResourcesSnapshot(params.scope, params.address, queryKey);
@@ -1214,7 +1216,7 @@ export function applyTeamCredentialResourcesFailure(params: Readonly<{
         queryKey,
         status: 'error',
         data: withdrawn ? null : current?.data ?? null,
-        nextCursor: withdrawn ? null : current?.nextCursor ?? null,
+        nextCursor: withdrawn || !params.append ? null : current?.nextCursor ?? null,
         viewer: withdrawn ? null : current?.viewer ?? null,
         lastObservedAt: withdrawn ? null : current?.lastObservedAt ?? null,
         stale: !withdrawn && Boolean(current?.data),

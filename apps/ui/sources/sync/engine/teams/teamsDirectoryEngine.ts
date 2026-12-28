@@ -1176,6 +1176,7 @@ export async function loadMoreTeamCredentialResources(
                 address,
                 queryKey: target.queryKey,
                 error: toSnapshotError(outcome.failure),
+                append: true,
             });
         });
     } finally {

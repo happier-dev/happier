@@ -357,11 +357,12 @@ describe('TeamCredentialsScreen', () => {
             body: {
                 resources: [teamCredentialResourceFixture({ allMembersAllowedRoutes: ['brokered'] })],
                 viewer: teamCredentialViewerFixture({ manageCredentials: true }),
+                nextCursor: 'old-page-2',
             },
         });
 
         const screen = await renderCredentials(serverId);
-        await waitForTestId(screen, 'team-credentials-row:resource-1');
+        await waitForTestId(screen, 'team-credentials-load-more');
 
         harness.answer(serverId, CREDENTIALS_LIST_PATH, { status: 503, body: { error: 'unavailable' } });
         const { refreshTeamCredentialResources } = await import('@/sync/engine/teams/teamsDirectoryEngine');
@@ -373,6 +374,16 @@ describe('TeamCredentialsScreen', () => {
         await waitForTestId(screen, 'team-credentials-retry');
         // Continuity: an unreachable Home does not blank a list it already answered.
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('team-credentials-row:resource-1');
+
+        harness.answer(serverId, CREDENTIALS_LIST_PATH, {
+            body: {
+                resources: [teamCredentialResourceFixture({ id: 'resource-fresh' })],
+                viewer: teamCredentialViewerFixture({ manageCredentials: true }),
+            },
+        });
+        await screen.pressByTestIdAsync('team-credentials-retry');
+        await waitForTestId(screen, 'team-credentials-row:resource-fresh');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-credentials-row:resource-1');
     });
 
     it('keeps earlier resource pages visible and retries the exact failed continuation', async () => {
