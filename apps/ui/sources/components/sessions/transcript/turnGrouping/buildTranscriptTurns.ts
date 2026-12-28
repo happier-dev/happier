@@ -3,6 +3,7 @@ import { isThinkingTranscriptMessage } from '@/components/sessions/transcript/th
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import { isToolCallMessageGroupableInTranscript } from '@/components/sessions/transcript/toolCalls/isToolCallMessageGroupableInTranscript';
 import { filterVisibleTranscriptMessageIds } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import type { ForkAwareMessageMetadata } from '../forkContext/buildForkAwareMessageDescriptors';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import {
     isTranscriptPlanWriteToolCall,
@@ -62,6 +63,7 @@ type TranscriptTurnsBuildCacheMeta = Readonly<{
     messagesBuf: (Message | undefined)[];
     length: number;
     planSteps: TranscriptPlanSteps | null | undefined;
+    forkMetadataByMessageId: Readonly<Record<string, Pick<ForkAwareMessageMetadata, 'isReadOnlyContext'>>> | undefined;
 }>;
 
 // Tracks per-index message object references and planSteps alongside each cache instance so
@@ -406,7 +408,7 @@ export function buildTranscriptTurnsCached(opts: {
     toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
     forkBoundaryBeforeMessageIds?: ReadonlySet<string>;
     forkBoundarySignature?: string;
-    forkMetadataByMessageId?: Readonly<Record<string, unknown>>;
+    forkMetadataByMessageId?: TranscriptTurnsBuildCacheMeta['forkMetadataByMessageId'];
     workflowRunStarts?: TranscriptWorkflowRunStarts;
     /** The Session's started plan steps; read only by `by_plan_step`. */
     planSteps?: TranscriptPlanSteps | null;
@@ -431,6 +433,8 @@ export function buildTranscriptTurnsCached(opts: {
         forkBoundaryBeforeMessageIds = visibleBoundaries;
     }
     const planSteps = opts.groupToolCalls && opts.toolCallsGroupStrategy === 'by_plan_step' ? opts.planSteps : null;
+    const forkMetadataByMessageId = planSteps ? opts.forkMetadataByMessageId : undefined;
+    const planStepsForMessage = (id: string) => forkMetadataByMessageId?.[id]?.isReadOnlyContext ? null : planSteps;
     const prev = opts.cache;
     const nextLen = visibleMessageIdsOldestFirst.length;
 
@@ -448,7 +452,9 @@ export function buildTranscriptTurnsCached(opts: {
         const prevLen = prevIds.length;
         const prevMeta = cacheMetaByCache.get(prev);
         const prevMessages = prevMeta?.messagesBuf;
-        const samePlanSteps = prevMeta !== undefined && prevMeta.planSteps === planSteps;
+        const samePlanSteps = prevMeta !== undefined
+            && prevMeta.planSteps === planSteps
+            && prevMeta.forkMetadataByMessageId === forkMetadataByMessageId;
         let canReuse = true;
         let changedPrefixIndices: number[] | null = null;
 
@@ -462,7 +468,7 @@ export function buildTranscriptTurnsCached(opts: {
             if (samePlanSteps && prevMessages && msg === prevMessages[i]) {
                 continue;
             }
-            const key = getMessageGroupingKeyForStep(msg, planSteps);
+            const key = getMessageGroupingKeyForStep(msg, planStepsForMessage(id));
             if (key !== prevKeys[i]) {
                 canReuse = false;
                 break;
@@ -529,7 +535,7 @@ export function buildTranscriptTurnsCached(opts: {
                 let key: string;
                 let stepId: string | null = null;
                 if (planSteps) {
-                    const resolved = getMessageGroupingKeyWithStep(message, planSteps);
+                    const resolved = getMessageGroupingKeyWithStep(message, planStepsForMessage(id));
                     key = resolved.key;
                     stepId = resolved.stepId;
                 } else {
@@ -578,7 +584,7 @@ export function buildTranscriptTurnsCached(opts: {
                 turns: nextTurns,
                 lastTurnState,
             };
-            cacheMetaByCache.set(result, { messagesBuf: nextMessagesBuf, length: nextLen, planSteps });
+            cacheMetaByCache.set(result, { messagesBuf: nextMessagesBuf, length: nextLen, planSteps, forkMetadataByMessageId });
             return result;
         }
     }
@@ -596,7 +602,7 @@ export function buildTranscriptTurnsCached(opts: {
         let key: string;
         let stepId: string | null = null;
         if (planSteps) {
-            const resolved = getMessageGroupingKeyWithStep(message, planSteps);
+            const resolved = getMessageGroupingKeyWithStep(message, planStepsForMessage(id));
             key = resolved.key;
             stepId = resolved.stepId;
         } else {
@@ -648,7 +654,7 @@ export function buildTranscriptTurnsCached(opts: {
         turns: stickyTurns,
         lastTurnState,
     };
-    cacheMetaByCache.set(result, { messagesBuf: nextMessagesOldestFirst, length: nextLen, planSteps });
+    cacheMetaByCache.set(result, { messagesBuf: nextMessagesOldestFirst, length: nextLen, planSteps, forkMetadataByMessageId });
     return result;
 }
 
@@ -661,7 +667,7 @@ export function buildTranscriptTurns(opts: {
     toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
     forkBoundaryBeforeMessageIds?: ReadonlySet<string>;
     forkBoundarySignature?: string;
-    forkMetadataByMessageId?: Readonly<Record<string, unknown>>;
+    forkMetadataByMessageId?: TranscriptTurnsBuildCacheMeta['forkMetadataByMessageId'];
     planSteps?: TranscriptPlanSteps | null;
 }): TranscriptTurn[] {
     return buildTranscriptTurnsCached({

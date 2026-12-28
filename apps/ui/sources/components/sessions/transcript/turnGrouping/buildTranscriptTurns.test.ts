@@ -1257,6 +1257,56 @@ describe('buildTranscriptTurns by_plan_step', () => {
             .toEqual(['w-todo+t3+w-acp+t5+w-tasks', 'a7']);
     });
 
+    it('keeps inherited replies and plan writes outside the fork’s plan, including during cached updates', () => {
+        const parentReply = seqd(agentMessage('parent-reply', 1), 4);
+        const parentWrite = seqd(toolMessage({
+            id: 'parent-plan', createdAt: 2, state: 'completed', name: 'TodoWrite', input: { todos: [] },
+        }), 2);
+        const childReply = seqd(agentMessage('child-reply', 3), 4);
+        const childWrite = seqd(toolMessage({
+            id: 'child-plan', createdAt: 4, state: 'completed', name: 'TodoWrite', input: { todos: [] },
+        }), 5);
+        const messages = [parentReply, parentWrite, childReply, childWrite];
+        const initial = {
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+            forkMetadataByMessageId: Object.fromEntries(messages.map((message, index) => {
+                const inherited = index < 2;
+                return [message.id, {
+                    messageId: message.id, originSessionId: inherited ? 'parent' : 'fork',
+                    isReadOnlyContext: inherited, segmentIndex: inherited ? 0 : 1,
+                    hasForkBoundaryBefore: message === childReply,
+                }];
+            })),
+            forkBoundaryBeforeMessageIds: new Set([childReply.id]),
+            forkBoundarySignature: childReply.id,
+            groupToolCalls: true,
+            toolCallsGroupStrategy: 'by_plan_step' as const,
+        };
+        const before = buildTranscriptTurnsCached({
+            ...initial, messageIdsOldestFirst: messages.slice(0, 3).map(message => message.id),
+            planSteps: null, cache: null,
+        });
+        const withPlan = { ...initial, messageIdsOldestFirst: messages.map(message => message.id), planSteps };
+        const expected = [
+            [[parentReply.id, null], [parentWrite.id, null]],
+            [[childReply.id, 'todo:1']],
+        ];
+        for (const turns of [
+            buildTranscriptTurns(withPlan),
+            buildTranscriptTurnsCached({ ...withPlan, cache: before }).turns,
+            buildTranscriptTurnsCached({
+                ...withPlan,
+                cache: buildTranscriptTurnsCached({
+                    ...withPlan, messageIdsOldestFirst: withPlan.messageIdsOldestFirst.slice(0, 3), cache: null,
+                }),
+            }).turns,
+        ]) {
+            expect(turns.map(turn => turn.content.flatMap(content => content.kind === 'message'
+                ? [[content.messageId, content.stepId ?? null]]
+                : content.toolMessageIds.map(id => [id, content.stepId ?? null])))).toEqual(expected);
+        }
+    });
+
     it('falls back to the default grouping when the Session has no stamped plan', () => {
         const byStep = buildTranscriptTurns({
             messageIdsOldestFirst: plannedIds, messagesById: plannedById,
