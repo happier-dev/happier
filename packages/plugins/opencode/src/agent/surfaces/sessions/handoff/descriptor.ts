@@ -103,8 +103,6 @@ function importedSessionResult(params: Readonly<{
 type OpenCodeCommandContext = Readonly<{
   context: PluginInvocationContext;
   dialect: OpenCodeServerDialect;
-  /** Its folder comes with the environment of this call. */
-  ownHome: boolean;
 }>;
 
 /** One command on the data that the started server reads, in the folder the conversation moves to. */
@@ -123,7 +121,7 @@ async function runOpenCodeSessionCommand(
     args: [...(params.dialect === 'v2' ? ['session', operation] : [operation]), ...openCodeOneOffCommandArgs(params.dialect), operand],
     cwd: { root: 'workspace', relativePath: '' },
     ...(operation === 'import' ? { requiredFiles: [operand] } : {}),
-    unsetEnvKeys: params.ownHome ? ['OPENCODE_DB'] : ['XDG_DATA_HOME', 'OPENCODE_DB'],
+    unsetEnvKeys: ['OPENCODE_DB'],
   }, { signal: params.context.signal });
   const { observed } = result.termination;
   if (observed.kind !== 'exit' || observed.exitCode !== 0) {
@@ -329,7 +327,7 @@ export const openCodeHandoffSurface = {
             message: describeGenerationMismatch(incoming.dialect, target.dialect),
           };
         }
-        const command = { context, dialect: target.dialect, ownHome };
+        const command = { context, dialect: target.dialect };
         // OpenCode 1 adds the messages it doesn't have yet.
         if (target.dialect === 'v2' && target.exportJson !== null) {
           await replaceOpenCodeSession(command, bundle.remoteSessionId, target.exportJson, exportJson);

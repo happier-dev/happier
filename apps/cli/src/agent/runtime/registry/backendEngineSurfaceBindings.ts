@@ -28,6 +28,7 @@ import {
 
 import { configuration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { logger } from '@/ui/logger';
 import type { ResolvedAgentRuntimeContribution } from '../../../plugins/projection/registry/types';
 
@@ -546,6 +547,16 @@ function bindNativeAgentHandoffSurface(params: Readonly<{
 }>): BackendExecutionSurfaces['handoff'] {
     const handoff = params.runtime.surfaces?.handoff;
     if (!handoff) return null;
+    const resolveDataContext = (cwd: string, scopedEnvironment?: Readonly<Record<string, string>>) => {
+        // A requester with their own Agent home uses exactly the environment admitted for it.
+        // Otherwise native handoff processes use the same data root as the owner's Session.
+        const xdgDataHome = scopedEnvironment === undefined ? sessionProcessEnvironment().XDG_DATA_HOME : undefined;
+        return resolveNativeAgentSurfaceInvocationContext({
+            ...params,
+            cwd,
+            environmentVariables: xdgDataHome === undefined ? scopedEnvironment : { XDG_DATA_HOME: xdgDataHome },
+        });
+    };
     return Object.freeze({
         ...(handoff.evaluateAvailability
             ? {
@@ -563,21 +574,13 @@ function bindNativeAgentHandoffSurface(params: Readonly<{
             }
             : {}),
         exportBundle: async (request) => {
-            const context = await resolveNativeAgentSurfaceInvocationContext({
-                ...params,
-                cwd: request.directory,
-                environmentVariables: request.environmentVariables,
-            });
+            const context = await resolveDataContext(request.directory, request.environmentVariables);
             const result = await handoff.exportBundle(request, context);
             assertCurrentNativeAgentSurfaceGeneration(params);
             return result;
         },
         importBundle: async (request) => {
-            const context = await resolveNativeAgentSurfaceInvocationContext({
-                ...params,
-                cwd: request.targetDirectory,
-                environmentVariables: request.environmentVariables,
-            });
+            const context = await resolveDataContext(request.targetDirectory, request.environmentVariables);
             const result = await handoff.importBundle(request, context);
             assertCurrentNativeAgentSurfaceGeneration(params);
             return result;

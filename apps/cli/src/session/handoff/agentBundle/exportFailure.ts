@@ -7,8 +7,8 @@ type ExportFailure = Extract<Awaited<ReturnType<HandoffSurfaceV1['exportBundle']
 /** Requester metadata can name another person's paths. Only closed diagnostics cross the boundary. */
 export function projectSessionHandoffExportFailure(failure: ExportFailure, requester: boolean): ActionExecuteFailure {
   const closedMessage = `Session handoff export failed: ${failure.code}`;
-  if (requester && failure.message) {
-    logger.warnLocalFile('[session-handoff] requester source export refused', { errorClass: 'Error',
+  if (failure.message) {
+    logger.warnLocalFile('[session-handoff] source export refused', { errorClass: 'Error',
       errorCode: failure.code, message: failure.message });
   }
   return {

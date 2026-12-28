@@ -17,6 +17,7 @@ import { readSessionHandoffGuestRefusal } from '@/session/handoff/agentBundle/im
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import type { SessionHandoffAgentBundle } from '@/session/handoff/types';
+import { logger } from '@/ui/logger';
 import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 
 /**
@@ -192,6 +193,33 @@ describe("a guest with full access moves a Session on somebody else's computer",
     expect(await importAs('owner', openCodeBundle('owner words'))).toEqual({ status: 'ready_for_cutover' });
     expect(await readTree(join(ownerHome, '.local/share/opencode'))).toContain('owner words');
     await expect(access(homeOf('opencode', 'owner'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('moves OpenCode conversations through the data directory selected by the owner’s native environment', async () => {
+    const dataHome = join(ownerHome, 'xdg-data');
+    vi.stubEnv('XDG_DATA_HOME', dataHome);
+    await write(join(dataHome, 'opencode', `${OWNER_CONVERSATION}.json`),
+      JSON.stringify(openCodeConversation(OWNER_CONVERSATION, 'selected source conversation')));
+    const metadata = metadataOf('opencode', { backendMode: 'server', providerSessionId: OWNER_CONVERSATION });
+    const exported = JSON.parse(await exportAs('owner', metadata));
+    expect(Buffer.from(exported.exportJsonBase64, 'base64').toString()).toContain('selected source conversation');
+    await expect(importAs('owner', openCodeBundle('selected target conversation'))).resolves.toEqual({ status: 'ready_for_cutover' });
+    expect(await readTree(join(dataHome, 'opencode'))).toContain('selected target conversation');
+    expect(await readTree(join(ownerHome, '.local/share/opencode'))).not.toContain('selected target conversation');
+    await expect(exportAs(guest, metadata)).rejects.toThrow(/handoff_failed/u);
+  });
+
+  it('logs the reason an owner’s source export failed', async () => {
+    const warn = vi.spyOn(logger, 'warnLocalFile');
+    try {
+      await expect(exportAs('owner', metadataOf('opencode', { backendMode: 'server', providerSessionId: GUEST_CONVERSATION })))
+        .rejects.toThrow(/OpenCode no longer has the conversation/u);
+      expect(warn).toHaveBeenCalledWith('[session-handoff] source export refused', expect.objectContaining({
+        errorCode: 'handoff_failed', message: expect.stringContaining(GUEST_CONVERSATION),
+      }));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('exports nothing of the owner when a guest\'s Session names it', async () => {
