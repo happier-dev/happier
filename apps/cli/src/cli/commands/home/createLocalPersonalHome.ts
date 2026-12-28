@@ -285,7 +285,11 @@ export async function createLocalPersonalHome(
       descriptor: completedDescriptor,
     };
   } finally {
-    await prepared.cleanup();
+    try {
+      await prepared.cleanup();
+    } catch (error) {
+      console.warn('Could not remove the Personal Home setup files.', error);
+    }
   }
 }
 
