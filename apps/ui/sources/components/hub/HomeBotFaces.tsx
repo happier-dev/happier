@@ -14,7 +14,7 @@ import {
   HAPPIER_PAGE_METRICS,
   HappierPressable,
   happierDiscretePressStyle,
-  happierPressTransitionStyle,
+  happierInteractionTransitionStyle,
 } from '@happier-dev/plugin-ui/presentation';
 
 import type { z } from 'zod';
@@ -341,11 +341,12 @@ function FaceCell(
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
+      reducedMotion={reducedMotion}
       style={(state) => [
         props.rail ? metrics.names ? styles.railCell : styles.faceCell : styles.homeCell,
         { width: metrics.cellPx },
         state.hovered ? styles.cellHovered : null,
-        happierPressTransitionStyle(state.pressed, ['transform', 'background-color'], reducedMotion),
+        happierInteractionTransitionStyle(state, ['transform'], reducedMotion),
         happierDiscretePressStyle(state.pressed, reducedMotion),
         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
       ]}

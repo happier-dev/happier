@@ -95,6 +95,8 @@ export type HappierPressableProps = Readonly<{
   onPressIn?: (event?: HappierGestureResponderEvent) => void;
   /** A pointer press leaves focus with its current editor/input; keyboard traversal is unchanged. */
   preserveFocusOnPress?: boolean;
+  /** The host preference for core controls outside a surface accessibility provider. */
+  reducedMotion?: boolean;
   /** Pairs with `onPressIn`: fires when the press releases or is cancelled. */
   onPressOut?: (event?: HappierGestureResponderEvent) => void;
   /** Native touch context invocation; callers retain the semantic outcome. */
@@ -278,6 +280,7 @@ export function HappierPressable({
   onPress,
   onPressIn,
   preserveFocusOnPress,
+  reducedMotion: hostReducedMotion,
   onPressOut,
   onLongPress,
   onContextMenu,
@@ -327,7 +330,8 @@ export function HappierPressable({
   const [pendingPress, setPendingPress] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion ?? false;
+  const surfaceReducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion;
+  const reducedMotion = surfaceReducedMotion === true || hostReducedMotion === true;
   const [focused, setFocused] = useState(false);
   const inTabOrder = useContext(HappierControlsInTabOrderContext);
   // Web: losing focus commits after the focus move has settled. A focus-dependent overlay (a

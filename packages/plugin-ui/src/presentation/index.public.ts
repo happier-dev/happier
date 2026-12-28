@@ -726,6 +726,7 @@ export {
 export {
   HAPPIER_PRESS_FEEDBACK_V1,
   happierPressTransitionStyle,
+  happierInteractionTransitionStyle,
 } from './interaction/pressFeedback.js';
 export {
   HAPPIER_SKELETON_PULSE_V1,
