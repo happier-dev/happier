@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -14,6 +14,7 @@ import {
     runWithRealGitScmRuntime,
     type GitScmCommandRunner,
 } from '../testkit/scmRuntime.test-support.js';
+import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { gitWorktreeCreate, gitWorktreeRemove } from './worktreeOperations.js';
 
 const runScmCommandMock = vi.hoisted(() => vi.fn<GitScmCommandRunner>());
@@ -220,6 +221,51 @@ describe('git worktree operations', () => {
             }),
         );
         expect(mkdirMock).not.toHaveBeenCalled();
+    });
+
+    it.skipIf(process.platform === 'win32').each([
+        { selected: 'topic ', neighbour: 'topic' },
+        { selected: 'topic', neighbour: 'topic ' },
+        { selected: ' leading', neighbour: 'leading' },
+        { selected: 'line\n', neighbour: 'line' },
+    ])('removes only the selected Git worktree ($selected)', async ({ selected, neighbour }) => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'git-exact-worktree-')));
+        const checkout = join(root, selected);
+        const sibling = join(root, neighbour);
+        const marker = join(sibling, 'ignored.txt');
+        const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+        const listWorktrees = () => parseGitWorktreeListPorcelain({
+            worktreesOutput: git('worktree', 'list', '--porcelain', '-z'),
+            currentWorktreePath: root,
+        });
+
+        try {
+            git('init');
+            writeFileSync(join(root, '.gitignore'), 'ignored.txt\n');
+            git('add', '.gitignore');
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture');
+            git('worktree', 'add', '--detach', '--', checkout, 'HEAD');
+            git('worktree', 'add', '--detach', '--', sibling, 'HEAD');
+            writeFileSync(marker, 'keep');
+            expect(git('-C', sibling, 'check-ignore', 'ignored.txt')).toBe('ignored.txt\n');
+
+            const listed = listWorktrees();
+            const row = listed.find(entry => entry.path === checkout);
+            if (!row) throw new Error('Expected the selected checkout in Git worktree list');
+            expect.soft(listed.filter(entry => entry.id === row.id).map(entry => entry.path)).toEqual([checkout]);
+
+            const result = await runWithRealGitScmRuntime(() => gitWorktreeRemove({
+                context: { cwd: root, projectKey: root, detection: { isRepo: true, rootPath: root, mode: '.git' } },
+                request: { cwd: root, worktreePath: row.path, confirmed: true, authorizationToken: 'remove-worktree' },
+            }));
+
+            expect.soft(result).toMatchObject({ success: true });
+            expect.soft(existsSync(marker)).toBe(true);
+            expect.soft(existsSync(checkout)).toBe(false);
+            expect(listWorktrees().map(entry => entry.path)).toContain(sibling);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     it('supplies retained Git physical identity for an explicitly removed checkout that disappeared externally', async () => {

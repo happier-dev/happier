@@ -83,11 +83,10 @@ async function resolveImplicitBaseRef(context: ScmBackendContext): Promise<strin
 }
 
 function validateWorktreePath(value: string): { ok: true; value: string } | { ok: false; error: string } {
-    const normalized = value.trim();
-    if (!normalized) {
+    if (!value.trim()) {
         return { ok: false, error: 'Worktree path cannot be empty' };
     }
-    return { ok: true, value: normalized };
+    return { ok: true, value };
 }
 
 export async function gitWorktreeCreate(input: {

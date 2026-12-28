@@ -4,7 +4,7 @@ const GIT_WORKTREE_ID_PREFIX = 'gitwt_';
 const GIT_WORKTREE_ID_BYTES = 9;
 
 function normalizeGitWorktreePath(path: string): string {
-    return String(path).trim().replace(/[\\/]+$/, '');
+    return String(path).replace(/[\\/]+$/, '');
 }
 
 export function deriveGitWorktreeId(path: string): string {
