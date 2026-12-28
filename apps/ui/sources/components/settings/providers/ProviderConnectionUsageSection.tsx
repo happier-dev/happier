@@ -257,6 +257,9 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
             ) : !presentation.checked && !props.refreshing && props.refresh ? (
                 <SurfaceStateCard testID={`${testID}:not-checked`} size="line" kind="empty"
                     title={t('settingsProvidersCollection.usage.notChecked')} />
+            ) : presentation.checked && !presentation.connectionError && !props.refreshing
+                && presentation.groups.length === 0 && sourceFailures.length === 0 ? (
+                <SurfaceStateCard testID={`${testID}:unavailable`} size="line" kind="empty" title={t('common.unavailable')} />
             ) : null}
             {presentation.billingSlots.map((slot) => {
                 const saved = props.isBillingKeySaved(slot.slotId);

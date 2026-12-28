@@ -215,13 +215,18 @@ export function presentProviderConnectionUsage(
     for (const source of input.sources) {
       if (unbound(source)) continue;
       const snapshot = input.view?.snapshotsBySourceId[source.id];
+      let hasReading = false;
       if (snapshot) {
-        if (snapshot.meters.length > 0)
-          fetchedAt = Math.min(fetchedAt ?? snapshot.fetchedAtMs, snapshot.fetchedAtMs);
         const omitted = source.connectedAccount?.omitMetersByPlan
           ?.find(plan => plan.planLabel === input.connectedAccountPlanLabel)?.meterIds;
-        for (const meter of snapshot.meters) {
-          if (!omitted?.includes(meter.meterId)) byScope[scopeOf(source, meter, connectedAccount)].push(presentMeter(meter));
+        const meters = snapshot.meters.flatMap(meter => omitted?.includes(meter.meterId) ? [] : [{
+          scope: scopeOf(source, meter, connectedAccount),
+          presentation: presentMeter(meter),
+        }]);
+        hasReading = meters.some(({ presentation }) => presentation.amount !== null || presentation.remainingPct !== null);
+        if (hasReading) {
+          fetchedAt = Math.min(fetchedAt ?? snapshot.fetchedAtMs, snapshot.fetchedAtMs);
+          for (const { scope, presentation } of meters) byScope[scope].push(presentation);
         }
       }
       const outcome = result.status === 'success' ? result.sources.find(
@@ -233,7 +238,7 @@ export function presentProviderConnectionUsage(
           scope: connectedAccount || source.billingCredential ? 'account' : 'key',
           billingSlotId: source.billingCredential?.slotId ?? null,
           error: outcome.error,
-          lastGood: Boolean(snapshot),
+          lastGood: hasReading,
         });
       }
     }
