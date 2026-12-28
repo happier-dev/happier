@@ -1,5 +1,7 @@
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { STORE_ADOPT_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { CrewStoreCopyV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
@@ -67,16 +69,22 @@ export async function updateStoreCopy(
   artifactId: string,
   recipient: ServerAccountScopeLifetime,
 ): Promise<string | null> {
+  let expectedRevision: ArtifactRevisionV1;
   try {
     return await adoptStoreItem(kind, source, recipient, { replaceArtifactId: artifactId });
   } catch (error) {
     if (!(error instanceof HappyError) || error.code !== 'store_copy_changed') throw error;
+    const revision = ArtifactRevisionV1Schema.safeParse(readRecord(error.details).revision);
+    if (!revision.success) throw error;
+    expectedRevision = revision.data;
   }
   let replace: Parameters<typeof adoptStoreItem>[3] | null = null;
   await Modal.alertAsync(t('workflows.save.storeUpdateAvailableEdited', { version: source.version }), t('workflows.save.storeUpdateReplaceEdits'), [
     { text: t('common.cancel'), style: 'cancel' },
     { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => { replace = {}; } },
-    { text: t('common.update'), style: 'destructive', onPress: () => { replace = { replaceArtifactId: artifactId, discardChanges: true }; } },
+    { text: t('common.update'), style: 'destructive', onPress: () => {
+      replace = { replaceArtifactId: artifactId, discardChanges: true, expectedRevision };
+    } },
   ]);
   return replace && recipient.isCurrent() ? adoptStoreItem(kind, source, recipient, replace) : null;
 }
@@ -85,7 +93,7 @@ async function adoptStoreItem(
   kind: StoreAdoptKindV1,
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
-  replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true }> = {},
+  replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true; expectedRevision?: ArtifactRevisionV1 }> = {},
 ): Promise<string> {
   const result = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source, ...replace },
     { surface: 'ui', authority: 'present_user' });

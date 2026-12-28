@@ -7495,7 +7495,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const serverId = ctx.serverId ?? requester?.serverIdentityId;
         if (!serverId || !accountId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         const input = parsed.data as z.infer<typeof StoreAdoptInputV1Schema>;
-        const { kind, source, replaceArtifactId, discardChanges } = input;
+        const { kind, source, replaceArtifactId, discardChanges, expectedRevision } = input;
         // A copy can already steer work (a Role, a Preset, an approval profile), so a person decides when an Agent changes it.
         if (replaceArtifactId && !reviewAdmitted && (isAgentCaller(ctx) || ctx.surface === 'mcp')) {
           return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
@@ -7534,10 +7534,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable',
               ...(upstream?.state === 'unchecked' ? { details: { status: upstream.reason } } : {}), effectAttempted: false };
           }
-          const next = replaceStoreItemCopyV1({ kind, source, ...(discardChanges ? { discardChanges } : {}) },
+          const next = replaceStoreItemCopyV1({ kind, source, discardChanges, expectedRevision },
             listing.data.item, held.data.artifact, lineage, { serverId, accountId });
           if (!next) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
-          if (next.state === 'changed') return { ok: false, errorCode: 'store_copy_changed', error: 'store_copy_changed', effectAttempted: false };
+          if (next.state === 'changed') return { ok: false, errorCode: 'store_copy_changed', error: 'store_copy_changed',
+            details: { revision: next.revision }, effectAttempted: false };
           ctx.signal?.throwIfAborted();
           const updated = await deps.artifactAction({ actionId: ARTIFACT_UPDATE_ACTION_ID_V1, input: next.update, context: ctx,
             ...(ctx.signal ? { signal: ctx.signal } : {}) });

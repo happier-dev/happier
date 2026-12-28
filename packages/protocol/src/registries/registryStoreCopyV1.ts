@@ -3,6 +3,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/execu
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { ArtifactActionInputSchemasV1, type ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
 import { freezeWave2StoreArtifactContentV1, hashWave2StoreCopyContentV1, isUnchangedWave2StoreCopyContentV1 } from '../artifacts/artifactSharingV1.js';
 import { materializeWorkBoardArtifactV1, readWorkBoardArtifactV1 } from '../boards/workBoardArtifactV1.js';
 import { readBotTemplateArtifactV1 } from '../bots/templates/botTemplateV1.js';
@@ -70,7 +71,10 @@ export const StoreAdoptInputV1Schema = lazyZodSchema(() => z.strictObject({
   replaceArtifactId: z.optional(z.string().check(z.minLength(1))),
   /** The person chose to lose what they changed in that copy. */
   discardChanges: z.optional(z.literal(true)),
-}).check(z.refine(input => input.replaceArtifactId === undefined ? input.discardChanges === undefined : input.kind !== 'asset',
+  /** The revision the person agreed to replace. */
+  expectedRevision: z.optional(ArtifactRevisionV1Schema),
+}).check(z.refine(input => input.replaceArtifactId === undefined
+  ? input.discardChanges === undefined && input.expectedRevision === undefined : input.kind !== 'asset',
   { message: 'Only an earlier copy of a document can be updated in place.' })));
 export const StoreAdoptResultV1Schema = lazyZodSchema(() => z.strictObject({ artifactId: z.string().check(z.minLength(1)) }));
 
@@ -145,20 +149,20 @@ export function materializeStoreItemCopyV1(
 
 /** The next version of a listing for the copy the person already has; what they filed it under stays. */
 export function replaceStoreItemCopyV1(
-  input: Readonly<{ kind: Wave2CommunityArtifactKindV1; source: RegistryItemPointerV1; discardChanges?: true }>,
+  input: Readonly<{ kind: Wave2CommunityArtifactKindV1; source: RegistryItemPointerV1; discardChanges?: true; expectedRevision?: ArtifactRevisionV1 }>,
   item: RegistryReadItem,
   held: z.infer<typeof ArtifactDocumentV1Schema>,
   lineage: RegistryCopyLineageV1,
   scope: Readonly<{ serverId: string; accountId: string }>,
 ) {
-  const { kind, source, discardChanges } = input;
+  const { kind, source, discardChanges, expectedRevision } = input;
   const { artifactId, header, body, revision } = held;
   if (typeof body !== 'string') return null;
   const content = freezeWave2StoreArtifactContentV1(kind, { artifactId, header, body });
-  if (!discardChanges && !isUnchangedWave2StoreCopyContentV1(content, lineage.baseContentHash)) return { state: 'changed' as const };
+  if (!discardChanges && !isUnchangedWave2StoreCopyContentV1(content, lineage.baseContentHash)) return { state: 'changed' as const, revision };
   const next = materializeStoreItemCopyV1({ kind, source }, item, artifactId, scope);
   if (!next || !('body' in next)) return null;
   const personal = Object.fromEntries(Object.entries(header).filter(([key]) => !content || !(key in content.header)));
   return { state: 'ready' as const, update: ArtifactActionInputSchemasV1[ARTIFACT_UPDATE_ACTION_ID_V1].parse({
-    artifactId, expectedRevision: revision, header: { ...personal, ...next.header }, body: next.body }) };
+    artifactId, expectedRevision: expectedRevision ?? revision, header: { ...personal, ...next.header }, body: next.body }) };
 }

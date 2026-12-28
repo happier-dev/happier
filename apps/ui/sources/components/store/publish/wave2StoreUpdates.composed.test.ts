@@ -25,7 +25,8 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { publishCommunityListingToDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
-const { adoptStoreWave2Artifact } = await import('../community/adoptStoreItem');
+const { adoptStoreWave2Artifact, updateStoreCopy } = await import('../community/adoptStoreItem');
+const { Modal } = await import('@/modal');
 const { freezeArtifactForStore } = await import('./freezeArtifactForStore');
 const { buildStorePublishInput } = await import('./storePublication');
 
@@ -139,6 +140,7 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
     const replaceCopy = (next: typeof source, discardChanges?: true) => execute.confirmed('store.adopt', { kind, source: next,
         replaceArtifactId: copyId, ...(discardChanges ? { discardChanges } : {}) }, { surface: 'ui', authority: 'present_user' });
     return { copyId, source, scope: recipientScope, reopen, execute, publishNext, replaceCopy,
+        recipientLifetime: recipientAccount.accountLifetime,
         recipientArtifactIds: () => artifacts.get(recipient)?.list().map(row => row.id),
         publishedHeader: publication?.payload.header };
 }
@@ -187,6 +189,39 @@ it('leaves an edited copy alone until the person discards their changes', async 
 
     expect(await round.replaceCopy(next, true)).toMatchObject({ ok: true });
     expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ markdown: 'Review the release and its notes.' });
+});
+
+it('preserves a copy edited while the Store replacement dialog is open', async () => {
+    const round = await roundTrip('prompt', releasePrompt('Release review', 'Review the release.'));
+    const editCopy = async (markdown: string) => {
+        const { copy } = await round.reopen();
+        expect(await round.execute.confirmed('prompt_doc.update', { artifactId: round.copyId, title: 'Release review', markdown,
+            expectedRevision: { headerVersion: copy.headerVersion, bodyVersion: copy.bodyVersion } },
+        { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    };
+    await editCopy('My checklist.');
+    const next = round.publishNext(releasePrompt('Release review', 'Review the release and its notes.'));
+    const answer = vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
+        const update = buttons?.find(button => button.style === 'destructive')?.onPress;
+        if (!update) throw new Error('Expected the Update choice');
+        if (answer.mock.calls.length === 1) await editCopy('My checklist and a new note.');
+        update();
+    });
+    try {
+        const confirmUpdate = () => updateStoreCopy('prompt', next, round.copyId, round.recipientLifetime);
+        const first = await confirmUpdate().catch((error: unknown) => error);
+        const afterFirst = await round.reopen();
+        expect(JSON.parse(String(afterFirst.copy.body))).toMatchObject({ markdown: 'My checklist and a new note.' });
+        expect(afterFirst.lineage.source).toEqual(round.source);
+        expect(first).toMatchObject({ code: 'version_mismatch' });
+
+        await expect(confirmUpdate()).resolves.toBe(round.copyId);
+        const updated = await round.reopen(next.version);
+        expect(JSON.parse(String(updated.copy.body))).toMatchObject({ markdown: 'Review the release and its notes.' });
+        expect(updated.lineage.source).toEqual(next);
+    } finally {
+        answer.mockRestore();
+    }
 });
 
 it('refuses to replace a document that is not a copy of this listing', async () => {
