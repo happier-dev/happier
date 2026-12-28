@@ -22,7 +22,7 @@ export type McpExecutionSource =
       admittedSessionCustodianAccountId?: string }>;
 
 /** Local-file diagnostic only: names which check refused. Never sent on the wire. */
-export type McpExecutionRefusalBranch = 'session_home_unobserved' | 'session_home_changed' | 'account_home_unobserved';
+export type McpExecutionRefusalBranch = 'account_home_unobserved';
 
 export function refuseMcpExecutionSource(reason: Extract<HostRequesterExecutionIdentity, { kind: 'unknown' }>['reason']
   | 'agent_launch_kind_unavailable', branch?: McpExecutionRefusalBranch): never {

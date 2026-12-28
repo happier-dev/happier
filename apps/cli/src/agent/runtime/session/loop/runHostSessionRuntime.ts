@@ -3037,14 +3037,19 @@ async function runHostedSessionRuntime(
   const managedMcpExplicitlyEmpty = Object.keys(config.resolvedMcpServers ?? {}).length === 0
     && hasExplicitlyEmptyManagedMcpSelection(runtimeSessionMetadataSnapshot ?? runtimeMetadata);
   let mcpExecutionSource: ReturnType<typeof readMcpExecutionSource> | undefined;
-  // The Session socket reports its Home only once connected, which can be after
-  // startup. Bind the first observed Home; a different Home is never accepted
-  // afterwards, and an unobserved Home is never captured as this Session's.
+  // The Session can first learn its Home after startup. A reconnect drops the
+  // observation temporarily, while the Session's admitted carrier stays bound.
   let agentExecutionHome: string | undefined;
+  let lastObservedAgentExecutionHome: string | null | undefined;
   const readAgentExecutionHome = () => {
-    const observed = session.getServerIdentityId() || undefined;
-    agentExecutionHome ??= observed;
-    return observed !== undefined && observed === agentExecutionHome ? observed : undefined;
+    const observed = session.getServerIdentityId();
+    if (observed !== undefined) lastObservedAgentExecutionHome = observed;
+    if (typeof observed === 'string') agentExecutionHome ??= observed;
+    return agentExecutionHome === lastObservedAgentExecutionHome ? agentExecutionHome : undefined;
+  };
+  const refuseAgentExecutionHome = () => {
+    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+      message: 'Requester Session facts are unavailable' });
   };
   // The protected Session credential already binds the requester, Session and
   // Home. A launch preference projection supplies no live Account operation.
@@ -3057,6 +3062,7 @@ async function runHostedSessionRuntime(
       return refuseMcpExecutionSource('requester_authority_unavailable');
     }
     const homeServerIdentityId = readAgentExecutionHome();
+    if (agentExecutionHome && !homeServerIdentityId) return refuseAgentExecutionHome();
     const pending = mcpExecutionSource ?? readMcpExecutionSource({ credentials: runtimeAuthority.sessionCredentials,
       catalogCredentials: runtimeAuthority.accountCredentials, sessionId: currentLifecycleSession.sessionId,
       machineId, serverHttpBaseUrl: sessionOpenContext.home.serverUrl, localWorkflow: config.localWorkflow,
@@ -3078,6 +3084,7 @@ async function runHostedSessionRuntime(
     if (mcpUsesAccountCurrentness && !isSessionOpenAccountCurrent()) {
       return refuseMcpExecutionSource('requester_authority_unavailable');
     }
+    if (agentExecutionHome && !readAgentExecutionHome()) return refuseAgentExecutionHome();
     return source;
   };
   if (!managedMcpExplicitlyEmpty && runtimeAuthority.accountCredentials && (receivesUserMcpServers || agentToolsDelivery !== 'unsupported')) {
@@ -3216,19 +3223,17 @@ async function runHostedSessionRuntime(
       startupRegistrationLifetime.signal.throwIfAborted();
       const operation = readSessionOpenAccountOperation();
       const home = readAgentExecutionHome();
-      if (!home) {
-        return refuseMcpExecutionSource('requester_authority_unavailable',
-          agentExecutionHome ? 'session_home_changed' : 'session_home_unobserved');
-      }
+      if (!home) return refuseAgentExecutionHome();
       if (!operation || !isSessionOpenAccountCurrent() || !await operation.isCurrent(signal)) {
         return refuseMcpExecutionSource('requester_authority_unavailable');
       }
       const source = await readSessionAgentExecutionSource();
       signal?.throwIfAborted();
       startupRegistrationLifetime.signal.throwIfAborted();
+      if (readAgentExecutionHome() !== home) return refuseAgentExecutionHome();
       if (source.kind !== 'requester' || source.identity.kind !== 'isolated'
         || source.identity.accountAutomation || source.hostHomeServerIdentityId !== home
-        || readAgentExecutionHome() !== home || !isSessionOpenAccountCurrent()
+        || !isSessionOpenAccountCurrent()
         || !source.credentials || !sameStoredCredentials(operation.credentials, runtimeAuthority.accountCredentials)
         || readInstallationIdentityIfExistsSync()?.installationId !== source.identity.requester.installationId) {
         return refuseMcpExecutionSource('requester_authority_unavailable');
@@ -3242,7 +3247,8 @@ async function runHostedSessionRuntime(
       }
       signal?.throwIfAborted();
       startupRegistrationLifetime.signal.throwIfAborted();
-      if (!isSessionOpenAccountCurrent() || readAgentExecutionHome() !== home
+      if (readAgentExecutionHome() !== home) return refuseAgentExecutionHome();
+      if (!isSessionOpenAccountCurrent()
         || readInstallationIdentityIfExistsSync()?.installationId !== source.identity.requester.installationId
         || !await operation.isCurrent(signal)) return refuseMcpExecutionSource('requester_authority_unavailable');
       return { requesterIdentity: { kind: 'isolated' as const, requester: source.identity.requester,

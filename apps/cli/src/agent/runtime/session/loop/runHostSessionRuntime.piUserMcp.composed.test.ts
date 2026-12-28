@@ -209,7 +209,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   const noManagedMcp = kind.startsWith('no-mcp-provider') || kind === 'no-mcp-plugin-exec-refusal' || childCase
     || kind === 'pre-connect-parent-carrier';
   // The Session socket reports its Home only after it connects.
-  let observedHome: string | undefined = kind === 'missing-home' || kind === 'pre-connect-parent-carrier' ? undefined : 'srv_pi_owner';
+  let observedHome: string | null | undefined = kind === 'missing-home' || kind === 'pre-connect-parent-carrier' ? undefined : 'srv_pi_owner';
   const mode = kind === 'no-mcp-provider-e2ee' ? 'e2ee' : 'plain';
   const { projectSessionAccessCapabilitiesV1, SessionEffectiveAccessV1Schema } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
   const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
@@ -717,15 +717,28 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       const resolver = live.readControls()?.resolveAccountSettingsSnapshot;
       expect(live.parent.mcpServers).toEqual({});
       // Before connect, the Home is unknown: Agent execution and managed MCP refuse.
-      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+      const noRequesterHome = { code: 'requester_admitted_facts_unavailable' };
+      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
       await expect(resolver?.({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
       // An attached Run started after connect is admitted.
       observedHome = 'srv_pi_owner';
       expect(await resolver?.readAgentExecutionContext?.()).toMatchObject({
         requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false });
+      // Reconnecting temporarily removes the feature snapshot for the same Session.
+      observedHome = undefined;
+      expect(await resolver?.readAgentExecutionContext?.()).toMatchObject({
+        requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false });
       // Once bound, a different Home is refused.
       observedHome = 'srv_foreign';
-      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
+      await expect(resolver?.({ mcpServerCatalog: true })).rejects.toMatchObject(noRequesterHome);
+      observedHome = undefined;
+      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
+      observedHome = null;
+      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
+      observedHome = 'srv_pi_owner';
+      expect(await resolver?.readAgentExecutionContext?.()).toMatchObject({
+        requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false });
     } finally { await live.stop(); }
     return;
   }
