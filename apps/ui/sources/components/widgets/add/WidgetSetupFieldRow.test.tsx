@@ -21,6 +21,10 @@ import {
 } from '../../../../../../packages/plugin-sdk/examples/public-authoring/inputTypes';
 import { ANALYTICS_VIEW_WIDGET_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import {
+    PluginUiPresentationHostProviderInternal,
+    type PluginUiPresentationHost,
+} from '../../../../../../packages/plugin-ui/src/presentationHost/context';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { WidgetSetupFieldRow, type WidgetSetupFieldChange } from './WidgetSetupFieldRow';
 import type { WidgetSetupField } from './widgetSetupModel';
@@ -797,6 +801,69 @@ it('never reads a stored id as the name of a choice while its choices load', asy
     const sales = { value: viewId, label: 'Sales' };
     await screen.update(<WidgetSetupFieldRow {...props} row={{ kind: 'pinned', value: sales, label: 'Sales' }} options={[sales]} optionsStatus="ready" />);
     expect(screen.getTextContent()).toContain('Sales');
+});
+
+describe('a widget choice repair', () => {
+    function MountedChoices(props: { close: () => void; children: React.ReactNode }) {
+        return <>{props.children}</>;
+    }
+    const host: PluginUiPresentationHost = {
+        renderCodeBlock: () => null,
+        renderIcon: () => null,
+        renderMarkdown: () => null,
+        // Render the browser's floating surface in place, keeping its dismissal callback.
+        renderPopover: input => <MountedChoices close={input.onRequestClose}>
+            {input.content({ maxHeight: 240, requestClose: input.onRequestClose })}
+        </MountedChoices>,
+    };
+    const row = (optionsStatus: 'loading' | 'ready' | 'failed', focusRequest: number) => (
+        <PluginUiPresentationHostProviderInternal host={host}>
+            <WidgetSetupFieldRow
+                entry={{ field: { path: 'target', title: 'Target', widget: 'select', optionsSourceId: 'targets' } }}
+                row={{ kind: 'needed' }}
+                plainValue="removed"
+                options={optionsStatus === 'ready'
+                    ? [{ value: 'ready', label: 'Available target', description: 'The current target' }]
+                    : []}
+                optionsStatus={optionsStatus}
+                focusRequest={focusRequest}
+                phone={false}
+                onChange={() => {}}
+                testID="repair.target"
+            />
+        </PluginUiPresentationHostProviderInternal>
+    );
+
+    it('waits to open repair choices until the options arrive', async () => {
+        const screen = await renderScreen(row('loading', 1));
+        try {
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('ready', 1));
+            expect(screen.findByTestId('repair.target.option.0')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('dismisses repair choices during refresh and opens again only on another request', async () => {
+        const screen = await renderScreen(row('ready', 1));
+        try {
+            expect(screen.findByTestId('repair.target.option.0')).not.toBeNull();
+            await screen.update(row('loading', 1));
+            // Exercise the callback used by Escape, across the portal boundary.
+            const choices = screen.findByType(MountedChoices);
+            await act(async () => { choices.props.close(); });
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('failed', 1));
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('ready', 1));
+            expect(screen.findAllByType(MountedChoices)).toHaveLength(0);
+            await screen.update(row('ready', 2));
+            expect(screen.findByTestId('repair.target.option.0')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
 });
 
 describe('a sourced input with nothing to choose (DESIGN-1118-B M6)', () => {

@@ -92,7 +92,7 @@ export function HappierChoiceField<Value = string>(
      * the field's spoken name.
      */
     fact?: HappierFieldFact;
-    /** Each new positive value shows the rows now; a host's repair or keyboard hand-off. */
+    /** Each new positive value shows the rows once the field is enabled. */
     openRequest?: number;
     /**
      * One action after the choices, under a divider ("New folder…"): it makes a choice rather than being one, so it
@@ -121,11 +121,18 @@ export function HappierChoiceField<Value = string>(
     triggerTestID?: string;
   }>,
 ) {
-  const { theme } = props;
+  const { theme, openRequest } = props;
   const [open, setOpen] = useState(false);
+  const disabled = props.disabled === true || props.busy === true;
+  const handledOpenRequest = useRef<number | null>(null);
   useEffect(() => {
-    if (props.openRequest) setOpen(true);
-  }, [props.openRequest]);
+    if (!openRequest) {
+      handledOpenRequest.current = null;
+    } else if (!disabled && openRequest !== handledOpenRequest.current) {
+      handledOpenRequest.current = openRequest;
+      setOpen(true);
+    }
+  }, [disabled, openRequest]);
   const palette =
     useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const localization = useOptionalHappierUiLocalization();
@@ -133,7 +140,6 @@ export function HappierChoiceField<Value = string>(
   const captionStyle = useHappierTypeRoleStyle('micro', theme);
   // The value takes the host's regular face, as a text field's value does (the box sets its size).
   const valueFace = useHappierTypeRoleStyle('meta', theme).fontFamily;
-  const disabled = props.disabled === true || props.busy === true;
   const plan = planHappierSelectOptions({ ...props, disabled });
   const chosen = plan.options.filter((entry) => entry.selected);
   // One choice is named; several are counted, so the trigger stays one line.

@@ -452,13 +452,14 @@ export function WidgetSetupOptionsNotice(props: Readonly<{
 type ChoiceControls = Parameters<NonNullable<React.ComponentProps<typeof HappierInputField<JsonValue>>['renderChoiceControls']>>[0];
 function WidgetChoiceControls(props: Readonly<{ control: ChoiceControls; label: string }>) {
     const { control, label } = props;
-    const commands = useCurrentUiContextLocalCommands(control.disabled ? [] : [
-        { key: 'open', title: `${t('common.open')}: ${label}`, invoke: value => control.onOpenChange(typeof value === 'boolean' ? value : !control.open) },
+    const commands = useCurrentUiContextLocalCommands([
+        ...(control.disabled ? [] : [{ key: 'open', title: `${t('common.open')}: ${label}`,
+            invoke: (value: unknown) => control.onOpenChange(typeof value === 'boolean' ? value : !control.open) }]),
         ...(control.open ? [{ key: 'close', title: `${t('common.close')}: ${label}`, invoke: () => control.onOpenChange(false) }] : []),
-        ...(control.open && control.searchable ? [{ key: 'search', title: `${t('common.search')}: ${label}`,
+        ...(control.open && control.searchable && !control.disabled ? [{ key: 'search', title: `${t('common.search')}: ${label}`,
             invoke: (value: unknown) => { if (typeof value === 'string') control.onQueryChange(value); } }] : []),
     ], { unbound: 'local' });
-    return <>{control.render({ onOpenChange: next => { void commands.invoke('open', next); },
+    return <>{control.render({ onOpenChange: next => { void commands.invoke(next ? 'open' : 'close', next); },
         onQueryChange: value => { void commands.invoke('search', value); } })}</>;
 }
 
