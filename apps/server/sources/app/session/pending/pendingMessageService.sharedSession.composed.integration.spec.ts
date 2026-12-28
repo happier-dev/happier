@@ -888,6 +888,54 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(submissions.map(({ requestId }) => requestId)).toEqual(["request-unanswered", "request-unanswered", "request-next"]);
     });
 
+    it("runs a waiting Home Cloud message with the sign-in that edited it last", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await createSession(owner.id);
+        const homeId = await getOrCreateServerIdentityId();
+        const placement = { kind: "home", homeId, accountId: owner.id, sessionId: session.id } as const;
+        const publisher = { ...placement, publisherGeneration: 4n };
+        const activeAt = new Date(4_000);
+        await db.session.update({ where: { id: session.id }, data: {
+            encryptionMode: "plain", active: true, runtimeMachineTarget: placement,
+            lastActiveAt: activeAt, publisherGeneration: publisher.publisherGeneration, publisherGenerationLastActiveAt: activeAt,
+        } });
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
+        // As the App writes it: the words with the request of the person who edits them.
+        const plainText = (text: string) => ({ t: "plain" as const, v: buildProtectedSessionInputTextRecordV1({
+            text, admission: buildTrustedHostSessionInputAdmissionV1("ui"), meta: { sentFrom: "web" } }) });
+        for (const [author, localId] of [[owner.id, "edited-by-editor"], [editor.id, "edited-by-owner"], [owner.id, "edited-by-token"]] as const) {
+            expect(await enqueueAdmittedHomeCloudInput({
+                placement, localId, text: "first words", requester: { accountId: author, requestId: `request-${localId}`, authentication },
+                reportPublicationFailure: error => { throw error; },
+            })).toMatchObject({ ok: true, didWrite: true });
+        }
+        expect(await updatePendingMessage({ actorUserId: editor.id, sessionId: session.id, localId: "edited-by-editor",
+            content: plainText("editor words") })).toMatchObject({ ok: true });
+        expect(await updatePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: "edited-by-owner",
+            content: plainText("owner words") })).toMatchObject({ ok: true });
+        expect(await updatePendingMessageWithAuthentication({ actorUserId: owner.id, sessionId: session.id, localId: "edited-by-token",
+            content: plainText("token words"), authentication: { ...authentication, authority: "account_automation" } })).toMatchObject({ ok: true });
+
+        const turns: Array<Readonly<{ localId: string; text: string; accountId: string; authority: string }>> = [];
+        await drainHomeCloudPendingInputs({
+            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default", modelRef: "automatic",
+            reportPublicationFailure: error => { throw error; },
+            dispatchTurn: async ({ turn, localId }) => {
+                turns.push({ localId, text: turn.text, accountId: turn.requester.accountId,
+                    authority: turn.requester.authentication.authority });
+                expect(await resolveAcceptedPendingDeliveryWithAuthority({ actorUserId: owner.id, sessionId: session.id,
+                    publisherAuthority: publisher, localId })).toMatchObject({ ok: true, didResolve: true });
+            },
+        });
+        expect(turns).toEqual([
+            { localId: "edited-by-editor", text: "editor words", accountId: editor.id, authority: "present_user" },
+            { localId: "edited-by-owner", text: "owner words", accountId: owner.id, authority: "present_user" },
+            { localId: "edited-by-token", text: "token words", accountId: owner.id, authority: "account_automation" },
+        ]);
+    });
+
     it("sends a message again without the key packet a computer was given for the first one", async () => {
         const owner = await createAccount("send-as-new-machine-bootstrap");
         const session = await createSession(owner.id);

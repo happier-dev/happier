@@ -4069,6 +4069,7 @@ export async function updatePendingMessage(params: {
                     discardedReason: true,
                     inputAdmissionReceipt: true,
                     replyProgress: true,
+                    requesterBootstrap: true,
                 },
             });
             if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) {
@@ -4134,6 +4135,8 @@ export async function updatePendingMessage(params: {
                 admittedTarget: retainedReceipt?.admittedTarget,
                 callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant,
                 sentByEmbedVisitor: params.authentication.sentByEmbedVisitor });
+            // The Home's own provider acts for whoever wrote the words it runs, with that person's sign-in.
+            const cloudRequester = readHomeCloudPendingRequester(existing.requesterBootstrap);
 
             await tx.sessionPendingMessage.update({
                 where: { sessionId_localId: { sessionId, localId } },
@@ -4147,6 +4150,9 @@ export async function updatePendingMessage(params: {
                     requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull,
                     authorAccountId: deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt }),
                     inputAdmissionReceipt,
+                    ...(cloudRequester ? { requesterBootstrap: storeHomeCloudPendingRequester({
+                        accountId: actorUserId, requestId: cloudRequester.requestId, authentication: params.authentication,
+                    }) } : {}),
                     ...(replacementLocalId
                         ? {
                             localId: replacementLocalId,
