@@ -1023,6 +1023,48 @@ describe('injected browser diagnostics collector', () => {
         expect(serialized).toContain('session-secret');
     });
 
+    it.each([
+        { key: 'draft', expected: 'keys' },
+        { key: 'k'.repeat(270 * 1024), expected: 'degraded' },
+    ])('preserves the matching storage inventory fallback ($expected)', async ({ key, expected }) => {
+        const mod = await loadInjectedPageModule();
+        const build = mod?.buildInjectedBrowserDiagnosticsScript;
+        const parse = mod?.parseInjectedBrowserDiagnosticsMessage;
+        if (!build || !parse) throw new Error('Missing injected diagnostics runtime');
+        const entries = { [key]: 'd'.repeat(270 * 1024), theme: 'dark' };
+        const keys = Object.keys(entries);
+        const messages = executeInjectedDiagnosticsScript(build({
+            ...expectedCollector,
+            version: '1.0.0',
+            ownerDiagnosticsValueCapture: true,
+        }), {
+            localStorage: {
+                length: keys.length,
+                key: (index) => keys[index] ?? null,
+                getItem: (name) => entries[name] ?? null,
+            },
+        });
+        const events = messages.flatMap((message) => {
+            const result = parse(message, expectedCollector, { valueCapture: true });
+            expect(result).toMatchObject({ ok: true });
+            return [...(result?.events ?? [])];
+        });
+        const inventory = events.find((event) => event.kind === 'storage.keyInventory'
+            && event.data?.storageType === 'localStorage');
+        const degraded = events.find((event) => event.kind === 'collector.degraded');
+        if (expected === 'degraded') {
+            expect(inventory).toBeUndefined();
+            expect(degraded).toMatchObject({ data: { reasonCode: 'batch_truncated' } });
+        } else {
+            expect(inventory).toMatchObject({
+                data: { keyCount: 2, keys: ['draft', 'theme'], keysTruncated: false },
+                redaction: { level: 'metadataOnly', truncated: true },
+            });
+            expect(inventory?.data).not.toHaveProperty('entries');
+            expect(degraded).toBeUndefined();
+        }
+    });
+
     it('captures sendBeacon metadata (sanitized url + queued byte count) without the payload', async () => {
         const mod = await loadInjectedPageModule();
 

@@ -70,7 +70,7 @@ export const INJECTED_LIFECYCLE_BOOTSTRAP = `
     }
   }
 
-  function postEvents(events) {
+  function postEvents(events, reduceEvents) {
     if (!presentationActive) return;
     if (!events.length) return;
     var batch = {
@@ -83,6 +83,10 @@ export const INJECTED_LIFECYCLE_BOOTSTRAP = `
       events: events
     };
     var serialized = JSON.stringify(batch);
+    if (serialized.length > maxBatchBytes && reduceEvents) {
+      batch.events = reduceEvents();
+      serialized = JSON.stringify(batch);
+    }
     if (serialized.length > maxBatchBytes) {
       serialized = JSON.stringify(Object.assign({}, batch, {
         events: [baseEvent('pageInfo', 'collector.degraded', { reasonCode: 'batch_truncated' })]

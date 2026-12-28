@@ -606,8 +606,10 @@ The view subscription returns retained history on bootstrap or reconnect; subseq
 responses use its existing revision cursor and contain only events added or changed
 after that cursor. Repeated equal events do not advance it.
 Admitted owner-value capture preserves injected console, body, header, and storage text
-without a separate 4,096-character cutoff. Existing transport boundaries and destination
-redaction still apply. Reading a cloned response body does not delay the page's fetch response.
+without a separate 4,096-character cutoff. If storage values would exceed the injected batch
+budget, the collector sends the inventory keys and marks the omitted values as truncated.
+If even the keys exceed the budget, the existing batch fallback applies. Destination
+redaction still applies. Reading a cloned response body does not delay the page's fetch response.
 
 The unreleased 0.3 CDP mapper correlates request, response, completion and ExtraInfo
 notifications in that existing per-view store, including redirect hops. It exposes
