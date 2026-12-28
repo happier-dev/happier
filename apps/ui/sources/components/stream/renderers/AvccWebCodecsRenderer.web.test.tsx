@@ -113,6 +113,7 @@ describe('AvccWebCodecsRenderer web', () => {
         if (!('AvccWebCodecsRenderer' in mod)) return;
 
         const diagnostics: unknown[] = [];
+        const onFailure = vi.fn();
         const adapter = {
             isSupported: () => ({ ok: false as const, reasonCode: 'webcodecs_unavailable' as const }),
             configure: vi.fn(),
@@ -124,6 +125,7 @@ describe('AvccWebCodecsRenderer web', () => {
             <mod.AvccWebCodecsRenderer
                 adapter={adapter}
                 chunks={[avccEnvelope(0x01, [1, 0x64, 0, 0x28])]}
+                onFailure={onFailure}
                 onDiagnostic={(diagnostic) => diagnostics.push(diagnostic)}
                 testID="avcc"
             />,
@@ -131,6 +133,7 @@ describe('AvccWebCodecsRenderer web', () => {
         await flushHookEffects({ cycles: 2, turns: 2 });
 
         expect(diagnostics).toEqual([{ reasonCode: 'webcodecs_unavailable' }]);
+        expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reasonCode: 'webcodecs_unavailable' });
         expect(adapter.configure).not.toHaveBeenCalled();
         expect(adapter.decode).not.toHaveBeenCalled();
     });
@@ -168,6 +171,61 @@ describe('AvccWebCodecsRenderer web', () => {
                 chunks={[avccEnvelope(0x01, [1, 0x64, 0, 0x28]), avccEnvelope(0x02, [0x65])]} testID="avcc" />);
             await act(async () => fail());
             expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reasonCode: 'webcodecs_decoder_error' });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('ends the stream once when the browser refuses a frame at once', async () => {
+        const { AvccWebCodecsRenderer } = await import('./AvccWebCodecsRenderer.web');
+        const decode = vi.fn(() => { throw new DOMException('private decoder details', 'DataError'); });
+        class Decoder {
+            configure() {}
+            decode = decode;
+            close() {}
+        }
+        vi.stubGlobal('VideoDecoder', Decoder);
+        vi.stubGlobal('EncodedVideoChunk', class {});
+        try {
+            const onFailure = vi.fn();
+            await renderScreen(<AvccWebCodecsRenderer onFailure={onFailure}
+                chunks={[avccEnvelope(0x01, [1, 0x64, 0, 0x28]), avccEnvelope(0x02, [0x65]), avccEnvelope(0x03, [0x41])]} testID="avcc" />);
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reasonCode: 'webcodecs_decode_failed' });
+            expect(decode).toHaveBeenCalledOnce();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('waits for the next complete picture when the stream starts between two', async () => {
+        const { AvccWebCodecsRenderer } = await import('./AvccWebCodecsRenderer.web');
+        const decoded: string[] = [];
+        class Decoder {
+            constructor(private readonly init: { output: (frame: object) => void }) {}
+            configure() {}
+            decode(chunk: { type: string }) {
+                // A browser refuses a delta until it has had a key frame.
+                if (chunk.type === 'delta' && decoded.length === 0) throw new DOMException('A key frame is required', 'DataError');
+                decoded.push(chunk.type);
+                queueMicrotask(() => this.init.output({ close() {} }));
+            }
+            close() {}
+        }
+        vi.stubGlobal('VideoDecoder', Decoder);
+        vi.stubGlobal('EncodedVideoChunk', class { type: string; constructor(init: { type: string }) { this.type = init.type; } });
+        try {
+            const onFailure = vi.fn();
+            const onDecoded = vi.fn();
+            const onDiagnostic = vi.fn();
+            await renderScreen(<AvccWebCodecsRenderer onFailure={onFailure} onDecoded={onDecoded} onDiagnostic={onDiagnostic}
+                chunks={[avccEnvelope(0x01, [1, 0x64, 0, 0x28]), avccEnvelope(0x03, [0x41]), avccEnvelope(0x02, [0x65])]} testID="avcc" />);
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            expect(decoded).toEqual(['key']);
+            expect(onDecoded).toHaveBeenCalledOnce();
+            // The player takes a diagnostic for the end of the stream and removes the picture.
+            expect(onDiagnostic).not.toHaveBeenCalled();
+            expect(onFailure).not.toHaveBeenCalled();
         } finally {
             vi.unstubAllGlobals();
         }

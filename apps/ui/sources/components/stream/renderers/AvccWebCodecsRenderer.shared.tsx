@@ -94,7 +94,9 @@ export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.
     React.useEffect(() => {
         const support = adapter.isSupported();
         if (!support.ok) {
-            onDiagnostic?.(sanitizedDiagnostic(support.reasonCode));
+            const diagnostic = sanitizedDiagnostic(support.reasonCode);
+            onDiagnostic?.(diagnostic);
+            onFailure?.(diagnostic);
             return;
         }
 
@@ -140,12 +142,12 @@ export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.
                     }
                     if (chunk.type === 'keyframe' || chunk.type === 'delta') {
                         try {
-                            await adapter.decode({
+                            const decoded = await adapter.decode({
                                 type: chunk.type,
                                 payload: chunk.payload,
                             });
                             if (!lifetime.active) return;
-                            onDecoded?.();
+                            if (decoded !== false) onDecoded?.();
                         } catch {
                             if (lifetime.active) onDiagnostic?.(sanitizedDiagnostic('webcodecs_decode_failed'));
                         }

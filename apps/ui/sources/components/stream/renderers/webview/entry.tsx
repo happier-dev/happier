@@ -13,6 +13,7 @@ const root = createRoot(document.getElementById('root')!);
 const onDecoded = () => send('decoded');
 const onConsumed = () => send('consumed');
 const onDiagnostic: NonNullable<React.ComponentProps<typeof AvccWebCodecsRenderer>['onDiagnostic']> = (value) => send('diagnostic', value);
+const onFailure: NonNullable<React.ComponentProps<typeof AvccWebCodecsRenderer>['onFailure']> = (value) => send('failure', value);
 const onReconfigured: NonNullable<React.ComponentProps<typeof AvccWebCodecsRenderer>['onReconfigured']> = (value) => send('reconfigured', value);
 let stopped = false;
 let frameAccessibilityLabel: string | undefined;
@@ -43,7 +44,7 @@ function receiveDocument(event: Event) {
 }
 function renderFrames(chunks: readonly Uint8Array[], reportConsumption: boolean) {
     flushSync(() => root.render(<AvccWebCodecsRenderer chunks={chunks} frameAccessibilityLabel={frameAccessibilityLabel}
-        onDecoded={onDecoded} onDiagnostic={onDiagnostic} onReconfigured={onReconfigured}
+        onDecoded={onDecoded} onDiagnostic={onDiagnostic} onFailure={onFailure} onReconfigured={onReconfigured}
         onConsumed={reportConsumption ? onConsumed : undefined}
         style={{ width: '100%', height: '100%' }} testID="native-stream" />));
 }

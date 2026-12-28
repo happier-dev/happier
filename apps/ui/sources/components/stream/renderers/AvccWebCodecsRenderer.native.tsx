@@ -30,12 +30,12 @@ function Decoder(props: AvccWebCodecsRendererProps & { onProcessLost: () => void
                 sendPending();
                 completed?.onConsumed?.();
             }
-            if (event.type === 'diagnostic') {
+            if (event.type === 'diagnostic' || event.type === 'failure') {
                 const payload = event.payload as { reasonCode?: unknown } | null;
                 if (typeof payload?.reasonCode === 'string') {
                     const diagnostic = createLiveStreamPlayerDiagnostic({ reasonCode: payload.reasonCode });
-                    latest.onDiagnostic?.(diagnostic);
-                    latest.onFailure?.(diagnostic);
+                    if (event.type === 'diagnostic') latest.onDiagnostic?.(diagnostic);
+                    else latest.onFailure?.(diagnostic);
                 }
             }
             if (event.type === 'reconfigured') latest.onReconfigured?.(event.payload as LiveStreamPlayerRenderEvent);
