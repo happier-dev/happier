@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **5,288 symbols** across **65 entrypoints**:
-1,970 values and 3,318 types. This page is the index — it answers
+The SDK exports **5,289 symbols** across **65 entrypoints**:
+1,971 values and 3,318 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -65,7 +65,7 @@ catch.
 | `@happier-dev/plugin-sdk/managed-services` | author | daemon | 6 | 39 |
 | `@happier-dev/plugin-sdk/managed-services/native` | author | daemon | 3 | 4 |
 | `@happier-dev/plugin-sdk/manifest` | author | any | 13 | 58 |
-| `@happier-dev/plugin-sdk/mcp` | author | daemon | 1 | 47 |
+| `@happier-dev/plugin-sdk/mcp` | author | daemon | 2 | 47 |
 | `@happier-dev/plugin-sdk/notifications` | author | any | 0 | 12 |
 | `@happier-dev/plugin-sdk/protocol` | author | any | 253 | 105 |
 | `@happier-dev/plugin-sdk/providers` | author | any | 38 | 79 |
@@ -426,11 +426,11 @@ Anywhere. Source: `src/manifest/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/mcp — 48 exports">
+<Accordion title="@happier-dev/plugin-sdk/mcp — 49 exports">
 
 Daemon only. Source: `src/mcp/index.ts`.
 
-**Values** — `normalizeDetectedMcpServerV1`
+**Values** — `MCP_APP_TOOL_ITEM_META_KEY`, `normalizeDetectedMcpServerV1`
 
 **Types** — `DetectedMcpServerV1`, `DiscoveryWarning`, `McpAnnotations`, `McpBlobResourceContents`, `McpClient`, `McpDiscoveredEndpoint`, `McpDiscoveredServer`, `McpDiscoveryHandler`, `McpDiscoveryRequest`, `McpDiscoveryResult`, `McpDiscoverySourceContribution`, `McpDiscoverySourceRef`, `McpElicitationMode`, `McpGetPromptRequest`, `McpGetPromptResult`, `McpIcon`, `McpListToolsRequest`, `McpPageOptions`, `McpPageRequest`, `McpPrompt`, `McpPromptArgument`, `McpPromptContent`, `McpPromptMessage`, `McpPromptPage`, `McpReadResourceRequest`, `McpReadResourceResult`, `McpRegistrationApi`, `McpResource`, `McpResourceContents`, `McpResourcePage`, `McpResourceTemplate`, `McpResourceTemplatePage`, `McpResourceUpdatedEvent`, `McpServerContribution`, `McpServerRef`, `McpServerRuntime`, `McpServerSummary`, `McpServerTransport`, `McpService`, `McpSubscribeResourceRequest`, `McpTextResourceContents`, `McpTool`, `McpToolCallContent`, `McpToolCallRequest`, `McpToolCallResult`, `McpToolPage`, `McpToolPageOptions`
 
