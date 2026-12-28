@@ -10,6 +10,8 @@ import { resolveProviderBindingDeclarationCompatibilityV1 } from '@happier-dev/p
 import type { Api, Model, SimpleStreamOptions, StreamFunction } from 'pi-ai-180';
 import { activate, PLUGIN_MANIFEST } from '../index.js';
 import { buildPiRuntimeModelsSnapshot } from './models/catalog.js';
+import { buildPiRpcArgs } from './runtime/rpc/args.js';
+import { normalizePiThinkingLevel } from '../protocol/thinking.js';
 
 // The models.json file is the native configuration boundary. Registration and
 // materialization use the real admitted plugin contribution.
@@ -19,6 +21,8 @@ describe('Pi selected Provider binding', () => {
     { offered: ['low', 'medium', 'high', 'xhigh'], requested: 'xhigh', effective: 'xhigh' },
     { offered: ['low', 'high', 'max'], requested: 'max', effective: 'max' },
     { offered: ['low', 'medium'], requested: 'high', effective: 'medium' },
+    { offered: ['low', 'medium'], requested: undefined, effective: 'medium' },
+    { offered: ['low', 'medium'], requested: 'low', effective: 'low' },
   ] as const;
   it.each(protocols.flatMap(protocol => efforts.map(effort => ({ protocol, ...effort }))))(
     'sends $effective when $requested is selected on $protocol with $offered', async ({ protocol, offered, requested, effective }) => {
@@ -44,40 +48,78 @@ describe('Pi selected Provider binding', () => {
     const modelsPath = join(dir, relativePath);
     await writeFile(modelsPath, utf8);
     const { ModelRuntime } = await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/model-runtime.js', import.meta.url).href);
-    const { getSupportedThinkingLevels, clampThinkingLevel }: typeof import('pi-ai-180') =
+    const { createAgentSession }: Pick<typeof import('pi-coding-agent-180'), 'createAgentSession'> =
+      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/sdk.js', import.meta.url).href);
+    const { SessionManager }: Pick<typeof import('pi-coding-agent-180'), 'SessionManager'> =
+      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/session-manager.js', import.meta.url).href);
+    const { SettingsManager }: Pick<typeof import('pi-coding-agent-180'), 'SettingsManager'> =
+      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/settings-manager.js', import.meta.url).href);
+    const { getSupportedThinkingLevels }: typeof import('pi-ai-180') =
       await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-ai-180/dist/models.js', import.meta.url).href);
     const runtime = await ModelRuntime.create({ modelsPath, authPath: join(dir, 'auth.json'), modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
     const nativeModel: Model<Api> | undefined = runtime.getModel('happier-provider', model.id);
     if (!nativeModel) throw new Error(runtime.getError() ?? 'Missing model in the native registry');
-    const thinkingLevel = clampThinkingLevel(nativeModel, requested);
+    expect(getSupportedThinkingLevels(nativeModel)).toEqual(['off', ...offered]);
     const { streamSimple }: { streamSimple: StreamFunction<Api, SimpleStreamOptions> } =
       await import(/* @vite-ignore */ new URL(`../../../../../node_modules/pi-ai-180/dist/api/${nativeModel.api}.js`, import.meta.url).href);
-    let payload: unknown;
-    const stream = streamSimple(nativeModel, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
-      apiKey: 'fixture-key',
-      reasoning: thinkingLevel === 'off' ? undefined : thinkingLevel,
-      fetch: async () => { throw new Error('Unexpected network request'); },
-      onPayload(body) {
-        payload = body;
-        throw new Error('Stop before sending the request');
-      },
-    });
-    const result = await stream.result();
-    expect(payload, result.errorMessage).toBeDefined();
-    if (protocol !== 'anthropic' || requested !== 'high') {
-      const expected = protocol === 'openai-chat' ? { reasoning_effort: effective }
-        : protocol === 'openai-responses' ? { reasoning: { effort: effective } }
-        : { thinking: { type: 'adaptive' }, output_config: { effort: effective } };
-      expect(payload).toMatchObject(expected);
-    } else {
-      expect(payload).toMatchObject({ thinking: { type: 'enabled' } });
+    const sessionDir = join(dir, 'sessions');
+    let sessionFile: string | undefined;
+    for (const isReopen of [false, true]) {
+      const sessionManager = sessionFile ? SessionManager.open(sessionFile, sessionDir) : SessionManager.create(dir, sessionDir);
+      const args = buildPiRpcArgs({
+        providerModelId: model.id, thinkingLevel: requested, resumeSessionId: sessionFile, sessionDirectory: sessionDir,
+      });
+      const thinkingArg = args.indexOf('--thinking');
+      expect(thinkingArg === -1).toBe(requested === undefined);
+      const { session } = await createAgentSession({
+        cwd: dir, agentDir: dir, modelRuntime: runtime, model: nativeModel, sessionManager, noTools: 'all',
+        settingsManager: SettingsManager.inMemory({ defaultThinkingLevel: isReopen ? 'low' : 'high' }),
+        ...(thinkingArg === -1 ? {} : { thinkingLevel: normalizePiThinkingLevel(args[thinkingArg + 1])! }),
+      });
+      try {
+        expect(session.thinkingLevel).toBe(effective);
+        const snapshot = buildPiRuntimeModelsSnapshot({
+          providerConnectionId: selection.connectionId,
+          providerModelId: model.id,
+          state: { model: session.model, thinkingLevel: session.thinkingLevel },
+        });
+        expect(snapshot?.currentReasoningEffort?.value).toBe(effective);
+        const effort = snapshot?.models?.[0]?.modelOptions?.[0];
+        expect(effort?.currentValue).toBe(effective);
+        if (effective === 'xhigh' || effective === 'max') {
+          expect(effort?.options?.find(choice => choice.value === effective)?.name)
+            .toBe(effective === 'xhigh' ? 'XHigh' : 'Max');
+        }
+        let payload: unknown;
+        const prompt = { role: 'user' as const, content: 'Hello', timestamp: 0 };
+        const stream = streamSimple(nativeModel, { messages: [prompt] }, {
+          apiKey: 'fixture-key',
+          reasoning: session.thinkingLevel === 'off' ? undefined : session.thinkingLevel,
+          fetch: async () => { throw new Error('Unexpected network request'); },
+          onPayload(body) {
+            payload = body;
+            throw new Error('Stop before sending the request');
+          },
+        });
+        const result = await stream.result();
+        expect(payload, result.errorMessage).toBeDefined();
+        if (protocol !== 'anthropic' || offered.length !== 2) {
+          const expected = protocol === 'openai-chat' ? { reasoning_effort: effective }
+            : protocol === 'openai-responses' ? { reasoning: { effort: effective } }
+            : { thinking: { type: 'adaptive' }, output_config: { effort: effective } };
+          expect(payload).toMatchObject(expected);
+        } else {
+          expect(payload).toMatchObject({ thinking: { type: 'enabled' } });
+        }
+        if (!isReopen) {
+          sessionManager.appendMessage(prompt);
+          sessionFile = sessionManager.getSessionFile();
+          expect(sessionFile).toBeDefined();
+        }
+      } finally {
+        session.dispose();
+      }
     }
-    expect(buildPiRuntimeModelsSnapshot({
-      providerConnectionId: selection.connectionId,
-      providerModelId: model.id,
-      state: { model: nativeModel, thinkingLevel },
-    })?.currentReasoningEffort?.value).toBe(effective);
-    expect(getSupportedThinkingLevels(nativeModel)).toEqual(['off', ...offered]);
   });
 
   const museProvider = { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' };

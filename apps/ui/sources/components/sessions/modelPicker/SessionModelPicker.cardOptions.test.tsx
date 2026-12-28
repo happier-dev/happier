@@ -5,7 +5,9 @@
  */
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { buildProviderReasoningModelOptions } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { renderScreen } from '@/dev/testkit';
 import { SessionModelPicker } from './SessionModelPicker';
@@ -58,7 +60,7 @@ function row(modelId: string, name: string, managed = false) {
   };
 }
 
-function groups(rows: ReturnType<typeof row>[]) {
+function groups(rows: Array<Omit<ReturnType<typeof row>, 'descriptor'> & { descriptor: ProviderModelDescriptorV1 }>) {
   return [
     {
       connectionId,
@@ -78,6 +80,34 @@ function groups(rows: ReturnType<typeof row>[]) {
 }
 
 describe('SessionModelPicker model cards', () => {
+  it.each([undefined, 'low'] as const)('shows a selection only for an explicitly chosen Provider effort (%s)', async effort => {
+    const brief = row('brief', 'Brief');
+    const screen = await renderScreen(
+      <SessionModelPicker
+        multiColumn
+        agentTargetKey={AGENT}
+        nativeModels={[]}
+        providerGroups={groups([{
+          ...brief,
+          descriptor: {
+            ...brief.descriptor,
+            modelOptions: [...buildProviderReasoningModelOptions({ supportedLevels: ['low', 'medium'] })],
+          },
+        }])}
+        providerProjectionAuthoritative
+        selected={brief.ref}
+        modelOptionOverrides={effort ? { reasoning_effort: effort } : {}}
+        onSelectOptionControlValue={vi.fn()}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    const choice = (value: string) => screen.findByTestId(`model-picker-overlay-selected-option-control-option:reasoning_effort:${value}`);
+    expect(choice('low')?.props.accessibilityState.checked).toBe(effort === 'low');
+    expect(choice('medium')?.props.accessibilityState.checked).toBe(false);
+    await screen.unmount();
+  });
+
   it.each([false, true])('draws options only on the selected card, even when other cards declare their own (managed %s)', async managed => {
     const lightning = row('nvidia/nemotron-3.5-lightning', 'Nemotron 3.5 Lightning 30B');
     const free = row('nvidia/nemotron-3.5-lightning-free', 'Nemotron 3.5 Lightning Free', managed);

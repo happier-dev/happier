@@ -696,6 +696,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         return computeAcpConfigOptionControlsForProvider({
             providerId: props.agentTargetKey,
             configOptions: descriptor?.modelOptions,
+            modelScope: { modelId: selected.modelId },
             overrides: Object.fromEntries(Object.entries(props.modelOptionOverrides ?? {})
                 .map(([id, value]) => [id, { value }])),
         }) ?? undefined;
