@@ -619,15 +619,16 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   function dispatchAutomationKeyEvent(node, type, payload) {
     try {
       if (typeof KeyboardEvent !== 'function') return false;
+      var modifiers = Array.isArray(payload.modifiers) ? payload.modifiers : [];
       var event = new KeyboardEvent(type, {
         bubbles: true,
         cancelable: true,
         key: String(payload.key || ''),
         code: String(payload.code || payload.key || ''),
-        altKey: payload.altKey === true,
-        ctrlKey: payload.ctrlKey === true,
-        metaKey: payload.metaKey === true,
-        shiftKey: payload.shiftKey === true
+        altKey: modifiers.indexOf('alt') !== -1,
+        ctrlKey: modifiers.indexOf('control') !== -1,
+        metaKey: modifiers.indexOf('meta') !== -1,
+        shiftKey: modifiers.indexOf('shift') !== -1
       });
       var target = node || document.activeElement || document.body;
       if (!target || typeof target.dispatchEvent !== 'function') return false;

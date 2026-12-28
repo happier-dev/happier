@@ -272,6 +272,34 @@ describe('injected automation command router', () => {
         expect(keys).toEqual(['Enter']);
     });
 
+    it('dispatches both key events with the Action modifiers and clears them for a plain key', () => {
+        document.body.innerHTML = '<input id="field" />';
+        const harness = createHarness();
+        const field = document.querySelector<HTMLInputElement>('#field')!;
+        field.focus();
+
+        const events: Array<{ type: string; key: string; flags: boolean[] }> = [];
+        const record = (event: KeyboardEvent) => events.push({
+            type: event.type,
+            key: event.key,
+            flags: [event.ctrlKey, event.shiftKey, event.altKey, event.metaKey],
+        });
+        field.addEventListener('keydown', record);
+        field.addEventListener('keyup', record);
+
+        expect(harness.run('press', { key: 'ArrowDown', modifiers: ['control', 'shift'] })).toMatchObject({ ok: true });
+        expect(harness.run('press', { key: 'ArrowDown', modifiers: ['alt', 'meta'] })).toMatchObject({ ok: true });
+        expect(harness.run('press', { key: 'ArrowDown' })).toMatchObject({ ok: true });
+        expect(events).toEqual([
+            { type: 'keydown', key: 'ArrowDown', flags: [true, true, false, false] },
+            { type: 'keyup', key: 'ArrowDown', flags: [true, true, false, false] },
+            { type: 'keydown', key: 'ArrowDown', flags: [false, false, true, true] },
+            { type: 'keyup', key: 'ArrowDown', flags: [false, false, true, true] },
+            { type: 'keydown', key: 'ArrowDown', flags: [false, false, false, false] },
+            { type: 'keyup', key: 'ArrowDown', flags: [false, false, false, false] },
+        ]);
+    });
+
     it.each([
         { buttons: '<button hidden>Continue</button><button>Continue</button>', tapped: [1] },
         { buttons: '<button hidden>Continue</button>', tapped: [] },
