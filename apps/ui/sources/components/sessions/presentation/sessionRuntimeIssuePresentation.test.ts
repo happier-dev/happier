@@ -588,7 +588,7 @@ describe('closed startup-failure recovery copy', () => {
             await useLanguage(language);
             const wayOn = t('session.modelTransitionFailure.cause.team_account_not_restored');
             const reasons = [
-                [{ phase: 'turn_start', failureReason: 'unknown', code: 'provider_endpoint_unauthorized' }, t('session.providerEndpointFailure.unauthorized')],
+                [{ phase: 'turn_start', failureReason: 'unknown', code: 'provider_endpoint_unauthorized' }, t(presentProviderError('provider_endpoint_unauthorized').titleKey)],
                 [{ phase: 'turn_start', failureReason: 'unknown', httpStatus: 402 }, t('session.runtimeFailure.providerCreditRequired')],
             ] as const;
             for (const [failureCause, reason] of reasons) {
