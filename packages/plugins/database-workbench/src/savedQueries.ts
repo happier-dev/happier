@@ -316,7 +316,7 @@ const listQueriesResult = defineProtocolObject({
 }, closed);
 
 const queryReadResultSchema = SavedDatabaseQueryReadResultV1Schema.jsonSchema;
-const saveQueryResultSchema = {
+const saveQueryResultSchema: NonNullable<PluginActionDefinition['resultSchema']> = {
     ...queryReadResultSchema,
     properties: { ...queryReadResultSchema.properties, shareApplied: { type: 'boolean' as const } },
 };
