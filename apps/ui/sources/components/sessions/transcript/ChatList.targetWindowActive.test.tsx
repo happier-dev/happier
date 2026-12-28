@@ -74,6 +74,7 @@ async function openTargetWindow({
     otherHome = false,
     computerOffline = false,
     pagedNewer = false,
+    routeTarget = false,
 } = {}) {
     const session = createSessionFixture({ id: sessionId, serverId, active, seq: newestSeq });
     const machine = createMachineFixture({ active: !computerOffline, activeAt: computerOffline ? 1 : Date.now() });
@@ -117,7 +118,10 @@ async function openTargetWindow({
     expect(await sync.ensureSessionVisibleForMessageRoute(sessionId, {
         serverId, forceRefresh: true, awaitMessageHydration: true,
     })).toMatchObject({ kind: 'available' });
-    expect(await sync.loadTargetWindowMessages(sessionId, { kind: 'seq', seq: 20 })).toMatchObject({
+    const target = routeTarget
+        ? { kind: 'route-message-id' as const, routeMessageId: 'message-20', seqHint: 20 }
+        : { kind: 'seq' as const, seq: 20 };
+    expect(await sync.loadTargetWindowMessages(sessionId, target)).toMatchObject({
         status: 'loaded', targetPresent: true, olderCursor: 19, hasMoreOlder: true, hasMoreNewer: pagedNewer,
     });
     chatListHarnessState.sessionState = getStorage().getState().sessions[sessionId];
@@ -177,9 +181,11 @@ describe('ChatList target-window active live-tail gating', () => {
         { label: 'a stopped Session of another Home', active: false, otherHome: true },
         { label: 'a stopped Session on an offline computer', active: false, computerOffline: true },
         { label: 'an active Session', active: true },
+        { label: 'a reopened route window of another Home', active: false, otherHome: true, routeTarget: true },
     ])('pages both edges of the target window for $label', async (scenario) => {
         await openTargetWindow({ ...scenario, pagedNewer: true });
         expect(chatListHarnessState.sessionState.active).toBe(scenario.active);
+        const { windowId } = sync.getSessionTargetWindowState(sessionId);
         const hook = await renderHook(() => useTranscriptTargetWindowContinuationOwner({
             activeTargetWindowTargetRef: React.useRef(null),
             activeWindowState: sync.getSessionTargetWindowState(sessionId),
@@ -197,7 +203,7 @@ describe('ChatList target-window active live-tail gating', () => {
             { origin: homeUrl, path: `/v1/sessions/${sessionId}/messages`, beforeSeq: '19' },
         ]);
         expect(sync.getSessionTargetWindowState(sessionId)).toMatchObject({
-            isWindowMode: true, targetSeq: 20, olderCursor: 18, hasMoreOlder: false,
+            isWindowMode: true, windowId, targetSeq: 20, olderCursor: 18, hasMoreOlder: false,
         });
         expect(Object.values(getStorage().getState().sessionMessages[sessionId]!.messagesById)
             .some(message => message.seq === 18)).toBe(true);
@@ -210,7 +216,7 @@ describe('ChatList target-window active live-tail gating', () => {
             { origin: homeUrl, path: `/v1/sessions/${sessionId}/messages`, afterSeq: String(newestSeq - 1) },
         ]);
         expect(sync.getSessionTargetWindowState(sessionId)).toMatchObject({
-            isWindowMode: true, targetSeq: 20, newerCursor: newestSeq, hasMoreNewer: false,
+            isWindowMode: true, windowId, targetSeq: 20, newerCursor: newestSeq, hasMoreNewer: false,
         });
         expect(Object.values(getStorage().getState().sessionMessages[sessionId]!.messagesById)
             .some(message => message.seq === newestSeq)).toBe(true);
