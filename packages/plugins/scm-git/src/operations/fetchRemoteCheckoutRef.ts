@@ -21,7 +21,7 @@ function validateFetchRemoteName(remoteName: string): { ok: true } | { ok: false
     return { ok: true };
 }
 
-function validateRemoteCheckoutRef(remoteRef: string): { ok: true } | { ok: false; error: string } {
+export function validateRemoteCheckoutRef(remoteRef: string): { ok: true } | { ok: false; error: string } {
     if (
         remoteRef !== remoteRef.trim()
         || !remoteRef.startsWith('refs/')

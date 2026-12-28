@@ -29,7 +29,7 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
 import { runGitRemoteCommand, runVerifiedGitFetch } from './connectedAccountPush.js';
-import { trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
+import { trackFetchedRemoteBranch, validateRemoteCheckoutRef } from './fetchRemoteCheckoutRef.js';
 import { buildWorktreeTargetPath } from './worktreeName.js';
 import {
     GIT_WORKTREE_NAME_ATTEMPT_LIMIT,
@@ -79,6 +79,15 @@ function resolveNormalizedBaseRef(baseRef: string | null): string | null {
 
 /** A new branch gets a cleaned-up name. An existing one keeps its own: a similar name is another branch. */
 function resolveWorktreeBranchName(displayName: string, branchMode: 'new' | 'existing'): string {
+    if (branchMode === 'existing') {
+        const existing = normalizeScmBranchSourceRef(displayName);
+        if (!existing.ok) throw new Error(existing.error);
+        if (!validateRemoteCheckoutRef(`refs/heads/${existing.sourceRef}`).ok) {
+            throw new Error('Invalid Git worktree name');
+        }
+        return existing.sourceRef;
+    }
+
     if (displayName.trim() && hasForbiddenGitRefName(displayName)) {
         throw new Error('Invalid Git worktree name');
     }
@@ -87,11 +96,7 @@ function resolveWorktreeBranchName(displayName: string, branchMode: 'new' | 'exi
     if (!branchName) {
         throw new Error('Workspace checkout display name is required');
     }
-    if (branchMode === 'new' || displayName === branchName) return branchName;
-
-    const existing = normalizeScmBranchSourceRef(displayName);
-    if (!existing.ok) throw new Error(existing.error);
-    return existing.sourceRef;
+    return branchName;
 }
 
 /**
@@ -301,7 +306,7 @@ export async function fetchVerifiedGitCommitRef(input: Readonly<{
 }>): Promise<string> {
     const exactObject = input.ref.toLowerCase() === input.expectedCommitSha.toLowerCase();
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(input.expectedCommitSha)
-        || (!exactObject && (!input.ref.startsWith('refs/') || hasForbiddenGitRefName(input.ref)))) {
+        || (!exactObject && !validateRemoteCheckoutRef(input.ref).ok)) {
         throw Object.assign(new Error('Invalid source ref'), { code: 'git_selection_unavailable' });
     }
     const { remote, commitSha } = await fetchGitSourceRef(input);

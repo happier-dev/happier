@@ -827,7 +827,10 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
         }
     });
 
-    it('prepares a review on the exact source branch', async () => {
+    it.each([
+        { branch: 'feature/my--branch', sibling: 'feature/my-branch' },
+        { branch: 'feature/fix.lock-', sibling: 'feature/fix-lock' },
+    ])('prepares and tracks the exact review branch $branch', async ({ branch, sibling }) => {
         const root = await makeTempDir('git-review-exact-branch-');
         const repoRoot = join(root, 'checkout');
         const remote = join(root, 'remote.git');
@@ -836,23 +839,34 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
             await runGit(repoRoot, ['init', '-b', 'main']);
             await configureGitRepo(repoRoot);
             await runGit(repoRoot, ['commit', '--allow-empty', '-m', 'base']);
-            await runGit(repoRoot, ['branch', 'feature/my-branch']);
+            await runGit(repoRoot, ['branch', sibling]);
+            const siblingHead = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+            if (branch === 'feature/my--branch') {
+                await runGit(repoRoot, ['worktree', 'add', join(repoRoot, '.dev', 'worktree', sibling), sibling]);
+            }
             const tree = await runGit(repoRoot, ['rev-parse', 'HEAD^{tree}']);
             const head = await runGit(repoRoot, ['commit-tree', tree, '-p', 'HEAD', '-m', 'review subject']);
             await runGit(repoRoot, ['init', '--bare', remote]);
-            await runGit(repoRoot, ['push', remote, `${head}:refs/heads/feature/my--branch`]);
+            await runGit(repoRoot, ['push', remote, `${head}:refs/heads/${branch}`]);
             const cloneUrl = 'https://forge.example/example/project.git';
             await runGit(repoRoot, ['config', `url.${pathToFileURL(remote).href}.insteadOf`, cloneUrl]);
             await runGit(repoRoot, ['remote', 'add', 'origin', cloneUrl]);
 
             const prepared = await runWithRealGitScmRuntime(() => prepareGitReviewWorkspace({ repoRoot, sourceTip: {
                 repository: { kind: 'github', deployment: 'https://forge.example', repository: 'example/project' },
-                cloneUrl, branch: 'feature/my--branch', sourceHeadSha: head, fetchRef: 'refs/heads/feature/my--branch',
+                cloneUrl, branch, sourceHeadSha: head, fetchRef: `refs/heads/${branch}`,
             } }));
 
-            expect(prepared).toMatchObject({ branchName: 'feature/my--branch', created: true });
-            await expect(runGit(prepared.targetPath, ['symbolic-ref', '--short', 'HEAD'])).resolves.toBe('feature/my--branch');
+            expect(prepared).toMatchObject({ branchName: branch, created: true });
+            await expect(runGit(prepared.targetPath, ['symbolic-ref', '--short', 'HEAD'])).resolves.toBe(branch);
             await expect(runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(head);
+            await expect(runGit(prepared.targetPath, ['rev-parse', '--abbrev-ref', '@{upstream}']))
+                .resolves.toBe(`origin/${branch}`);
+            await expect(runGit(repoRoot, ['rev-parse', sibling])).resolves.toBe(siblingHead);
+            await expect(runWithRealGitScmRuntime(() => prepareGitReviewWorkspace({ repoRoot, sourceTip: {
+                repository: { kind: 'github', deployment: 'https://forge.example', repository: 'example/project' },
+                cloneUrl, branch: 'feature/fix.lock', sourceHeadSha: head, fetchRef: 'refs/heads/feature/fix.lock',
+            } }))).rejects.toThrow();
         } finally {
             await rm(root, { recursive: true, force: true });
         }
