@@ -4,9 +4,57 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 
 import { editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
-import { createFillTemplate } from '../../testkit/fillTemplate.js';
+import { createDesignPackageAssetV1 } from '../../artifacts/designPackageV1.js';
+import { createFillTemplate, FILL_TEMPLATE_HERO } from '../../testkit/fillTemplate.js';
 import { blockSandboxedFormSubmission } from '../../testkit/sandboxedFormSubmission.js';
 import { DesignCanvasEditor } from './DesignCanvasEditor.js';
+
+
+it('offers only usable default images and lets Fill create from a saved raster default', async () => {
+    const original = createFillTemplate();
+    const svg = createDesignPackageAssetV1('image/svg+xml', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'));
+    const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32));
+    const texture = createDesignPackageAssetV1('image/svg+xml', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'));
+    const assets = new Map([svg, font, texture, FILL_TEMPLATE_HERO].map(asset => [asset.assetId, asset]));
+    original.assets = [...assets.keys()];
+    original.parameters = original.parameters!.map(parameter =>
+        parameter.kind === 'image' ? { ...parameter, defaultAssetId: svg.assetId } : parameter);
+    const layerId = Object.entries(original.frames.og!.layerTree.nodes).find(([, node]) =>
+        node.kind === 'element' && node.attributes['data-name'] === 'Hero image')![0];
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let latest = original;
+    function Editor() {
+        const [work, setWork] = useState(original);
+        return <DesignCanvasEditor title="Launch kit" work={work} chrome="studio"
+            initialSelection={{ frameId: 'og', layerId }} rasterMedia={{ assets }}
+            fill={{ media: { assets, fontFaces: [] }, onCreate: async () => {} }}
+            onEdit={(frameId, operations) => {
+                latest = editDesignWorkLayers(latest, frameId, operations, latest.frames[frameId]!.frameRevision + 1).work;
+                setWork(latest);
+            }} />;
+    }
+    const button = (label: string) => [...host.querySelectorAll('button')].find(el =>
+        (el.getAttribute('aria-label') ?? el.textContent)?.trim() === label)!;
+    try {
+        await act(async () => root.render(<Editor />));
+        await act(async () => button('Hero image Image').click());
+        const picker = host.querySelector<HTMLSelectElement>('select[name="asset"]')!;
+        expect(picker.value).toBe(svg.assetId);
+        expect([...picker.options].map(option => option.value)).toEqual(['', svg.assetId, FILL_TEMPLATE_HERO.assetId]);
+        picker.value = FILL_TEMPLATE_HERO.assetId;
+        await act(async () => button('Save parameter').click());
+        expect(latest.parameters).toContainEqual(expect.objectContaining({ key: 'hero', defaultAssetId: FILL_TEMPLATE_HERO.assetId }));
+        await act(async () => button('Fill').click());
+        expect(button('Create design').disabled).toBe(false);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        vi.unstubAllGlobals();
+    }
+});
 
 it.each(['studio', 'touch'] as const)('declares and renames a selected layer parameter in %s', async chrome => {
     const original = createFillTemplate();

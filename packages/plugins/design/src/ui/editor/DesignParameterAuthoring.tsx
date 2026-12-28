@@ -1,5 +1,7 @@
 import { useState } from 'react';
 
+import { DESIGN_RASTER_MIME_TYPES } from '../../artifacts/designMediaImport.js';
+import type { DesignParameterMedia } from '../../artifacts/designParameters.js';
 import { designBlockParameterKey } from '../../artifacts/designBlocks.js';
 import { DesignParameterV1Schema, type DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
 import { isDesignCssProperty } from '../../artifacts/designMarkup.js';
@@ -31,8 +33,9 @@ function ParameterRow({ parameter, onSelect }: { parameter: DesignParameterV1; o
   </button>;
 }
 
-export function DesignParameterAuthoring({ work, layer, layerId, onEdit }: {
+export function DesignParameterAuthoring({ work, assets, layer, layerId, onEdit }: {
   work: DesignWorkV1;
+  assets?: DesignParameterMedia['assets'];
   layer: Extract<DesignLayerV1, { kind: 'element' }>;
   layerId: string;
   onEdit: (edits: DesignLayerEditV1[]) => void;
@@ -55,7 +58,7 @@ export function DesignParameterAuthoring({ work, layer, layerId, onEdit }: {
         </button>}
       </div>
       {rows.map(parameter => <ParameterRow key={parameter.key} parameter={parameter} onSelect={setSelected} />)}
-      {open ? <ParameterForm key={existing?.key ?? ''} work={work} existing={existing}
+      {open ? <ParameterForm key={existing?.key ?? ''} work={work} assets={assets} existing={existing}
         boundKey={boundKey} imageLayer={layer.namespace === 'html' && layer.tag === 'img'}
         onCancel={() => setSelected(null)}
         onSave={(parameter, property) => {
@@ -92,8 +95,9 @@ function suggestKey(label: HTMLInputElement) {
   key.value = key.dataset.suggested = first + rest.map(word => word[0]!.toUpperCase() + word.slice(1)).join('');
 }
 
-function ParameterForm({ work, existing, boundKey, imageLayer, onSave, onCancel }: {
+function ParameterForm({ work, assets, existing, boundKey, imageLayer, onSave, onCancel }: {
   work: DesignWorkV1;
+  assets?: DesignParameterMedia['assets'];
   existing?: DesignParameterV1 | undefined;
   boundKey: string | undefined;
   imageLayer: boolean;
@@ -149,6 +153,7 @@ function ParameterForm({ work, existing, boundKey, imageLayer, onSave, onCancel 
     onSave(parsed.data, property);
   }
   const defaultValue = existing && 'defaultValue' in existing ? existing.defaultValue : undefined;
+  const defaultAssetId = existing?.kind === 'image' ? existing.defaultAssetId : undefined;
   const switches = work.parameters?.filter(parameter => parameter.kind === 'boolean' && parameter.key !== existing?.key) ?? [];
   return <DesignForm className="dce-param" onSubmit={submit}>
     <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.label', 'Label')}</span> <input className="dce-fbox" name="label" onInput={existing ? undefined : event => suggestKey(event.currentTarget)} aria-label={say('plugins.design.ui.labelInFill', 'Label in Fill')} defaultValue={existing?.label} required /></label>
@@ -161,9 +166,10 @@ function ParameterForm({ work, existing, boundKey, imageLayer, onSave, onCancel 
       defaultChecked={existing && 'required' in existing ? existing.required : false} /> {say('plugins.design.ui.required', 'Required')}</label> : null}
     {kind === 'text' ? <label className="dce-param-check"><input name="multiline" type="checkbox"
       defaultChecked={existing?.kind === 'text' ? existing.multiline : false} /> {say('plugins.design.ui.multiline', 'Multiline')}</label> : null}
-    {kind === 'image' ? <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.defaultImage', 'Default image')}</span> <select className="dce-fbox" name="asset" defaultValue={existing?.kind === 'image' ? existing.defaultAssetId : ''}>
+    {kind === 'image' ? <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.defaultImage', 'Default image')}</span> <select className="dce-fbox" name="asset" defaultValue={defaultAssetId ?? ''}>
       <option value="">{say('plugins.design.ui.none', 'None')}</option>
-      {work.assets.map((id, index) => <option key={id} value={id}>{say('plugins.design.ui.image2', 'Image {value}', { value: index + 1 })}</option>)}
+      {work.assets.map((id, index) => id === defaultAssetId || DESIGN_RASTER_MIME_TYPES.some(mime => mime === assets?.get(id)?.mime)
+        ? <option key={id} value={id}>{say('plugins.design.ui.image2', 'Image {value}', { value: index + 1 })}</option> : null)}
     </select></label> : null}
     {kind === 'mode' ? <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.defaultMode', 'Default mode')}</span> <select className="dce-fbox" name="mode" defaultValue={existing?.kind === 'mode' ? existing.defaultModeId : ''}>
       <option value="">{say('plugins.design.ui.none', 'None')}</option>

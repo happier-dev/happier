@@ -1597,6 +1597,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const inspectorBody = (
     <DesignFontControlsProvider fonts={props.fonts} add={editable ? props.place?.addFont : undefined}>
     <InspectorBody
+      assets={props.rasterMedia?.assets}
       requestPaint={requestCanvasPaint}
       previewLayer={previewLayer}
       previewGrading={previewGrading}
@@ -4261,6 +4262,7 @@ function LayerRow(props: {
 type InspectorProps = {
   exportFrame: boolean;
   work: DesignWorkV1;
+  assets?: NonNullable<DesignCanvasEditorProps['rasterMedia']>['assets'];
   frameId: string | null;
   layerId: string | null;
   tab: 'tokens' | 'style' | 'code';
@@ -4343,7 +4345,7 @@ function InspectorBody(props: InspectorProps) {
   const ownParameterKey = element ? designBlockParameterKey(element) : undefined;
   const hasOwnParameter = ownParameterKey !== undefined && !!work.parameters?.some(parameter => parameter.key === ownParameterKey);
   const parameters = frameId && layerId && element && props.onEdit ? (
-    <DesignParameterAuthoring key={`parameter:${frameId}:${layerId}`} work={work} layer={element} layerId={layerId}
+    <DesignParameterAuthoring key={`parameter:${frameId}:${layerId}`} work={work} assets={props.assets} layer={element} layerId={layerId}
       onEdit={(edits) => props.onEdit?.(frameId, edits)} />
   ) : null;
   return (
