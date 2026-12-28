@@ -104,10 +104,9 @@ export function projectDeploymentPreparationAdmissionV1(actionId: string, input:
       deployerMode: destination.deployerMode,
       ...(destination.deployerPrincipals === undefined ? {} : { deployerPrincipals: destination.deployerPrincipals }) });
   }
-  // Ordinary prepared creates retain their existing root. Copy and preview
-  // preparation capture their exact read references in the same finite carrier.
+  // Every Create captures its exact read references here: a copy, a preview, or the prepared content it saves.
   if (operation === 'create') return value.preview === undefined && value.copyFrom === undefined && value.newProject === undefined
-    && (value.contentArtifactId !== undefined || value.definition === undefined)
+    && value.contentArtifactId === undefined && value.definition === undefined
     ? undefined : DeploymentPreparationAdmissionV1Schema.parse({ operation, mode: value.mode ?? 'apply',
       ...(value.newProject ? { newProject: value.newProject } : { source: { id: value.projectSourceId } }),
       requestKey: value.requestKey, protection: value.protection, purpose: value.purpose, deployerMode: value.deployerMode,

@@ -669,8 +669,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
         const target = { kind: 'machine' as const, machineId };
         const mint = async (actionId: string, input: Readonly<Record<string, unknown>>) => {
             const requestId = randomUUID();
-            const deploymentPreparationAdmission = actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
-                ? projectDeploymentPreparationAdmissionV1(actionId, input) : undefined;
+            const deploymentPreparationAdmission = projectDeploymentPreparationAdmissionV1(actionId, input);
             return auth.mintExternalActionExecutionAuthorization({
                 serverIdentityId: serverId, accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
                 actionId, requestId, target, machineId,
@@ -731,6 +730,19 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 contentArtifactId: environmentCandidate, contentHeaderVersion: 1, contentBodyVersion: 1 });
             await opensOnly('deployments.environments.update', update, 'deployments.environments.update',
                 { ...preview, 'prepared Environment': environmentCandidate }, outsideInUse);
+            const createInput = { serverId, projectSourceId, requestKey: randomUUID(), protection: 'nonProduction', purpose: 'standard',
+                deployerMode: 'managers', controllerMachineId: machineId,
+                ...await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1) };
+            const createDocuments = { 'prepared Environment': createInput.contentArtifactId, 'saved defaults': defaults };
+            const otherDocuments = { ...outside, 'Environment draft': environmentCandidate };
+            await opensOnly('prepared Create', await mint(DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, createInput),
+                DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, createDocuments, otherDocuments);
+            // A repeated Create reopens its content after the first one saved it with the new Environment.
+            await db.deploymentEnvironment.create({ data: { projectSourceId, createdByAccountId: account.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId, contentArtifactId: createInput.contentArtifactId,
+                contentHeaderVersion: 1, contentBodyVersion: 1 } });
+            await opensOnly('repeated prepared Create', await mint(DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, createInput),
+                DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, createDocuments, otherDocuments);
             const domainCandidate = await stored('v1:other:deployment-domain.v1');
             for (const actionId of ['deployments.domains.verify', 'deployments.domains.remove']) {
                 const domain = await mint(actionId, { ...address, domainId: own.domain.id, expectedRevision: own.environment.revision,

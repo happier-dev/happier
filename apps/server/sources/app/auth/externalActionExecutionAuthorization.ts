@@ -6053,8 +6053,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         && verified.effectActionId === root) {
         // Definition admission opens private Artifacts; placement-only updates
         // compare current metadata instead. Resource routes retain access/CAS.
-        // A prepared Create signs no document of its own, so its reads stay with the Artifact route.
-        if (isAccountActionHttpOperation(root, proof) || root === 'deployments.environments.create' && isReadOnlyArtifactHttpPurpose(proof)
+        if (isAccountActionHttpOperation(root, proof)
             || root === 'deployments.environments.update' && await isDeploymentBindingPreparationHttpPurpose(verified, proof)) return true;
         if (root !== 'deployments.environments.update' || !isAccountActionHttpOperation('deployments.environments.get', proof)) return false;
         return isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(db, verified.binding, proof);
