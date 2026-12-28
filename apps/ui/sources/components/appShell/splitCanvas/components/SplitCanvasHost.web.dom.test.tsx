@@ -20,7 +20,7 @@ import { SplitCanvasHost, type SplitCanvasHostControls } from './SplitCanvasHost
 import { KeyboardShortcutProvider } from '@/keyboard';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { createSplitCanvasState, splitCanvasReduce } from '../model/splitCanvasReducer';
-import type { SplitCanvasLeafNode } from '../model/splitCanvasTypes';
+import type { SplitCanvasLeafNode, SplitCanvasState } from '../model/splitCanvasTypes';
 
 // RNW supplies the real DOM hosts and drag delivery. Theme/native OS facilities are boundaries.
 vi.mock('react-native', () => vi.importActual('react-native-web'));
@@ -110,10 +110,11 @@ describe('keyboard ownership across retained Details', () => {
         scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
         const leaf = (id: string): SplitCanvasLeafNode<string> => ({ kind: 'leaf', id, leafKind: 'test', payload: id });
         const outerStart = createSplitCanvasState<string>({ root: leaf('outer'), focusedLeafId: 'outer' });
-        const innerStart = createSplitCanvasState<string>({
+        const innerStart: SplitCanvasState<string> = {
             root: { kind: 'split', id: 'details', axis: 'row', ratio: 0.5, first: leaf('left'), second: leaf('right') },
             focusedLeafId: 'left',
-        });
+            maximizedLeafId: null,
+        };
         const renderLeaf = () => null;
         function Canvases({ overlayOpen }: { overlayOpen: boolean }) {
             const [outer, dispatchOuter] = React.useReducer(splitCanvasReduce<string>, outerStart);

@@ -11,7 +11,7 @@ import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanc
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 installSessionDetailsPanelNonRnModuleMocks();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -54,12 +54,15 @@ const runtime = installSessionPaneRuntimeTestHarness({ additionalRequestOrigins:
         const intent = input.patch.attachment;
         if (!canManageSource) return Response.json({ ok: false, error: 'source_access_denied' }, { status: 403 });
         if (!intent || teamSource.revision !== input.expectedRevision) return Response.json({ ok: false, error: 'source_conflict' }, { status: 409 });
-        if (intent.kind === 'attach') {
+        if (intent.kind === 'attach' && intent.attachment.purpose === 'dashboard') {
             if (!artifacts.read(intent.attachment.ref.artifactId)) return Response.json({ ok: false, error: 'artifact_unavailable' }, { status: 404 });
             teamSource = { ...teamSource, revision: teamSource.revision + 1, attachments: [...(teamSource.attachments ?? []), intent.attachment] };
-        } else {
+        } else if (intent.kind === 'detach' && intent.purpose === 'dashboard') {
             teamSource = { ...teamSource, revision: teamSource.revision + 1,
-                attachments: teamSource.attachments?.filter(attachment => attachment.ref.artifactId !== intent.ref.artifactId) };
+                attachments: teamSource.attachments?.filter(attachment => attachment.purpose !== 'dashboard'
+                    || attachment.ref.artifactId !== intent.ref.artifactId) };
+        } else {
+            throw new Error('Expected a dashboard attachment intent');
         }
         return Response.json({ ok: true, source: teamSource, canManage: true });
     }
@@ -291,7 +294,10 @@ describe('ProjectDashboardHeader', () => {
         const { screen, dashboard } = await renderReleaseSelected();
         seedTeamSource(operation === 'detach' ? [{ purpose: 'dashboard', ref: { kind: 'doc', artifactId: dashboard.artifactId } }] : undefined);
         canManageSource = false;
-        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.items.some(item => item.id === 'attach'))!;
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => {
+            const items: DropdownMenuProps['items'] = node.props.items;
+            return items.some(item => item.id === 'attach');
+        })!;
         await act(async () => { menu().props.onOpenChange?.(true); });
         const attached = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!.props.actions?.attach?.sources[0]?.attached;
         await vi.waitFor(() => expect(attached()).toBe(operation === 'detach'));

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { View } from 'react-native';
 import type { Message } from '@happier-dev/session-core/messages';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -413,7 +414,7 @@ describe('useWorkflowRunForToolUseId — UIW4 tool-use-id join', () => {
         model.open();
         model.setQuery('Searchable old detail');
         const screen = await renderScreen(React.createElement(TranscriptFindSurface, {
-            model, source, sessionId: 'sess_1', serverId, viewportRef: React.createRef(),
+            model, source, sessionId: 'sess_1', serverId, viewportRef: React.createRef<React.ElementRef<typeof View>>(),
             items: buildChatListItems({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, pendingMessages: [] }),
             publishCorpus: (next) => { corpus = next; }, measureMessage: () => null, contentHeight: 0, children: null,
         }), { flushOptions: { cycles: 60 } });

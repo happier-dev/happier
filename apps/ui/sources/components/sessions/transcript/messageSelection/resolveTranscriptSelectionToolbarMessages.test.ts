@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Message } from "@happier-dev/session-core/messages";
+import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import { prepareTranscriptMessageBody } from '../messageDisplayText';
@@ -43,8 +43,10 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
             },
         };
         const instructions = '[attachments]\n- .happier/uploads/messages/m1/file.txt\n[/attachments]';
-        const prompt = message({ id: 'prompt', kind: 'user-text', text: `Read this\n\n${instructions}`, meta });
-        const attachmentOnly = message({ id: 'attachment', kind: 'user-text', text: instructions, meta });
+        const prompt: UserTextMessage = {
+            id: 'prompt', kind: 'user-text', localId: null, createdAt: 1, text: `Read this\n\n${instructions}`, meta,
+        };
+        const attachmentOnly: UserTextMessage = { ...prompt, id: 'attachment', text: instructions };
         expect(prepareTranscriptMessageBody(prompt).text).toBe('Read this');
         expect(resolveTranscriptSelectionToolbarMessages([prompt, attachmentOnly])).toEqual([
             { id: 'prompt', role: 'user', text: 'Read this' },

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { invokeTestInstanceHandler, renderScreen, createRootLayoutFeaturesResponse, createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit';
 import { installNavigationCommonModuleMocks } from '@/components/ui/navigation/navigationTestHelpers';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import type { Message } from "@happier-dev/session-core/messages";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -61,7 +62,9 @@ const { storage } = await import('@/sync/domains/state/storage');
 const request = vi.fn<(url: RequestInfo | URL) => Promise<Response | undefined>>();
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-1',
-    features: () => createRootLayoutFeaturesResponse({ capabilities: { session: { messages: { role: true, turns: true } } } }),
+    features: () => createRootLayoutFeaturesResponse({
+        capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES, messages: { role: true, turns: true } } },
+    }),
     request: async (url) => await request(url) ?? null,
 });
 

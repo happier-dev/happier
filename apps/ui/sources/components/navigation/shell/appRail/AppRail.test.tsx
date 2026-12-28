@@ -251,7 +251,8 @@ describe('AppRail measured room', () => {
         store.set({
             entries: all, items, preferences: pinAll(all),
             activeId: null, open: () => {}, customize: () => {}, waitingForPlacement: false,
-            scope: null, arrived: new Set(), arrivalTitles: {},
+            scope: null, arrived: new Set(),
+            arrivalTitles: { deployments: '', monitoring: '', 'app-rail-machines': '' },
         });
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
             <AppSidebarNavigationFoot presentation="sidebarBottom" store={store} />

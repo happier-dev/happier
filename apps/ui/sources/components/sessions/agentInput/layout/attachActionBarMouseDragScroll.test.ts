@@ -80,7 +80,11 @@ it('continues dragging the composer rail across a fade change and suppresses the
     try {
         await act(async () => {
             tree = create(React.createElement(AgentInputScrollableChipRow, { indicatorColor: '#888', children: null }), {
-                createNodeMock: (element) => element.props.accessibilityRole === 'toolbar' ? node : {},
+                createNodeMock: ({ props }) => (
+                    typeof props === 'object' && props !== null && 'accessibilityRole' in props && props.accessibilityRole === 'toolbar'
+                        ? node
+                        : {}
+                ),
             });
         });
         // Let the rail measure and install the real DOM drag handlers.

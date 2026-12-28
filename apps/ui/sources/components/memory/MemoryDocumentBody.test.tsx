@@ -2205,6 +2205,7 @@ describe('MemoryDocumentBody', () => {
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     installHomeGovernanceBoundaries(homes);
     setRuntimeFetch(homes.request);
+    if (!connection) throw new Error('Expected the Memory Home connection fixture');
     const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
       <MemoryDocumentScreen artifactId={original.artifactId} serverId={foreignHome} />
     </InjectedAuthProvider>);

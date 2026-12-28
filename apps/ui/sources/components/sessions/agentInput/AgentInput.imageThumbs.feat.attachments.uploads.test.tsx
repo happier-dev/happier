@@ -174,7 +174,11 @@ describe('AgentInput (image attachment thumbnails)', () => {
         const screen = await renderPanelScreen(<Composer />, {
             wrapper: runtime.Wrapper,
             createNodeMock: (element) => Object.assign(new EventTarget(), {
-                focus: () => { focused.push(element.props.testID); },
+                focus: () => {
+                    const { testID } = element.props;
+                    if (typeof testID !== 'string') throw new Error('Expected a test ID on the focused element');
+                    focused.push(testID);
+                },
             }),
         });
         focused.length = 0;
