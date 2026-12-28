@@ -7025,11 +7025,10 @@ function BindingCreateJourney(props: Readonly<{
                     key={connection.connectionId}
                     connection={connection}
                     {...(twinIdentity === undefined ? {} : { twinIdentity })}
-                    selection={{
-                      selected: connection.connectionId === connectionId,
-                      disabled: actionLocked || pairingContext !== undefined,
-                      onSelect: () => onConnectionChange(connection.connectionId),
-                    }}
+                    accessibilityRole="radio"
+                    selected={connection.connectionId === connectionId}
+                    disabled={actionLocked || pairingContext !== undefined}
+                    onPress={() => onConnectionChange(connection.connectionId)}
                     t={props.t}
                   />
                 );
@@ -10373,9 +10372,15 @@ function ConnectionListRow(props: Readonly<{
     waiting: PluginUiWaitingMachine | null;
     /** What opens under the row's name. */
     detail: React.ReactNode;
-    selection?: undefined;
+    accessibilityRole?: undefined;
   }>
-  | Readonly<{ selection: Readonly<{ selected: boolean; disabled: boolean; onSelect: () => void }> }>
+  | Readonly<{
+    accessibilityRole: 'radio';
+    selected: boolean;
+    disabled: boolean;
+    onPress: () => void;
+    itemGroupRadioIndex?: number;
+  }>
 )>): React.ReactElement {
   const theme = usePluginTheme();
   const status = connectionStatus(props.connection, props.t);
@@ -10388,14 +10393,14 @@ function ConnectionListRow(props: Readonly<{
     'GitHub write access could not be verified. Check that the watching GitHub account has write access to this repository.',
   ) : undefined;
   const subtitle = props.twinIdentity === undefined ? provider : `${provider} · ${props.twinIdentity}`;
-  const testIDBase = props.selection === undefined ? 'channels-connection' : 'channels-binding-create-connection';
+  const testIDBase = props.accessibilityRole === undefined ? 'channels-connection' : 'channels-binding-create-connection';
   const statusSpeaks = status.tone !== 'secondary' && status.tone !== 'neutral';
   // The settings row says one cause on line 2, after the app: a refused GitHub permission, the Machine that stopped
   // receiving, or the connection's own status. The page's chip already says where connections run (lab r4 ch-list).
   const pollBlockedCause = props.connection.attention.pollFailure?.phase === 'blocked'
     && props.connection.attention.providerReadiness === null && props.connection.deletionState === 'none';
   // A machine that is off explains why nothing was received or answered better than what that caused.
-  const waiting = props.selection === undefined && (!statusSpeaks || pollBlockedCause) ? props.waiting : null;
+  const waiting = props.accessibilityRole === undefined && (!statusSpeaks || pollBlockedCause) ? props.waiting : null;
   const cause = githubPermissionRefusal !== undefined
     ? { tone: 'warning' as const, label: githubPermissionRefusal }
     : waiting !== null
@@ -10413,8 +10418,8 @@ function ConnectionListRow(props: Readonly<{
   ) : undefined;
   // A healthy row is quiet: its app, and a paused policy when there is one. Choosing a bot keeps the bot's health
   // on its own line under the name; the link step says the placement once for the list.
-  const detail = props.selection === undefined || props.connection.enabled ? '' : connectionPolicyLabel(props.connection, props.t);
-  const fix = props.selection !== undefined || props.expanded ? null
+  const detail = props.accessibilityRole === undefined || props.connection.enabled ? '' : connectionPolicyLabel(props.connection, props.t);
+  const fix = props.accessibilityRole !== undefined || props.expanded ? null
     : waiting !== null && githubPermissionRefusal === undefined ? (waiting.action === undefined ? null : (
       <Button
         testID={`${testIDBase}-waiting-action-${props.connection.connectionId}`}
@@ -10437,24 +10442,24 @@ function ConnectionListRow(props: Readonly<{
   return (
       <List.Item
       testID={`${testIDBase}-${props.connection.connectionId}`}
-      {...(props.selection === undefined ? { rowRole: 'catalogRow' as const } : {})}
+      {...(props.accessibilityRole === undefined ? { rowRole: 'catalogRow' as const } : {})}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
       title={label}
-      {...(props.selection !== undefined || cause === undefined ? { subtitle: props.selection === undefined ? facts : subtitle } : {})}
+      {...(props.accessibilityRole !== undefined || cause === undefined ? { subtitle: props.accessibilityRole === undefined ? facts : subtitle } : {})}
       {...(detail === '' ? {} : { detail })}
       icon={(
         <BrandMark
           pluginId={props.connection.providerPluginId}
-          {...(props.selection === undefined
+          {...(props.accessibilityRole === undefined
             ? { pixelSize: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx }
             : { size: 'small' as const })}
           externallyLabelled
-          testID={props.selection === undefined
+          testID={props.accessibilityRole === undefined
             ? `channels-provider-brand-${props.connection.connectionId}`
             : `${testIDBase}-brand-${props.connection.connectionId}`}
         />
       )}
-      {...(props.selection === undefined
+      {...(props.accessibilityRole === undefined
         ? {
           // Line 2 is the app, then the one cause; the row's end holds only its fix, which opens the connection's
           // repair in place, and only while that repair is closed and exists. A phone keeps the name's column
@@ -10483,17 +10488,18 @@ function ConnectionListRow(props: Readonly<{
           // end where it never moves; the bot's health takes its own line under its name at every width.
           accessory: (
             <HappierRadioMark
-              selected={props.selection.selected}
-              disabled={props.selection.disabled}
+              selected={props.selected}
+              disabled={props.disabled}
               theme={theme}
               testID={`${testIDBase}-mark-${props.connection.connectionId}`}
             />
           ),
           ...(statusLine === undefined ? {} : { children: statusLine }),
-          accessibilityRole: 'radio' as const,
-          selected: props.selection.selected,
-          disabled: props.selection.disabled,
-          onPress: props.selection.onSelect,
+          accessibilityRole: props.accessibilityRole,
+          itemGroupRadioIndex: props.itemGroupRadioIndex,
+          selected: props.selected,
+          disabled: props.disabled,
+          onPress: props.onPress,
         })}
       accessibilityLabel={[
         `${label}.`,

@@ -5217,7 +5217,23 @@ describe('Channels mounted binding creation', () => {
       expect(row('connection-bbbb2222')?.textContent).toContain('bbbb2222');
       expect(row('connection-cccc3333')?.textContent).not.toContain('cccc3333');
 
-      await pressByTestId('channels-binding-create-connection-connection-bbbb2222');
+      const attentionBot = row('connection-bbbb2222')!;
+      const bots = [...attentionBot.closest('[role="radiogroup"]')!.querySelectorAll<HTMLElement>('[role="radio"]')];
+      const selectedBot = bots.find(bot => bot.getAttribute('aria-checked') === 'true')!;
+      expect(selectedBot).toBeDefined();
+      expect(bots.filter(bot => bot.tabIndex === 0)).toEqual([selectedBot]);
+
+      const next = bots[(bots.indexOf(selectedBot) + 1) % bots.length];
+      await act(async () => {
+        selectedBot.focus();
+        selectedBot.dispatchEvent(new KeyboardEvent('keydown', {
+          key: next === attentionBot ? 'ArrowDown' : 'ArrowUp',
+          bubbles: true,
+          cancelable: true,
+        }));
+      });
+      expect(document.activeElement).toBe(attentionBot);
+      expect(attentionBot.getAttribute('aria-checked')).toBe('true');
       const attention = document.querySelector<HTMLElement>('[data-testid="channels-binding-create-connection-attention"]');
       expect(attention?.textContent).toContain('Sign-in needed');
       await fixture.press(await fixture.getByRole('button', { name: 'Manage bot' }));
