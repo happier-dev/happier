@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
@@ -162,6 +163,76 @@ describe('A.13p spawned protocol client runtime', () => {
             result: { accepted: { value: 7 }, requestId: 'child-1' },
         });
         protocol.dispose();
+    });
+
+    it('fails the JSON-RPC client after one reply attempt to a closed pipe', async () => {
+        const request = { jsonrpc: '2.0', id: 'child-1', method: 'host/question' };
+        const child = spawn(process.execPath, ['-e', `
+            process.on('message', () => {});
+            process.stdout.write(${JSON.stringify(JSON.stringify(request) + '\n')});
+        `], { stdio: ['pipe', 'pipe', 'inherit', 'ipc'] });
+        const childClosed = once(child, 'close');
+        const { promise: handlerStarted, resolve: startHandler } = Promise.withResolvers<void>();
+        const { promise: approval, resolve: approve } = Promise.withResolvers<void>();
+        const { promise: failure, resolve: fail } = Promise.withResolvers<Error>();
+        const replies: unknown[] = [];
+        child.stdin.on('error', () => {});
+        const protocol = createJsonRpcProcessClient({
+            stdout: child.stdout,
+            write: async (bytes) => {
+                replies.push(JSON.parse(Buffer.from(bytes).toString('utf8')));
+                await new Promise<void>((resolve, reject) => {
+                    child.stdin.write(bytes, (error) => error ? reject(error) : resolve());
+                });
+            },
+            onFailure: fail,
+        });
+        protocol.client.registerRequestHandler('host/question', async () => {
+            startHandler();
+            await approval;
+            return { accepted: true };
+        });
+
+        try {
+            await handlerStarted;
+            await new Promise<void>((resolve) => child.stdin.end(resolve));
+            approve();
+
+            await expect(failure).resolves.toMatchObject({ code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR' });
+            expect(replies).toEqual([{ jsonrpc: '2.0', id: 'child-1', result: { accepted: true } }]);
+        } finally {
+            protocol.dispose();
+            child.kill();
+            await childClosed;
+        }
+    });
+
+    it('answers one error for a result larger than the frame limit and keeps the JSON-RPC client', async () => {
+        const stdout = new PassThrough();
+        const replies: unknown[] = [];
+        const failures: Error[] = [];
+        const protocol = createJsonRpcProcessClient({
+            stdout,
+            maxFrameBytes: 256,
+            write: async (bytes) => { replies.push(JSON.parse(Buffer.from(bytes).toString('utf8'))); },
+            onFailure: (error) => { failures.push(error); },
+        });
+        protocol.client.registerRequestHandler('host/read', params => (
+            (params as { all: boolean }).all ? { text: 'x'.repeat(1_000) } : { text: 'short' }
+        ));
+        try {
+            stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'large', method: 'host/read', params: { all: true } })}\n`);
+            await vi.waitFor(() => expect(replies).toHaveLength(1));
+            stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'next', method: 'host/read', params: { all: false } })}\n`);
+            await vi.waitFor(() => expect(replies).toHaveLength(2));
+            expect(replies).toEqual([
+                { jsonrpc: '2.0', id: 'large', error: { code: -32000, message: expect.any(String) } },
+                { jsonrpc: '2.0', id: 'next', result: { text: 'short' } },
+            ]);
+            expect(failures).toEqual([]);
+        } finally {
+            protocol.dispose();
+        }
     });
 
     it('rejects a second responder for the same JSON-RPC method before replacement', () => {

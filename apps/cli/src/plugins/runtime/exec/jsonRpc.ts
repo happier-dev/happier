@@ -210,7 +210,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         return preview && preview.length > 0 ? preview : undefined;
     }
 
-    async function writeJson(message: JsonRpcObject): Promise<boolean> {
+    async function writeJson(message: JsonRpcObject, onTransportWrite?: () => void): Promise<boolean> {
         if (disposedError) {
             throw disposedError;
         }
@@ -220,13 +220,13 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         try {
             // Notifications have no request correlator. Their writes must also
             // settle when the owning transport ends before an OS callback.
-            return await Promise.race([writeJsonToTransport(message), stopped]);
+            return await Promise.race([writeJsonToTransport(message, onTransportWrite), stopped]);
         } finally {
             pendingWrites.delete(rejectWrite);
         }
     }
 
-    async function writeJsonToTransport(message: JsonRpcObject): Promise<boolean> {
+    async function writeJsonToTransport(message: JsonRpcObject, onTransportWrite?: () => void): Promise<boolean> {
         const nextMessage = await applyJsonRpcMessageHook(message, 'outgoing');
         if (disposedError) {
             throw disposedError;
@@ -244,6 +244,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         if (maxFrameBytes !== undefined && Buffer.byteLength(encoded, 'utf8') > maxFrameBytes) {
             throw createFrameSizeError(maxFrameBytes, readStderrPreview());
         }
+        onTransportWrite?.();
         if (writeWebSocketFrame) {
             await writeWebSocketFrame(encoded);
             return true;
@@ -302,6 +303,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             });
             return;
         }
+        let resultWritten = false;
         try {
             const result = await handler(message.params, { method, requestId: String(id) });
             if (result === undefined) {
@@ -310,8 +312,10 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
                     `JSON-RPC request handler for ${method} returned undefined`,
                 );
             }
-            await writeJson({ jsonrpc: '2.0', id, result });
+            await writeJson({ jsonrpc: '2.0', id, result }, () => { resultWritten = true; });
         } catch (error) {
+            // A result the connection already took is the one reply; its failed write ends the client.
+            if (resultWritten) throw error;
             await writeJson({ jsonrpc: '2.0', id, error: toErrorObject(error) });
         }
     }
