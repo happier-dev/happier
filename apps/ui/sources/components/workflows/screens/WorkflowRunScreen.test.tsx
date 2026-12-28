@@ -46,7 +46,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionDefinitionV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { type RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -6287,6 +6287,42 @@ describe('WorkflowRunScreen', () => {
         });
         await vi.waitFor(() => expect(homeRequestPaths.filter(pathname => pathname === '/v1/reviews/list')).toHaveLength(1));
         await reviewScreen.unmount();
+    });
+
+    it('looks up the linked Review when only a frozen child cleanup can produce it', async () => {
+        homeRequestPaths.length = 0;
+        const workflowRef = 'builtin:child-review';
+        const child = createWorkflowDefinitionFixture({
+            alwaysAtEnd: [{
+                kind: 'action', id: 'start-review', actionId: REVIEW_START_ACTION_ID_V1,
+                input: {
+                    instructions: { kind: 'literal', value: 'Review the changes' },
+                    reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] },
+                },
+            }],
+        });
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'workflow', id: 'call', workflowRef, input: {} }] });
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition,
+            admission: { kind: 'user' },
+            ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+            effects: {
+                resolveTargetAvailability: async () => true,
+                readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+                readWorkflowDefinition: async () => ({ definition: child, sourceKey: workflowRef, version: 1 }),
+            },
+            context: { ...ACCEPTED_CONTEXT, authorization: { principal: { kind: 'host' } } },
+        });
+        if (!admitted.ok) throw new Error(`Nested Run fixture admission failed: ${JSON.stringify(admitted.error)}`);
+        const screen = await renderRunScreen({
+            acceptedSnapshot: admitted.snapshot,
+            invocations: [createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'completed' })],
+            attentionInvocations: [],
+        });
+        await vi.waitFor(() => expect(readContentProps()?.frozenChildren?.[workflowRef]?.alwaysAtEnd?.[0])
+            .toMatchObject({ actionId: REVIEW_START_ACTION_ID_V1 }));
+        await vi.waitFor(() => expect(homeRequestPaths.filter(pathname => pathname === '/v1/reviews/list')).toHaveLength(1));
+        await screen.unmount();
     });
 
     it('W3-04 + W3-05 + W3-08: avoids active-run step getInvocation storms, overlaps live wake reads, skips single-page failed list, and forwards knownProgressRevisions', async () => {

@@ -130,5 +130,6 @@ describe('workflowRunMayProduceReview and workflowHasCollectOutcomesPolicy (W3U-
     });
     expect(workflowHasCollectOutcomesPolicy(failStop, {})).toBe(false);
     expect(workflowHasCollectOutcomesPolicy(collect, {})).toBe(true);
+    expect(workflowHasCollectOutcomesPolicy({ ...failStop, onRunFailure: collect.blocks }, {})).toBe(true);
   });
 });
