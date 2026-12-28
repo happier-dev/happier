@@ -4,7 +4,7 @@ import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValu
 import { ScmComparisonSchema, type ScmComparison } from '../../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureInput } from '../../scm/diffSummary.js';
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
-import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewReviewerChangeV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { ReviewStartNativeTerminalValueV1Schema } from '../../actions/specs/executionRunCompletion.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -181,7 +181,7 @@ export function changeReviewStepsWorkflowV1(accepted: Readonly<{ inputs: Readonl
   const round = ReviewRoundBindingV1Schema.safeParse(reviewRound);
   if (!review.success || !round.success) return null;
   const changed = changeReviewReviewersV1(review.data, Object.fromEntries(Object.entries(changes)
-    .map(([id, value]) => [id, ReviewReviewerChangeV1Schema.parse(value)])));
+    .map(([id, value]) => [id, ReviewWorkflowReviewerUpdateV1Schema.parse(value)])));
   return changed && buildReviewStepsWorkflowV1(changed, round.data,
     comparison === undefined ? undefined : ScmComparisonSchema.parse(comparison),
     comparisonCapture === undefined ? undefined : ScmComparisonCaptureInputSchema.parse(comparisonCapture),

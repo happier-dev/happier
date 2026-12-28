@@ -22,13 +22,14 @@ const NO_PROFILE_SELECTIONS: readonly ReviewEngineProfileSelection[] = Object.fr
 export function useReviewEngineInventory(params: Readonly<{
     enabled: boolean;
     scope?: ReviewEngineScope;
+    includeExecutionRunProfiles?: boolean;
     actionInput?: Record<string, unknown>;
     sessionId: string | null;
     machineId?: string;
     serverId: string | null;
     accountBinding: ServerCredentialAccountScopeBinding | null;
 }>) {
-    const { enabled, scope, sessionId, machineId, serverId, accountBinding } = params;
+    const { enabled, scope, sessionId, machineId, serverId, accountBinding, includeExecutionRunProfiles } = params;
     const steps = params.actionInput?.steps;
     const reviewers = params.actionInput?.reviewers;
     const selections = React.useMemo(() => enabled ? readReviewLauncherSteps({ steps, reviewers }).flatMap(step =>
@@ -42,7 +43,7 @@ export function useReviewEngineInventory(params: Readonly<{
     }
     const profileSelections = retainedSelections.current;
     const targetKey = enabled && machineId && accountBinding
-        ? JSON.stringify([serverId, machineId, sessionId, scope, accountBinding.accountId, accountBinding.revision, profileSelections]) : null;
+        ? JSON.stringify([serverId, machineId, sessionId, scope, accountBinding.accountId, accountBinding.revision, includeExecutionRunProfiles, profileSelections]) : null;
     const [state, setState] = React.useState<Readonly<{ targetKey: string; authorityRevision: number; result: InventoryState }> | null>(null);
     const [revision, refresh] = React.useReducer(value => value + 1, 0);
     const projection = React.useMemo(() => targetKey && machineId
@@ -67,7 +68,7 @@ export function useReviewEngineInventory(params: Readonly<{
             setState(previous => previous?.targetKey === targetKey && previous.authorityRevision === authorityRevision
                 ? retainDeep(previous, next) : next);
         };
-        void listReviewEngines({ scope, includeDisabled: true, sessionId, machineId, serverId, profileSelections,
+        void listReviewEngines({ scope, includeDisabled: true, sessionId, machineId, serverId, profileSelections, includeExecutionRunProfiles,
             expectedAccountId: accountBinding.accountId, signal: controller.signal }).then(result => {
             publish(result.ok ? { status: 'ready', inventory: result.inventory }
                 : { status: 'error', error: result.error, failure: readActionFailureEnvelope(result) ?? undefined });
@@ -80,7 +81,7 @@ export function useReviewEngineInventory(params: Readonly<{
             retirement?.dispose();
             controller.abort();
         };
-    }, [accountBinding, authorityRevision, machineId, profileSelections, projectionRevision, revision, scope, serverId, sessionId, targetKey]);
+    }, [accountBinding, authorityRevision, includeExecutionRunProfiles, machineId, profileSelections, projectionRevision, revision, scope, serverId, sessionId, targetKey]);
     const result: InventoryState = state && state.targetKey === targetKey && state.authorityRevision === authorityRevision ? state.result
         : { status: enabled ? 'loading' : 'idle' };
     return { ...result, refresh };

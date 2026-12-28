@@ -1,9 +1,20 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { act } from 'react';
+import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { reviewRosterOf } from '../reviewRoundReviewers';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog } from './ReviewNewRoundDialog';
-import { priceWorkflowReviewers } from './ReviewNewRoundDialogs';
+import { priceWorkflowReviewers, WorkflowReviewNewRoundDialog } from './ReviewNewRoundDialogs';
 import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -22,6 +33,13 @@ import type { ExecutionRunLauncherBackendChoice } from '@/components/sessions/ru
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
+// The mounted dialog uses the real replay preparation over the Action's accepted snapshot.
+const workflowFrontDoor = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
+  ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+  createFrontDoorActionExecute: () => workflowFrontDoor,
+}));
 
 const onClose = () => {};
 
@@ -79,6 +97,70 @@ it.each([
     }
   } finally {
     commitPreferredLanguage(null);
+  }
+});
+
+it('starts another Workflow round with the edited option and fresh consent', async () => {
+  const custody = { kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' } as const;
+  const inventory = ReviewEngineInventorySchema.parse({
+    items: [{ engineId: 'claude', value: 'claude', label: 'Reviewer', enabled: true,
+      capabilities: { structuredNarration: false }, profileId: 'acme.review/scan', profileSourceCustody: custody,
+      costConsent: { optionKey: 'acceptedCharges', title: 'Accept charges', description: 'This round uses paid calls' } }],
+    executionRunProfiles: [{ id: 'acme.review/scan', intent: 'review', title: 'Review', promptAsset: 'scan',
+      compatibleAgents: ['claude'], sourceCustody: custody, available: true, defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
+      optionsInputHints: { fields: [{ path: 'detail', widget: 'text', title: 'Level of detail' }] } }],
+  });
+  const selected = { kind: 'engine', engineId: 'claude', options: { detail: 'summary', acceptedCharges: true } } as const;
+  const request = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.',
+    reviewers: [selected, { ...selected, modelId: 'second-model' }] });
+  const built = buildReviewStepsWorkflowV1(request, { reviewId: 'review', roundOrdinal: 1 });
+  const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: built.definition,
+    context: { source: { kind: 'inline' }, inputs: built.inputs, machineId: 'machine-a', executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    admission: { kind: 'user' }, effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => {
+        const action = actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)));
+        return { inputSchema: StrictJsonValueSchema.parse(action.inputSchema),
+          outputSchema: StrictJsonValueSchema.parse(action.outputSchema ?? {}) };
+      },
+    } });
+  if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+  workflowFrontDoor.mockImplementation(async (id: string) => {
+    if (id !== 'workflow.run.get') throw new Error(`Unexpected read: ${id}`);
+    return { ok: true, result: { run: { machineId: 'machine-a' }, authoredDefinition: accepted.snapshot.authoredDefinition,
+      acceptedContext: accepted.snapshot } };
+  });
+  const execute = vi.fn(async (id: string) => id === 'review.engines.list'
+    ? { ok: true as const, result: inventory } : { ok: true as const, result: null });
+  const lifetime = { scope: { serverId: 'home', accountId: 'account' }, isCurrent: () => true,
+    onRetire: () => ({ dispose: onClose }) };
+  const runId = '11111111-1111-4111-8111-111111111111';
+  const screen = await renderScreen(<ModalChromeHost>{setChrome =>
+    <WorkflowReviewNewRoundDialog previousRound={1} reviewId="review" runId={runId}
+      lifetime={lifetime} roster={reviewRosterOf([])} people={[]} execute={execute} onClose={onClose} setChrome={setChrome} />
+  }</ModalChromeHost>);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:reviewer:step-1-reviewer-2:header')).not.toBeNull());
+    expect(screen.findAllByType(ActionInputFields)).toHaveLength(0);
+    const consent = screen.findHostByTestId('review-start-cost-consent');
+    expect(consent?.props.accessibilityState?.checked ?? consent?.props['aria-checked']).toBe(false);
+    expect(screen.findByTestId('review-new-round:start')?.props.disabled).toBe(true);
+    await screen.pressByTestIdAsync('review-new-round:reviewer:step-1-reviewer-1:header');
+    const [fields] = screen.findAllByType(ActionInputFields);
+    expect(fields?.props.input).toEqual({ detail: 'summary' });
+    await act(async () => fields!.props.onPatch({ detail: 'full' }));
+    await screen.pressByTestIdAsync('review-start-cost-consent');
+    await screen.pressByTestIdAsync('review-start-cost-consent:step-1-reviewer-2');
+    await screen.pressByTestIdAsync('review-new-round:start');
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('review.new_round', {
+      runId, continuedReviewId: 'review', costConsent: true,
+      reviewers: { 'step-1-reviewer-1': { kind: 'options', options: { detail: 'full' } } },
+    }, { externalActionTarget: { kind: 'machine', machineId: 'machine-a' } }));
+  } finally {
+    await screen.unmount();
+    workflowFrontDoor.mockReset();
   }
 });
 

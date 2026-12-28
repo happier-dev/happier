@@ -393,6 +393,13 @@ export function ReviewDetailSpecimen(
             label: 'DeepSec',
             mark: glyphMark('shield'),
             continuity: 'fresh',
+            profileOptions: {
+              profile: { id: 'example.review/scan', optionsInputHints: { fields: [
+                { path: 'fileLimit', title: t('reviewWalkthrough.start.countFiles'), widget: 'integer', unsetLabel: t('common.default') },
+              ] } },
+              options: {},
+              onPatch: () => undefined,
+            },
           },
           {
             id: 'mika',

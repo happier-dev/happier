@@ -1,6 +1,10 @@
 import * as React from 'react';
-import { ReviewEngineInventorySchema, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
-import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { ReviewEngineInventorySchema, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { projectReviewRunnerOptionContextV1, ReviewEngineInputSchema,
+    type ReviewEngineInput, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readReviewInventoryItemForReviewer, readReviewInventoryOptionsProfile } from '@/components/sessions/runs/launcher/reviewLauncherSelection';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { resolveReviewRunContinuityV1, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { prepareWorkflowRunStartV1, type WorkflowReviewNewRoundReviewerV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -31,7 +35,8 @@ import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundPu
 type Round = ReviewArtifactV1['rounds'][number];
 type CostConsent = ReviewNewRoundReviewer['costConsent'];
 type PricedWorkflowReviewer = Omit<WorkflowReviewNewRoundReviewerV1, 'continuity'>
-    & Readonly<{ continuity: WorkflowReviewNewRoundReviewerV1['continuity'] | 'unavailable'; costConsent: CostConsent }>;
+    & Readonly<{ continuity: WorkflowReviewNewRoundReviewerV1['continuity'] | 'unavailable'; costConsent: CostConsent;
+        profile?: ReturnType<typeof readReviewInventoryOptionsProfile>; engine?: ReviewEngineListItem; optionsDraft?: ReviewEngineInput }>;
 const NO_PREVIEW_ROWS: readonly PricedWorkflowReviewer[] = Object.freeze([]);
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 type Execution = ReturnType<typeof useMountedActionExecution>;
@@ -57,25 +62,20 @@ function previewFailure(error: unknown): PreviewFailure {
 }
 
 async function readNewRoundInventory(execute: Execution['execute'], machineId: string,
-    reviewers: readonly ReviewReviewerSelectionV1[]): Promise<ReviewEngineInventory> {
+    reviewers: readonly ReviewReviewerSelectionV1[], includeExecutionRunProfiles = false): Promise<ReviewEngineInventory> {
     if (!reviewers.some(reviewer => reviewer.kind === 'engine')) return { items: [] };
     const profileSelections = reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.profileId
         ? [{ engineId: reviewer.engineId, profileId: reviewer.profileId,
             ...(reviewer.profileSourceCustody ? { profileSourceCustody: reviewer.profileSourceCustody } : {}) }] : []);
     const result = await execute('review.engines.list', { sessionId: null, machineId, includeDisabled: false,
+        ...(includeExecutionRunProfiles ? { includeExecutionRunProfiles: true } : {}),
         engineIds: [...new Set(reviewers.flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []))],
         ...(profileSelections.length ? { profileSelections } : {}) }, { executionRunTargetMachineId: machineId });
     if (!result.ok) throw createActionExecuteFailureError(result);
     return ReviewEngineInventorySchema.parse(result.result);
 }
 
-function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewReviewerSelectionV1) {
-    if (reviewer.kind !== 'engine') return undefined;
-    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
-    const item = reviewer.profileId
-        ? selectReviewEngineProfileRowV1(inventory.selectionItems ?? inventory.items,
-            { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine)
-        : inventory.items.find(matchesEngine);
+function costForReviewer(item: ReviewEngineListItem | undefined) {
     if (!item?.enabled) {
         const errorCode = item?.unavailableCode;
         if (errorCode) throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
@@ -90,7 +90,15 @@ export function priceWorkflowReviewers(inventory: ReviewEngineInventory,
     let refusal: unknown;
     const priced = roster.map((row): PricedWorkflowReviewer => {
         try {
-            return { ...row, costConsent: costForReviewer(inventory, row.reviewer) };
+            if (row.reviewer.kind !== 'engine') return { ...row, costConsent: undefined };
+            const item = readReviewInventoryItemForReviewer(inventory, row.reviewer);
+            const costConsent = costForReviewer(item);
+            const optionKey = item?.costConsent?.optionKey;
+            const options = optionKey && row.reviewer.options
+                ? ReviewEngineInputSchema.parse(projectNativeJsonValueForTransport({ ...row.reviewer.options, [optionKey]: undefined }))
+                : row.reviewer.options;
+            return { ...row, reviewer: Object.assign({}, row.reviewer, { options }), costConsent,
+                engine: item, profile: readReviewInventoryOptionsProfile(inventory, item) };
         } catch (error) {
             refusal ??= error;
             return { ...row, continuity: 'unavailable', costConsent: undefined };
@@ -153,7 +161,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                     setPreview({ kind: 'failed', failure: { message: t('common.unavailable') } });
                     return;
                 }
-                const inventory = await readNewRoundInventory(props.execute, machineId, roster.map(row => row.reviewer));
+                const inventory = await readNewRoundInventory(props.execute, machineId, roster.map(row => row.reviewer), true);
                 if (!controller.signal.aborted) setPreview({ kind: 'ready', machineId,
                     directory: opened.acceptedContext.workspaceTarget?.project.directory ?? null, ...previewWorkflowReviewers(inventory, roster) });
             }).catch(error => {
@@ -164,6 +172,11 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [attempt, props.execute, props.lifetime, props.runId, retriedKey]);
     const rows = preview.kind === 'ready' ? preview.reviewers : NO_PREVIEW_ROWS;
+    const patchOptions = (id: string, patch: Record<string, unknown>) => {
+        setPreview(previous => previous.kind !== 'ready' ? previous : { ...previous,
+            reviewers: previous.reviewers.map(row => row.id !== id || row.reviewer.kind !== 'engine' ? row : { ...row,
+                optionsDraft: ReviewEngineInputSchema.parse(projectNativeJsonValueForTransport({ ...(row.optionsDraft ?? row.reviewer.options), ...patch })) }) });
+    };
     const selected = React.useMemo(() => rows.map(row => row.reviewer), [rows]);
     const engines = useReviewerEngineChanges({ serverId: props.lifetime.scope.serverId,
         machineId: preview.kind === 'ready' ? preview.machineId : null, directory: preview.kind === 'ready' ? preview.directory : null });
@@ -186,7 +199,14 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
             continuity: row.continuity, costConsent: row.costConsent };
         const model = reviewer.kind === 'engine' ? readReviewerSessionModelSelection(reviewer)
             : reviewer.kind === 'model' ? readAuthoredSessionModelSelection(reviewer.launch) : undefined;
-        return [engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId), model)];
+        const rowWithEngine = engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId), model);
+        if (reviewer.kind !== 'engine' || !row.profile || engines.changed.has(row.id)) return [rowWithEngine];
+        const engineKey = row.engine?.value ? readBackendTargetKeyV2(row.engine.value) : undefined;
+        const target = engineKey ? parseBackendTargetKeyV2(engineKey) : undefined;
+        return [{ ...rowWithEngine, profileOptions: { profile: row.profile, options: row.optionsDraft ?? reviewer.options ?? {},
+            predicateContext: projectReviewRunnerOptionContextV1(reviewer,
+                !row.engine?.runnerAgents?.length && target && 'identity' in target ? target.identity : undefined),
+            onPatch: patch => patchOptions(row.id, patch) } }];
     });
     // Nothing could run as it was; a reviewer given another Agent or model can.
     const refusal = preview.kind === 'failed' ? preview.failure
@@ -197,10 +217,13 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
         onRetry={refusal ? retry : undefined}
         onStart={async costConsent => {
             if (preview.kind !== 'ready') return { ok: false, message: t('common.unavailable') };
+            const reviewers = Object.fromEntries([...preview.reviewers.flatMap(row =>
+                row.optionsDraft && row.reviewer.kind === 'engine'
+                    ? [[row.id, { kind: 'options' as const, options: row.optionsDraft }] as const] : []), ...engines.changed]);
             const result = await props.execute('review.new_round', { runId: props.runId, continuedReviewId: props.reviewId,
                 ...(props.scope === undefined ? {} : { scope: props.scope }),
                 ...(retried ? { reviewerIds: [...retried] } : {}),
-                ...(engines.changed.size > 0 ? { reviewers: Object.fromEntries(engines.changed) } : {}), ...(costConsent ? { costConsent: true } : {}) }, {
+                ...(Object.keys(reviewers).length > 0 ? { reviewers } : {}), ...(costConsent ? { costConsent: true } : {}) }, {
                 externalActionTarget: { kind: 'machine', machineId: preview.machineId } });
             if (!result.ok && retried && result.errorCode === 'review_reviewer_retry_unavailable') {
                 setRetryRefused(true);
@@ -243,7 +266,8 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         setCosts({ ready: false });
         void readNewRoundInventory(props.execute, props.reference.machineId, [nativeSelection])
             .then(inventory => {
-                if (active) setCosts({ ready: true, costConsent: costForReviewer(inventory, nativeSelection) });
+                const item = nativeSelection.kind === 'engine' ? readReviewInventoryItemForReviewer(inventory, nativeSelection) : undefined;
+                if (active) setCosts({ ready: true, costConsent: costForReviewer(item) });
             })
             .catch(error => { if (active) setCosts({ ready: false, failure: previewFailure(error) }); });
         return () => { active = false; };

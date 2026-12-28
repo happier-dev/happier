@@ -7,6 +7,7 @@ import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1 } from '@ha
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
+import type { ExpandableItemHeaderState } from '@/components/ui/lists/ExpandableItem';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
@@ -23,6 +24,7 @@ import { scmStatusSync } from '@/scm/scmStatusSync';
 import { useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { ExecutionRunProfileOptionFields, ExecutionRunProfileOptionsDisclosure } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
 
 /** A reviewer of the round being repeated, with what happens to it in the new round (from the round owner). */
 export type ReviewNewRoundReviewer = Readonly<{
@@ -35,6 +37,7 @@ export type ReviewNewRoundReviewer = Readonly<{
   costConsent?: ReviewCostConsentText;
   /** Its model on a chip that picks another Agent or model for the new round; absent for a person. */
   engine?: React.ReactNode;
+  profileOptions?: Omit<React.ComponentProps<typeof ExecutionRunProfileOptionFields>, 'editable'>;
 }>;
 
 export type ReviewNewRoundStart = (costConsent: boolean) => Promise<
@@ -196,10 +199,11 @@ export function ReviewNewRoundDialog(
         diagnosticCode={props.reasonCode}
         {...(props.onRetry ? { action: { label: t('common.retry'), testID: 'review-new-round:retry', onPress: props.onRetry } } : {})} /> : null}
       <ItemGroup header="none" testID="review-new-round:reviewers">
-        {props.reviewers.map((reviewer) => (
-          <Item
-            key={reviewer.id}
-            testID={`review-new-round:reviewer:${reviewer.id}`}
+        {props.reviewers.map((reviewer) => {
+          const id = `review-new-round:reviewer:${reviewer.id}`;
+          const renderRow = (headerProps?: ExpandableItemHeaderState['headerProps']) => <Item
+            {...headerProps}
+            testID={headerProps ? `${id}:header` : id}
             title={reviewer.label}
             icon={reviewer.mark ?? undefined}
             // While the preview reads, the row says it is being checked where "starts fresh" lands (U8 R7 R6c).
@@ -215,8 +219,12 @@ export function ReviewNewRoundDialog(
                 {continuityLabel(reviewer)}
               </Text>
             ))}
-          />
-        ))}
+          />;
+          return reviewer.profileOptions ? <ExecutionRunProfileOptionsDisclosure key={reviewer.id} testID={id}
+            header={({ headerProps }) => renderRow(headerProps)}>
+            <ExecutionRunProfileOptionFields {...reviewer.profileOptions} editable={!busy} />
+          </ExecutionRunProfileOptionsDisclosure> : <React.Fragment key={reviewer.id}>{renderRow()}</React.Fragment>;
+        })}
       </ItemGroup>
       <ReviewCostConsentRows costs={costs} disabled={busy} />
       {props.pullRequest ? <UnpushedWorkNote pullRequest={props.pullRequest} /> : null}

@@ -4,6 +4,17 @@ import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectReviewRunnerOptionContextV1, readReviewEngineOptionsV1, ReviewEngineInputSchema, ReviewEngineInputsSchema,
+    ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema,
+    ReviewStepV1Schema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ExecutionRunProfileOptionFields, ExecutionRunProfileOptionsDisclosure } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
+import { readReviewInventoryItemForReviewer, readReviewInventoryOptionsProfile } from '@/components/sessions/runs/launcher/reviewLauncherSelection';
+import { useReviewEngineInventory } from '@/components/sessions/runs/launcher/useReviewEngineInventory';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { Item } from '@/components/ui/lists/Item';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
@@ -142,6 +153,64 @@ function resolveActionFieldRows(
         rows.push({ key, label: formatWorkflowFieldLabel(key), required: false, hint: null });
     }
     return rows;
+}
+
+function WorkflowReviewOptionFields({ block, scope, editable, onChange }: Readonly<{
+    block: WorkflowActionLeafV1;
+    scope: ReturnType<typeof useWorkflowActionCatalogScope>;
+    editable: boolean;
+    onChange: (block: WorkflowActionLeafV1) => void;
+}>) {
+    const { reviewers, steps } = block.input;
+    const draft = React.useMemo(() => {
+        if (steps !== undefined && steps.kind !== 'literal') return null;
+        const staged = steps?.kind === 'literal' && Array.isArray(steps.value) ? steps.value.map(step => ReviewStepV1Schema.safeParse(step)) : null;
+        if (staged?.some(step => !step.success)) return null;
+        if (staged) return { steps: staged.flatMap(step => step.success ? [step.data] : []),
+            reviewers: undefined };
+        if (reviewers?.kind !== 'literal' || !Array.isArray(reviewers.value)) return null;
+        const flat = reviewers.value.map(reviewer => ReviewReviewerSelectionV1Schema.safeParse(reviewer));
+        return flat.every(reviewer => reviewer.success) ? { reviewers: flat.map(reviewer => reviewer.data) } : null;
+    }, [reviewers, steps]);
+    const serverId = scope.serverId ?? null;
+    const { binding } = useServerCredentialAccountScopeBinding(draft ? serverId : null);
+    const inventory = useReviewEngineInventory({ enabled: draft !== null, actionInput: draft ?? undefined,
+        sessionId: scope.sessionId, machineId: scope.machineId ?? undefined, serverId,
+        accountBinding: binding, includeExecutionRunProfiles: true });
+    if (inventory.status !== 'ready' || !draft) return null;
+    const engineBinding = block.input.engines;
+    const sharedOptions = ReviewEngineInputsSchema.safeParse(engineBinding?.kind === 'literal' ? engineBinding.value : undefined);
+    const runnerBinding = block.input.runnerAgentTarget;
+    const sharedRunner = ReviewEngineReviewerSelectionV1Schema.shape.runnerAgentTarget.safeParse(
+        runnerBinding?.kind === 'literal' ? runnerBinding.value : undefined);
+    const stages = draft.steps?.map(step => step.reviewers) ?? [draft.reviewers ?? []];
+    return <>{stages.flatMap((roster, stageIndex) => roster.map((reviewer, reviewerIndex) => {
+        if (reviewer.kind !== 'engine') return null;
+        const item = readReviewInventoryItemForReviewer(inventory.inventory, reviewer);
+        const profile = readReviewInventoryOptionsProfile(inventory.inventory, item);
+        if (!item || !profile?.optionsInputHints?.fields.length) return null;
+        const key = readBackendTargetKeyV2(item.value);
+        const target = key ? parseBackendTargetKeyV2(key) : undefined;
+        const options = readReviewEngineOptionsV1({ reviewers: [reviewer], engines: sharedOptions.success ? sharedOptions.data : {} }) ?? {};
+        const runnerAgentTarget = reviewer.runnerAgentTarget ?? (sharedRunner.success ? sharedRunner.data : undefined);
+        const patchOptions = (patch: Record<string, unknown>) => {
+            const next = Object.assign({}, reviewer, { options: ReviewEngineInputSchema.parse(projectNativeJsonValueForTransport({ ...options, ...patch })) });
+            const nextRoster = roster.map((current, index) => index === reviewerIndex ? next : current);
+            const literal = (value: unknown) => ({ kind: 'literal' as const, value: projectNativeJsonValueForTransport(value) });
+            const nextInput = draft.steps ? { ...block.input,
+                steps: literal(draft.steps.map((step, index) => index === stageIndex ? { ...step, reviewers: nextRoster } : step)),
+                ...(stageIndex === 0 && reviewers?.kind === 'literal' ? { reviewers: literal(nextRoster) } : {}),
+            } : { ...block.input, reviewers: literal(nextRoster) };
+            onChange({ ...block, input: nextInput });
+        };
+        const rowId = `${stageIndex}:${reviewerIndex}`;
+        return <ExecutionRunProfileOptionsDisclosure key={rowId} testID={`workflow-review-options:${rowId}`}
+            header={({ headerProps }) => <Item {...headerProps} testID={`workflow-review-options:${rowId}:header`} title={item.label} />}>
+            <ExecutionRunProfileOptionFields profile={profile} options={options} editable={editable}
+                predicateContext={projectReviewRunnerOptionContextV1({ ...reviewer, runnerAgentTarget },
+                    !item.runnerAgents?.length && target && 'identity' in target ? target.identity : undefined)} onPatch={patchOptions} />
+        </ExecutionRunProfileOptionsDisclosure>;
+    }))}</>;
 }
 
 /**
@@ -500,6 +569,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 </HappierPressable>
             )}</>}
             </WorkflowKindCard>
+            {props.selected === true && block.actionId === REVIEW_START_ACTION_ID_V1 ? <WorkflowReviewOptionFields block={block} scope={catalogScope}
+                editable={editable} onChange={props.onChangeBlock} /> : null}
             {props.slots?.reviewedCard ?? null}
             {props.slots?.footer ?? null}
         </View>

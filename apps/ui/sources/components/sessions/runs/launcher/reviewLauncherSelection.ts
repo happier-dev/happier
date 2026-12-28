@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { joinList } from '@/utils/text/joinList';
@@ -121,6 +122,15 @@ export function readReviewInventoryItemForReviewer(
     if (!reviewer.profileId) return defaultItem ?? inventory?.items.find(matchesEngine);
     const rows = inventory?.selectionItems ?? inventory?.items ?? [];
     return selectReviewEngineProfileRowV1(rows, { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine);
+}
+
+export function readReviewInventoryOptionsProfile(
+    inventory: ReviewEngineInventory | undefined, item: ReviewEngineListItem | undefined,
+) {
+    return item?.enabled && item.profileId ? inventory?.executionRunProfiles?.find(profile => profile.available
+        && profile.id === item.profileId && (item.profileSourceCustody
+            ? profile.sourceCustody && pluginSourceCustodyV1Equal(profile.sourceCustody, item.profileSourceCustody)
+            : profile.sourceCustody === null)) : undefined;
 }
 
 /** The Machine can't run this reviewer's chosen Profile. The start settles it alone, so it never holds back the others. */

@@ -5,7 +5,7 @@ import { ScmComparisonSchema } from '../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
 import { ReviewScmScopeV1Schema } from './scope.js';
-import { ReviewReviewerChangeV1Schema, ReviewStartInputSchema } from './reviewStart.js';
+import { ReviewReviewerChangeV1Schema, ReviewStartInputSchema, ReviewWorkflowReviewerUpdateV1Schema } from './reviewStart.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
 import { ExecutionRunStartResponseSchema, type ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
@@ -134,8 +134,8 @@ export const ReviewNewRoundInputV1Schema = lazyZodSchema(() => z.union([
     scope: z.optional(ReviewNewRoundScopeV1Schema),
     /** Retry only these admitted reviewers in a new round; earlier findings carry over by identity. */
     reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
-    /** Another Agent or model per reviewer id; the others run as before. */
-    reviewers: z.optional(z.record(z.string().check(z.minLength(1)), ReviewReviewerChangeV1Schema)) })
+    /** New options or another Agent per reviewer id; the others run as before. */
+    reviewers: z.optional(z.record(z.string().check(z.minLength(1)), ReviewWorkflowReviewerUpdateV1Schema)) })
     .check(z.refine(input => input.scope !== 'new_commits' || input.reviewerIds === undefined)),
   z.strictObject({ runId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)),
     ...ReviewNativeNewRoundInputV1Schema.shape }),

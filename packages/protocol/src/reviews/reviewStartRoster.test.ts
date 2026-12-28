@@ -14,6 +14,17 @@ describe('the engine-id reviewer roster', () => {
     expect(reviewReviewerIdsForStartV1(admitted)).toHaveLength(2);
   });
 
+  it('applies only the edited engine options when the same reviewer runs another round', () => {
+    const review = ReviewStartInputSchema.parse({ instructions: 'Review.', modelId: 'shared-model',
+      reviewers: [{ kind: 'engine', engineId: 'engine-a', roleId: 'inspector', options: { depth: 2 } },
+        { kind: 'engine', engineId: 'engine-b', options: { depth: 3 } }] });
+    const changed = changeReviewReviewersV1(review, { 'step-1-reviewer-1': { kind: 'options', options: { depth: 5 } } });
+    expect(changed?.reviewers).toEqual([
+      { kind: 'engine', engineId: 'engine-a', roleId: 'inspector', modelId: 'shared-model', options: { depth: 5 } },
+      { kind: 'engine', engineId: 'engine-b', modelId: 'shared-model', options: { depth: 3 } },
+    ]);
+  });
+
   it('puts another engine in one place without moving the shared model to it or away from the others', () => {
     const review = ReviewStartInputSchema.parse({ instructions: 'Review.', scope: 'repository', modelId: 'shared-model',
       sourceSession: { serverId: 'home', sessionId: 'source-session' }, reviewers: [

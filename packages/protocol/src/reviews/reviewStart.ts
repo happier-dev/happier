@@ -210,6 +210,12 @@ export const ReviewReviewerChangeV1Schema = lazyZodSchema(() => ReviewEngineRevi
     'A new round cannot share a Session with a Team; share it first'),
 ));
 
+export const ReviewWorkflowReviewerUpdateV1Schema = lazyZodSchema(() => z.union([
+  ReviewReviewerChangeV1Schema,
+  z.strictObject({ kind: z.literal('options'), options: ReviewEngineInputSchema }),
+]));
+type ReviewWorkflowReviewerUpdateV1 = z.infer<typeof ReviewWorkflowReviewerUpdateV1Schema>;
+
 type ReviewSessionOptions = ReviewEngineReviewerSelectionV1['sessionConfigOptionOverrides'];
 
 /** Per-option launch defaults are carried into both native starts and retained reviewer slots. */
@@ -229,17 +235,21 @@ const SHARED_ENGINE_LAUNCH_KEYS = ['runnerAgentTarget', 'modelId', 'modelSelecti
  * stay with the other reviewers: another engine never takes over the model of the one it replaces.
  */
 export function changeReviewReviewersV1(input: ReviewStartInput,
-  changes: Readonly<Record<string, ReviewEngineReviewerSelectionV1>>): ReviewStartInput | null {
-  const ids = new Set(reviewReviewerIdsForStartV1(input));
-  if (Object.keys(changes).some(id => !ids.has(id))) return null;
+  changes: Readonly<Record<string, ReviewWorkflowReviewerUpdateV1>>): ReviewStartInput | null {
+  const occupiedSlots = new Map(reviewExecutableRosterForStartV1(input).map(({ id, reviewer }) => [id, reviewer]));
+  if (Object.entries(changes).some(([id, change]) => {
+    const reviewer = occupiedSlots.get(id);
+    return !reviewer || (change.kind === 'options' && reviewer.kind !== 'engine');
+  })) return null;
   const fields: Record<string, unknown> = input;
   const shared = Object.fromEntries(SHARED_ENGINE_LAUNCH_KEYS.flatMap(key => fields[key] === undefined ? [] : [[key, fields[key]]]));
   const roster = (reviewers: readonly ReviewReviewerSelectionV1[], stepIndex: number) => reviewers.map((reviewer, reviewerIndex) => {
     const change = changes[reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex)];
-    if (!change) {
+    if (change?.kind !== 'engine') {
       if (reviewer.kind !== 'engine') return reviewer;
       const sessionConfigOptionOverrides = mergeReviewSessionConfigOptionsV1(input.sessionConfigOptionOverrides, reviewer.sessionConfigOptionOverrides);
-      return { ...shared, ...reviewer, ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}) };
+      return { ...shared, ...reviewer, ...(change ? { options: change.options } : {}),
+        ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}) };
     }
     return { ...(reviewer.kind === 'engine' && reviewer.roleId ? { roleId: reviewer.roleId } : {}),
       ...(reviewer.kind !== 'person' && reviewer.includeSessionTranscript ? { includeSessionTranscript: true } : {}), ...change };

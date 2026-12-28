@@ -48,7 +48,9 @@ it('compiles each Review step with its own reviewers and Focus, one leaf per exe
 });
 
 it.each([undefined, 'paid-profile'])('previews each accepted Review participant with its actual profile (%s)', async profileId => {
+  const runnerAgentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.pi', localId: 'pi' } } as const;
   const review = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.',
+    engines: { pi: { focus: 'storage' } }, runnerAgentTarget,
     ...(profileId ? { profileId, profileSourceCustody: { kind: 'development', registeredRootId: '/private/plugin-root' } } : {}), reviewers: [
     { kind: 'engine', engineId: 'pi', modelId: 'meta/muse-spark-1.3-contributor',
       sessionConfigOptionOverrides: { v: 1, updatedAt: 3, overrides: { reasoning_effort: { value: 'minimal', updatedAt: 3 } } } },
@@ -97,7 +99,7 @@ it.each([undefined, 'paid-profile'])('previews each accepted Review participant 
   const prepared = prepareWorkflowRunStartV1({ definition: accepted.snapshot.authoredDefinition,
     acceptedContext: accepted.snapshot, replay });
   expect(prepared).toMatchObject({ reviewReviewers: [
-    { id: 'step-1-reviewer-1', reviewer: { ...review.reviewers[0], ...(profileId
+    { id: 'step-1-reviewer-1', reviewer: { ...review.reviewers[0], runnerAgentTarget, options: { focus: 'storage' }, ...(profileId
       ? { profileId, profileSourceCustody: review.profileSourceCustody } : {}) }, continuity: 'fresh' },
     { id: 'step-1-reviewer-2', reviewer: review.reviewers[1], continuity: 'continues' },
     { id: 'step-1-reviewer-3', reviewer: review.reviewers[2], continuity: 'fresh' },

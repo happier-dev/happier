@@ -2,6 +2,7 @@ import type { EffectiveInputField  as EffectiveActionInputField} from '@happier-
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { ExpandableItem, type ExpandableItemProps } from '@/components/ui/lists/ExpandableItem';
 
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
@@ -18,11 +19,17 @@ import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/p
 import { buildSessionActionFieldOptionsResolver } from '@/components/sessions/actions/sessionActionFieldOptions';
 import type { ExecutionRunProfileCapability } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 
+/** A reviewer owns the disclosure of its options wherever several reviewers share a form. */
+export function ExecutionRunProfileOptionsDisclosure({ children, ...props }: Pick<ExpandableItemProps, 'children' | 'header' | 'testID'>) {
+    const [expanded, setExpanded] = React.useState(false);
+    return <ExpandableItem {...props} expanded={expanded} onExpandedChange={setExpanded}>{children}</ExpandableItem>;
+}
+
 const resolveProfileFieldOptions = buildSessionActionFieldOptionsResolver({});
 
 /** Profile declarations name their public controls; the validation schema can also contain private options. */
 export function ExecutionRunProfileOptionFields(props: Readonly<{
-    profile: ExecutionRunProfileCapability;
+    profile: Pick<ExecutionRunProfileCapability, 'id' | 'optionsInputHints'>;
     options: Record<string, unknown>;
     predicateContext?: Readonly<Record<string, unknown>>;
     editable: boolean;

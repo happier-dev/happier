@@ -398,6 +398,7 @@ export default {
             ['Accounts', 'Runner, model and account per engine; a missing account fails visibly'],
             ['Options', 'An empty option can show the reviewer’s default'],
             ['Runner', 'Some reviewer options depend on the Agent running the review'],
+            ['Round options', 'Edit reviewer options in a Workflow or its next round'],
           ],
           pic: { lab: 'reviews/detail-running', size: [2880, 1880], crop: RUNNING, alt: 'A review in progress: independent reviewers running read-only, with the verifier waiting on their findings.' },
           cap: 'Fresh agent reviewers run read-only; existing sessions keep their current permissions and engines follow their own scope rules.',

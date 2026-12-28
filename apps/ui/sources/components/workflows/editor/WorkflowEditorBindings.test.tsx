@@ -18,6 +18,7 @@ import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { formatQualifiedPluginActionId, pluginActionDeclarationRequiresConfirmationForInput } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows';
@@ -897,6 +898,58 @@ describe('workflow editor declared bindings', () => {
         await act(async () => target().props.onBlur());
         expect(target().props.value).toBe('workflows.page.sections.aBackgroundRun');
         expect(onChangeBlock).not.toHaveBeenCalled();
+    });
+
+    it('edits the selected Review profile option in the literal reviewer binding', async () => {
+        const profileId = 'example.review/scan';
+        const custody = { kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' };
+        const inventory = ReviewEngineInventorySchema.parse({
+            items: [{ engineId: 'reviewer', value: 'reviewer', label: 'Reviewer', enabled: true,
+                capabilities: { structuredNarration: false }, profileId, profileSourceCustody: custody }],
+            executionRunProfiles: [{ id: profileId, intent: 'review', title: 'Review', promptAsset: 'scan',
+                compatibleAgents: ['reviewer'], sourceCustody: custody, available: true,
+                defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
+                optionsInputHints: { fields: [{ path: 'level', widget: 'text', title: 'Level of detail' }] } }],
+        });
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        serverId = await home.addHome({ name: 'Review Workflow', serverUrl: 'https://review-workflow.test',
+            serverIdentityId: 'srv_review_workflow', accountId: 'account-a', currentAccount: true });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+        const read = vi.fn();
+        await answerExternalActionAccountForHome(home, serverId, {
+            actionId: 'review.engines.list', tokenEpoch: 0, machineId: 'machine-a', installationId: 'installation',
+            requesterInvocation: 'none', execute: async input => {
+                read(getActionSpec('review.engines.list').inputSchema.parse(input));
+                return inventory;
+            },
+        });
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: REVIEW_START_ACTION_ID_V1, input: {
+            reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'reviewer' },
+                { kind: 'engine', engineId: 'reviewer', options: { level: 'sibling' } }] },
+            engines: { kind: 'literal', value: { reviewer: { level: 'summary', focus: 'storage' } } },
+            instructions: { kind: 'input', name: 'instructions' },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Review',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const onChangeBlock = vi.fn();
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            composerScope={{ kind: 'machine', serverId, machineId: 'machine-a' }} editable selected ordinal={1} total={1}
+            actions={[]} onSelect={() => {}} onChangeBlock={onChangeBlock} testIDPrefix="editor" />);
+        await waitForHomeGovernance(() => expect(read)
+            .toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a', includeExecutionRunProfiles: true })));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-review-options:0:0:header')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('Level of detail');
+        await screen.pressByTestIdAsync('workflow-review-options:0:0:header');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Level of detail'));
+        const field = screen.tree.root.findAll(node => node.props.field?.path === 'level'
+            && typeof node.props.onChange === 'function')[0]!;
+        expect(field.props.value).toBe('summary');
+        await act(async () => field.props.onChange('full'));
+        expect(onChangeBlock).toHaveBeenCalledWith({ ...block, input: { ...block.input,
+            reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'reviewer', options: { level: 'full', focus: 'storage' } },
+                { kind: 'engine', engineId: 'reviewer', options: { level: 'sibling' } }] },
+        } });
     });
 
     it('edits workflow-local role pins through the same undo history without changing Settings', async () => {

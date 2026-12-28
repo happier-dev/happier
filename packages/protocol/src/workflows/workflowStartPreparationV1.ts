@@ -10,7 +10,7 @@ import { validateInputFieldSchema } from '../inputs/inputTypeRuntime.js';
 import { workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
 import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
-import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
+import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
 
 export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionAddressV1; machineId: string }>;
@@ -153,7 +153,10 @@ function projectWorkflowReviewNewRoundReviewersV1(
       const leaf = leaves.get(id);
       if (!leaf) return undefined;
       if (reviewer.kind === 'engine') {
+        const options = readReviewEngineOptionsV1({ reviewers: [reviewer], engines: parsed.data.engines });
+        const runnerAgentTarget = reviewer.runnerAgentTarget ?? parsed.data.runnerAgentTarget;
         rows.push({ id, reviewer: Object.assign({}, reviewer,
+          options === undefined ? {} : { options }, runnerAgentTarget ? { runnerAgentTarget } : {},
           reviewer.profileId ?? parsed.data.profileId ? { profileId: reviewer.profileId ?? parsed.data.profileId } : {},
           reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody
             ? { profileSourceCustody: reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody } : {}), continuity: 'fresh' });

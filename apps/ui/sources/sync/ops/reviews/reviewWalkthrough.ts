@@ -61,6 +61,7 @@ export async function listReviewEngines(params: Readonly<{
     serverId: string | null;
     expectedAccountId?: string;
     includeDisabled?: boolean;
+    includeExecutionRunProfiles?: boolean;
     scope?: ReviewEngineScope;
     profileSelections?: readonly ReviewEngineProfileSelection[];
     signal?: AbortSignal;
@@ -70,7 +71,8 @@ export async function listReviewEngines(params: Readonly<{
         { sessionId: params.sessionId, ...(!params.sessionId && params.machineId ? { machineId: params.machineId } : {}),
             ...(params.scope ? { scope: params.scope } : {}),
             ...(params.includeDisabled !== undefined ? { includeDisabled: params.includeDisabled } : {}),
-            ...(params.profileSelections?.length ? { profileSelections: params.profileSelections } : {}) },
+            ...(params.profileSelections?.length ? { profileSelections: params.profileSelections } : {}),
+            ...(params.includeExecutionRunProfiles ? { includeExecutionRunProfiles: true } : {}) },
         { ...(params.sessionId ? { defaultSessionId: params.sessionId } : {}), ...(params.serverId ? { serverId: params.serverId } : {}),
             ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
