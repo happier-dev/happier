@@ -225,6 +225,19 @@ it('reuses an approved Design edit only for the declared Artifact in the asking 
     expect(opened).toMatchObject({ status: 'open', artifactApprovalScope: { kind: 'artifact', artifactId } });
     expect(await decide('approve')).toMatchObject({ ok: true });
     expect(await pending).toMatchObject({ ok: true });
+    expect(await changeSessionApprovalConsentV1(consentStore, { sessionId, actionId: opened.qualifiedActionId,
+        audience: 'agent', mode: 'allowed' })).toMatchObject({ ok: true });
+    expect(await invoke()).toMatchObject({ ok: true });
+    expect(await invoke({ id: anotherDesign })).toMatchObject({ ok: true });
+    expect(written).toEqual([artifactId, artifactId, anotherDesign]);
+    for (const options of [{ session: 'other-session' }, { requester: 'another-account' }, { teamAsk: true }]) {
+        const stillAsks = await untilAsked(options);
+        expect(await decide('reject')).toMatchObject({ ok: true });
+        expect(await stillAsks.pending).toMatchObject({ ok: false });
+    }
+    row = undefined;
+    written.length = 1;
+
     const { artifactApprovalScope } = opened;
     if (!artifactApprovalScope) throw new Error('The approval did not offer “On this Design”');
     expect(await changeSessionApprovalConsentV1(consentStore, { sessionId, actionId: opened.qualifiedActionId,

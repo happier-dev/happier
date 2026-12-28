@@ -42,6 +42,7 @@ import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitio
 import { inheritsPersonDecisionV1, isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand, readInitiatingActionCallerV1 } from './invocationAuthority.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
+import { readSessionApprovalConsentModeV1 } from './sessionApprovalConsentsV1.js';
 import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
@@ -979,10 +980,13 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && workflowCaller.discussionModelReservation === undefined
     && requiredByPolicy && settings !== args.settings && !readSettingsApproval(args.settings);
 
+  // The Session's own Always covers the save of the Artifact it edits, as its choice for one Artifact does. An Account waiver does not.
+  const allowedInSession = surface != null && readSessionApprovalConsentModeV1(args.context?.sessionApprovalConsents?.rows ?? [],
+    { actionId: policyActionId, audience: surface }) === 'allowed';
   const answeredBySavedAllow = !required && settings != null && (
     args.approvalScope?.kind === 'artifact'
       ? args.context?.callerSurface !== 'foreign_session_html'
-        && readExplicitActionApprovalPreferenceFromSettingsV1(policyActionId, settings, args.context, args.approvalScope, true) === false
+        && readExplicitActionApprovalPreferenceFromSettingsV1(policyActionId, settings, args.context, args.approvalScope, !allowedInSession) === false
       : publishesReviewDecisionV1(args.input) && isOwnWorkflowStepV1(args.context?.actionCaller)
         && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === false
   );
