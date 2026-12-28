@@ -287,7 +287,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     logger.fatal(error);
     console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
     if (process.env.DEBUG) {
-      console.error(error);
+      logger.error('Unhandled CLI error', error);
     }
     process.exitCode = 1;
   }
