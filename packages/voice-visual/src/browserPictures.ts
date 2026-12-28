@@ -25,9 +25,8 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
         marks.present(picture);
     }
 
-    function fitsDraft({ uri, image }: VoiceVisualBrowserPicture, draft: VoiceVisualBrowserPictureDraft | null) {
-        return !draft || (draft.source.uri === uri && draft.source.width === image.width && draft.source.height === image.height
-            && !readComputerPictureConcealment(draft.document));
+    function matchesDraft({ uri, image }: VoiceVisualBrowserPicture, draft: VoiceVisualBrowserPictureDraft) {
+        return draft.source.uri === uri && draft.source.width === image.width && draft.source.height === image.height;
     }
 
     // Voice works on the picture it got last. Only its change there replaces the marks still shown on an older one.
@@ -51,7 +50,8 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
         },
         readGuidance(draft) {
             const held = marks.read();
-            return held?.voice.marks.length && fitsDraft(held.picture, draft) ? held : null;
+            return held?.voice.marks.length && (!draft || (matchesDraft(held.picture, draft)
+                && !readComputerPictureConcealment(draft.document))) ? held : null;
         },
         subscribe: marks.subscribe,
         dismiss() {
@@ -66,10 +66,13 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
         viewer,
         /** Voice works on the page itself now: the person watches it live, and its older pictures are out of date. */
         leaveForLivePage: () => show(null),
-        readAnnotationTarget() {
+        readAnnotationTarget(captureRef: string) {
             const picture = annotationTarget.read()?.picture;
-            return picture && host?.readNavigation(selection) === navigation
-                && fitsDraft(picture, host?.readDraft(selection) ?? null) ? annotationTarget : undefined;
+            if (!picture || picture.id !== captureRef || host?.readNavigation(selection) !== navigation) return undefined;
+            const draft = host?.readDraft(selection);
+            if (!draft) return annotationTarget;
+            if (!matchesDraft(picture, draft)) return undefined;
+            return readComputerPictureConcealment(draft.document) ? 'person_marks' as const : annotationTarget;
         },
     };
 }

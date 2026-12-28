@@ -186,8 +186,10 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         },
         executeComputerAnnotation(request) {
             const current = selected;
-            const marks = current && host.accountScopesEqual(current.binding.accountScope, request.input.scope)
-                ? (current.kind === 'computer' ? current.binding.marks : current.picture.readAnnotationTarget()) : undefined;
+            const { target } = request.input;
+            const marks = target.kind === 'capture' && current && host.accountScopesEqual(current.binding.accountScope, request.input.scope)
+                ? (current.kind === 'computer' ? current.binding.marks : current.picture.readAnnotationTarget(target.captureRef)) : undefined;
+            if (marks === 'person_marks') return { status: 'unavailable', reason: 'annotation.personMarks' };
             return executeComputerAnnotation(marks, request);
         },
         readBrowserPictures(scope, target) {

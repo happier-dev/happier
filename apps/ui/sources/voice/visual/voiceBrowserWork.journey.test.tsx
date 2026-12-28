@@ -184,6 +184,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
 
     const heard: { text: string; continues: boolean }[] = []; // What the call's model hears after its tool call was answered.
     const announcements: string[] = [];
+    const announcementSignals: AbortSignal[] = [];
     const interruptReply = vi.fn(async () => {});
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', interrupt: interruptReply, resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate() {}, sendTextMessage(message: string | VoiceHostTextNow, _context?: string, admit?: () => boolean) {
@@ -191,6 +192,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
             const { text, continuesPersonTurn } = readVoiceHostText(message);
             if (typeof message === 'function' && message.exact && !message.exact.heard) {
                 announcements.push(text);
+                if (message.exact.signal) announcementSignals.push(message.exact.signal);
                 return;
             }
             heard.push({ text, continues: continuesPersonTurn });
@@ -232,7 +234,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     const tool = async (toolName: string, args: unknown): Promise<Record<string, any>> => // Untyped tool-result JSON.
         (await tools([{ t: toolName, args }]))[0]!;
     return {
-        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements,
+        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements, announcementSignals,
         modelDelivery: () => delivery,
         /** What the call says in these words after the last tool call, instead of a reply the model writes. */
         asksAloud: () => asksAloud,
@@ -515,8 +517,12 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await showDraft(matchingDraft);
         expect(await draw(await getPicture())).toMatchObject({ ok: true });
         const { document } = matchingDraft.annotationDraftByViewId[viewId]!;
+        const coveredPicture = await getPicture();
         await showDraft(updateBrowserAnnotationDocument(matchingDraft, { viewId, document: { ...document,
             marks: [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 } }] } }));
+        expect(await draw(coveredPicture)).toMatchObject({ ok: false, details: {
+            explanation: expect.stringContaining('your marks'),
+        } });
         await shared.pressByTestIdAsync('browser-annotator-close');
         await shared.pressByTestIdAsync('browser-annotator-discard');
         await shared.update(render());
@@ -818,7 +824,12 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" />);
             try {
                 expect(card.getTextContent()).toContain(t('voicePresence.browser.textChanged', { text: '24' }));
+                const shared = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId());
+                const speaking = draft.announcementSignals.at(-1)!;
+                expect(speaking.aborted).toBe(false);
                 await card.pressByTestIdAsync('voice-glance-browser-stop-watch');
+                expect(speaking.aborted).toBe(true);
+                expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).toBe(shared);
             } finally {
                 await card.unmount();
             }

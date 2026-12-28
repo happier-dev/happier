@@ -408,7 +408,13 @@ export async function registerVoiceVisualFeature(
     // Ending a watch replaces its value here, which also takes back a result that still waits to be said.
     let runReports = {};
     let regionReports = {};
-    let browserReports = {};
+    let browserReports = new AbortController();
+    let browserReportSignal: AbortSignal | undefined;
+    function retireBrowserReports() {
+        browserReports.abort();
+        browserReports = new AbortController();
+        browserReportSignal = undefined;
+    }
     const hasConcealedBrowserDraft = (selection: VoiceVisualSelection) => {
         const draft = readSharedBrowserDraft(selection);
         return !!draft && !!feature.readComputerPictureConcealment(draft.document);
@@ -432,7 +438,7 @@ export async function registerVoiceVisualFeature(
                 const reports = {};
                 runReports = reports;
                 regionReports = reports;
-                browserReports = reports;
+                retireBrowserReports();
             }
             publish(state);
         }, reportCleanupError, signal);
@@ -598,14 +604,17 @@ export async function registerVoiceVisualFeature(
     let browserWatchSpoken = false;
     const browserWatch = createReportingWatch(state => {
         browserWatchState = state;
-        if (state.status === 'stopped') browserReports = {};
-        const reports = browserReports;
+        if (state.status === 'stopped') retireBrowserReports();
         const selection = watchedBrowser;
+        if (state.status === 'watching' && selection) {
+            browserReportSignal = mergeAbortSignals([browserReports.signal, selection.signal]).signal;
+        }
+        const reports = browserReports.signal;
         const message = resolveVoiceBrowserWatchMessage(state);
-        const isWanted = () => browserReports === reports && selection?.signal.aborted === false;
-        browserWatchSpoken = state.kind === 'browser' && state.status === 'changed' && selection && message
+        const isWanted = () => !reports.aborted && selection?.signal.aborted === false;
+        browserWatchSpoken = state.kind === 'browser' && state.status === 'changed' && browserReportSignal && message
             ? voiceHooks.onWatchReport(Object.assign(() => ({ text: message, continuesPersonTurn: false }), {
-                exact: { signal: selection.signal },
+                exact: { signal: browserReportSignal },
             }), isWanted)
             : report(message, isWanted);
         for (const listener of browserWatchListeners) listener();
@@ -691,6 +700,7 @@ export async function registerVoiceVisualFeature(
     let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing: boolean) => void }> | null = null;
     const publishRegion = (state: RegionWatchState) => {
         regionWatchState = state;
+        if (state.status === 'unavailable') regionReports = {};
         const reports = regionReports;
         regionWatchSpoken = report(resolveComputerRegionWatchMessage(state), () => regionReports === reports);
         for (const listener of regionWatchListeners) listener();
@@ -800,7 +810,7 @@ export async function registerVoiceVisualFeature(
         },
         stopWatching(selection) {
             if (!selection || selection === watchedBrowser) {
-                browserReports = {};
+                retireBrowserReports();
                 browserWatch.stop();
             }
             if (!selection || selection === watchedRegion?.binding) {

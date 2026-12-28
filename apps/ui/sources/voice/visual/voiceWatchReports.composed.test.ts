@@ -30,6 +30,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
+import { resolveComputerRegionWatchMessage } from './resolveComputerRegionWatchMessage';
 import '@/sync/syncEngine';
 import type { Message } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -122,6 +123,12 @@ async function openSharedViewer(call: { signal: AbortSignal }) {
     return {
         feature, binding, raster, screen,
         watching: () => admissions.length,
+        async loseStream() {
+            await act(async () => {
+                for (const listener of [...deliveries]) listener({ v: 1, sourceMachineId: 'machine', targetMachineId: 'machine', viewerSocketId: 'viewer',
+                    message: { kind: 'control', control: { v: 1, kind: 'stop', streamId: admissions.at(-1)!, reasonCode: 'stream_stopped' } } });
+            });
+        },
         async show(uri: string) {
             const base64 = uri.split(',')[1]!;
             sequence += 1;
@@ -219,6 +226,45 @@ describe('a watch started by speaking', () => {
                     expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'changed' });
                 }
                 expect(viewer.feature.regionWatch.readStream(viewer.binding)).toBeNull();
+            } finally {
+                share.abort();
+                await viewer.screen.unmount();
+            }
+        });
+    });
+
+    it('says the stream ended without reading the queued picture change', async () => {
+        const share = new AbortController();
+        await withCall(async call => {
+            const viewer = await openSharedViewer(share);
+            try {
+                expect(await call.askFor('Keep telling me what changes', 'startVoiceWatch',
+                    { target: { kind: 'marked_region', mode: 'continuous' } })).toMatchObject({ status: 'completed' });
+                call.beginReply('confirmed');
+                call.endReply('confirmed');
+                await vi.waitFor(() => expect(viewer.watching()).toBe(1));
+                const decode = vi.spyOn(globalThis, 'createImageBitmap');
+                await viewer.show(viewer.raster.uri);
+                await vi.waitFor(() => expect(decode).toHaveBeenCalled());
+                await settled();
+                const replies = call.replyRequests();
+                const reply = call.personSays('What else is open?');
+                await vi.waitFor(() => expect(call.replyRequests()).toBe(replies + 1));
+                const playback = call.speaker.sources.length;
+                call.beginReply(reply);
+                call.playReply(reply);
+                await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(playback));
+                await viewer.show(viewer.raster.picture('#00ff00'));
+                await vi.waitFor(() => expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ changes: 1 }));
+                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.changed'));
+                await viewer.loseStream();
+                await vi.waitFor(() => expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'unavailable' }));
+                call.endReply(reply);
+                for (const source of call.speaker.sources.slice(playback)) source.onended?.();
+                const unavailable = resolveComputerRegionWatchMessage(viewer.feature.regionWatch.read(viewer.binding));
+                expect(unavailable).toBeTruthy();
+                await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(unavailable)));
+                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.changed'));
             } finally {
                 share.abort();
                 await viewer.screen.unmount();

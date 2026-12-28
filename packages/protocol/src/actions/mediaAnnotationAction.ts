@@ -35,7 +35,7 @@ export const MediaAnnotationApplyInputV1Schema = lazyZodSchema(() => z.strictObj
   && (input.target.kind !== 'capture' || input.into === undefined)
   && (input.cause === undefined || input.target.kind === 'recordingFrame'))));
 const unavailable = z.strictObject({ status: z.literal('unavailable'), reason: z.enum([
-  'annotation.targetUnavailable', 'flatten.canvasUnavailable', 'flatten.decodeFailed',
+  'annotation.targetUnavailable', 'annotation.personMarks', 'flatten.canvasUnavailable', 'flatten.decodeFailed',
 ]) });
 export const MediaAnnotationReadResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ document: z.optional(ImageMarksDocumentV1Schema), image: ImageMarksImageV1Schema, hasBlur: z.boolean() }), unavailable,

@@ -246,11 +246,14 @@ const COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS: ReadonlySet<string> = new Set
 
 /** Marks that did not reach the picture are a refusal Voice says as such, never a success it can mistake for a drawing. */
 function explainRefusedDrawing(result: ActionExecuteResult): ActionExecuteResult {
-  const missing = result.ok && asPlainObject(result.result)?.status === 'unavailable';
+  const drawing = result.ok ? asPlainObject(result.result) : null;
+  const missing = drawing?.status === 'unavailable';
   if (result.ok && !missing) return result;
   return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', ...(result.ok ? {} : result), details: {
     ...(result.ok ? {} : asPlainObject(result.details)),
-    explanation: missing ? "I didn't draw anything: that picture is no longer the one on show, so I need to look again."
+    explanation: drawing?.reason === 'annotation.personMarks'
+      ? "Part of that picture is hidden by your marks, so I didn't draw on it."
+      : missing ? "I didn't draw anything: that picture is no longer the one on show, so I need to look again."
       : "I didn't draw anything on the picture.",
   } };
 }
