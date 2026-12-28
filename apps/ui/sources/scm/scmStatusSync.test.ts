@@ -273,6 +273,294 @@ describe('repository scope snapshot publication and reuse', () => {
         }
     });
 
+    it.each(['parent', 'child', 'concurrent'] as const)('reads both checkouts and preserves the nested selection (%s)', async (first) => {
+        const { id: serverId } = await upsertServerProfile({ serverUrl: 'https://scm-nested.example.test' });
+        const machine = createMachineFixture({ id: 'nested-machine' });
+        const root = `/nested-checkouts-${first}`;
+        const childRoot = `${root}/embedded`;
+        const base = createSessionFixture({ serverId });
+        const session = (id: string, path: string) => createSessionFixture({
+            id, serverId, metadata: { ...base.metadata!, path, machineId: machine.id },
+        });
+        const sessions = {
+            parent: session('parent', root),
+            member: session('member', `${root}/src`),
+            child: session('child', childRoot),
+            childMember: session('childMember', `${childRoot}/src`),
+        };
+        storage.setState({
+            sessions, machineListByServerId: { [serverId]: [machine] },
+            sessionListRowsByServerId: { [serverId]: sessions },
+        });
+        const entry = {
+            path: 'child.txt', previousPath: null, kind: 'modified' as const, includeStatus: '.', pendingStatus: 'M',
+            hasIncludedDelta: false, hasPendingDelta: true,
+            stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false },
+        };
+        let parentBranch = 'main';
+        machineRpc.mockImplementation(async ({ payload }) => {
+            const nested = payload?.cwd === childRoot || payload?.cwd === `${childRoot}/src`;
+            const snapshot = makeSnapshot(nested ? [entry] : []);
+            return { success: true, snapshot: { ...snapshot, capabilities: EMPTY_SCM_CAPABILITIES,
+                repo: { isRepo: true, rootPath: nested ? childRoot : root },
+                branch: { ...snapshot.branch, head: nested ? 'nested' : parentBranch } } };
+        });
+        const requestedPaths = () => machineRpc.mock.calls
+            .filter(([request]) => request?.method === RPC_METHODS.SCM_STATUS_SNAPSHOT)
+            .map(([request]) => request.payload.cwd);
+        const snapshot = (id: keyof typeof sessions) => storage.getState().getSessionProjectScmSnapshot(id, serverId);
+        const syncer = new ScmStatusSync();
+        const refresh = (id: keyof typeof sessions) => syncer.getSync(id, serverId).invalidateAndAwait();
+        try {
+            if (first === 'concurrent') {
+                await Promise.all([refresh('parent'), refresh('child')]);
+            } else {
+                await refresh(first);
+                await refresh(first === 'parent' ? 'child' : 'parent');
+            }
+            const selection = () => storage.getState().getSessionProjectScmCommitSelectionPaths('child', serverId);
+            storage.getState().markSessionProjectScmCommitSelectionPaths('child', ['child.txt'], serverId);
+
+            parentBranch = 'main-updated';
+            await refresh('parent');
+            expect(snapshot('parent')?.branch.head).toBe('main-updated');
+            expect(snapshot('member')).toBe(snapshot('parent'));
+            expect(snapshot('child')?.branch.head).toBe('nested');
+            expect(snapshot('childMember')).toBe(snapshot('child'));
+            expect(selection()).toEqual(['child.txt']);
+            await refresh('child');
+            expect(requestedPaths()).toEqual(first === 'child'
+                ? [childRoot, root, root, childRoot] : [root, childRoot, root, childRoot]);
+            await refresh('member');
+            expect(snapshot('member')).toBe(snapshot('parent'));
+            expect(syncer.getSync('member', serverId)).toBe(syncer.getSync('parent', serverId));
+        } finally {
+            syncer.stopEntriesDemandAdmissions();
+            syncer.stopEntriesDemandReleases();
+            for (const id of Object.keys(sessions)) syncer.stop(id, serverId);
+            await removeServerProfile(serverId);
+        }
+    });
+
+    it.each(([1, 5, 30] as const).flatMap(count =>
+        (['shared', 'distinct', 'symlink'] as const).flatMap(layout =>
+            (['sequential', 'concurrent'] as const).map(order => ({ count, layout, order })),
+        ),
+    ))('opens $count Sessions in $layout folders ($order) with one read per folder', async ({ count, layout, order }) => {
+        const name = `folder-${layout}-${order}-${count}`;
+        const { id: serverId } = await upsertServerProfile({ serverUrl: 'https://scm-open-folders.example.test' });
+        const machine = createMachineFixture({ id: name });
+        const root = `/work/test/checkout/${name}`;
+        const base = createSessionFixture({ serverId });
+        const session = (id: string, path: string) => createSessionFixture({
+            id, serverId, metadata: { ...base.metadata!, path, machineId: machine.id },
+        });
+        const parent = session(`${name}-parent`, root);
+        const folders = Array.from({ length: count }, (_, index) => layout === 'symlink' ? `${root}-link`
+            : `${root}/folder-${layout === 'shared' ? 0 : index}`);
+        const members = folders.map((path, index) => session(`${name}-${index}`, path));
+        const sessions = Object.fromEntries([parent, ...members].map(row => [row.id, row]));
+        storage.setState({
+            sessions, machines: { [machine.id]: machine },
+            machineListByServerId: { [serverId]: [machine] }, sessionListRowsByServerId: { [serverId]: sessions },
+        });
+        machineRpc.mockResolvedValue({ success: true, snapshot: {
+            ...makeSnapshot([]), repo: { isRepo: true, rootPath: root }, capabilities: EMPTY_SCM_CAPABILITIES,
+        } });
+        const requestedPaths = () => machineRpc.mock.calls
+            .filter(([request]) => request?.method === RPC_METHODS.SCM_STATUS_SNAPSHOT)
+            .map(([request]) => request.payload.cwd);
+        const syncer = new ScmStatusSync();
+        const open = async (id: string) => {
+            await syncer.invalidateFromAutoRefreshAndAwait(id, serverId);
+            await syncer.getSync(id, serverId).awaitQueue();
+        };
+        try {
+            await open(parent.id);
+            machineRpc.mockClear();
+            if (order === 'sequential') {
+                for (const { id } of members) await open(id);
+            } else {
+                await Promise.all(members.map(({ id }) => open(id)));
+            }
+            const opened = requestedPaths();
+            machineRpc.mockClear();
+            // Changes applies its loaded Sessions by bare ID, including those opened by exact Home.
+            for (const { id } of members) syncer.invalidate(id);
+            await Promise.all(members.map(({ id }) => syncer.getSync(id).awaitQueue()));
+            expect({ opened: opened.toSorted(), afterChanges: requestedPaths() }).toEqual({
+                opened: [...new Set(folders)].toSorted(), afterChanges: [],
+            });
+            for (const { id } of members) {
+                expect(storage.getState().getSessionProjectScmSnapshot(id, serverId)?.repo.rootPath).toBe(root);
+                expect(syncer.getSync(id, serverId)).toBe(syncer.getSync(parent.id, serverId));
+            }
+        } finally {
+            syncer.stopEntriesDemandAdmissions();
+            syncer.stopEntriesDemandReleases();
+            for (const id of Object.keys(sessions)) {
+                syncer.stop(id, serverId);
+                syncer.stop(id);
+            }
+            await removeServerProfile(serverId);
+        }
+    });
+
+    it('refreshes the covering checkout for a push from an unopened folder', async () => {
+        const { id: serverId } = await upsertServerProfile({ serverUrl: 'https://scm-folder-push.example.test' });
+        const rootPath = '/folder-push';
+        const childPath = `${rootPath}/embedded`;
+        const machine = createMachineFixture({ id: 'folder-push-machine' });
+        const base = createSessionFixture({ serverId });
+        const session = (id: string, path: string) => createSessionFixture({
+            id, serverId, metadata: { ...base.metadata!, path, machineId: machine.id },
+        });
+        const parent = session('folder-push-parent', rootPath);
+        const child = session('folder-push-child', childPath);
+        const member = session('folder-push-member', `${rootPath}/src`);
+        const childMember = session('folder-push-child-member', `${childPath}/src`);
+        const sessions = Object.fromEntries([parent, child, member, childMember].map(row => [row.id, row]));
+        storage.setState({
+            sessions, machineListByServerId: { [serverId]: [machine] }, sessionListRowsByServerId: { [serverId]: sessions },
+        });
+        const scope = (rootPath: string) => ({ serverId, machineId: machine.id, rootPath });
+        let branch = 'main';
+        machineRpc.mockImplementation(async ({ payload }) => ({ success: true, snapshot: {
+            ...makeSnapshot([]), repo: { isRepo: true, rootPath: payload.cwd }, capabilities: EMPTY_SCM_CAPABILITIES,
+            branch: { head: branch, upstream: null, ahead: 0, behind: 0, detached: false },
+        } }));
+        const syncer = new ScmStatusSync();
+        const retain = (root: string) => syncer.retainAutoRefresh({
+            scope: scope(root), intervalMs: 0, refreshOnRetain: false, watchOnRetain: false,
+        });
+        const releases = [retain(rootPath), retain(childPath)];
+        try {
+            await syncer.invalidateFromUserAndAwait(parent.id, serverId);
+            await syncer.invalidateFromUserAndAwait(child.id, serverId);
+            machineRpc.mockClear();
+            branch = 'updated';
+            await syncer.invalidateFromMutationAndAwait(member.id, serverId);
+            await syncer.invalidateFromMutationAndAwait(childMember.id, serverId);
+            const state = storage.getState();
+            expect({
+                reads: machineRpc.mock.calls.map(([request]) => request.payload.cwd),
+                parent: state.getWorkspaceScmSnapshot(scope(rootPath))?.branch.head,
+                child: state.getWorkspaceScmSnapshot(scope(childPath))?.branch.head,
+            }).toEqual({ reads: [rootPath, childPath], parent: 'updated', child: 'updated' });
+        } finally {
+            for (const release of releases) release();
+            syncer.stopEntriesDemandAdmissions();
+            syncer.stopEntriesDemandReleases();
+            for (const id of Object.keys(sessions)) syncer.stop(id, serverId);
+            await removeServerProfile(serverId);
+        }
+    });
+
+    it('refreshes the inner Project at its own address after the outer Session paints it', async () => {
+        const { id: serverId } = await upsertServerProfile({ serverUrl: 'https://scm-project-checkout.example.test' });
+        const outer = '/project-checkout';
+        const inner = `${outer}/embedded`;
+        const machine = createMachineFixture({ id: 'project-checkout-machine' });
+        const base = createSessionFixture({ serverId });
+        const session = (id: string, path: string) => createSessionFixture({
+            id, serverId, metadata: { ...base.metadata!, path, machineId: machine.id },
+        });
+        const parent = session('project-checkout-parent', outer);
+        const child = session('project-checkout-child', inner);
+        const sessions = { [parent.id]: parent, [child.id]: child };
+        storage.setState({
+            sessions, machineListByServerId: { [serverId]: [machine] }, sessionListRowsByServerId: { [serverId]: sessions },
+        });
+        machineRpc.mockImplementation(async ({ payload }) => ({ success: true, snapshot: {
+            ...makeSnapshot([]), repo: { isRepo: true, rootPath: payload.cwd }, capabilities: EMPTY_SCM_CAPABILITIES,
+        } }));
+        const syncer = new ScmStatusSync();
+        const scope = { serverId, machineId: machine.id, rootPath: inner };
+        try {
+            await syncer.invalidateFromUserAndAwait(parent.id, serverId);
+            expect(storage.getState().getWorkspaceScmSnapshot(scope)?.repo.rootPath).toBe(outer);
+            await syncer.invalidateFromUserAndAwait(scope);
+            expect({
+                requested: machineRpc.mock.calls.at(-1)?.[0].payload.cwd,
+                rootPath: storage.getState().getWorkspaceScmSnapshot(scope)?.repo.rootPath,
+            }).toEqual({ requested: inner, rootPath: inner });
+        } finally {
+            syncer.stopEntriesDemandAdmissions();
+            syncer.stopEntriesDemandReleases();
+            syncer.stop(parent.id, serverId);
+            syncer.getWorkspaceSync(scope).stop();
+            await removeServerProfile(serverId);
+        }
+    });
+
+    it.each([
+        { scenario: 'Project opened first', removesInnerCheckout: false },
+        { scenario: 'inner checkout removed', removesInnerCheckout: true },
+    ])('replaces a Session snapshot from a different checkout ($scenario)', async ({ removesInnerCheckout }) => {
+        const { id: serverId } = await upsertServerProfile({ serverUrl: 'https://scm-session-checkout.example.test' });
+        const outer = removesInnerCheckout ? '/removed-checkout' : '/known-checkout';
+        const inner = `${outer}/in`;
+        const memberPath = removesInnerCheckout ? inner : `${inner}/src`;
+        const machine = createMachineFixture({ id: 'session-checkout-machine' });
+        const base = createSessionFixture({ serverId });
+        const session = (id: string, path: string) => createSessionFixture({
+            id: `${outer.slice(1)}-${id}`, serverId, metadata: { ...base.metadata!, path, machineId: machine.id },
+        });
+        const parent = session('parent', outer);
+        const member = session('member', memberPath);
+        const sessions = { [parent.id]: parent, [member.id]: member };
+        storage.setState({
+            sessions, machineListByServerId: { [serverId]: [machine] }, sessionListRowsByServerId: { [serverId]: sessions },
+        });
+        let innerExists = true;
+        machineRpc.mockImplementation(async ({ payload }) => ({
+            success: true,
+            snapshot: {
+                ...makeSnapshot([]),
+                repo: { isRepo: true, rootPath: innerExists && payload.cwd !== outer ? inner : outer },
+                capabilities: EMPTY_SCM_CAPABILITIES,
+            },
+        }));
+        const readPaths = () => machineRpc.mock.calls
+            .filter(([request]) => request?.method === RPC_METHODS.SCM_STATUS_SNAPSHOT)
+            .map(([request]) => request.payload.cwd);
+        const syncer = new ScmStatusSync();
+        const scope = { serverId, machineId: machine.id, rootPath: inner };
+        const open = (id: string) => syncer.invalidateFromAutoRefreshAndAwait(id, serverId);
+        const refresh = (id: string) => syncer.invalidateFromUserAndAwait(id, serverId);
+        const memberRoot = () => storage.getState().getSessionProjectScmSnapshot(member.id, serverId)?.repo.rootPath;
+        try {
+            await open(parent.id);
+            expect(memberRoot()).toBe(outer);
+            if (removesInnerCheckout) {
+                await open(member.id);
+                expect(memberRoot()).toBe(inner);
+                innerExists = false;
+                await refresh(parent.id);
+                await refresh(member.id);
+                expect({ reads: readPaths(), root: memberRoot() }).toEqual({
+                    reads: [outer, inner, outer, inner], root: outer,
+                });
+            } else {
+                await syncer.ensureWorkspaceFreshForMountAndAwait(scope, { detail: 'summary' });
+                expect(storage.getState().getWorkspaceScmSnapshot(scope)?.repo.rootPath).toBe(inner);
+                await open(member.id);
+                const openedRoot = memberRoot();
+                await refresh(member.id);
+                expect({ reads: readPaths(), openedRoot, refreshedRoot: memberRoot() }).toEqual({
+                    reads: [outer, inner, memberPath, inner], openedRoot: inner, refreshedRoot: inner,
+                });
+            }
+        } finally {
+            syncer.stopEntriesDemandAdmissions();
+            syncer.stopEntriesDemandReleases();
+            syncer.stop(parent.id, serverId);
+            syncer.stop(member.id, serverId);
+            syncer.getWorkspaceSync(scope).stop();
+            await removeServerProfile(serverId);
+        }
+    });
+
     it('keeps identical session and repository IDs on different Homes in independent sync lifetimes', () => {
         const machine = createMachineFixture({ id: 'm' });
         const base = createSessionFixture();

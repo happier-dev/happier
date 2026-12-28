@@ -164,12 +164,12 @@ describe('useScmSessionAutoRefresh', () => {
         const { useScmSessionAutoRefresh } = await import('./useScmSessionAutoRefresh');
         await renderHook(() => useScmSessionAutoRefresh({ sessionId: sibling.id, serverId: 'home-b', intervalMs: 300_000 }));
         await vi.advanceTimersByTimeAsync(0);
-        expect(snapshotRequests()).toHaveLength(1);
+        expect(snapshotRequests().map(request => request.payload.cwd)).toEqual([root.metadata!.path, sibling.metadata!.path]);
         expect(storage.getState().getSessionProjectScmSnapshot(sibling.id, 'home-b')?.repo.rootPath).toBe('/root-session');
         const snapshot = storage.getState().getSessionProjectScmSnapshot('root-session', 'home-b')!;
         machineRpc.mockResolvedValue({ success: true, snapshot: { ...snapshot, branch: { ...snapshot.branch, head: 'external-edit' } } });
         await vi.advanceTimersByTimeAsync(300_000);
-        expect(snapshotRequests()).toHaveLength(2);
+        expect(snapshotRequests().slice(2).map(request => request.payload.cwd)).toEqual([root.metadata!.path]);
         expect(storage.getState().getSessionProjectScmSnapshot(sibling.id, 'home-b')?.branch.head).toBe('external-edit');
         expect(storage.getState().getSessionProjectScmSnapshot('root-session', 'home-b')?.branch.head).toBe('external-edit');
     });

@@ -230,7 +230,12 @@ export function readScmSessionContext(sessionId: string, serverId?: string | nul
     return readScmSessionContextFromState(storage.getState(), sessionId, serverId);
 }
 
-export function getRepoScopeSessionIds(referenceSessionIds: readonly string[], repoRoot: string, serverId?: string | null): string[] {
+export function getRepoScopeSessionIds(
+    referenceSessionIds: readonly string[],
+    repoRoot: string,
+    serverId?: string | null,
+    nestedRepoRoots: readonly string[] = [],
+): string[] {
     const state = storage.getState();
     const serverRows = serverId ? readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) : undefined;
     let machineHomeDirById: Map<string, string | undefined> | undefined;
@@ -275,7 +280,8 @@ export function getRepoScopeSessionIds(referenceSessionIds: readonly string[], r
     for (const sessionId of sessionIds) {
         const context = readScmSessionContextFromState(state, sessionId, serverId, serverRows, machineHomeDirById);
         if (!context.workspacePath || !context.machineId || !machineIds.has(context.machineId)) continue;
-        if (!isSessionPathWithinRepoRoot(context.workspacePath, repoRoot, context.homeDir ?? undefined)) continue;
+        if (!isSessionPathWithinRepoRoot(context.workspacePath, repoRoot, context.homeDir)) continue;
+        if (nestedRepoRoots.some(root => isSessionPathWithinRepoRoot(context.workspacePath, root, context.homeDir))) continue;
         inScope.add(sessionId);
     }
     for (const id of referenceSessionIds) inScope.add(id);

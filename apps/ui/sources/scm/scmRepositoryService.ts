@@ -601,7 +601,7 @@ export class ScmRepositoryService {
 
     async fetchSnapshotForSession(
         sessionId: string,
-        options?: Readonly<{ detail?: ScmSnapshotDetail; entriesPage?: ScmStatusSnapshotRequest['entriesPage'] }>,
+        options?: Readonly<{ detail?: ScmSnapshotDetail; entriesPage?: ScmStatusSnapshotRequest['entriesPage']; probePath?: boolean }>,
     ): Promise<UiScmWorkingSnapshot | null> {
         const request = resolveRepoScmSessionRequest({ sessionId });
         if (!request) {
@@ -623,7 +623,7 @@ export class ScmRepositoryService {
             // `cwd` is both redundant and brittle (tilde paths, symlink differences, etc.) because
             // the CLI security layer resolves `cwd` relative to the working directory.
             // A full re-read offers the held list's revision; an unchanged answer keeps that snapshot.
-            const held = !detail && !options?.entriesPage ? this.readCachedSnapshotForSession(sessionId) : null;
+            const held = !options?.probePath && !detail && !options?.entriesPage ? this.readCachedSnapshotForSession(sessionId) : null;
             const response = await sessionScmStatusSnapshot(sessionId, {
                 ...(detail ? { detail } : {}),
                 ...(options?.entriesPage ? { entriesPage: options.entriesPage } : {}),
@@ -648,7 +648,7 @@ export class ScmRepositoryService {
             // A poorer read keeps its own namespace under the canonical repo identity.
             ...(detail ? { canonicalIdentityKeyOverride: (snapshot: UiScmWorkingSnapshot | null) =>
                 this.applyDetailCacheNamespace(snapshot?.projectKey || request.repoIdentityKey, detail) } : {}),
-            requestContext: request.machineId
+            requestContext: request.machineId && !options?.probePath
                 ? {
                     repoIdentityPrefix: request.machineId,
                     machineId: request.machineId,
@@ -670,6 +670,8 @@ export class ScmRepositoryService {
         /** Absent: the full changed-file list. 'summary': counts only. 'facts': root, branch, worktrees. */
         detail?: ScmSnapshotDetail;
         entriesPage?: ScmStatusSnapshotRequest['entriesPage'];
+        /** Discover this checkout with an exact-path read before sharing a repository queue. */
+        probePath?: boolean;
     }>): Promise<UiScmWorkingSnapshot | null> {
         const request = resolveRepoScmMachinePathRequest(input);
         if (!request) {
@@ -683,7 +685,7 @@ export class ScmRepositoryService {
             const fetchedAt = Date.now();
             const lifetime = captureActiveServerAccountScopeLifetime();
             // A full re-read offers the held list's revision; an unchanged answer keeps that snapshot.
-            const held = !detail && !input.entriesPage ? this.readCachedSnapshotForMachinePath(input) : null;
+            const held = !input.probePath && !detail && !input.entriesPage ? this.readCachedSnapshotForMachinePath(input) : null;
             const snapshotRequest = {
                 cwd: request.resolvedPath,
                 ...(includeWorktreeStatus ? { includeWorktreeStatus: true } : {}),
@@ -721,7 +723,7 @@ export class ScmRepositoryService {
                 return this.applyDetailCacheNamespace(
                     this.applyStatusCacheNamespace(scopedIdentityKey, includeWorktreeStatus), detail);
             },
-            requestContext: {
+            requestContext: input.probePath ? undefined : {
                 repoIdentityPrefix: request.repoIdentityPrefix,
                 machineId: request.machineId,
                 resolvedPath: request.resolvedPath,
