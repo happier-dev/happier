@@ -24,16 +24,17 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
 // Settings renders the real catalog (no text mock): a mis-nested key shows as its raw path, which this test reads.
-const probe = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn() }));
+const probe = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn(), page: undefined as string | undefined }));
 vi.mock(
   'expo-router',
   async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-      params: {
+      params: () => ({
         id: 'settings-machine',
         serverId: 'srv_machine_settings',
         tab: 'settings',
-      },
+        page: probe.page,
+      }),
       router: { push: probe.push },
     }).module,
 );
@@ -70,6 +71,8 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { MachinePageScreen } = await import('./MachinePageScreen');
+const { MachineSubPageScreen } = await import('./MachineSubPageScreen');
+const { Item } = await import('@/components/ui/lists/Item');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { PresentedDetailNavigationProvider } =
@@ -92,6 +95,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   probe.rpc.mockReset();
   probe.push.mockReset();
+  probe.page = undefined;
 });
 
 async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean }> = {}) {
@@ -155,16 +159,23 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
     [machine],
   );
   probe.rpc.mockImplementation(() => new Promise(() => {}));
-  const screen = await renderScreen(
+  const withMachineProviders = (child: React.ReactElement) => (
     <AuthProvider initialCredentials={connection.credentials}>
-      <PresentedDetailNavigationProvider>
-        <MachinePageScreen />
-      </PresentedDetailNavigationProvider>
-    </AuthProvider>,
+      <PresentedDetailNavigationProvider>{child}</PresentedDetailNavigationProvider>
+    </AuthProvider>
   );
+  const screen = await renderScreen(withMachineProviders(<MachinePageScreen />));
   onTestFinished(() => screen.unmount());
   await act(async () => {});
-  return screen;
+  return Object.assign(screen, {
+    async openTerminalPage() {
+      await screen.pressByTestIdAsync('machine-settings-terminal-details');
+      const href = new URL(probe.push.mock.calls.at(-1)![0], 'https://app.example.test');
+      expect(href.pathname).toBe('/settings/machines/settings-machine/terminal');
+      probe.page = href.pathname.split('/').at(-1);
+      await screen.update(withMachineProviders(<MachineSubPageScreen />));
+    },
+  });
 }
 
 it('Settings (b5) says every setting in words, never a raw copy key', async () => {
@@ -256,6 +267,19 @@ it('Settings chooses the terminal in place (lab b5): a select that writes the ke
   await vi.waitFor(() => expect(terminalSelect(screen).props.selectedId).toBe('zellij'));
   expect(terminalSelect(screen).props.value).toBe('Zellij');
   expect(storage.getState().settings.sessionTerminalHostByMachineId['settings-machine']).toBe('zellij');
+  await screen.openTerminalPage();
+  const override = screen.findAllByType(Item).find(item => item.props.title === t('machine.tmux.overrideTitle'));
+  expect(override?.props.onPress).toBeTypeOf('function');
+  await act(async () => override?.props.onPress());
+  await vi.waitFor(() => expect(storage.getState().settings.sessionTerminalHostByMachineId['settings-machine']).toBeUndefined());
+  expect(screen.findByTestId('machine-terminal-effective-host')).not.toBeNull();
+});
+
+it('Settings opens the Terminal page for Windows launch options when running directly', async () => {
+  const screen = await mountSettings({ metadata: { platform: 'win32' } });
+  expect(terminalSelect(screen).props.value).toBe(t('machineDetailPage.settingsTab.directly'));
+  await screen.openTerminalPage();
+  expect(screen.getTextContent()).toContain(t('machine.windows.remoteSessionModeOverrideTitle'));
 });
 
 it('Settings offers no terminal host where Separate users is on, and says so', async () => {
