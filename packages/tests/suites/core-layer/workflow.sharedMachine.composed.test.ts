@@ -30,7 +30,7 @@ import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protoco
 import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionTurnsProjectionV1Schema, buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { prepareOwnedWorkflowReplaySourceV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { prepareWorkflowReplaySourceV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -41,7 +41,7 @@ import { legacyPidSessionTrackingKey } from '../../../../apps/cli/src/daemon/ses
 import { startAutomationWorker } from '../../../../apps/cli/src/daemon/automation/automationWorker';
 import { resolveAutomationWorkerAccountEncryption } from '../../../../apps/cli/src/plugins/runtime/automations/automationAccountCurrentness';
 import { createCliWorkflowTriggerActions } from '../../../../apps/cli/src/session/actions/workflowTriggers';
-import { acquireWorkflowRequesterCredentials, createWorkflowRequesterCustody, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
+import { createWorkflowRequesterCustody, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
     retainWorkflowRequesterCredentials } from '../../../../apps/cli/src/daemon/workflows/requesterCustody';
 import { getAutomationDefinition } from '../../../../apps/cli/src/api/automations';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -364,11 +364,7 @@ it('reruns an encrypted guest’s earlier Run on the shared Machine', async () =
 });
 
 it('preserves the typed refusal when a shared Workflow computer cannot prepare setup on another owner’s computer', async () => {
-    const f = await fixture('e2ee', [], {
-        readInstallationXWingPublicKey: async keys => installationXWingPublicKeyFixture(keys.publicKey),
-        encodeMachine: (key, value) => encodeBase64(encryptWithDataKey(value, key)),
-        decodeMachine: (key, value) => decryptWithDataKey(decodeBase64(value), key),
-    });
+    const f = await fixture('e2ee', [], splitOwners());
     const target = f.server.machines[1]!;
     expect(new Set([f.machine.accountId, target.accountId, f.server.guest.accountId]).size).toBe(3);
     const start = await f.prepareGuestStart(undefined, undefined, { definition: { version: 1, defaults: {}, blocks: [{
@@ -378,50 +374,10 @@ it('preserves the typed refusal when a shared Workflow computer cannot prepare s
             mode: { kind: 'literal', value: 'check' },
         },
     }] } });
-    const { run } = WorkflowRunStartResultV1Schema.parse(await start());
-    const { home, serverId } = await prepareDaemonHome(f, f.server.installationXWingSeeds.get(f.machine.id));
-    const attribution = { accountId: f.server.guest.accountId, serverId,
-        machineId: f.machine.id, installationId: f.machine.installationId };
-    await runWithServerHttpBaseUrl(f.server.baseUrl, async () => {
-        const requester = await acquireWorkflowRequesterCredentials({ ...attribution, scopeId: run.id, happyHomeDir: home,
-            homeServerIdentityId: f.server.homeId, serverHttpBaseUrl: f.server.baseUrl,
-            installedCredentials: { token: f.machine.token, encryption: f.server.cliEncryption } });
-        if (!requester) throw new Error('guest_workflow_requester_unavailable');
-        expect(requester.credentials.encryption).toBeNull();
-        const claim = await createAutomationClaimClient({ token: requester.credentials.token })
-            .claimRun({ machineId: f.machine.id, scope: 'workflow', leaseDurationMs: 30_000 });
-        expect(claim.run?.id).toBe(run.id);
-        if (!claim.run) throw new Error('guest_workflow_claim_unavailable');
-        const signal = new AbortController().signal;
-        const transport = createWorkflowRunMachineTransport({ runId: run.id, credentials: requester.credentials,
-            requesterWorkAttributionV1: requester.attribution, machineAdmission: claim.run.machineAdmission,
-            boundary: { serverId, serverHttpBaseUrl: f.server.baseUrl, happyHomeDir: home,
-                getObservedServerIdentityId: () => f.server.homeId }, isCurrent: async () => true, signal,
-            transport: { machineId: f.machine.id, invoke: async () => { throw new Error('unexpected_local_machine_rpc'); } } });
-        try {
-            const savedSecretOperationContext = await transport.resolveSavedSecretOperationContext();
-            if (!savedSecretOperationContext) throw new Error('guest_settings_unavailable');
-            const coordinate = createProductionDaemonWorkflowRuntime({ credentials: requester.credentials,
-                accountId: requester.attribution.accountId, serverId }).createCoordinatorForMachine({
-                machineId: f.machine.id, serverIdentityId: f.server.homeId, savedSecretOperationContext,
-                installationIdentity: { installationId: f.machine.installationId, privateKey: f.machine.keys.secretKey },
-                requesterWorkAttributionV1: requester.attribution, machineActionDirectTargetTransport: transport.transport,
-                resolveActionRequesterContext: transport.resolveActionRequesterContext,
-                machineAdmissionTransport: async () => { throw new Error('unexpected_session_input'); },
-            });
-            f.server.setCostPhase('dispatch');
-            await coordinate({ runId: run.id, attempt: claim.run.attempt, expectedRevision: claim.run.revision,
-                accountCurrentness: claim.accountCurrentness, signal });
-        } finally {
-            await transport.dispose();
-            await requester.release();
-        }
+    await expect(start()).rejects.toMatchObject({
+        code: 'placement_requires_own_computer', details: { blockId: 'plan' },
     });
-    const requests = f.server.readRequestCosts().filter(request => request.phase === 'dispatch');
-    expect(requests).toContainEqual(expect.objectContaining({ method: 'GET', route: '/v1/account/encryption/currentness', status: 200 }));
-    expect(requests).not.toContainEqual(expect.objectContaining({ method: 'POST', route: '/v1/account/sign-ins/other-computer' }));
-    expect((await f.server.readEffects()).runs).toEqual([expect.objectContaining({ id: run.id, accountId: f.server.guest.accountId,
-        state: 'interrupted', errorCode: 'account_storage_currentness_unavailable' })]);
+    expect((await f.server.readEffects()).runs).toEqual([]);
 });
 
 it.each([['e2ee', 'machines.setup.plan'], ['e2ee', 'machines.setup.apply'], ['plain', 'machines.setup.plan'], ['plain', 'machines.setup.apply']] as const)(
@@ -658,8 +614,8 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDe
             const seed = server.installationXWingSeeds.get(machine.id);
             if (!contentRoot || !seed || !installationRecipient?.installationXWingPublicKey || !guestEncryption.heldRun)
                 throw new Error('guest_rerun_installation_unavailable');
-            const replaySource = sourceRunId ? await prepareOwnedWorkflowReplaySourceV1({
-                accountId: server.guest.accountId, runId: sourceRunId, targetMachineId: authorization.binding.machineId, storage, encryption,
+            const replaySource = sourceRunId ? await prepareWorkflowReplaySourceV1({
+                runId: sourceRunId, targetMachineId: authorization.binding.machineId, request: input, storage, encryption,
             }) : null;
             if (sourceRunId && !replaySource) throw new Error('guest_rerun_source_key_unavailable');
             const purpose = { kind: 'external_action' as const };
