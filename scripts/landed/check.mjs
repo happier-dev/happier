@@ -709,35 +709,22 @@ export function compare(entry, { failures, keep }, sha, name, read) {
   const before = entry.failures;
   const events = [];
   const ranges = new Map();
-  // Few tests ran before this tool, so most that are red at first have long been. The last landing beside them is a place to ask.
-  const history = (...paths) => {
-    const [shaOfChange, subject, lane] = git('log', '-1', '--no-merges',
-      '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', sha, '--', ...paths).trim().split('\x02');
-    return { sha: shaOfChange, subject, lane };
-  };
-  const beside = new Map();
-  const firstRuns = new Map();
-  const firstRun = file => {
-    if (firstRuns.has(file)) return firstRuns.get(file);
-    const own = history(file);
-    let contact = own.lane ? { ...own, why: 'last changed this test, contact only' } : undefined;
-    if (!contact) {
-      const folder = posix.dirname(file);
-      if (!beside.has(folder)) beside.set(folder, history(`:(glob)${folder}/*`, ...['test', 'spec', 'testkit', 'integration'].map(kind => `:(exclude,glob)${folder}/*.${kind}.*`)));
-      const product = beside.get(folder);
-      if (product.sha) contact = { ...product, why: 'last changed code beside this test, contact only' };
-    }
-    const result = { why: 'red the first time it ran here', ...contact, before: true, beside: '' };
-    firstRuns.set(file, result);
-    return result;
+  // A test runs after its own file landed. Who edited it last, or a file it imports, is seldom the cause.
+  const causeOfTest = from => {
+    if (!from) return { why: 'cause unknown: red the first time it ran here', before: true, firstRun: true };
+    const commits = ranges.get(from);
+    if (!commits.length) return { why: 'cause unknown: no commit since it was green' };
+    const [{ sha: only, subject, lane }] = commits;
+    return commits.length === 1 ? { sha: only.slice(0, 11), subject, lane, why: 'the only commit since it was green' }
+      : { why: `cause unknown: one of ${commits.length} commits ${commits.at(-1).sha.slice(0, 11)}..${only.slice(0, 11)}` };
   };
   entry.failures = Object.fromEntries(Object.entries(before).filter(([key, failure]) => keep?.(failure, key)));
   for (const [key, { file, text, times, folder, from = entry.sha ?? null }] of failures) {
     // The check of the file's own package takes over what another one came upon first.
-    if (before[key] && (before[key].folder === folder || folder !== packageOf(file))) { entry.failures[key] = { ...before[key], text, times, ...name === 'tests' && !before[key].known && file ? { by: firstRun(file) } : {} }; continue; }
+    if (before[key] && (before[key].folder === folder || folder !== packageOf(file))) { entry.failures[key] = { ...before[key], text, times }; continue; }
     if ((from || name !== 'tests') && !ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
     entry.failures[key] = { file, text, times, folder, since: sha, known: Boolean(from),
-      by: !from && name === 'tests' ? firstRun(file) : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
+      by: name === 'tests' && !key.startsWith('start file ') ? causeOfTest(from) : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
     if (from) events.push(`NEW ${name} ${text} <- ${by(entry.failures[key].by)}`);
   }
   for (const [key, { text }] of Object.entries(before)) if (!entry.failures[key]) events.push(`GONE ${name} ${text}`);
@@ -921,10 +908,10 @@ export function render(state, { running = {}, landing, note, restart }) {
   if (lanes.length) out.push('', `## Open by Lane: the file or one it imports changed since ${FIRST_LOOK}`, 'The commit is the nearest change, not proof. 57 → 41, new 2: before and after the last reading, and how many of the 41 are new. Those in tests are only in the complete lists.', '',
     '| Lane | in product code | in tests |', '|---|---|---|', ...lanes.sort((a, b) => count(b, 0) - count(a, 0) || count(b, 1) - count(a, 1)).map(lane => `| ${lane} | ${told(lane, 0)} | ${told(lane, 1)} |`));
   byLane('Open in product code, by Lane', near.filter(one => !inTests(one)));
-  const firstRuns = [...Map.groupBy(older.filter(({ by: commit }) => commit?.beside !== undefined), ({ file }) => file)];
-  if (firstRuns.length) out.push('', `## Tests that were red the first time they ran here (${firstRuns.length} files)`, 'The last change to the test or nearby code gives a contact. The cause of the failure is unknown.', '',
-    ...firstRuns.map(([file, [{ text, by: commit }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''} <- ${commit.sha ? by(commit) : commit.beside || 'no code in the same folder'}`));
-  const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before && commit.beside === undefined), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
+  const firstRuns = [...Map.groupBy(older.filter(({ by: commit }) => commit?.firstRun), ({ file }) => file)];
+  if (firstRuns.length) out.push('', `## Tests that were red the first time they ran here (${firstRuns.length} files)`, 'The cause is unknown.', '',
+    ...firstRuns.map(([, [{ text }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''}`));
+  const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before && !commit.firstRun), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
   if (rest.size) out.push('', `## Open and nobody's: no change near them since ${FIRST_LOOK}. Number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
   const others = Object.values(state.types?.failures ?? {}).filter(failure => borrowed(state.types, failure));
   if (others.length) out.push('', `Left out, because the package's own check does not report them: ${[...Map.groupBy(others, ({ file, folder }) => `in files of ${packageOf(file)} from the check of ${folder}`)].map(([where, list]) => `${list.length} ${where}`).join('; ')}.`);

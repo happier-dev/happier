@@ -995,32 +995,34 @@ test('runs core journeys with their own configuration and leaves the slow ones t
   assert.equal(ran['packages/tests/suites/core-layer/example.composed.test.ts'], sha, page);
 });
 
-test('first-look rows give the last test Lane or the adjacent product Lane as a contact', async t => {
+test('a red test names a commit only when that is the only one since it was green', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
-  const own = 'packages/a/src/old.integration.test.ts';
-  const fallback = 'packages/a/src/other.integration.test.ts';
-  file('old.integration', "it('is one', () => expect(value).toBe(2));");
-  file('other.integration', "it('is one', () => expect(value).toBe(2));");
-  commit('test: add tests that do not run yet', 'TWO');
-  await tests();
-  file('old.integration', "// Explain the first test.\nit('is one', () => expect(value).toBe(2));");
-  commit('test: explain the first test', 'THREE');
-  file('other.integration', "// Explain the other test.\nit('is one', () => expect(value).toBe(2));");
-  commit('test: explain the other test', '');
-  write('packages/a/vitest.config.ts', 'export default {};\n');
-  commit('test: include both tests', 'FOUR');
-
   const { row } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const cause = ({ failures }, name) => row(failures[`packages/a/src/${name}.test.ts is one`]).split('\t').slice(1);
+  file('value', "it('is one', () => expect(value).toBe(1));");
+  file('old.integration', "it('is one', () => expect(value).toBe(2));");
+  commit('test: add two', 'TWO');
+  await tests();
+  write('packages/a/src/value.ts', 'export const value = 3;\n');
+  file('value', "// Count.\nit('is one', () => expect(value).toBe(1));");
+  commit('feat: count to three', 'THREE');
+  const only = await tests();
+  assert.match(cause(only, 'value').join(), /^new in a test,\w{11} feat: count to three \[[^\]]*\],THREE$/u);
+
+  write('packages/a/src/value.ts', 'export const value = 1;\n');
+  commit('fix: count to one', 'FOUR');
+  assert.deepEqual((await tests()).failures, {});
+  write('packages/a/src/value.ts', 'export const value = 4;\n');
+  commit('feat: count to four', 'FIVE');
+  file('value', "// Explain it.\nit('is one', () => expect(value).toBe(1));");
+  file('old.integration', "// Explain it.\nit('is one', () => expect(value).toBe(2));");
+  write('packages/a/vitest.config.ts', 'export default {};\n');
+  commit('test: explain it and include the old one', 'SIX');
   for (const { failures, page } of [await tests(), await tests()]) {
-    const rows = Object.values(failures).map(failure => row(failure).split('\t'));
-    assert.equal(rows.length, 2);
-    const forFile = file => rows.find(([text]) => text.startsWith(file)).slice(1);
-    assert.deepEqual(forFile(own).filter((_, i) => i !== 1), ['first look', 'THREE']);
-    assert.match(forFile(own)[1], /test: explain the first test .*contact/u);
-    assert.deepEqual(forFile(fallback).filter((_, i) => i !== 1), ['first look', 'ONE']);
-    assert.match(forFile(fallback)[1], /feat: start .*contact/u);
-    assert.match(page, /Tests that were red the first time they ran here \(2 files\)/u);
-    assert.doesNotMatch(page, /Open by Lane|New at this revision/u);
+    assert.match(cause({ failures }, 'value').join(), /^new in a test,cause unknown: one of 2 commits \w{11}\.\.\w{11},no Lane$/u);
+    assert.match(cause({ failures }, 'old.integration').join(), /^first look,cause unknown: red the first time it ran here,no Lane$/u);
+    assert.match(page, /Tests that were red the first time they ran here \(1 files\)/u);
+    assert.doesNotMatch(page, /FIVE|SIX/u);
   }
 });
 
