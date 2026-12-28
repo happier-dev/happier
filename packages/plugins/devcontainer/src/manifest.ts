@@ -9,7 +9,7 @@ import {
   defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, defineMachineProvisionerPreparationSchemas, MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerNativeExecResultV1Schema, MachineProvisionerNativeStreamResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema,
   MachineProvisionerOptionsResultV1Schema,
-  MachineProvisionerResizeResultV1Schema,
+  MachineProvisionerResizeResultV1Schema, disposeMachineProvisionerProcess,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerAuthorDefinitionV1, MachineProvisionerCheckResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createDevcontainerProvider, DEVCONTAINER_PLUGIN_ID, DEVCONTAINER_PROVISIONER_ID } from './machine/provider.js';
@@ -324,7 +324,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context, input.resource)).stream(input.resource, input.argv);
-        try { return { termination: await channel.waitForExit() }; } finally { await channel.dispose(); }
+        try { return { termination: await channel.waitForExit() }; } finally { await disposeMachineProvisionerProcess(channel); }
       } },
     'put-file': { ...defaults, title: { key: 'plugins.devcontainer.actions.put-file', fallback: 'Write private child bootstrap payload' }, dangerLevel: 'writesLocal',
       confirmation: { title: { key: 'plugins.devcontainer.text.writeDevcontainerEnrollmentPayload', fallback: 'Write Devcontainer enrollment payload' } },

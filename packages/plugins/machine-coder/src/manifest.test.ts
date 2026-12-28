@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import type { ExecService, PluginProcessHandle } from '@happier-dev/plugin-sdk/exec';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { PLUGIN } from './manifest.js';
@@ -113,6 +114,38 @@ describe('Coder public authoring entry and portable authentication', () => {
     // Bootstrap reads the account and the workspace together; a missing CLI is still the refusal it reports.
     expect(h.paths).toEqual(['/api/v2/users/me', '/api/v2/users/me', '/api/v2/workspaces/workspace']);
   });
+  it('returns the observed carrier exit when native stream disposal fails', async () => {
+    const h = await deployment();
+    const termination = { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 23 } } as const;
+    const channel: PluginProcessHandle = {
+      async write() {},
+      async closeStdin() {},
+      async waitForExit() { return termination; },
+      async wait() { throw new Error('A carrier exit should not wait for inherited pipes'); },
+      onOutput() { return { [Symbol.dispose]() {} }; },
+      async dispose() { throw new Error('carrier disposal failure'); },
+      [Symbol.dispose]() {},
+    };
+    const spawn: ExecService['spawn'] = async (_request, options) => {
+      expect(options?.outputDelivery).toBe('invocation');
+      return channel;
+    };
+    const services = { http: h.http, connectedAccounts: {
+      getBinding: async () => ({ account: { service: ACCOUNT_SERVICE, accountId: 'test-account' } }),
+      materialize: async () => ({ kind: 'environment', env: { CODER_URL: h.endpoint, CODER_SESSION_TOKEN: 'private-token' } }),
+    }, managedServices: { dependencies: { status: async () => ({
+      state: 'ready', id: DEPENDENCY_ID, version: '2.39.0', sourceId: 'system', executable: { kind: 'managedDependency', id: DEPENDENCY_ID },
+    }) } }, exec: { spawn } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services });
+    cleanup.push(() => kit.dispose());
+    const stderr = vi.spyOn(process.stderr, 'write');
+    try {
+      await expect(kit.invokeAction('stream', { resource, argv: ['guest-command'] }, { surface: 'plugin' }))
+        .resolves.toEqual({ termination });
+      expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/process.*cleanup failed/i));
+    } finally { stderr.mockRestore(); }
+  });
+
   it('runs the existing options action through the loaded declaration and selected account', async () => {
     const h = await deployment(); let materializations = 0;
     // Only the host service boundary is supplied; declaration parsing, action

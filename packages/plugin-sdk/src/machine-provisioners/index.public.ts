@@ -105,6 +105,6 @@ export { createMachineProvisionerFetch, createMachineProvisionerMaterializedFetc
 export {
   assertMachineProvisionerGuestCommandSucceeded, buildMachineProvisionerShellCommand, buildMachineProvisionerDaemonStartScript,
   buildMachineProvisionerPosixLifetimeArgv, buildMachineProvisionerPreparationInstallScript,
-  projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument,
+  disposeMachineProvisionerProcess, projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument,
   runMachineProvisionerCommandWithUploadedInput, runMachineProvisionerPosixCommandWithEofLifetime, type RunMachineProvisionerPosixCommandWithEofLifetimeInput,
 } from './guestShell.js';

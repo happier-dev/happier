@@ -5,11 +5,12 @@ import { existsSync, rmSync } from 'node:fs';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { reportTempDirCleanupFailure } from '@happier-dev/cli-common/tempDirOwnership';
 import { readOpenSshSignInFailure } from '@happier-dev/cli-common/ssh';
 import { PluginError, type MachineProvisionersService, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import {
-    projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote,
+    disposeMachineProvisionerProcess, projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote,
     runMachineProvisionerPosixCommandWithEofLifetime,
     type MachineProvisionerNativeExecResultV1, type MachineProvisionerNativeStreamResultV1,
     type MachineProvisionerObservationV1,
@@ -204,8 +205,12 @@ async function withRemoteHostSshInternal<T>(
         input.signal.throwIfAborted();
         return await effect({ target, port, knownHostsPath, knownHostsMode: 'app', auth, sshConfigFile: 'none' }, fingerprint);
     } finally {
-        try { await lease.dispose(); }
-        finally { await identity?.cleanup(); }
+        try {
+            await lease.dispose();
+        } catch {
+            process.stderr.write('[happier] SSH credential lease cleanup failed\n');
+        }
+        await identity?.cleanup().catch(reportTempDirCleanupFailure);
     }
 }
 
@@ -392,7 +397,7 @@ export async function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileIn
         });
     } finally {
         await stagedPromise.catch(() => {});
-        if (directory) await removeHappierTempDirAsync(directory);
+        if (directory) await removeHappierTempDirAsync(directory).catch(reportTempDirCleanupFailure);
     }
 }
 
@@ -409,6 +414,6 @@ export function streamSsh(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.pars
             if (isOpenSshFailure(termination)) throwOpenSshSignInFailure(await channel.wait(), connection);
             return { termination };
         }
-        finally { await channel.dispose(); }
+        finally { await disposeMachineProvisionerProcess(channel); }
     });
 }

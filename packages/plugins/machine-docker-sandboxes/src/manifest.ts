@@ -5,7 +5,7 @@ import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import {
-  observeMachineProvisionerNativeRead,
+  disposeMachineProvisionerProcess, observeMachineProvisionerNativeRead,
   MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerNativeExecResultV1Schema, MachineProvisionerNativeStreamResultV1Schema, MachineProvisionerObservationV1Schema,
   MachineProvisionerOptionsResultV1Schema, MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema,
@@ -323,7 +323,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context)).stream(input.resource, input.argv);
-        try { return { termination: await channel.waitForExit() }; } finally { await channel.dispose(); }
+        try { return { termination: await channel.waitForExit() }; } finally { await disposeMachineProvisionerProcess(channel); }
       },
     },
     'put-file': { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.put-file', fallback: 'Write private Docker Sandbox bootstrap file' }, dangerLevel: 'writesLocal',
