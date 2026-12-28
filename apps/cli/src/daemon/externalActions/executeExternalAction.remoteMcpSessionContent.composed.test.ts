@@ -1156,7 +1156,7 @@ it('offers form choices to a remote assistant that was given its Actions by name
     expect.soft(JSON.parse(saved).result.isError, saved).toBeFalsy();
     const limited = await choices({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [machineId] } }, 'workflows.references.available');
     expect.soft(limited).toContain('credential_scope_denied');
-    expect.soft(limited).toContain('This connection is not allowed to use that Action.');
+    expect.soft(limited).toContain('The token does not allow access to this target.');
   });
 }, 90_000);
 
@@ -1232,7 +1232,8 @@ it('changes only what belongs to the computer a remote assistant was given, and 
     for (const [actionId, input] of Object.values(calls)) {
       const refused = await limited(actionId, input);
       expect.soft(refused, actionId).toContain('credential_scope_denied');
-      expect.soft(refused, actionId).toContain('This connection is not allowed to use that Action.');
+      // Named by the Home for the whole connection, by the executor for one place.
+      expect.soft(refused, actionId).toMatch(/not allowed to use that Action\.|does not allow access to this target\./);
     }
     expect.soft(await db.automation.count({ where: { id: automationId } })).toBe(1);
     expect.soft(await db.account.count({ where: { id: accountId, firstName: { startsWith: 'Ada' } } })).toBe(0);
