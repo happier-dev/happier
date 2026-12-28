@@ -47,6 +47,7 @@ export class CliVersionCache {
         if (!cache || params.fresh) {
             cache = new AsyncTtlCache<VersionFact>({ successTtlMs: Infinity, errorTtlMs: 0 });
             this.#caches.set(params.name, cache);
+            this.#failures.delete(params.name);
         }
         const identity = params.identity === undefined
             ? await readExecutableIdentity(params.resolvedPath, params.resolveCommand)
@@ -69,9 +70,11 @@ export class CliVersionCache {
             // The same executable can answer on a warm start after a cold-start deadline.
             // The in-flight promise is still shared, but that deadline says nothing about the next read.
             if (timedOut) return null;
-            if (!(successful && version) && identity) {
-                failures.set(params.name, { identity, probeKey: params.probeKey });
-            } else failures.delete(params.name);
+            if (this.#caches.get(params.name) === cache) {
+                if (!(successful && version) && identity) {
+                    failures.set(params.name, { identity, probeKey: params.probeKey });
+                } else failures.delete(params.name);
+            }
             // Updates may retarget a launcher while the bounded process probe is running.
             // Admit only an observation bracketed by the same executable identity.
             if (successful && identity && version
@@ -123,7 +126,7 @@ function scriptLauncher(text: string): ProbeLauncher | null {
     for (const line of text.split(/\r?\n/)) {
         // Match a command at the start of a shell statement, including common Windows shims
         // and env shebangs. A package runner named in a comment or an argument is only text.
-        const invocation = line.match(/^\s*(?:#!\s*(?:\S+[/\\])?env\s+(?:-S\s+)?|@?(?:(?:exec|call|command)\s+|&\s*)?)(?:"([^"]+)"|'([^']+)'|([^\s"'#;&|]+))(?=\s|$)\s*(.*)$/i);
+        const invocation = line.match(/^\s*(?:#!\s*(?:\S+[/\\])?env\s+(?:-S\s+)?|@?(?:(?:exec|call|command)\s+|&\s*)?(?:env\s+)?)(?:"([^"]+)"|'([^']+)'|([^\s"'#;&|]+))(?=\s|$)\s*(.*)$/i);
         if (!invocation) continue;
         const command = invocation[1] ?? invocation[2] ?? invocation[3];
         const args = invocation[4].match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];

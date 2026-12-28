@@ -232,6 +232,24 @@ describe('CLI version reuse', () => {
     });
   });
 
+  it('drops an earlier negative observation when explicit refresh times out', async () => {
+    await withNativeCli(async ({ detect }) => {
+      processBoundary.version = '';
+      expect((await detect(request)).clis.opencode.version).toBeUndefined();
+
+      processBoundary.beforeProbe = async () => {
+        throw Object.assign(new Error('Version process timed out'), { stdout: '', stderr: '', killed: true });
+      };
+      expect((await detect({ ...request, bypassCache: true })).clis.opencode.version).toBeUndefined();
+
+      processBoundary.beforeProbe = null;
+      processBoundary.version = '2.0.0';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 31_000);
+      expect((await detect(request)).clis.opencode.version).toBe('2.0.0');
+    });
+  });
+
   it('remembers an unanswered version probe until the executable changes', async () => {
     await withNativeCli(async ({ binary, detect }) => {
       processBoundary.version = '';

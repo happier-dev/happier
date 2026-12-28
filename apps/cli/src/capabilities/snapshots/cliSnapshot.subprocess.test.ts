@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createProbeTempDir, writeExecutableScript } from '@/capabilities/probes/agentModelsProbe.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { waitForProcessExit } from '@/testkit/process/spawn';
@@ -93,28 +93,31 @@ describe('CLI inventory subprocess integration', () => {
   it.each([
     'marked launcher', 'npx', 'uvx', 'bunx', 'npm exec', 'npm --silent exec',
     'pnpm dlx', 'yarn dlx', 'uv tool run', 'bun x', 'node npx-cli.js',
+    ...(process.platform === 'win32' ? [] : ['exec env npx']),
   ])('never executes a %s during Agent detection', async kind => {
     const fixture = await createProbeTempDir('agent-install-on-launch');
     const windows = process.platform === 'win32';
     const launcher = join(fixture.dir, windows ? 'cursor-agent.cmd' : 'cursor-agent');
     const counter = join(fixture.dir, 'runs.txt');
     const nodeShim = kind === 'node npx-cli.js';
-    const shimName = kind === 'marked launcher' ? 'lazy-run' : nodeShim ? 'npx-cli.js' : kind.split(' ')[0];
+    const envWrapper = kind === 'exec env npx';
+    const shimName = envWrapper ? 'npx' : kind === 'marked launcher' ? 'lazy-run' : nodeShim ? 'npx-cli.js' : kind.split(' ')[0];
     const shim = join(fixture.dir, windows && !nodeShim ? shimName + '.cmd' : shimName);
-    const scope = createEnvKeyScope(['HAPPIER_CURSOR_PATH', 'HAPPIER_TEST_PROBE_COUNTER']);
+    const scope = createEnvKeyScope(['HAPPIER_CURSOR_PATH', 'HAPPIER_TEST_PROBE_COUNTER', 'PATH']);
     try {
       await writeExecutableScript(shim, nodeShim
         ? "require('node:fs').appendFileSync(process.env.HAPPIER_TEST_PROBE_COUNTER, 'x'); console.log('cursor 1.2.3');\n"
         : windows ? '@echo off\r\necho launched>>"%HAPPIER_TEST_PROBE_COUNTER%"\r\necho cursor 1.2.3\r\n'
         : '#!/bin/sh\nprintf x >> "$HAPPIER_TEST_PROBE_COUNTER"\necho "cursor 1.2.3"\n');
       const marker = kind === 'marked launcher' ? 'ascii-harness-shim' : 'package runner';
-      const invocation = nodeShim ? `"${process.execPath}" "${shim}" -y cursor-agent`
+      const invocation = envWrapper ? 'env npx -y cursor-agent' : nodeShim ? `"${process.execPath}" "${shim}" -y cursor-agent`
         : `"${shim}" ${kind === 'marked launcher' ? 'cursor cursor-agent'
           : kind.includes(' ') ? `${kind.slice(shimName.length + 1)} cursor-agent` : '-y cursor-agent'}`;
       await writeExecutableScript(launcher, windows
         ? `@echo off\r\nrem ${marker}\r\n${invocation} %*\r\n`
         : `#!/bin/sh\n# ${marker}\nexec ${invocation} "$@"\n`);
-      scope.patch({ HAPPIER_CURSOR_PATH: launcher, HAPPIER_TEST_PROBE_COUNTER: counter });
+      scope.patch({ HAPPIER_CURSOR_PATH: launcher, HAPPIER_TEST_PROBE_COUNTER: counter,
+        ...(envWrapper ? { PATH: `${fixture.dir}${delimiter}${process.env.PATH ?? ''}` } : {}) });
       invalidateCliSnapshots();
       const request = { requestedCliNames: ['cursor'] as const, requestedTools: [] };
       const snapshots = await Promise.all([
