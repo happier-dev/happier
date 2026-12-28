@@ -1615,9 +1615,9 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
 });
 
 it.each([
-  { offered: ['five_hour'], spent: '' },
-  { offered: ['five_hour', 'weekly'], spent: 'weekly\n' },
-])('spends of the saved resets $offered only the one for the weekly limit, then waits for the 5-hour limit', async ({ offered, spent }) => {
+  { offered: ['five_hour'], spent: '', waitsFor: 'weekly' },
+  { offered: ['five_hour', 'weekly'], spent: 'weekly\n', waitsFor: 'five_hour' },
+] as const)('spends of the saved resets $offered only the one for the weekly limit, then waits for the $waitsFor limit', async ({ offered, spent, waitsFor }) => {
   const now = 1_000_000;
   const resetAtMs = { five_hour: now + 3_600_000, weekly: now + 259_200_000 };
   const profile: QualifiedConnectedAccountProfileV4 = {
@@ -1667,7 +1667,7 @@ it.each([
     expect(await readSpent()).toBe(spent);
     expect(resolveRuntimeAuthRecoveryResultDisposition({ result, classificationResetsAtMs: resetAtMs.weekly,
       classificationProfileId: 'work', classificationFailureKind: 'usage_limit', nowMs: now }))
-      .toMatchObject({ kind: 'durable_wait', nextRetryAtMs: resetAtMs.five_hour });
+      .toMatchObject({ kind: 'durable_wait', nextRetryAtMs: resetAtMs[waitsFor] });
   }
 });
 
