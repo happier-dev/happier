@@ -6,6 +6,7 @@ import { ScmRepositoryProvisioningRemediationSchema } from '@happier-dev/protoco
 import type { ScmHostingOperationActionsV1, ScmHostingOperationV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginAccountActionContext } from '../actions/contracts.js';
+import type { ConnectedAccountsService } from '../connectedAccounts.js';
 import type { PluginActionDeclaration, PluginActionDefinition } from '../definePlugin.js';
 import type { PluginContributionRef } from '../identity.js';
 import { ActionFailureCauseV1Schema, PluginError, isPluginError } from '../errors.js';
@@ -80,14 +81,32 @@ export function createHostingProviderOperationActions<const TOperations extends 
       resultSchema: schemas.result.jsonSchema,
       async run(raw, context: PluginAccountActionContext) {
         const operationInput = operationInputSchema.parse(raw);
-        const binding = await context.services.connectedAccounts.getBinding(input.purpose, { signal: context.signal });
-        const materializeHeaders = async (provider: ScmHostingProviderRef, signal: AbortSignal) =>
-          await context.services.connectedAccounts.materialize(input.purpose,
-            { kind: 'httpHeaders', origin: new URL(provider.baseUrl).origin, headerNames: ['authorization'] },
-            { signal, ...(binding ? { expectedAccount: binding.account } : { nativeService: input.service }) });
+        // The native and portable hosts forward their service intact. Older hosts may omit selection.
+        const connectedAccounts: PluginAccountActionContext['services']['connectedAccounts']
+          & Pick<ConnectedAccountsService, 'resolveSelection'> = context.services.connectedAccounts;
+        const selection = operation === 'describeCloneTargets'
+          ? await connectedAccounts.resolveSelection?.(input.purpose, { signal: context.signal })
+          : undefined;
+        const binding = selection
+          ? (selection.credentialSource === 'connectedAccount' ? selection.binding : null)
+          : await connectedAccounts.getBinding(input.purpose, { signal: context.signal });
+        const materializeHeaders = async (provider: ScmHostingProviderRef, signal: AbortSignal) => {
+          try {
+            return await connectedAccounts.materialize(input.purpose,
+              { kind: 'httpHeaders', origin: new URL(provider.baseUrl).origin, headerNames: ['authorization'] },
+              { signal, ...(binding ? { expectedAccount: binding.account } : { nativeService: input.service }) });
+          } catch (error) {
+            // Only a positively unselected clone can proceed without credentials.
+            if (selection?.credentialSource === 'machineLogin' && isPluginError(error)
+              && (error.code === 'plugin_connected_account_native_unavailable'
+                || error.code === 'plugin_connected_account_binding_out_of_scope')) return null;
+            throw error;
+          }
+        };
         const runtimeServices: HostingProviderRuntimeServices = {
           async resolveScmHostingTokenMaterialization(request, options) {
             const material = await materializeHeaders(request.provider, options?.signal ?? context.signal);
+            if (!material) return { kind: 'missing', reason: 'account_unbound' };
             if (material.kind !== 'httpHeaders') return { kind: 'missing', reason: 'unsupported_materialization' };
             const token = readScmHostingBearerToken(material.headers);
             return token ? { kind: 'available', token, ...(binding ? { account: binding.account } : {}) }
@@ -95,6 +114,7 @@ export function createHostingProviderOperationActions<const TOperations extends 
           },
           async resolveScmHostingBasicAuthMaterialization(request, options) {
             const material = await materializeHeaders(request.provider, options?.signal ?? context.signal);
+            if (!material) return { kind: 'missing', reason: 'account_unbound' };
             if (material.kind !== 'httpHeaders') return { kind: 'missing', reason: 'unsupported_materialization' };
             const credentials = readScmHostingBasicCredentials(material.headers);
             return credentials ? { kind: 'available', ...credentials } : { kind: 'missing', reason: 'credential_unavailable' };

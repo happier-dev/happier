@@ -92,11 +92,11 @@ function scanFrontierMatchesRoute(input: Readonly<{
 }
 
 function readScanStart(
-  input: TriageScanInputV1,
+  page: TriageScanInputV1['page'],
   continuationScope: string,
 ): Readonly<{ ok: true; start: ScanStart }> | Readonly<{ ok: false; failure: BitbucketTriageFailure }> {
-  if (input.page.kind === 'initial') {
-    const geometry = resolveBitbucketPageGeometry(input.page.limit);
+  if (page.kind === 'initial') {
+    const geometry = resolveBitbucketPageGeometry(page.limit);
     if (!geometry.ok) return { ok: false, failure: geometry.failure };
     return {
       ok: true,
@@ -115,7 +115,7 @@ function readScanStart(
   // An unsupported version, mismatched scope, unrecognized health reason, or URL outside the
   // Bitbucket API is refused rather than guessed at, so
   // the next attempt restarts at `page: 'initial'`.
-  const decoded = decodeBitbucketScanContinuation(input.page.continuation, continuationScope);
+  const decoded = decodeBitbucketScanContinuation(page.continuation, continuationScope);
   if (decoded === null) {
     return { ok: false, failure: createBitbucketFailure('unsupportedContract', 'continuation-not-issued') };
   }
@@ -173,7 +173,8 @@ export async function scanBitbucketSource(
   const sort = input.sort;
   const ordinaryScope = sort === undefined ? continuationScope
     : JSON.stringify([continuationScope, sort.field, sort.direction]);
-  let started = sort === undefined || input.page.kind === 'continuation' ? readScanStart(input, ordinaryScope) : null;
+  let page = input.page;
+  let started = sort === undefined || page.kind === 'continuation' ? readScanStart(page, ordinaryScope) : null;
   if (sort === undefined && started !== null && !started.ok) return failed(started.failure);
 
   const authorized = await createAuthorizedBitbucketClient(runtime, {
@@ -200,8 +201,9 @@ export async function scanBitbucketSource(
       const sorted = await scanSortedBitbucketSource({ client: authorized.client, scan: input, sort: { ...sort, field: sort.field }, scope: ordinaryScope,
         workspaceUuid: configuration.workspaceUuid, accountUuid: viewer.viewer.accountUuid,
         ...(runtime.signal === undefined ? {} : { signal: runtime.signal }) });
-      if (sorted.kind !== 'failed' || sorted.failure.code !== sortUnsupported.code) return sorted;
-      started = readScanStart(input, ordinaryScope);
+      if (sorted.kind !== 'useOrdinaryOrder') return sorted;
+      page = { kind: 'initial', limit: sorted.limit };
+      started = readScanStart(page, ordinaryScope);
     }
   }
   if (started === null || !started.ok) return failed(createBitbucketFailure('unsupportedContract', 'continuation-not-issued'));
@@ -209,7 +211,7 @@ export async function scanBitbucketSource(
 
   const workspaceUuid = configuration.workspaceUuid;
   const accountUuid = viewer.viewer.accountUuid;
-  if (input.page.kind === 'continuation' && !scanFrontierMatchesRoute({
+  if (page.kind === 'continuation' && !scanFrontierMatchesRoute({
     frontier: start,
     workspaceUuid,
     accountUuid,
@@ -234,7 +236,7 @@ export async function scanBitbucketSource(
     resumeUrl: start.repositoryListNextUrl,
     resumeCycleProbe: start.repositoryListCycleProbe,
     enteredRepositoryUuid: start.currentRepository?.repositoryUuid ?? null,
-    initial: input.page.kind === 'initial',
+    initial: page.kind === 'initial',
     ...(runtime.signal === undefined ? {} : { signal: runtime.signal }),
   });
 

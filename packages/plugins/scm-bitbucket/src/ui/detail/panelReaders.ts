@@ -1,4 +1,5 @@
 import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { projectTriageSourceReadFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useExecutePluginAction, useTabPanelActivity } from '@happier-dev/plugin-ui';
@@ -15,6 +16,7 @@ import type {
   BitbucketProjectedDiffstatRowV1,
   BitbucketProjectedStatusRowV1,
 } from '../../triage/detail/projection.js';
+import { isSameBitbucketCommit } from '../../triage/identity.js';
 import {
   BITBUCKET_TRIAGE_DETAIL_ACTION_IDS,
   BitbucketActivityResultV1Schema,
@@ -384,8 +386,31 @@ export function useBitbucketComments(
 
 /* ------------------------------------------------------------------ overview */
 
+type BitbucketOverview = Extract<ReturnType<typeof BitbucketOverviewResultV1Schema.parse>, { kind: 'overview' }>;
+type OverviewVersion = Pick<TriageDetailSurfaceInputV1['observation'], 'nativeRevision' | 'sourceUpdatedAtMs' | 'snapshot'>;
+
+function overviewVersion({ nativeRevision, sourceUpdatedAtMs, snapshot }: OverviewVersion, revision = nativeRevision): string {
+  return JSON.stringify([revision, sourceUpdatedAtMs, snapshot.state.presentation, snapshot.state.nativeLabel]);
+}
+
+function isCurrentOverview(result: BitbucketOverview, host: TriageDetailSurfaceInputV1['observation'], hostVersion: string): boolean {
+  const { observation, observedAtMs } = result;
+  if (observation.kind !== 'present') return observedAtMs >= host.observedAtMs;
+  const exactUpdatedAt = observation.sourceUpdatedAtMs;
+  const hostUpdatedAt = host.sourceUpdatedAtMs;
+  // Provider versions take precedence over when a read finished. When the version
+  // is unchanged, retain the exact description across list refreshes.
+  if (exactUpdatedAt !== undefined && hostUpdatedAt !== undefined && exactUpdatedAt !== hostUpdatedAt) {
+    return exactUpdatedAt > hostUpdatedAt;
+  }
+  const { nativeRevision } = observation;
+  const equivalentRevision = nativeRevision !== undefined && host.nativeRevision !== undefined
+    && isSameBitbucketCommit(nativeRevision, host.nativeRevision) ? host.nativeRevision : nativeRevision;
+  return overviewVersion(observation, equivalentRevision) === hostVersion || observedAtMs >= host.observedAtMs;
+}
+
 export type BitbucketOverviewControllerV1 = Readonly<{
-  result: ReturnType<typeof BitbucketOverviewResultV1Schema.parse> | null;
+  result: BitbucketOverview | null;
   failure: TriageSourceFailureV1 | null;
   pending: boolean;
   refresh: () => void;
@@ -402,36 +427,37 @@ export function useBitbucketOverview(
   const { instance, localRef } = useTriageDetailRequest(input);
   const lastKnownLocator = useBitbucketLocator(input);
   const { active, activeSignal } = useTabPanelActivity();
-  const [result, setResult] = useState<ReturnType<typeof BitbucketOverviewResultV1Schema.parse> | null>(null);
-  const [failure, setFailure] = useState<TriageSourceFailureV1 | null>(null);
-  const [pending, setPending] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
   const request = useMemo(() => ({
     v: 1,
     instance,
     localRef,
     lastKnownLocator,
   }), [lastKnownLocator, instance, localRef]);
-  const settledRequest = useRef<typeof request | null>(null);
+  const version = overviewVersion(input.observation);
+  const read = useMemo(() => ({ request, version }), [request, version]);
+  const [settled, setSettled] = useState<{ request: typeof request; result: BitbucketOverview } | null>(null);
+  const [failure, setFailure] = useState<TriageSourceFailureV1 | null>(null);
+  const [pending, setPending] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const settledRead = useRef<typeof read | null>(null);
   const lastRefresh = useRef(refreshKey);
 
   useEffect(() => {
     if (!active) return;
-    const retained = settledRequest.current === request;
-    if (retained && lastRefresh.current === refreshKey) return;
-    if (!retained) setResult(null);
+    if (settledRead.current === read && lastRefresh.current === refreshKey) return;
     lastRefresh.current = refreshKey;
-    let current = true;
+    const requestLifetime = new AbortController();
+    const lifetime = mergeAbortSignals([activeSignal, requestLifetime.signal]);
     setPending(true);
     setFailure(null);
-    void execute(request, { signal: activeSignal }).then((execution: ExecuteResult) => {
-      if (!current || activeSignal.aborted) return;
+    void execute(read.request, { signal: lifetime.signal }).then((execution: ExecuteResult) => {
+      if (lifetime.signal.aborted) return;
       const parsed = execution.status === 'success'
         ? BitbucketOverviewResultV1Schema.safeParse(execution.result)
         : null;
       if (parsed?.success === true && parsed.data.kind === 'overview') {
-        settledRequest.current = request;
-        setResult(parsed.data);
+        settledRead.current = read;
+        setSettled({ request: read.request, result: parsed.data });
       } else {
         setFailure(parsed?.success === true && parsed.data.kind === 'unavailable'
           ? dispatchFailure(execution, 'bitbucket-overview-read-failed', parsed.data.failure)
@@ -440,12 +466,16 @@ export function useBitbucketOverview(
       setPending(false);
     });
     return () => {
-      current = false;
+      requestLifetime.abort();
+      lifetime.dispose();
       setPending(false);
       setFailure(null);
     };
-  }, [active, activeSignal, execute, request, refreshKey]);
+  }, [active, activeSignal, execute, read, refreshKey]);
 
+  const result = settled?.request === request && isCurrentOverview(settled.result, input.observation, version)
+    ? settled.result
+    : null;
   return useMemo(() => ({
     result,
     failure,

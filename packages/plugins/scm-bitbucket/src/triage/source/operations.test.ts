@@ -3,13 +3,20 @@ import { BITBUCKET_PLUGIN } from '../../manifest.js';
 import { activate as activateAccount } from '../../accountRuntime.js';
 import { BITBUCKET_TRIAGE_ACTION_IDS } from './actions.js';
 import { runTriageScanPass } from '../../../../triage/src/projection/scanPass.js';
+import { createTriageListWindowStore } from '../../../../triage/src/projection/listWindowStore.js';
+import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../../../triage/src/projection/listWindow.js';
+import { createNoPersistenceTriageFixture } from '../../../../triage/src/projection/noPersistence.test-support.js';
+import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../triage/src/corpus/collections/ids.js';
+import { toCorpusStoredValue } from '../../../../triage/src/corpus/collections/rowCodec.js';
 import {
   TriageDetailSurfaceInputV1Schema,
   TriageGetResultV1Schema,
   TriageListInstancesResultV1Schema,
   TriageScanInputV1Schema,
   TriageScanResultV1Schema,
+  TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1,
   type TriageConfiguredSourceInstanceV1,
+  type TriageScanInputV1,
 } from '@happier-dev/triage-protocol/v1';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +36,7 @@ import {
 } from '../scanContinuation.js';
 import { scanBitbucketSourceAction } from './actions.js';
 import { projectBitbucketDetailOverview } from './detail.js';
-import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, BITBUCKET_PULL_REQUEST_KIND_ID } from './descriptor.js';
+import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, BITBUCKET_PULL_REQUEST_KIND_ID, BITBUCKET_TRIAGE_DESCRIPTOR } from './descriptor.js';
 import { getBitbucketSourceEntry } from './get.js';
 import { listBitbucketSourceInstances } from './listInstances.js';
 import { scanBitbucketSource } from './scan.js';
@@ -1391,7 +1398,128 @@ it('discovers workspaces through Account registration and selected credentials o
 });
 
 
+const SORT_PEER_WORKSPACE = '{6c170c17-2457-4e16-89f2-f0df14867983}';
+
+function createLargeSortedWorkspace(summary: string, repositoryCount = 4) {
+  const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+  const repositories = Array.from({ length: repositoryCount }, (_, index) => ({
+    ...repositoriesPage.values[0]!,
+    uuid: `{1a2b3c4d-5e6f-4071-8293-${String(index).padStart(12, '0')}}`,
+  }));
+  const { http, requests } = createHttpStub(url => {
+    const parsed = new URL(url);
+    const path = decodeURIComponent(parsed.pathname);
+    if (path === '/2.0/user') return { body: currentUser };
+    if (path === `/2.0/repositories/${WORKSPACE_UUID}`) return { body: { values: repositories } };
+    if (path === `/2.0/repositories/${SORT_PEER_WORKSPACE}`) return { body: { values: [] } };
+    if (path.startsWith(`/2.0/workspaces/${WORKSPACE_UUID}/pullrequests/`)) return { body: { values: [] } };
+    if (path.startsWith(`/2.0/workspaces/${SORT_PEER_WORKSPACE}/pullrequests/`)) {
+      const peer = pageOne.values[0]!;
+      return { body: { values: [
+        { ...peer, id: 1002, created_on: '2026-09-01T00:00:00Z', updated_on: '2026-09-01T00:00:00Z' },
+        { ...peer, id: 1001, created_on: '2026-08-01T00:00:00Z', updated_on: '2026-08-01T00:00:00Z' },
+      ] } };
+    }
+    const repoIndex = repositories.findIndex(repo => path.endsWith(`/${repo.uuid}/pullrequests`));
+    if (repoIndex === -1) return undefined;
+    const pageSize = Number(parsed.searchParams.get('pagelen'));
+    const page = Number(parsed.searchParams.get('page') ?? 1);
+    const offset = (page - 1) * pageSize;
+    const seed = reviewPage.values[0]!;
+    const values = Array.from({ length: Math.min(pageSize, 50 - offset) }, (_, index) => {
+      const id = repoIndex * 50 + 50 - offset - index;
+      const date = new Date(Date.UTC(2026, 7, 1, 0, id)).toISOString();
+      return {
+        ...seed, id, created_on: date, updated_on: date,
+        title: `Change ${id}: ${'stabilize the publishing pipeline and update deployment checks. '.repeat(5)}`,
+        summary: { raw: summary },
+        destination: { ...seed.destination, repository: { ...seed.destination.repository, uuid: repositories[repoIndex]!.uuid } },
+      };
+    });
+    return { body: { values, ...(offset + pageSize < 50 ? { next: pageUrl(url, page + 1) } : {}) } };
+  });
+  return { connectedAccounts, http, requests };
+}
+
 describe('Bitbucket source-global field ordering', () => {
+  it('resumes an empty sorted page and falls back before losing the later continuation', async () => {
+    const { connectedAccounts, http, requests } = createLargeSortedWorkspace('Improve the deployment checks. '.repeat(42));
+    const runtime = createRuntime(connectedAccounts, http);
+    const input = {
+      v: 1 as const, instance: configuredInstance(), sort: { field: 'updated', direction: 'desc' } as const,
+    };
+    let result = await scanBitbucketSource(runtime, { ...input, page: { kind: 'initial', limit: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } });
+    expect(result).toMatchObject({ kind: 'page', observations: [] });
+    if (result.kind !== 'page') throw new Error('First sorted continuation did not fit');
+    const ordinaryIds: string[] = [];
+    for (let step = 0; result.kind === 'page' && step < 8; step += 1) {
+      result = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+        ...input, page: { kind: 'continuation', continuation: result.continuation },
+      }));
+      if (result.kind === 'failed') throw new Error(result.failure.code);
+      if (result.observations.length > 0) {
+        expect(result.evidence).toMatchObject({ kind: 'partial', failure: { code: TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1 } });
+      }
+      ordinaryIds.push(...result.observations.map(row => row.localRef.entryId));
+    }
+    expect(result.kind).toBe('complete');
+    expect(ordinaryIds).toHaveLength(200);
+    expect(ordinaryIds).toEqual(Array.from({ length: 4 }, (_, repo) =>
+      Array.from({ length: 50 }, (_, row) => String(repo * 50 + 50 - row))).flat());
+    expect(requests.filter(({ url }) => url.includes('/pullrequests') && !new URL(url).searchParams.has('sort')))
+      .toHaveLength(5);
+  });
+
+  it.each([
+    { field: 'updated', peer: false },
+    { field: 'created', peer: true },
+    { field: 'updated', peer: true },
+  ] as const)('keeps Load More after sorted cursor overflow ($field, peer=$peer)', async ({ field, peer }) => {
+    const repositoryCount = peer ? 8 : 4;
+    const { connectedAccounts, http, requests } = createLargeSortedWorkspace('', repositoryCount);
+    const fixture = createNoPersistenceTriageFixture({ seedSourceInstances: false, externalOnly: true });
+    Object.assign(fixture.admitted, {
+      contributor: { ...fixture.admitted.contributor, pluginId: SOURCE_CONTRIBUTION.pluginId, contributionId: SOURCE_CONTRIBUTION.localId },
+      descriptor: BITBUCKET_TRIAGE_DESCRIPTOR,
+    });
+    const first = configuredInstance();
+    const second = configuredInstance({ workspaceUuid: SORT_PEER_WORKSPACE });
+    const sources = peer ? [first, { ...second, instance: { ...second.instance, sourceInstanceId: SORT_PEER_WORKSPACE.slice(1, -1) } }] : [first];
+    for (const [index, configured] of sources.entries()) {
+      fixture.control.sourceInstances.seed(toCorpusStoredValue({
+        instanceTag: `${index === 0 ? 'a' : 'b'}${'0'.repeat(42)}`,
+        sourceQualifiedId: `${SOURCE_CONTRIBUTION.pluginId}/${SOURCE_CONTRIBUTION.localId}`,
+        lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: index + 1, configured,
+      }));
+    }
+    const kit = await createPluginTestkit({ manifest: BITBUCKET_PLUGIN.manifest,
+      module: { activate: BITBUCKET_PLUGIN.activate, activateAccount }, services: { connectedAccounts, http } });
+    fixture.setScan(async (_operation, input: TriageScanInputV1) =>
+      TriageScanResultV1Schema.parse(await kit.invokeAction(BITBUCKET_TRIAGE_ACTION_IDS.scan, input)));
+    const store = createTriageListWindowStore({
+      readEntries: fixture.readEntries, nowMs: () => Date.UTC(2026, 9, 1),
+      lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort: { field, direction: 'desc' } },
+    });
+    try {
+      await store.refresh('view');
+      expect(store.getSnapshot()).toMatchObject({ window: { rows: [] }, loadMore: { kind: 'available' } });
+      for (let index = 0; index < 32 && store.getSnapshot().loadMore?.kind === 'available'; index += 1) {
+        await store.loadMore();
+      }
+      const rows = store.getSnapshot().window?.rows.map(row => row.entryRef.entryId);
+      const ordinary = Array.from({ length: repositoryCount }, (_, repo) =>
+        Array.from({ length: 50 }, (_, row) => String(repo * 50 + 50 - row))).flat();
+      expect(rows).toHaveLength(ordinary.length + (peer ? 2 : 0));
+      expect(rows).toEqual(peer ? ['1002', '1001', ...ordinary] : ordinary);
+      expect(store.getSnapshot().window?.lanes.find(lane => lane.sourceInstanceId === first.instance.sourceInstanceId)?.health)
+        .toMatchObject({ kind: 'partial', failure: { code: TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1 } });
+      expect(requests.filter(({ url }) => decodeURIComponent(url).includes(SORT_PEER_WORKSPACE) && url.includes('/pullrequests'))
+        .every(({ url }) => new URL(url).searchParams.get('sort') === (field === 'created' ? '-created_on' : '-updated_on'))).toBe(true);
+    } finally {
+      store.dispose();
+      await kit.dispose();
+    }
+  });
   it.each(['finished', 'unresolved'] as const)('uses the %s empty workspace evidence in a mixed date-sorted scan', async (state) => {
     const populatedWorkspace = '{6c170c17-2457-4e16-89f2-f0df14867983}';
     const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });

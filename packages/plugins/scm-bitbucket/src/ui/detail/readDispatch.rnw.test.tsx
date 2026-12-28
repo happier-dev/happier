@@ -4,8 +4,8 @@ import { act } from 'react';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { describeTriageSourceFailureV1, TRIAGE_SOURCE_FAILURE_COPY_V1, TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { createPluginTestkit, createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { describeTriageSourceFailureV1, TRIAGE_SOURCE_FAILURE_COPY_V1, TriageDetailSurfaceInputV1Schema, type TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it } from 'vitest';
 import { activate } from '../../activate.js';
 import { activate as activateAccount } from '../../accountRuntime.js';
@@ -41,14 +41,18 @@ function launchInput() {
 type DetailPanel = 'checks' | 'overview' | 'files' | 'activity' | 'actions';
 
 async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel = 'checks', diffFailure?: PluginError, providerFailure = false,
-  overviewTransport?: (result: unknown) => Promise<void>) {
+  overviewTransport?: (result: unknown) => Promise<void>, freshness?: Readonly<{
+    observation: TriageDetailSurfaceInputV1['observation'];
+    readPullRequest: () => typeof pullRequest;
+    exactHead?: string;
+  }>) {
   let panel = initialPanel;
   let entryId = '42';
+  let observation = freshness?.observation ?? launchInput().observation;
   const input = () => {
     const value = launchInput();
     return { ...value, panel, panelScrollOwner: panel === 'files' || panel === 'activity' ? 'list' as const : 'scrollArea' as const,
-      observation: { ...value.observation,
-      entryRef: { ...value.observation.entryRef, entryId } } };
+      observation: { ...observation, entryRef: { ...observation.entryRef, entryId } } };
   };
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -60,8 +64,9 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
     if (url.endsWith('/diff')) return { bodyBytes: '' };
     if (url.includes('/statuses')) return { body: { values: [{ uuid: '{7c0d1e2f-3a4b-4c5d-8e9f-0a1b2c3d4e5f}', key: 'PIPELINE', name: 'Dispatch pipeline', state: 'SUCCESSFUL' }] } };
     if (url.includes('/comments') || url.includes('/activity')) return { body: { values: [] } };
+    if (freshness?.exactHead && url.endsWith(`/commit/${pullRequest.source.commit.hash}`)) return { body: { hash: freshness.exactHead } };
     const requestedEntryId = /\/pullrequests\/(\d+)$/u.exec(new URL(url).pathname)?.[1];
-    if (requestedEntryId !== undefined) return { body: { ...pullRequest, id: Number(requestedEntryId),
+    if (requestedEntryId !== undefined) return { body: { ...(freshness?.readPullRequest() ?? pullRequest), id: Number(requestedEntryId),
       ...(overviewTransport === undefined ? {} : { summary: { ...pullRequest.summary, raw: `Entry ${requestedEntryId}, provider reply ${++providerRead}` } }),
     } };
     throw new Error(`Unexpected Bitbucket route: ${url}`);
@@ -78,6 +83,7 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
   const overviewResults: unknown[] = [];
   const actions: string[] = [];
   const issuedRequestIds: string[] = [];
+  const controls = createPluginUiActionControlTestHost(async () => { throw new Error('Unexpected write'); });
   let detail!: PluginUiTestkit;
   await act(async () => {
     detail = await createPluginUiTestkit({ identity: { instanceId: 'bitbucket-dispatch', mountNonce: 'bitbucket-dispatch-mount' },
@@ -88,7 +94,7 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
       }), launchInput: launchInput(), surfaceContext: createSurfaceContextFixture({ translations: {
         'plugins.triage.sourceSettings.failure.permission': TRIAGE_SOURCE_FAILURE_COPY_V1.permission,
       } }), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction: async ({ action, input, requestId }) => {
+      handlers: { actionControl: controls.handler, executeAction: async ({ action, input, requestId }) => {
         issuedRequestIds.push(requestId);
         if (typeof action === 'string' || action.pluginId !== BITBUCKET_PLUGIN_ID || input === undefined) throw new Error('Wrong Action owner');
         actions.push(action.localId);
@@ -109,13 +115,20 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
     });
   });
   mounted.push(detail);
-  return { detail, producerResults, overviewResults, release, actions, issuedRequestIds, requests: transport.requests,
+  const updateSurface = async () => {
+    await act(async () => { await detail.updateSurface(createSurfaceContextFixture({ translations: {
+      'plugins.triage.sourceSettings.failure.permission': TRIAGE_SOURCE_FAILURE_COPY_V1.permission,
+    } })); });
+  };
+  return { detail, controls, producerResults, overviewResults, release, actions, issuedRequestIds, requests: transport.requests,
     async selectPanel(nextPanel: typeof panel, nextEntryId = entryId) {
       panel = nextPanel;
       entryId = nextEntryId;
-      await act(async () => { await detail.updateSurface(createSurfaceContextFixture({ translations: {
-        'plugins.triage.sourceSettings.failure.permission': TRIAGE_SOURCE_FAILURE_COPY_V1.permission,
-      } })); });
+      await updateSurface();
+    },
+    async publishObservation(next: typeof observation) {
+      observation = next;
+      await updateSurface();
     },
   };
 }
@@ -229,6 +242,81 @@ describe('registered Bitbucket detail read dispatch', () => {
       await expect(detail.getByText(current.description)).resolves.toBeDefined();
       expect(overviewResults).toHaveLength(2);
     } finally { settleFirst(); }
+  });
+  it.each(['overview', 'actions'] as const)('keeps a newer closed host PR over a late open reply in %s', async panel => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const open = launchInput().observation;
+    const nativeA = pullRequest.source.commit.hash;
+    const nativeB = '5f07c0f7cf4d';
+    const observedA = { ...open, nativeRevision: nativeA, sourceUpdatedAtMs: Date.parse(pullRequest.updated_on) };
+    const closedProvider = { ...pullRequest, state: 'DECLINED', updated_on: '2026-08-13T16:02:41Z',
+      source: { ...pullRequest.source, commit: { ...pullRequest.source.commit, hash: nativeB } } };
+    const observedB: typeof observedA = { ...observedA, nativeRevision: nativeB, observedAtMs: observedA.observedAtMs + 1,
+      sourceUpdatedAtMs: Date.parse(closedProvider.updated_on), snapshot: { ...observedA.snapshot,
+        summary: 'Latest closed host description', state: { presentation: 'closed', nativeLabel: 'Declined' } } };
+    let provider = pullRequest;
+    let reads = 0;
+    const { detail, controls, release, overviewResults, publishObservation } = await mountRegisteredDetail(false, panel, undefined, false,
+      () => (++reads === 1 ? first.promise : second.promise), { observation: observedA, readPullRequest: () => provider });
+    try {
+      await act(async () => { release(); });
+      expect(overviewResults).toHaveLength(1);
+      if (panel === 'actions') expect(controls.presentation('Decline')).toBeDefined();
+      provider = closedProvider;
+      await publishObservation(observedB);
+      await act(async () => { first.resolve(); });
+      if (panel === 'overview') {
+        await expect(detail.getByText('Latest closed host description')).resolves.toBeDefined();
+        const obsolete = BitbucketOverviewResultV1Schema.parse(overviewResults[0]);
+        if (obsolete.kind !== 'overview' || obsolete.description === null) throw new Error('Expected the open provider overview');
+        await expect(detail.queryByText(obsolete.description)).resolves.toBeUndefined();
+      } else {
+        expect(controls.presentation('Decline')).toBeUndefined();
+        expect(controls.presentation('Merge')).toBeUndefined();
+      }
+      expect(overviewResults).toHaveLength(2);
+      expect(overviewResults[1]).toMatchObject({ observation: { nativeRevision: nativeB, snapshot: { state: { presentation: 'closed' } } } });
+      await act(async () => { second.resolve(); });
+      await publishObservation({ ...observedB, observedAtMs: observedB.observedAtMs + 1 });
+      expect(overviewResults).toHaveLength(2);
+    } finally { first.resolve(); second.resolve(); }
+  });
+  it('uses a newer exact PR until a newer host PR supersedes the retained description', async () => {
+    const host = launchInput().observation;
+    const observed = { ...host, nativeRevision: 'dba593e43010', sourceUpdatedAtMs: Date.parse('2026-08-11T00:00:00Z'),
+      snapshot: { ...host.snapshot, summary: 'Initial host description' } };
+    const refresh = Promise.withResolvers<void>();
+    let reads = 0;
+    const { detail, release, overviewResults, publishObservation } = await mountRegisteredDetail(false, 'overview', undefined, false,
+      () => (++reads === 1 ? Promise.resolve() : refresh.promise), { observation: observed, readPullRequest: () => pullRequest });
+    try {
+      await act(async () => { release(); });
+      const exact = BitbucketOverviewResultV1Schema.parse(overviewResults[0]);
+      if (exact.kind !== 'overview' || exact.description === null) throw new Error('Expected the exact provider overview');
+      await expect(detail.getByText(exact.description)).resolves.toBeDefined();
+      await publishObservation({ ...observed, observedAtMs: observed.observedAtMs + 1, nativeRevision: 'e78ce6c78a9c',
+        sourceUpdatedAtMs: Date.parse('2026-08-13T00:00:00Z'), snapshot: { ...observed.snapshot, summary: 'New host description' } });
+      await expect(detail.getByText('New host description')).resolves.toBeDefined();
+      await expect(detail.queryByText(exact.description)).resolves.toBeUndefined();
+      expect(overviewResults).toHaveLength(2);
+      await act(async () => { refresh.resolve(); });
+      await expect(detail.getByText('New host description')).resolves.toBeDefined();
+    } finally { refresh.resolve(); }
+  });
+  it('retains the exact description when Triage republishes the same abbreviated revision', async () => {
+    const host = launchInput().observation;
+    const observed = { ...host, nativeRevision: pullRequest.source.commit.hash, sourceUpdatedAtMs: Date.parse(pullRequest.updated_on) };
+    const exactHead = observed.nativeRevision.padEnd(40, 'a');
+    const { detail, release, overviewResults, publishObservation } = await mountRegisteredDetail(false, 'overview', undefined, false,
+      async () => {}, { observation: observed, readPullRequest: () => pullRequest, exactHead });
+    await act(async () => { release(); });
+    const exact = BitbucketOverviewResultV1Schema.parse(overviewResults[0]);
+    if (exact.kind !== 'overview' || exact.description === null) throw new Error('Expected the exact provider overview');
+    expect(exact.observation).toMatchObject({ nativeRevision: exactHead });
+    await publishObservation({ ...observed, observedAtMs: exact.observedAtMs + 1 });
+    await expect(detail.getByText(exact.description)).resolves.toBeDefined();
+    expect(overviewResults).toHaveLength(1);
   });
   it('rejects a mis-bound registered producer', async () => {
     const { detail, producerResults } = await mountRegisteredDetail(true);

@@ -219,9 +219,8 @@ function PagedFooter({
  */
 function bitbucketEffectiveOverview(
   input: TriageDetailSurfaceInputV1,
-  result: ReturnType<typeof useBitbucketOverview>['result'],
+  overviewResult: ReturnType<typeof useBitbucketOverview>['result'],
 ) {
-  const overviewResult = result?.kind === 'overview' ? result : null;
   const freshObservation = overviewResult?.observation.kind === 'present'
     ? overviewResult.observation
     : null;
