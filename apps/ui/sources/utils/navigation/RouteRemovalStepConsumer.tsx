@@ -2,7 +2,7 @@ import * as React from 'react';
 import { NavigationContext, usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
-import { isBackwardRouteRemovalAction } from './runGuardedNavigation';
+import { isBackwardRouteRemovalAction, spendRouteRemovalOnPage } from './runGuardedNavigation';
 
 /**
  * The one owner of "this screen has an internal step; spend it before leaving".
@@ -44,6 +44,8 @@ export function RouteRemovalStepConsumer(props: Readonly<{
      * but nothing visible happened".
      */
     consume: () => boolean;
+    /** The step stays on its page with its draft, so it is spent without the unsaved-changes question. */
+    keepsPage?: boolean;
 }>): React.ReactElement | null {
     const navigation = React.useContext(NavigationContext);
     const tabId = useDestinationInstanceKey();
@@ -53,6 +55,7 @@ export function RouteRemovalStepConsumer(props: Readonly<{
         <ActiveRouteRemovalStepConsumer
             navigation={navigation as RouteNavigationDispatch}
             consume={props.consume}
+            keepsPage={props.keepsPage}
         />
     );
 }
@@ -62,6 +65,7 @@ const selectRegisterBackStep = (value: WorkspaceNavigationContextValue | null) =
 function HostedRouteRemovalStepConsumer(props: Readonly<{
     active: boolean;
     consume: () => boolean;
+    keepsPage?: boolean;
     tabId: string;
 }>): null {
     const registerBackStep = useOptionalWorkspaceNavigation(selectRegisterBackStep);
@@ -69,8 +73,8 @@ function HostedRouteRemovalStepConsumer(props: Readonly<{
     consumeRef.current = props.consume;
     React.useEffect(() => {
         if (!props.active || !registerBackStep) return;
-        return registerBackStep(props.tabId, () => consumeRef.current());
-    }, [props.active, props.tabId, registerBackStep]);
+        return registerBackStep(props.tabId, () => consumeRef.current(), props.keepsPage);
+    }, [props.active, props.keepsPage, props.tabId, registerBackStep]);
     return null;
 }
 
@@ -88,6 +92,7 @@ type RouteNavigationDispatch = Readonly<{
 function ActiveRouteRemovalStepConsumer(props: Readonly<{
     navigation: RouteNavigationDispatch;
     consume: () => boolean;
+    keepsPage?: boolean;
 }>): null {
     const [pendingRouteAction, setPendingRouteAction] = React.useState<unknown | null>(null);
     const consumeRef = React.useRef(props.consume);
@@ -95,9 +100,12 @@ function ActiveRouteRemovalStepConsumer(props: Readonly<{
     const handlePreventedRemove = React.useCallback((event: Readonly<{
         data: Readonly<{ action: unknown }>;
     }>) => {
-        if (isBackwardRouteRemovalAction(event.data.action) && consumeRef.current()) return;
+        if (isBackwardRouteRemovalAction(event.data.action) && consumeRef.current()) {
+            if (props.keepsPage) spendRouteRemovalOnPage(event.data.action);
+            return;
+        }
         setPendingRouteAction(event.data.action);
-    }, []);
+    }, [props.keepsPage]);
     usePreventRemove(pendingRouteAction === null, handlePreventedRemove);
 
     React.useEffect(() => {

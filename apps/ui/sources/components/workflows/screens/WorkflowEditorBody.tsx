@@ -39,6 +39,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
+import { RouteRemovalStepConsumer } from '@/utils/navigation/RouteRemovalStepConsumer';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
@@ -1616,7 +1617,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const stepIoPinScope = React.useMemo(() => props.currentWorkflowRef && navigationScope
         ? { scope: navigationScope, workflowId: props.currentWorkflowRef } : null, [navigationScope, props.currentWorkflowRef]);
     const stepIoValueContext = React.useMemo(() => props.triggerEvents === undefined ? undefined : { triggerEvents: props.triggerEvents }, [props.triggerEvents]);
-    const settingsPopoverNode = settingsPopover === null || !settingsPopoverShown ? null : (
+    const settingsPopoverNode = settingsPopover === null || !settingsPopoverShown ? null : (<>
+        {/* A phone's step is a page of its own: the browser's and the device's Back close it as its Back line does. */}
+        <RouteRemovalStepConsumer active={!detailsPaneAvailable} keepsPage
+            consume={() => { closeSettingsPopover(); return true; }} />
         <WorkflowStepIoOverlay
             // One overlay per step: opening another starts its tabs and pushed pages fresh.
             key={settingsPopover.blockId}
@@ -1675,7 +1679,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             topInsetPx={!phoneNavigation && hasPageCommands ? bandBottomPx : 0}
             testIDPrefix={testIDPrefix}
         />
-    );
+    </>);
 
     // The workflow's Result: the spine's last node at the document's foot (round 1116).
     const resultFoot = React.useMemo(() => (

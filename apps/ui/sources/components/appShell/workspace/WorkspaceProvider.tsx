@@ -293,7 +293,7 @@ export function WorkspaceProvider(props: Readonly<{
         });
     }, [scopeKey]);
     const readDestinationTitles = React.useCallback(() => latest.current.destinationTitles, []);
-    const [backSteps] = React.useState(() => ({ current: new Map<string, () => boolean>() }));
+    const [backSteps] = React.useState(() => ({ current: new Map<string, Readonly<{ consume: () => boolean; keepsPage: boolean }>>() }));
     // Expo's scene is only this workspace's URL mirror while the workspace hosts the route.
     const hostsActiveRoute = React.useRef(false);
     const canvasControlsRef = React.useRef<SplitCanvasHostControls | null>(null);
@@ -312,13 +312,15 @@ export function WorkspaceProvider(props: Readonly<{
         };
         const guardTraversal = (direction: -1 | 1, proceed: () => void, intent?: NavigationDepartureIntent, entry?: WorkspaceNavigationEntry) => {
             if (!isCurrentUiOwner()) return false;
+            const step = direction === -1 ? backSteps.current.get(activeTabId()) : undefined;
+            if (step?.keepsPage && step.consume()) return true;
             // A tab-local Back step can leave its editor before workspace history moves.
             const retainsDraft = entry && (direction !== -1 || !backSteps.current.has(activeTabId()))
                 ? keepsTab(navigation => navigation.acceptUrl(hrefForDestinationRef(latest.current.catalog, entry.target) ?? '/', entry))
                 : undefined;
             return runGuardedNavigation(() => {
                 if (!isCurrentUiOwner()) return;
-                if (direction === -1 && backSteps.current.get(activeTabId())?.()) return;
+                if (direction === -1 && backSteps.current.get(activeTabId())?.consume()) return;
                 proceed();
             }, intent, retainsDraft);
         };
@@ -977,9 +979,10 @@ export function WorkspaceProvider(props: Readonly<{
     // step, a reuse lookup, a pane dispatch) does not render for a Session side tab's `right=` write.
     const findOpenHref = React.useCallback((href: string) => isCurrentUiOwner() ? runtime.adapter.findOpenHref(href) : null,
         [isCurrentUiOwner, runtime]);
-    const registerBackStep = React.useCallback((tabId: string, consume: () => boolean) => {
-        backSteps.current.set(tabId, consume);
-        return () => { if (backSteps.current.get(tabId) === consume) backSteps.current.delete(tabId); };
+    const registerBackStep = React.useCallback((tabId: string, consume: () => boolean, keepsPage = false) => {
+        const step = { consume, keepsPage };
+        backSteps.current.set(tabId, step);
+        return () => { if (backSteps.current.get(tabId) === step) backSteps.current.delete(tabId); };
     }, []);
     const closeTab = React.useCallback((groupId: string, tabId: string) => closeTabs(groupId, [tabId], false), [closeTabs]);
     const closeTabsTogether = React.useCallback((groupId: string, tabIds: readonly string[]) => closeTabs(groupId, tabIds, true), [closeTabs]);

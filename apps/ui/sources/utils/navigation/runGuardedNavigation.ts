@@ -96,6 +96,17 @@ async function preparePresentationTransfer(guard: ActiveUnsavedChangesGuard | nu
     return admitted;
 }
 
+const removalsSpentOnPage = new WeakSet<object>();
+
+/** The navigator tells every guard of a page about one removal; a step that kept the page has already answered it. */
+export function spendRouteRemovalOnPage(action: unknown): void {
+    if (typeof action === 'object' && action !== null) removalsSpentOnPage.add(action);
+}
+
+export function isRouteRemovalSpentOnPage(action: unknown): boolean {
+    return typeof action === 'object' && action !== null && removalsSpentOnPage.has(action);
+}
+
 export function setActiveUnsavedChangesGuard(guard: ActiveUnsavedChangesGuard): void {
     activeUnsavedChangesGuard = guard;
     authorizedBrowserTraversal = false;

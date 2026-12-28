@@ -3373,6 +3373,17 @@ describe('consumed workspace navigation owner', () => {
         expect(group().activeTabId).toBe(second);
         unregisterBackStep();
 
+        // A step that stays on its page leaves the draft alone, so it is spent without the question.
+        let openSteps = 1;
+        const closeOwnStep = vi.fn(() => openSteps-- > 0);
+        const unregisterOwnStep = navigation().registerBackStep(second, closeOwnStep, true);
+        await traverse(-1);
+        expect(closeOwnStep).toHaveBeenCalledOnce();
+        expect(requestDecision).toHaveBeenCalledTimes(2);
+        expect(group().activeTabId).toBe(second);
+        expect(draft(second).text).toBe('second tab draft');
+        unregisterOwnStep();
+
         await act(async () => { navigation().closeTab(group().id, second); });
         expect(requestDecision).toHaveBeenCalledTimes(3);
         expect(group().activeTabId).toBe(second);

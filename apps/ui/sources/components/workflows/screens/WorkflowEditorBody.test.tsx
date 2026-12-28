@@ -2902,6 +2902,38 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId(`workflow-editor-flow-node-${inserted.id}`)).not.toBeNull();
     });
 
+    it('closes an open phone step page with the browser or device Back before the Workflow is left', async () => {
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+        const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const steps = new Map<string, Readonly<{ consume: () => boolean; keepsPage?: boolean }>>();
+        const ref = { kind: 'workflow', params: { id: 'saved' } } as const;
+        const wrapper = ({ children }: React.PropsWithChildren) => <WorkspaceNavigationProvider value={{
+            active: true, state: createWorkspaceState({ id: 'workflow-tab', target: ref, pinned: false, preview: false }),
+            canGoBack: true, canGoForward: false, openHref: () => true,
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {}, back: () => {}, forward: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: (tabId, consume, keepsPage) => {
+                steps.set(tabId, { consume, keepsPage });
+                return () => { steps.delete(tabId); };
+            },
+        }}><DestinationInstanceHost phone tabId="workflow-tab" ref={ref} pathname="/workflows/saved" focused visible
+            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>{children}</DestinationInstanceHost></WorkspaceNavigationProvider>;
+        const screen = await renderBody(harness, { view: 'flow', onSave: () => {}, saveStatus: { kind: 'unsaved' } }, { wrapper });
+        const card = 'workflow-editor-flow-node-analyze';
+        expect(steps.size).toBe(0);
+        await screen.pressByTestIdAsync(card);
+        expect(screen.findByTestId('workflow-editor-step-io-back-line')).not.toBeNull();
+        expect(steps.get('workflow-tab')?.keepsPage).toBe(true);
+        await act(async () => { expect(steps.get('workflow-tab')!.consume()).toBe(true); });
+        expect(screen.findByTestId('workflow-editor-step-io-back-line')).toBeNull();
+        expect(screen.findByTestId(card)).not.toBeNull();
+        expect(steps.size).toBe(0);
+    });
+
     it.each([2, 20])('keeps phone camera movement out of the %i-step draft and skips the hidden Canvas', async count => {
         viewport.window = { width: 390, height: 844 };
         paneState.detailsAvailable = false;

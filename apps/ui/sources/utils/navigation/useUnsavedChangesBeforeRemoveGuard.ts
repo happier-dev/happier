@@ -8,6 +8,7 @@ import {
     type ActiveUnsavedChangesGuard,
     runUnsavedChangesGuard,
     isBackwardRouteRemovalAction,
+    isRouteRemovalSpentOnPage,
 } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { UnsavedChangesDecision } from '@/utils/ui/promptUnsavedChangesAlert';
@@ -94,7 +95,7 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
     }>) => {
         const action = event.data.action;
         fireAndForget(Promise.resolve(runUnsavedChangesGuard(
-            guard,
+            { ...guard, requestDecision: async () => isRouteRemovalSpentOnPage(action) ? 'keepEditing' : guard.requestDecision() },
             () => new Promise<void>((resolve, reject) => {
                 setPendingContinuation({ action, resolve, reject });
             }),

@@ -703,13 +703,15 @@ function WorkflowCanvasZoomControls({
   zoomIn: () => void;
   runTitle?: string | undefined;
 }>): React.ReactElement {
+  // The touch Canvas has no readout; its buttons are sized for a finger.
+  const buttonSize = zoom === undefined ? 44 : 28;
   return (
-    <GlassSurface surfaceGroup="floating" style={styles.zoomPill}>
+    <GlassSurface surfaceGroup="floating" style={[styles.zoomPill, zoom === undefined ? styles.zoomPillTouch : null]}>
       <IconButton
         testID={`${testIDPrefix}-zoom-out`}
         iconName="minus"
         variant="plain"
-        size={28}
+        size={buttonSize}
         iconSize={ICON_SIZE.xs}
         accessibilityLabel={t('workflows.canvas.zoomOut')}
         tooltip={t('workflows.canvas.zoomOut')}
@@ -725,7 +727,7 @@ function WorkflowCanvasZoomControls({
         testID={`${testIDPrefix}-zoom-in`}
         iconName="plus"
         variant="plain"
-        size={28}
+        size={buttonSize}
         iconSize={ICON_SIZE.xs}
         accessibilityLabel={t('workflows.canvas.zoomIn')}
         tooltip={t('workflows.canvas.zoomIn')}
@@ -1193,6 +1195,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingRight: theme.space.s12,
     borderRadius: 999,
   },
+  zoomPillTouch: { height: 44 },
   fitAction: {
     alignSelf: 'stretch',
     justifyContent: 'center',

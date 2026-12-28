@@ -72,7 +72,8 @@ export type WorkspaceNavigationContextValue = Readonly<{
     closeTabs: (groupId: string, tabIds: readonly string[]) => void;
     dispatch: (action: WorkspaceAction) => void;
     navigationForTab: (tabId: string) => DestinationNavigation;
-    registerBackStep: (tabId: string, consume: () => boolean) => () => void;
+    /** `keepsPage`: the step stays on its page with its draft, so Back spends it without the unsaved-changes question. */
+    registerBackStep: (tabId: string, consume: () => boolean, keepsPage?: boolean) => () => void;
     back: () => void;
     forward: () => void;
 }>;
