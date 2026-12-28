@@ -229,7 +229,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
         line={[rangeLabel(range, text)]}
       />
       {state.kind !== 'ready' ? (
-        <TelemetryWidgetState state={state} retry={retry} testID={TEST_ID} />
+        <TelemetryWidgetState state={state} retry={retry} testID={TEST_ID} heap={metric.value === 'heap'} />
       ) : (
         <>
           <TelemetryWidgetStale state={state} retry={retry} testID={TEST_ID} />

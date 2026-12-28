@@ -140,6 +140,8 @@
   "plugins.telemetry.widgets.metric.beforeDeploy": "前回のデプロイ前は {value}",
   "plugins.telemetry.widgets.metric.description": "アプリのパフォーマンスとプロダクト分析",
   "plugins.telemetry.widgets.moreRoutes": "他 {count} 件",
+  "plugins.telemetry.widgets.noHeap": "ヒープ使用量はまだありません",
+  "plugins.telemetry.widgets.noHeapDescription": "この期間、アプリからヒープ使用量は送信されていません。",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "リクエスト",
   "plugins.telemetry.widgets.requestsWorked": "リクエスト成功率",

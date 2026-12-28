@@ -561,6 +561,15 @@ describe('Metric widget: route, comparison and Show', () => {
     await expect(page.queryByText('POST /checkout')).resolves.toBeUndefined();
   });
 
+  it('says heap use is missing instead of waiting for requests', async () => {
+    const { page } = await mount(renderMetric, { environment: ENVIRONMENT, metric: 'heap' },
+      (localId, input) => localId === 'capture/metrics/read' ? metricsAnswer(input, {}, null) : okAnswer({})(localId, input));
+    await vi.waitFor(async () => {
+      await expect(page.getByText('No heap use yet')).resolves.toBeDefined();
+    });
+    await expect(page.queryByText('Waiting for traffic')).resolves.toBeUndefined();
+  });
+
   it('exposes the chart reading when Show is Chart', async () => {
     const { page, calls } = await mount(renderMetric,
       { environment: ENVIRONMENT, metric: 'p95', show: 'chart' }, comparing({ status: 'inconclusive', reasons: [] }));

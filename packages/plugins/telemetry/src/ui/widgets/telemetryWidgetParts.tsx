@@ -85,6 +85,8 @@ export function TelemetryWidgetState(
     state: Exclude<TelemetryWidgetReadState<unknown>, { kind: 'ready' }>;
     retry: () => void;
     testID: string;
+    /** Heap use comes from the app's runtime, not from its requests. */
+    heap?: boolean;
   }>,
 ): React.ReactElement {
   const text = usePluginTranslation();
@@ -110,14 +112,12 @@ export function TelemetryWidgetState(
         <EmptyState
           testID={`${props.testID}.quiet`}
           scene="nothingListening"
-          title={text(
-            'plugins.telemetry.widgets.waiting',
-            'Waiting for traffic',
-          )}
-          description={text(
-            'plugins.telemetry.widgets.waitingDescription',
-            'Numbers appear once the app serves requests.',
-          )}
+          title={props.heap
+            ? text('plugins.telemetry.widgets.noHeap', 'No heap use yet')
+            : text('plugins.telemetry.widgets.waiting', 'Waiting for traffic')}
+          description={props.heap
+            ? text('plugins.telemetry.widgets.noHeapDescription', 'The app sent no heap use in this period.')
+            : text('plugins.telemetry.widgets.waitingDescription', 'Numbers appear once the app serves requests.')}
         />
       );
     case 'unavailable':

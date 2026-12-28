@@ -140,6 +140,8 @@
   "plugins.telemetry.widgets.metric.beforeDeploy": "{value} avant le dernier déploiement",
   "plugins.telemetry.widgets.metric.description": "Performances de l’application et analyse produit",
   "plugins.telemetry.widgets.moreRoutes": "+{count} de plus",
+  "plugins.telemetry.widgets.noHeap": "Pas encore de données sur le tas",
+  "plugins.telemetry.widgets.noHeapDescription": "L’application n’a pas envoyé l’utilisation du tas sur cette période.",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Requêtes",
   "plugins.telemetry.widgets.requestsWorked": "des requêtes ont abouti",
