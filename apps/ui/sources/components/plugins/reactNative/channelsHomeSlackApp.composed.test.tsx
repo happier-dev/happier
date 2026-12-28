@@ -346,12 +346,38 @@ describe('connecting Slack with the app this Home runs', () => {
         expect(assignApproval).not.toHaveBeenCalled();
     });
 
+    it('starts a new Slack approval when Try again follows a completion conflict', async () => {
+        answerFeatures([SLACK]);
+        const install = '/v1/plugins/webhooks/slack/install';
+        const complete = '/v1/plugins/webhooks/slack/complete';
+        const initialUrl = 'https://slack.test/oauth/v2/authorize?state=initial';
+        const freshUrl = 'https://slack.test/oauth/v2/authorize?state=fresh';
+        home.answer(serverId, install, { body: { authorizeUrl: initialUrl } });
+        const { screen } = await mountPage();
+        await waitForHomeGovernance(() => expect(screen.findByTestId(HOME_ROW)).not.toBeNull());
+        await screen.pressByTestIdAsync(HOME_ROW);
+        await waitForHomeGovernance(() => expect(assignApproval).toHaveBeenCalledWith(initialUrl));
+
+        home.answer(serverId, complete, { status: 403, body: { error: 'installation_conflict' } });
+        await act(async () => { recordHomeChannelAppReturn({ pluginId: SLACK, installation: 'expired-approval' }); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('channels-home-app-retry')).not.toBeNull());
+
+        home.answer(serverId, install, { body: { authorizeUrl: freshUrl } });
+        await screen.pressByTestIdAsync('channels-home-app-retry');
+        await waitForHomeGovernance(() => expect({
+            approvalsOpened: assignApproval.mock.calls.map(([url]) => url),
+            completions: home.requestsFor(complete).map(request => request.input),
+        }).toEqual({ approvalsOpened: [initialUrl, freshUrl], completions: [{ pending: 'expired-approval' }] }));
+        expect(home.requestsFor(install)).toHaveLength(2);
+    });
+
     it('says why it is not connected yet when the approval was refused, and keeps the own-app way', async () => {
         answerFeatures([SLACK]);
         const { screen } = await mountPage();
         await waitForHomeGovernance(() => expect(screen.findByTestId(HOME_ROW)).not.toBeNull());
         recordHomeChannelAppReturn({ pluginId: SLACK, error: 'access_denied' });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('It was cancelled in Slack'));
+        expect(screen.findByTestId('channels-home-app-retry')).toBeNull();
         home.answer(serverId, '/v1/plugins/webhooks/slack/install', { status: 403, body: { error: 'always_on_required' } });
         await screen.pressByTestIdAsync(HOME_ROW);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('needs Always-On'));

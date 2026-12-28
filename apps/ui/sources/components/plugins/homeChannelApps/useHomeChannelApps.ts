@@ -86,15 +86,36 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
     const attempt = React.useRef(0);
     const returned = React.useSyncExternalStore(subscribeHomeChannelAppReturn, readHomeChannelAppReturn, readHomeChannelAppReturn);
 
-    const run = React.useCallback((pluginId: string, steps: (show: (next: Progress) => void) => Promise<void>, retry?: () => void) => {
+    const run = React.useCallback((pluginId: string, steps: (show: (next: Progress) => void) => Promise<void>, retry?: (code: string) => void) => {
         const current = ++attempt.current;
         const show = (next: Progress) => { if (attempt.current === current) setProgress(next); };
-        void steps(show).catch((cause: unknown) => show({
-            ...failed(pluginId, cause),
-            ...(retry ? { retry: () => { if (attempt.current === current) retry(); } } : {}),
-        }));
+        void steps(show).catch((cause: unknown) => {
+            const failure = failed(pluginId, cause);
+            show({
+                ...failure,
+                ...(retry ? { retry: () => { if (attempt.current === current) retry(failure.code); } } : {}),
+            });
+        });
     }, []);
     React.useEffect(() => () => { attempt.current += 1; }, []);
+
+    const add = React.useCallback<PluginUiHomeChannelApps['add']>((pluginId, place) => {
+        const provider = pluginId === SLACK ? 'slack' : pluginId === DISCORD && place ? 'discord' : null;
+        if (!lifetime || !provider) return;
+        const start = () => {
+            if (!lifetime.isCurrent()) return;
+            run(pluginId, async (show) => {
+                show({ kind: 'opening', pluginId });
+                const answer = await postToHome(lifetime, provider === 'slack' ? SLACK_HOME_APP_INSTALLATION_V1.installPath
+                    : DISCORD_HOME_BOT_INSTALL_PATH_V1, place ?? {}) as { authorizeUrl?: unknown } | null;
+                if (typeof answer?.authorizeUrl !== 'string') throw homeAppRefusal(null);
+                await openHomeAppApproval(lifetime, provider, answer.authorizeUrl, Platform.OS === 'web' && typeof window !== 'undefined'
+                    ? `${window.location.pathname}${window.location.search}` : pathname);
+                show({ kind: 'approving', pluginId });
+            }, start);
+        };
+        start();
+    }, [lifetime, pathname, run]);
 
     React.useEffect(() => {
         const pluginId = returned?.pluginId;
@@ -115,28 +136,14 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
                 installation ??= SlackHomeAppInstallationCompletedV1Schema.parse(
                     await postToHome(lifetime, SLACK_HOME_APP_INSTALLATION_V1.completePath, { pending: returned.installation }));
                 show({ kind: 'added', pluginId, ...await finishSlackInstallation(lifetime, machineId, installation) });
-            }, pluginId === SLACK && !('error' in returned) ? finish : undefined);
+            }, pluginId === SLACK && !('error' in returned) ? code => {
+                if (!installation && code === 'installation_conflict') add(SLACK);
+                else finish();
+            } : undefined);
         };
         finish();
-    }, [lifetime, machineId, returned, run]);
+    }, [add, lifetime, machineId, returned, run]);
 
-    const add = React.useCallback<PluginUiHomeChannelApps['add']>((pluginId, place) => {
-        const provider = pluginId === SLACK ? 'slack' : pluginId === DISCORD && place ? 'discord' : null;
-        if (!lifetime || !provider) return;
-        const start = () => {
-            if (!lifetime.isCurrent()) return;
-            run(pluginId, async (show) => {
-                show({ kind: 'opening', pluginId });
-                const answer = await postToHome(lifetime, provider === 'slack' ? SLACK_HOME_APP_INSTALLATION_V1.installPath
-                    : DISCORD_HOME_BOT_INSTALL_PATH_V1, place ?? {}) as { authorizeUrl?: unknown } | null;
-                if (typeof answer?.authorizeUrl !== 'string') throw homeAppRefusal(null);
-                await openHomeAppApproval(lifetime, provider, answer.authorizeUrl, Platform.OS === 'web' && typeof window !== 'undefined'
-                    ? `${window.location.pathname}${window.location.search}` : pathname);
-                show({ kind: 'approving', pluginId });
-            }, start);
-        };
-        start();
-    }, [lifetime, pathname, run]);
     const reset = React.useCallback(() => { attempt.current += 1; setProgress(IDLE); }, []);
 
     return React.useMemo(() => ({
