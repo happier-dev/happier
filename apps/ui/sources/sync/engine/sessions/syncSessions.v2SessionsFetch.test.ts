@@ -399,7 +399,7 @@ function expectInitializeSessionsCall(
 function staleCacheEntry(
     sessionId: string,
     path: string,
-): NonNullable<FetchAndApplySessionsParams['cachedSessionListEntries']>[string] {
+): SessionListCacheEntryV1 {
     return {
         sessionId,
         metadataVersion: 1,

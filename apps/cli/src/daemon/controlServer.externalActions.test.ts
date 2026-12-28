@@ -89,7 +89,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       throw new Error(`Unexpected HTTP GET ${path}`);
     });
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local', currentAccountId: accountId,
       verifyPat: vi.fn(), resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
       executor: createCliActionExecutor({
@@ -119,7 +118,7 @@ describe('createDaemonControlApp external Action ingress', () => {
     const executeOriginalAccountAction = vi.fn(async () => ({ ok: true as const,
       result: { type: 'error', code: 'spawn_failed', retryable: true } }));
     const execute = vi.fn(async () => { throw new Error('A Session start needs Home first'); });
-    const app = createApp({ receivingCustody: testAccountActionCustody, currentServerId: 'server-local', currentAccountId: 'account-local', verifyPat: vi.fn(),
+    const app = createApp({ currentServerId: 'server-local', currentAccountId: 'account-local', verifyPat: vi.fn(),
       executor: { execute }, resolveTarget: vi.fn(), executeOriginalAccountAction });
     const input = { creationKey: 'narrowed-terminal-create',
       executionTarget: { serverId: 'server-local', machineId: 'machine-local' }, directory: { kind: 'managed' },
@@ -137,7 +136,6 @@ describe('createDaemonControlApp external Action ingress', () => {
   });
   it('admits root approval decisions from the terminal as the person and keeps the agent attribution ceiling', async () => {
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local', verifyPat: vi.fn(), resolveTarget: async () => ({ kind: 'machine', machineId: 'machine-local' }),
       executor: createActionExecutor(createCliActionDeps({
         token: 'test-token', sessionId: '', mode: 'plain', ctx: null,
@@ -165,7 +163,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       }),
     });
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       currentAccountId: accountId,
       verifyPat: vi.fn(),
@@ -201,7 +198,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       ok: true, result: { actionRequestId: context?.actionRequestId ?? null },
     });
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat: vi.fn(),
       executor: { execute },
@@ -228,7 +224,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       return { ok: true, result: {} };
     };
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local', currentAccountId: 'account-owner',
       verifyPat: vi.fn(), executor: { execute }, resolveTarget: vi.fn(),
       resolveInstallationId: () => 'installation-local',
@@ -257,7 +252,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       inputHints: { fields: [{ path: 'id', title: 'Action ID', widget: 'text', unsetLabel: undefined }] },
     };
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat: vi.fn(),
       executor: createActionExecutor({ listContributedActionDefinitions: () => [definition] }),
@@ -298,7 +292,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       async () => ({ ok: true as const, result: 1n }),
     );
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat: vi.fn(),
       executor: { execute },
@@ -352,7 +345,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       target ?? { kind: 'machine' as const, machineId: currentMachineId }
     ));
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat,
       executor: { execute },
@@ -389,7 +381,6 @@ describe('createDaemonControlApp external Action ingress', () => {
     const execute = vi.fn(async () => ({ ok: true as const, result: { opened: true } }));
     const resolveTarget = vi.fn<ResolveExternalActionTarget>(async ({ target }) => target ?? null);
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat: vi.fn(),
       executor: { execute },
@@ -482,7 +473,6 @@ describe('createDaemonControlApp external Action ingress', () => {
     );
     const resolveTarget = vi.fn<ResolveExternalActionTarget>(async ({ target }) => target ?? null);
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat: vi.fn(),
       executor: { execute },
@@ -534,7 +524,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       ),
     );
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat: vi.fn(),
       executor: { execute },
@@ -577,7 +566,6 @@ describe('createDaemonControlApp external Action ingress', () => {
       target ?? { kind: 'machine' as const, machineId: currentMachineId }
     ));
     const app = createApp({
-      receivingCustody: testAccountActionCustody,
       currentServerId: 'server-local',
       verifyPat: vi.fn(),
       executor: { execute },

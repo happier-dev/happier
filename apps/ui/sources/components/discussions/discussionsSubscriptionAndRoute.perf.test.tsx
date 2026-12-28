@@ -383,7 +383,7 @@ describe('Discussions subscription and route locality cost contracts', () => {
                 repository,
                 discussionId: 'disc-model',
                 accountLifetime,
-                active: true,
+                summary: null,
                 enabled: true,
             });
         });

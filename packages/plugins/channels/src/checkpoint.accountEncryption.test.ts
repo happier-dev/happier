@@ -10,7 +10,7 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 it.each(['plain', 'e2ee', 'replaced-key'] as const)('keeps the saved poll cursor at its connection-derived address (%s)', async to => {
     const { normalized: contract } = preparePluginAccountCollectionContractV1({
         pluginId: PLUGIN_MANIFEST.id,
-        contribution: PLUGIN_MANIFEST.contributes.accountCollections?.find(value => value.id === CHANNEL_STATE_COLLECTION.id),
+        contribution: PLUGIN_MANIFEST.contributes?.accountCollections?.find(value => value.id === CHANNEL_STATE_COLLECTION.id),
     });
     const connection = { routingIdentityKey: randomBytes(32).toString('base64url'), connectionId: 'connection' };
     const rowId = await deriveConversationCheckpointRowId(connection);

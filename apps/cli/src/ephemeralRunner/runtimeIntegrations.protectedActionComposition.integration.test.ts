@@ -483,7 +483,7 @@ describe('Runner Action admission', () => {
   const { executionAuthorization: { binding } } = authorizedDispatch({
     actionId,
     envelope: { v: 1, target, input: { sessionId: SESSION_ID, message: 'Continue.' } },
-    placement: { machineId: MACHINE_ID, target },
+    placement: { machineId: MACHINE_ID, target: { kind: 'machine', machineId: MACHINE_ID } },
     principal: {
       accountId: ACCOUNT_ID, principalId: 'principal-1', credentialId: CREDENTIAL_ID,
       grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation',

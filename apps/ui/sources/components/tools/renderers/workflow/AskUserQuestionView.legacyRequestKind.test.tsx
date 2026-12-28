@@ -257,7 +257,9 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
             <AskUserQuestionView {...makeToolViewProps(tool, { sessionId: session.id })} />,
             createTestSessionTranscriptSource({
                 sessionId: session.id,
-                interaction: deriveTranscriptInteractionFromSession({ ...session, historicalContentReadOnly }),
+                interaction: deriveTranscriptInteractionFromSession({
+                    ...session, historicalContentReadOnly: historicalContentReadOnly ? true : undefined,
+                }),
                 agentState: session.agentState,
                 actions: { answerUserAction: async () => {}, respondToPermission: async () => {}, abort: async () => {}, submitMessage: async () => {} },
             }),
@@ -270,9 +272,7 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
 
         expect(screen.findHostByTestId('ask-user-question.question:0')).toBeTruthy();
         expect(screen.findHostByTestId('ask-user-question.freeform:0')?.props.editable).toBe(false);
-        const renderedText = screen.findAll(node => typeof node.type === 'string' && node.type === 'Text')
-            .flatMap(node => node.children.filter(child => typeof child === 'string'))
-            .join(' ');
+        const renderedText = screen.getTextContent();
         expect(renderedText).toContain('This session was created with encryption on and can only be read now.');
         expect(renderedText).not.toContain('Only people who can edit this session can answer.');
     });

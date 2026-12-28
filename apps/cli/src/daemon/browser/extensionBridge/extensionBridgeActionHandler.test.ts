@@ -160,7 +160,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const refused = { kind: 'response', response: { execution: { ok: false, errorCode: 'permission_denied' } } };
     const terminal = { receivingCustody: testAccountActionCustody, ...request, surface: 'cli', principal: { authority: 'present_user' } } as const;
     await expect(executeExternalAction(terminal)).resolves.toMatchObject(refused);
-    await expect(executeExternalAction({ receivingCustody: testAccountActionCustody, ...terminal, authenticatedLocalRootCustody: {
+    await expect(executeExternalAction({ ...terminal, authenticatedLocalRootCustody: {
       accountId: custodianAccountId, machineId, installationId, serverIdentityId,
     } })).resolves.toMatchObject(ready);
 

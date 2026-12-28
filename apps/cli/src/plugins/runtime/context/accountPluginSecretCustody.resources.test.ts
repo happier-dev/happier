@@ -79,7 +79,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const randomBytes = (length: number) => new Uint8Array(length).fill(8);
         const settingsWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: rotated ? 1 : null });
         const retainedSecret = rotated && material ? resealAccountSettingsSecretsForWrite({
-            _isSecretValue: true, value: 'retained-current-value',
+            _isSecretValue: true as const, value: 'retained-current-value',
         }, undefined, { material, writePolicy: settingsWritePolicy, randomBytes })! : null;
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };

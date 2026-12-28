@@ -41,7 +41,7 @@ function receiver() {
       // The local fixture supplies Home's currentness decision and the installed credential read.
       verifyExecutionAuthorization: async () => true,
       receivingCustody: {
-        kind: 'account',
+        kind: 'account' as const,
         readInstalledAccountKeys: async () => credentials,
         admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); },
       },

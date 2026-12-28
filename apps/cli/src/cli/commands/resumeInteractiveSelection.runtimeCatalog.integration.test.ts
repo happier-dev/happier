@@ -35,7 +35,7 @@ const plaintextCredentials: StoredCredentials = { token: 'token-plain', encrypti
 describe('buildContinueSelectionModel', () => {
   it('lets the terminal picker select an older running session after a full recent page', async () => {
     const stopped = createSessionRecordFixture({
-      active: false, encryptionMode: 'plain',
+      id: 'sid-stopped', active: false, encryptionMode: 'plain',
       metadata: JSON.stringify({ host: 'local-host', path: '/p', flavor: 'claude', claudeSessionId: 'vendor-id' }),
     });
     const recent = Array.from({ length: 200 }, (_, index) => ({
