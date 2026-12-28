@@ -1095,11 +1095,14 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
   // before the ordinary public-safe projection publish and may remove private
   // staging only after the operation row is terminal. It never invokes
   // admission commands, source reads, authority reconciliation, or spawn.
+  const projectionRepairStop = new AbortController();
+  const pendingProjectionRepairs = new Set<Promise<void>>();
   const repairOperationProgressProjections = async (): Promise<void> => {
     try {
       await repairExternalSessionOperationProgressProjections(
         configuration.activeServerDir,
         {
+          signal: projectionRepairStop.signal,
           inspectOperationClaim:
             operationExclusion.inspectPassiveRepairClaim,
           withOperationClaimBarrier:
@@ -1113,13 +1116,20 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         },
       );
     } catch (error) {
+      if (projectionRepairStop.signal.aborted) return;
       logExternalSessionsInternalError(
         'external_session.operation_projection_repair_lifecycle',
         error,
       );
     }
   };
-  const startupProjectionRepair = repairOperationProgressProjections();
+  const startProjectionRepair = (): Promise<void> => {
+    const pending = repairOperationProgressProjections()
+      .finally(() => { pendingProjectionRepairs.delete(pending); });
+    pendingProjectionRepairs.add(pending);
+    return pending;
+  };
+  void startProjectionRepair();
   const detachPersistedTakeoverAdmissionOwner =
     persistedTakeoverAdmissionOwner
     && params.attachPersistedTakeoverAdmissionOwner
@@ -1310,12 +1320,14 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       name: 'externalSessionPassiveFollow',
       pause: () => passiveObservation?.pause(),
       resume: async () => {
+        if (projectionRepairStop.signal.aborted) return;
         nativeUsage?.requestPendingPublication();
-        await repairOperationProgressProjections();
-        await passiveObservation?.resume();
+        await startProjectionRepair();
+        if (!projectionRepairStop.signal.aborted) await passiveObservation?.resume();
       },
     },
     async dispose() {
+      projectionRepairStop.abort();
       detachMemoryObservation?.();
       detachActionOperationOwner?.();
       const cleanupFailures: Error[] = [];
@@ -1339,7 +1351,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         }
       };
 
-      await runCleanup('operation_projection_repair', () => startupProjectionRepair);
+      await runCleanup('operation_projection_repair', () => Promise.all(pendingProjectionRepairs));
       await runCleanup(
         'persisted_takeover_admission_owner',
         () => detachPersistedTakeoverAdmissionOwner?.(),

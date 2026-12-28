@@ -109,6 +109,7 @@ describe('External Session operation projection lifecycle repair', () => {
       expect(call).toEqual([
         expect.any(String),
         {
+          signal: expect.any(AbortSignal),
           inspectOperationClaim: expect.any(Function),
           withOperationClaimBarrier: expect.any(Function),
         },

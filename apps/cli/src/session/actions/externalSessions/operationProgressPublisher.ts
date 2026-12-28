@@ -35,6 +35,7 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 type ExternalSessionOperationPublicationContext = Readonly<{
   credentials?: StoredCredentials;
   accountScope?: ExternalSessionOperationAccountScope;
+  signal?: AbortSignal;
 }>;
 
 type ExternalSessionOperationStagingDisposition =
@@ -350,6 +351,7 @@ export async function convergeExternalSessionOperationProgressProjection(
   const publicationContext = {
     ...(credentials ? { credentials } : {}),
     ...(accountScope ? { accountScope } : {}),
+    ...(dependencies.signal ? { signal: dependencies.signal } : {}),
   };
   const readPresentation = dependencies.readPresentation
     ?? readExternalSessionOperationSharedPresentation;
@@ -480,6 +482,7 @@ export async function settlePriorTerminalExternalSessionOperationProgressProject
 export async function repairExternalSessionOperationProgressProjections(
   activeServerRoot: string,
   dependencies: Readonly<{
+    signal?: AbortSignal;
     listRecords?: typeof listExternalSessionOperationRecords;
     readPresentation?:
       typeof readExternalSessionOperationSharedPresentation;
@@ -511,7 +514,9 @@ export async function repairExternalSessionOperationProgressProjections(
     nowMs?: () => number;
   }>,
 ): Promise<number> {
+  const { signal } = dependencies;
   const credentials = await readStoredCredentials();
+  if (signal?.aborted) return 0;
   const accountScope = credentials
     ? resolveExternalSessionOperationAccountScope(activeServerRoot, credentials.token)
     : null;
@@ -521,6 +526,7 @@ export async function repairExternalSessionOperationProgressProjections(
   const publicationContext = {
     ...(credentials ? { credentials } : {}),
     ...(accountScope ? { accountScope } : {}),
+    ...(signal ? { signal } : {}),
   };
   const records = await (
     dependencies.listRecords ?? listExternalSessionOperationRecords
@@ -574,7 +580,7 @@ export async function repairExternalSessionOperationProgressProjections(
       const cleanupWorkers = Math.min(8, cleanupCandidates.length);
       let nextCleanup = 0;
       await Promise.all(Array.from({ length: cleanupWorkers }, async () => {
-        while (true) {
+        while (!signal?.aborted) {
           const index = nextCleanup;
           nextCleanup += 1;
           if (index >= cleanupCandidates.length) return;
@@ -615,6 +621,7 @@ export async function repairExternalSessionOperationProgressProjections(
               );
             }
           } catch (error) {
+            if (signal?.aborted) return;
             logExternalSessionsInternalError(
               'external_session.operation_terminal_staging_repair',
               error,
@@ -624,6 +631,7 @@ export async function repairExternalSessionOperationProgressProjections(
       }));
     }
     try {
+      if (signal?.aborted) return;
       const [selectedRecord] =
         selectExternalSessionOperationRecordsForPassiveRepair(sessionRecords);
       if (!selectedRecord) return;
@@ -870,6 +878,7 @@ export async function repairExternalSessionOperationProgressProjections(
         convergedCount += 1;
       }
     } catch (error) {
+      if (signal?.aborted) return;
       // Each session is an independent repair unit. Conflicting or malformed
       // state fails closed for that session without suppressing later repairs.
       logExternalSessionsInternalError(
@@ -882,7 +891,7 @@ export async function repairExternalSessionOperationProgressProjections(
     const sessionWorkers = Math.min(8, sessionGroups.length);
     let nextSession = 0;
     await Promise.all(Array.from({ length: sessionWorkers }, async () => {
-      while (true) {
+      while (!signal?.aborted) {
         const index = nextSession;
         nextSession += 1;
         if (index >= sessionGroups.length) return;
@@ -1218,13 +1227,15 @@ export async function readExternalSessionOperationSharedPresentation(
   if (!credentials) {
     throw new Error('external_session_operation_publish_unauthenticated');
   }
+  const cancellation = context.signal ? { signal: context.signal } : {};
   const [rawSession, accountEncryptionCurrentness] = await Promise.all([
     fetchSessionById({
       reason: 'session-action',
       token: credentials.token,
       sessionId,
+      ...cancellation,
     }),
-    readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
+    readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token, ...cancellation }),
   ]);
   if (!rawSession) return { kind: 'gone' };
   const snapshot = await readSessionMetadataTupleWriterSnapshot({
@@ -1274,13 +1285,15 @@ export async function publishExternalSessionOperationProgress(input: Readonly<{
     input.progress.operationId,
     accountScope,
   );
+  const { signal } = input;
+  const cancellation = signal ? { signal } : {};
   const publishUnderAdmissionLock = async () => {
     let selectedProgress = input.progress;
     let allowDifferentTerminalReplacement =
       input.allowDifferentTerminalReplacement;
     let privateRecordChangedDuringPublish = false;
     const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
-      credentials: credentials, token: credentials.token,
+      credentials, token: credentials.token, ...cancellation,
     });
     while (true) {
       const current = await readExternalSessionOperationRecord(
@@ -1304,6 +1317,7 @@ export async function publishExternalSessionOperationProgress(input: Readonly<{
         reason: 'session-action',
         token: credentials.token,
         sessionId: input.sessionId,
+        ...cancellation,
       });
       if (!rawSession) throw new Error('external_session_operation_publish_session_not_found');
       await updateSessionMetadataWithRetry({
@@ -1312,6 +1326,7 @@ export async function publishExternalSessionOperationProgress(input: Readonly<{
         sessionId: input.sessionId,
         rawSession,
         accountEncryptionCurrentness,
+        ...(signal ? { currentness: { signal } } : {}),
         // The tuple owner may migrate a layout-0 source to layout 1 in this
         // mutation. Supply the complete owner view and let that owner split
         // the private operation from its shared presentation.

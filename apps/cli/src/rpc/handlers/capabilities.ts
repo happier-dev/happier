@@ -481,7 +481,7 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
     isAgentRegistryCurrent?: () => boolean;
     resolveNativeCatalogTarget?: CliProbeDependencies['resolveNativeCatalogTarget'];
     hasSessionAgentTransition?: () => boolean;
-}> = {}): Promise<ReturnType<typeof createCapabilitiesService>> {
+}> = {}, signal?: AbortSignal): Promise<ReturnType<typeof createCapabilitiesService>> {
     const environment = sessionProcessEnvironment();
     const cwd = sessionWorkingDirectory();
     // The applied runtime already owns Account and Machine enablement. Consume
@@ -489,10 +489,13 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
     // Standalone callers without an applied runtime resolve their own snapshot.
     const registryLease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
     const resolvedContributionRegistry = registryLease?.registry.contributes ?? (
-        await resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir }).catch(() => undefined)
+        await resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir, signal }).catch(() => {
+            signal?.throwIfAborted();
+        })
     ) ?? getResolvedContributionRegistry();
     const snapshotReloadGeneration = readPluginReloadGeneration();
     await registryLease?.release();
+    signal?.throwIfAborted();
     const cliProbeDependencies: CliProbeDependencies = {
         ...dependencies,
         agentRegistrySnapshot: resolvedContributionRegistry,
@@ -618,13 +621,13 @@ export function registerCapabilitiesHandlers(
     }> = {},
 ): Pick<import('@/capabilities/service').CapabilitiesService, 'invoke'> & Readonly<{
     invokeRpc: (request: CapabilitiesInvokeRequest, context?: RpcHandlerContext) => Promise<CapabilitiesInvokeResponse>;
-    waitForWarmup: () => Promise<void>;
+    stopWarmup: () => Promise<void>;
 }> {
     const admission = dependencies.filesystemEffectAdmission ?? createFilesystemEffectAdmission();
     let servicePromise: Promise<ReturnType<typeof createCapabilitiesService>> | null = null;
     let servicePluginReloadGeneration: number | null = null;
 
-    const getService = (): Promise<ReturnType<typeof createCapabilitiesService>> => {
+    const getService = (signal?: AbortSignal): Promise<ReturnType<typeof createCapabilitiesService>> => {
         const currentGeneration = readPluginReloadGeneration();
         if (servicePromise && servicePluginReloadGeneration === currentGeneration) return servicePromise;
         servicePromise = null;
@@ -632,7 +635,7 @@ export function registerCapabilitiesHandlers(
         const pending = createCliCapabilitiesService({
             ...dependencies,
             isAgentRegistryCurrent: () => readPluginReloadGeneration() === currentGeneration,
-        }).catch((error) => {
+        }, signal).catch((error) => {
             if (servicePromise === pending) {
                 servicePromise = null;
                 if (servicePluginReloadGeneration === currentGeneration) {
@@ -647,8 +650,9 @@ export function registerCapabilitiesHandlers(
 
     // Warm capability loaders at daemon boot to avoid late dynamic-import failures
     // if the local CLI dist is rebuilt while the daemon process is already running.
-    const warmup = dependencies.warmOnRegister === true
-        ? getService().then(() => undefined, () => undefined)
+    const warmupStop = dependencies.warmOnRegister === true ? new AbortController() : undefined;
+    const warmup = warmupStop
+        ? getService(warmupStop.signal).then(() => undefined, () => undefined)
         : undefined;
 
     rpcHandlerManager.registerHandler<unknown, SavedSecretVaultInvocationResultV1>(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE, async (data, context) => {
@@ -796,7 +800,10 @@ export function registerCapabilitiesHandlers(
     return {
         invokeRpc,
         invoke: async (request, context) => (await getService()).invoke(request, context),
-        waitForWarmup: async () => { await warmup; },
+        stopWarmup: async () => {
+            warmupStop?.abort();
+            await warmup;
+        },
     };
 
 }

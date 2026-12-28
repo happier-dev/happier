@@ -1329,7 +1329,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
           ...(executionRunManager ? [executionRunManager.dispose()] : []),
           Promise.resolve(terminalRegistration.dispose()),
           Promise.resolve(externalSessionsRegistration.dispose()),
-          hostCapabilities.waitForWarmup(),
+          hostCapabilities.stopWarmup(),
           promptAssetTransfers.dispose(),
           registryTransfers.dispose(),
           voiceSpeechRegistration.dispose(),

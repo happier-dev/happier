@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
 import { Session } from 'node:inspector';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -17,8 +19,17 @@ type Coverage = { result: Array<{ functions: Array<{ functionName: string; range
 
 const environment = createEnvKeyScope(['HAPPIER_HOME_DIR']);
 const roots: string[] = [];
+const credentialStorage = vi.hoisted(() => ({ signedIn: false }));
+vi.mock('@/persistence', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/persistence')>();
+    return { ...actual, readStoredCredentials: (...args: Parameters<typeof actual.readStoredCredentials>) =>
+        credentialStorage.signedIn
+            ? Promise.resolve({ token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null })
+            : actual.readStoredCredentials(...args) };
+});
 
 afterEach(async () => {
+    credentialStorage.signedIn = false;
     environment.restore();
     reloadConfiguration();
     for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
@@ -88,6 +99,43 @@ describe('capabilities service creation at handler registration', () => {
             await register({ warmOnRegister: true });
         });
         expect(atRegistration).toEqual({ getService: 1 });
+    });
+
+    it('cancels a held Home request when stopping capability warmup', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-capabilities-warm-stop-'));
+        roots.push(root);
+        environment.patch({ HAPPIER_HOME_DIR: root });
+        reloadConfiguration();
+        credentialStorage.signedIn = true;
+        let received = false;
+        const disconnected = Promise.withResolvers<void>();
+        const home = createServer((request, response) => {
+            if (request.method !== 'POST') {
+                response.writeHead(404).end();
+                return;
+            }
+            request.resume();
+            response.once('close', disconnected.resolve);
+            received = true;
+        });
+        await new Promise<void>((resolve) => home.listen(0, '127.0.0.1', resolve));
+        const address = home.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a loopback Home address');
+        const capabilities = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
+            registerCapabilitiesHandlers({ registerHandler: () => {} }, { warmOnRegister: true }));
+        let stopped: Promise<void> | undefined;
+        try {
+            await vi.waitFor(() => expect(received, 'Home received the account availability request').toBe(true));
+            let settled = false;
+            stopped = capabilities.stopWarmup().then(() => { settled = true; });
+            await vi.waitFor(() => expect(settled, 'shutdown waits for the held warmup request').toBe(true));
+            await disconnected.promise;
+        } finally {
+            const closed = new Promise<void>((resolve) => home.close(() => resolve()));
+            home.closeAllConnections();
+            await closed;
+            await (stopped ?? capabilities.stopWarmup());
+        }
     });
 
     it('shares one authoritative runtime lease across a managed dependency detect batch', async () => {
