@@ -74,7 +74,8 @@ export function buildCloudComputerOffers(params: Readonly<{
     const ofProject = (source: CloudComputerSource) => source.team !== undefined && source.team.id === params.projectTeamId;
     return [...sources.filter(ofProject), ...sources.filter(source => !ofProject(source))].flatMap((source): readonly ManagedMachineSelectionOffer[] => {
         const size = sizeOf(source);
-        const title = source.team && !only ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer');
+        const title = source.team && (!only || !cloudComputerFromTeamProvider(source))
+            ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer');
         const id = `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}`;
         const hoursUnavailable = () => t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(params.nowMs) });
         const stop = (): readonly ManagedMachineSelectionOffer[] => {

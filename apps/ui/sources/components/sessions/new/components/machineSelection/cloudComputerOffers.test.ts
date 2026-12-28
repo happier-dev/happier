@@ -22,10 +22,9 @@ function build(sources: CloudComputerOffer['sources'], over: Partial<Parameters<
 }
 
 describe('cloud computer offers', () => {
-    it('offers nothing without a source, and one unnamed entry when there is only one', () => {
+    it('offers nothing without a source and uses the generic title for personal hours', () => {
         expect(build([])).toEqual([]);
-        // The row makes a computer; one of the person's own may stand below it under the plain name.
-        for (const source of [own, north]) expect(build([source]).map(offer => offer.title)).toEqual([t('managedMachines.receipt.newCloudComputer')]);
+        expect(build([own]).map(offer => offer.title)).toEqual([t('managedMachines.receipt.newCloudComputer')]);
         expect(build([own])[0]?.subtitle).toBe(t('cloudComputers.hoursLeft', { hours: '24.5' }));
         // Added hours outlast the month.
         expect(build([{ ...own, purchasedMillicredits: 10_000 }])[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
@@ -33,6 +32,15 @@ describe('cloud computer offers', () => {
         expect(build([north])[0]?.subtitle).toBeUndefined();
         expect(build([north])[0]?.sectionNote).not.toContain(t('cloudComputers.hoursNote'));
         expect(build([own, north]).every(offer => offer.sectionNote?.includes(t('cloudComputers.hoursNote')))).toBe(true);
+    });
+
+    it('names the sole Team paying in hours before choosing its computer', () => {
+        const onChoose = vi.fn();
+        const [option] = build([{ ...acme, availableMillicredits: 12_000 }], { onChoose, compact: true });
+        option?.onSelect?.();
+        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'acme' }, null, undefined);
+        expect([option?.title, option?.subtitle].join(' ')).toContain(acme.team.name);
+        expect([build([north])[0]?.title, build([north])[0]?.subtitle].join(' ')).toContain(north.team.name);
     });
 
     it('keeps a phone line short and speaks of every computer when there are several', () => {
