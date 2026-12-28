@@ -1090,6 +1090,32 @@ describe('buildWorktreeSelectionListSteps', () => {
         expect(onCreateWorktreeWithName).not.toHaveBeenCalled();
     });
 
+    it('does not offer another branch\'s worktree to a local branch whose name starts like a remote', async () => {
+        const { buildWorktreeBranchOption } = await import('./buildWorktreeSelectionListSteps');
+        const onCreateWorktreeWithName = vi.fn();
+        const onReuseExistingWorktreeForBranch = vi.fn();
+
+        const option = buildWorktreeBranchOption({
+            branch: { name: 'origin/fix', type: 'local', isCurrent: false, upstream: null },
+            snapshot: makeSnapshot({
+                worktrees: [
+                    { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
+                    { path: '/repo/.worktrees/fix', branch: 'fix', isCurrent: false },
+                ],
+                remotes: [
+                    { name: 'origin', fetchUrl: 'git@example.com:repo.git' },
+                ],
+            }),
+            currentDirPath: '/repo',
+            rowIconColor: TEST_ROW_ICON_COLOR,
+            worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
+            onCreateWorktreeWithName,
+            onReuseExistingWorktreeForBranch,
+        });
+
+        expect(option.openStep).toMatchObject({ id: 'worktree-name' });
+    });
+
     it('F5: remote row "origin/bar" with no matching local worktree routes to create (no false-positive reuse)', async () => {
         const { buildWorktreeBranchOption } = await import('./buildWorktreeSelectionListSteps');
         const onCreateWorktreeWithName = vi.fn();

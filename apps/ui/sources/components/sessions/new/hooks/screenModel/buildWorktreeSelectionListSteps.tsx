@@ -467,7 +467,8 @@ export function buildWorktreeBranchOption(params: Readonly<{
     onReuseExistingWorktreeForBranch: NonNullable<WorktreeSelectionListBuilderParams['onReuseExistingWorktreeForBranch']>;
 }>): SelectionListOption {
     const sourceKind: WorktreeBranchSourceKind = params.branch.type === 'remote' ? 'remote' : 'local';
-    const remoteNames = params.remoteNames ?? resolveRemoteNamesFromSnapshot(params.snapshot);
+    // Only a remote-tracking row stands for a local branch of another name; a local branch may itself be called `origin/fix`.
+    const remoteNames = sourceKind === 'remote' ? params.remoteNames ?? resolveRemoteNamesFromSnapshot(params.snapshot) : [];
     const existingWorktree = findWorktreeForBranch(params.snapshot, params.branch.name, remoteNames);
     // Canonical comparison so trailing slashes / separators / tilde-expansion don't trick us into
     // routing through "reuse" when the existing worktree IS the canonical current dir.
