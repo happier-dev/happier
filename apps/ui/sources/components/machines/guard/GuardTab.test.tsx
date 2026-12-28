@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { mergeMachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
+import { MachineResourcesPolicyPatchV1Schema, MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -418,6 +419,59 @@ describe('GuardTab', () => {
         expect(screen.findByTestId('machine-guard-activity-empty')).not.toBeNull();
         // Off, the ladder is a preview: no step switches.
         expect(screen.findByTestId('machine-guard-step-browsers-switch')).toBeNull();
+    });
+
+    it('shows no advance warning after shortening the terminal delay and reopens with a saved sub-minute lead', async () => {
+        let saved = MachineResourcesPolicyV1Schema.parse({
+            ...savedIdlePolicy,
+            guard: { ...savedIdlePolicy.guard, idleTerminals: { enabled: true, afterMs: 120_000, warnBeforeMs: 60_000 } },
+        });
+        let revision = 1;
+        guardAnswer.current = createMachineGuardViewFixture({ ...VIEW, policy: saved.guard, policyRevision: revision });
+        const { screen, serverId, setParams } = await mount({
+            overrides: { metadata: { ...machine().metadata!, resourcesPolicyV1: saved } },
+            rpc: (method, payload) => {
+                if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+                const patch = MachineResourcesPolicyPatchV1Schema.parse(payload.patch);
+                saved = MachineResourcesPolicyV1Schema.parse({ ...saved, guard: mergeMachineGuardPolicyV1(saved.guard, patch.guard) });
+                guardAnswer.current = createMachineGuardViewFixture({ ...VIEW, policy: saved.guard, policyRevision: ++revision });
+                return { status: 'applied', policy: saved, revision };
+            },
+        });
+        const after = 'machine-guard-terminals-after-select';
+        const lead = 'machine-guard-terminals-lead-select';
+        const warningLabel = () => screen.findByTestId(`${lead}.trigger`)?.props.accessibilityLabel;
+        const reopen = async () => {
+            const props = { serverId, machineId: 'machine', machineName: 'leeroy-mbp', online: true, setParams };
+            await screen.update(<GuardTab {...props} params={{ id: 'guard', page: 'activity' }} />);
+            await act(async () => {
+                await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine({
+                    metadata: { ...machine().metadata!, resourcesPolicyV1: saved },
+                    metadataVersion: revision,
+                })]);
+            });
+            await screen.update(<GuardTab {...props} params={{ id: 'guard' }} />);
+            await act(async () => { await vi.waitFor(() => expect(warningLabel()).toBeDefined()); });
+        };
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`${after}.trigger`)).not.toBeNull()); });
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValueOnce('1 min').mockResolvedValueOnce('30 s').mockResolvedValueOnce(null);
+        try {
+            await act(async () => { policyControl(screen, after).props.onSelect('custom'); });
+            await act(async () => { await vi.waitFor(() => expect(saved.guard.idleTerminals).toMatchObject({ afterMs: 60_000, warnBeforeMs: 0 })); });
+            await reopen();
+            expect(screen.findByTestId(`${after}.trigger`)?.props.accessibilityLabel).toMatch(/: 1\s*min$/);
+            expect(warningLabel()).toContain('No advance warning');
+            expect(screen.getTextContent()).not.toContain('gets a warning 1 min before');
+
+            await act(async () => { policyControl(screen, lead).props.onSelect('custom'); });
+            await act(async () => { await vi.waitFor(() => expect(saved.guard.idleTerminals).toMatchObject({ afterMs: 60_000, warnBeforeMs: 30_000 })); });
+            await reopen();
+            expect(warningLabel()).toMatch(/: 30\s*s$/);
+            await act(async () => { policyControl(screen, lead).props.onSelect('custom'); });
+            expect(prompt).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), expect.objectContaining({ defaultValue: '30 s' }));
+        } finally {
+            prompt.mockRestore();
+        }
     });
 
     it('turns the memory guard on through the machine’s one resources policy', async () => {
