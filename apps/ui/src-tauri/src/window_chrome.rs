@@ -1315,8 +1315,13 @@ fn emit_desktop_window_state<R: Runtime>(
         Err(_) => true,
     };
     if changed {
-        let _ = window.emit(DESKTOP_WINDOW_STATE_EVENT, next);
+        publish_desktop_window_state(&window.as_ref().window(), next);
     }
+}
+
+#[cfg(desktop)]
+fn publish_desktop_window_state<R: Runtime>(window: &Window<R>, state: DesktopWindowStatePayload) {
+    let _ = window.emit_to(window.label(), DESKTOP_WINDOW_STATE_EVENT, state);
 }
 
 /// Moved and Resized fire for every frame of a drag or resize, but the controls state
@@ -1666,8 +1671,8 @@ pub async fn desktop_minimize_window(window: Window) -> Result<bool, String> {
     }
 
     window.minimize().map_err(|error| error.to_string())?;
-    let _ = window.emit(
-        DESKTOP_WINDOW_STATE_EVENT,
+    publish_desktop_window_state(
+        &window,
         resolve_desktop_window_state_payload_for_window(&window)?,
     );
     Ok(true)
@@ -1691,8 +1696,8 @@ pub async fn desktop_toggle_window_maximize(window: Window) -> Result<bool, Stri
     } else {
         window.maximize().map_err(|error| error.to_string())?;
     }
-    let _ = window.emit(
-        DESKTOP_WINDOW_STATE_EVENT,
+    publish_desktop_window_state(
+        &window,
         resolve_desktop_window_state_payload_for_window(&window)?,
     );
     Ok(true)
@@ -1902,6 +1907,33 @@ pub(crate) fn configure_app_window(window: &WebviewWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_state_reaches_only_the_window_that_changed() {
+        use std::sync::mpsc::channel;
+        use tauri::Listener;
+
+        let app = tauri::test::mock_builder()
+            .manage(DesktopWindowChromeState(Mutex::new(preferences::WindowChromePreferences::default())))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(app.handle(), MAIN_WINDOW_LABEL, Default::default())
+            .build()
+            .unwrap();
+        let peer = tauri::WebviewWindowBuilder::new(app.handle(), "destination_peer", Default::default())
+            .build()
+            .unwrap();
+
+        let (send_main, receive_main) = channel();
+        let (send_peer, receive_peer) = channel();
+        main.listen(DESKTOP_WINDOW_STATE_EVENT, move |event| send_main.send(event.payload().to_owned()).unwrap());
+        peer.listen(DESKTOP_WINDOW_STATE_EVENT, move |event| send_peer.send(event.payload().to_owned()).unwrap());
+
+        emit_desktop_window_state(&main, &Mutex::new(None));
+
+        assert!(receive_main.try_recv().is_ok(), "main window missed its state");
+        assert!(receive_peer.try_recv().is_err(), "peer window received main's state");
+    }
 
     #[test]
     fn a_drag_of_unchanged_window_state_reaches_the_webview_once() {
