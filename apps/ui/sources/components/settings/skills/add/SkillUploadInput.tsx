@@ -44,6 +44,8 @@ function describeUploadError(error: SkillUploadError): string {
       return t('capabilities.skillAdd.upload.invalidName', {
         file: error.file,
       });
+    case 'name_conflict':
+      return t('capabilities.skillAdd.upload.nameConflict', { file: error.file, other: error.other });
     case 'unreadable':
       return t('capabilities.skillAdd.upload.unreadable', { file: error.file });
     case 'no_skill':

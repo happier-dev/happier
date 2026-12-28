@@ -85,10 +85,11 @@ export function validatePromptBundleEntriesV1(
     const path = normalized.normalized;
     const collision = portablePaths?.add(path, 'file');
     if (collision?.kind === 'file_directory_conflict') {
-      return { ok: false, errorCode: 'invalid_path', message: 'entry path conflicts with a directory', path };
+      return { ok: false, errorCode: 'invalid_path', message: 'entry path conflicts with a directory', path, conflictingPath: collision.existingPath };
     }
     if (collision?.kind === 'duplicate_or_case_alias' || seen?.has(path)) {
-      return { ok: false, errorCode: 'duplicate_path', message: 'duplicate entry path', path };
+      return { ok: false, errorCode: 'duplicate_path', message: 'duplicate entry path', path,
+        ...(collision ? { conflictingPath: collision.existingPath } : {}) };
     }
     seen?.add(path);
     if (path === 'SKILL.md') hasSkillMarkdown = true;
@@ -151,6 +152,8 @@ export type PromptBundleValidationResult =
       errorCode: 'unsupported_schema' | 'missing_required_entry' | 'invalid_request' | 'invalid_path' | 'duplicate_path' | 'size_limit_exceeded';
       message: string;
       path?: string;
+      /** The other entry `path` can't be written beside. */
+      conflictingPath?: string;
       requiredPath?: string;
     }>;
 
