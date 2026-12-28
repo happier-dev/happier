@@ -28,6 +28,58 @@ const { RightSidebarActionsContext } = await import('@/components/appShell/right
 const { Modal } = await import('@/modal');
 const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
 
+it('opens the full Companion Summary links in the Session’s Home', async () => {
+    const { createSessionSummaryDestinations } = await import('../companion/summary/sessionSummaryDestinations');
+    const { SessionCompanionScreen } = await import('../companion/SessionCompanionScreen');
+    const { SessionSummaryCard } = await import('../companion/summary/SessionSummaryCard');
+    const { SessionCompanionRevealPortProvider } = await import('../companion/presentation/SessionCompanionRevealPort');
+    const scopeId = createSessionPaneScopeId('s1', runtime.serverId);
+    const props = { sessionId: 's1', scopeId };
+    const address = { sessionId: 's1', serverId: runtime.serverId };
+    const navigate = vi.fn<(href: string) => void>();
+    const summaryDestinations = createSessionSummaryDestinations({ address, navigate, approvalId: 'one-approval' });
+    const paneProvider = { ...props, summaryDestinations };
+    const preference = { v: 1, edge: 'trailing', density: 'compact',
+        items: [{ kind: 'builtin', id: 'session_summary' }] } satisfies Omit<import('../companion/state/sessionCompanionPreference').SessionCompanionPreferenceV1, 'visible' | 'collapsed'>;
+    const { buildRealmQualifiedSessionCompanionPreferenceKey } = await import('../companion/state/sessionCompanionPreferenceKey');
+    const profileScope = storage.getState().profileScope;
+    if (!profileScope) throw new Error('Expected the Home account for the Companion preference');
+    const key = buildRealmQualifiedSessionCompanionPreferenceKey(profileScope, address.sessionId);
+    if (!key) throw new Error('Expected the Home-qualified Companion key');
+    storage.getState().applyLocalSettings({
+        sessionCompanionPreferencesBySessionV1: { [key]: preference },
+        paneArrangement: 'editor', uiMultiPanePanelsEnabled: true,
+    }, { persist: false });
+    const noop = () => {};
+    const screen = await renderScreen(<runtime.Wrapper>
+        <SessionCompanionRevealPortProvider address={address}
+            openFullSurface={noop} revealAfterMutation={noop} revealBoardItem={noop}>
+            <SessionRightSidebarProvider {...paneProvider}>
+                <SessionRightPanel {...props} />
+            </SessionRightSidebarProvider>
+        </SessionCompanionRevealPortProvider>
+    </runtime.Wrapper>);
+    try {
+        await act(async () => {
+            runtime.pane.openRight({ tabId: 'companion' });
+            runtime.pane.setRightTab('companion');
+        });
+        expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'companion' });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findAllByType(SessionCompanionScreen)).toHaveLength(1);
+        });
+        const destinations = screen.findByType(SessionSummaryCard).props.destinations;
+        expect(destinations).toBeDefined();
+        destinations?.sessionInfo?.();
+        destinations?.approvals?.();
+        destinations?.workTab?.();
+        expect(navigate.mock.calls.map(([href]) => new URL(href, 'https://app.test').searchParams.get('serverId')))
+            .toEqual([address.serverId, address.serverId, address.serverId]);
+        expect(navigate).toHaveBeenCalledWith(`/inbox/approvals/one-approval?serverId=${encodeURIComponent(address.serverId)}`);
+    } finally { await screen.unmount(); }
+});
+
 it('opens Session pages and companions from keyboard commands through the existing column admission', async () => {
     vi.stubGlobal('window', new EventTarget());
     storage.getState().applyLocalSettings({ paneArrangement: 'editor', uiMultiPanePanelsEnabled: true }, { persist: false });

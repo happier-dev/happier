@@ -2989,7 +2989,12 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                 revealBoardItem={revealCompanionBoardItemThroughPresentation}
                 showItemInChat={showCompanionItemInChatThroughPresentation}
             >
-                <SessionRightSidebarProvider sessionId={sessionId} scopeId={paneScopeId} paneSurfaceScope={sidebarSurfaceScope}>
+                <SessionRightSidebarProvider
+                    sessionId={sessionId}
+                    scopeId={paneScopeId}
+                    paneSurfaceScope={sidebarSurfaceScope}
+                    summaryDestinations={companionSummaryDestinations}
+                >
                     {content}
                 </SessionRightSidebarProvider>
             </SessionCompanionRevealOwner>
@@ -3001,6 +3006,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
         sessionId,
         sidebarSurfaceScope,
         companionAddress,
+        companionSummaryDestinations,
         openCompanionFullSurface,
         paneScopeId,
         revealCompanionBoardItemThroughPresentation,

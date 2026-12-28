@@ -42,6 +42,7 @@ import { openEmbeddedToolInDockLocation } from '@/components/sessions/terminal/e
 import { isSessionReviewActive, toggleSessionReview } from './sessionPaneActions';
 import { RightSidebarIconTabBar } from '@/components/appShell/rightSidebar/RightSidebarIconTabBar';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
+import type { SessionSummaryDestinationHandlers } from '@/components/sessions/companion/summary/SessionSummaryCard';
 import { usePaneCompanionActions } from '@/components/sessions/companion/glances/usePaneCompanionActions';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
@@ -127,6 +128,7 @@ export type SessionRightPanelProps = Readonly<{
     /** Exact AppPane target/projection facts when this panel is driver-rendered. */
     paneSurfaceScope?: SessionPaneSurfaceScope;
     presentation?: 'pane' | 'screen';
+    summaryDestinations?: SessionSummaryDestinationHandlers;
     /**
      * Optional override for the close action. Used by fullscreen/mobile routes that render the
      * same surface as the desktop right pane but need to navigate back in the router stack.
@@ -583,6 +585,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         collaborationAddress,
         hasRunningServices,
         boardHasItems,
+        summaryDestinations: props.summaryDestinations,
         countServerId: sessionAddress?.serverId ?? null,
         countMachineId,
         resourcesMachineId,
@@ -728,7 +731,8 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
     const companionPaneProps = React.useMemo(() => collaborationAddress ? {
         sessionId: props.sessionId, address: collaborationAddress,
         onRevealBoardItem: openBoardItemInDetails, onRequestClose: closeNavigationPane,
-    } : null, [closeNavigationPane, collaborationAddress, openBoardItemInDetails, props.sessionId]);
+        summaryDestinations: model.summaryDestinations,
+    } : null, [closeNavigationPane, collaborationAddress, model.summaryDestinations, openBoardItemInDetails, props.sessionId]);
     // A pane can be kept in the Companion as one link row (lab WC3); the header's ⋯ offers it.
     const paneCompanionActions = usePaneCompanionActions({
         sessionId: props.sessionId,
