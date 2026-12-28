@@ -50,7 +50,10 @@ export function resolveWorkspaceUiActionOutcome(result: Readonly<{ ok: true } | 
 }
 
 /** Human menus and shortcuts enter Action policy before reaching the admitted mounted transport. */
-export async function executeWorkspaceUiAction(request: Readonly<{ actionId: WorkspaceActionId | 'session.open' | 'desktop.windows.open'; input: unknown; signal?: AbortSignal }>, openApproval: (href: Href) => void): Promise<ActionExecuteResult> {
+export async function executeWorkspaceUiAction(request: Readonly<{ actionId: WorkspaceActionId | 'session.open' | 'desktop.windows.open'; input: unknown; signal?: AbortSignal }>, openApproval: (href: Href) => void, failureSubject?: string): Promise<ActionExecuteResult> {
+    const unavailableMessage = () => failureSubject
+        ? t('pluginSurfaces.state.namedUnavailable', { name: failureSubject })
+        : t('common.unavailable');
     const lifetime = captureActiveServerAccountScopeCurrentness();
     let scope = getActiveServerAccountScope();
     try {
@@ -82,13 +85,15 @@ export async function executeWorkspaceUiAction(request: Readonly<{ actionId: Wor
             const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
             if (pending.success && scope && lifetime.isCurrent()) openApproval(buildApprovalHref(pending.data.artifactId, scope.serverId));
         } else if (lifetime.isCurrent() && resolveWorkspaceUiActionOutcome(result) === false) {
-            if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) await Modal.alertAsync(t('common.error'),
-                resolveActionExecutionFailureMessage(result, t('common.unavailable')) ?? t('common.unavailable'));
+            if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) {
+                const fallback = unavailableMessage();
+                await Modal.alertAsync(t('common.error'), resolveActionExecutionFailureMessage(result, fallback) ?? fallback);
+            }
         }
         return result;
     } catch (error) {
         if (lifetime.isCurrent()) await Modal.alertAsync(t('common.error'),
-            resolveActionExecutionErrorMessage(error, t('common.unavailable')));
+            resolveActionExecutionErrorMessage(error, unavailableMessage()));
         return { ok: false as const, errorCode: 'workspace_action_failed', error: 'workspace_action_failed' };
     }
 }
