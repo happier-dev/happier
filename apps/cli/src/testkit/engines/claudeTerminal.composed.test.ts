@@ -1343,6 +1343,32 @@ it.each(['Session', 'attached kept Run'])('settles Claude 2.1.358 Bash No withou
     }
   }, true, 'app_and_terminal', false, true));
 
+it('offers the recognized answers when a native permission question adds a choice', () =>
+  withTerminal(async engine => {
+    const screen = (await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.358-bash-permission.txt',
+      import.meta.url,
+    ), 'utf8'))
+      .replace('Yes, and always allow access to /work/proj from this project',
+        'Yes, and allow /work/r-yHD0Q9/ws and /tmp access and npm install * and\n      node x.js commands');
+    const session = await openSession(engine, 'Create a test marker');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const { requestId, complete } = await engine.vendor.showBashPermission(screen, 'touch termno-test-marker');
+      const [id] = await vi.waitFor(() => {
+        expect(session.openAsks).toBe(1);
+        return Object.keys(session.pendingAsks);
+      });
+      expect(session.pendingAsks[id!]?.nativeChoices).toMatchObject({ requirementId: requestId, choices: [
+        { decision: 'approved', scope: 'once' },
+        { decision: 'approved', scope: 'session' },
+        { decision: 'denied', scope: 'once' },
+      ] });
+      await complete('no');
+      await vi.waitFor(() => expect(session.openAsks).toBe(0));
+    } finally { await session.dispose(); }
+  }, true, 'app_and_terminal'));
+
 it('carries the choice from the native tool result into the existing Claude question row', () =>
   withTerminal(async engine => {
     const session = await openSession(engine, 'Ask which color to use');

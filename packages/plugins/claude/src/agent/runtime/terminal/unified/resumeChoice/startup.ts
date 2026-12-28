@@ -145,7 +145,7 @@ function buildNativeTerminalPermissionChoices(
     const sessionRead = /^Yes, allow reading from .+ during this session$/u.test(option.label);
     const sessionWrite = dialog.toolName === 'Write'
       && /^Yes, and always allow access to .+ for this session(?: \(shift\+tab\))?$/u.test(option.label);
-    if (!feedback && !persistent && !once && !mode && !sessionRead && !sessionWrite) return null;
+    if (!feedback && !persistent && !once && !mode && !sessionRead && !sessionWrite) continue;
     const scope = feedback || once ? 'once' : persistent ? 'localPersistent' : 'session';
     const decision = approved ? 'approved' : 'denied';
     choices.push({ id: option.choice, label: option.label, decision, scope,
@@ -156,6 +156,9 @@ function buildNativeTerminalPermissionChoices(
         ...(mode ? { updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] } : {}),
       },
     });
+  }
+  if (!choices.some(choice => choice.decision === 'approved') || !choices.some(choice => choice.decision === 'denied')) {
+    return null;
   }
   return { requirementId: requestId, source: CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID, choices };
 }
@@ -270,6 +273,10 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         return createClaudeUnifiedUnrecognizedDialogNotice();
       }
       const permission = !isAskUserQuestionToolName(prompt.toolName) ? parseClaudeNativePermissionScreen(screen.text) : null;
+      const permissionNotice = () => ({
+        ...createClaudeUnifiedUnrecognizedDialogNotice(),
+        question: 'Answer Claude\u2019s permission question in the terminal.',
+      });
       if (permission && prompt.toolUseId && (!permission.amended || permission.kind === 'plan')) {
         const nativeCommand = prompt.toolName === 'Bash' ? readObject(prompt.toolInput)?.command : undefined;
         const command = typeof nativeCommand === 'string' && nativeCommand.trim() ? nativeCommand.trim() : null;
@@ -281,9 +288,10 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
           options: permission.options.map((option, index) => ({ choice: `option_${index + 1}`,
             label: option.label, description: '', answer: { kind: 'selection', targetLabel: option.label } })) };
         const nativeChoices = buildNativeTerminalPermissionChoices(dialog, prompt.occurrenceId, params.isAskFirstSelected?.() === true);
-        return nativeChoices ? { ...dialog, nativeChoices } : createClaudeUnifiedUnrecognizedDialogNotice();
+        return nativeChoices ? { ...dialog, nativeChoices } : permissionNotice();
       }
-      if (screen.nativeQuestionPresentation || screen.permissionPromptVisible || screen.unrecognizedConfirmationDialogVisible) {
+      if (screen.permissionPromptVisible) return permissionNotice();
+      if (screen.nativeQuestionPresentation || screen.unrecognizedConfirmationDialogVisible) {
         return createClaudeUnifiedUnrecognizedDialogNotice();
       }
     }
