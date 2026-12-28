@@ -901,7 +901,7 @@ it('replaces the recovery key at a Home without an address, but not when its cha
     try {
         const account = await newAccount();
         const send = requestFor(account.credentials);
-        await expect(prepareAccountRecoveryKeyRotation({
+        const candidate = await prepareAccountRecoveryKeyRotation({
             // This Home reports an address while its challenge names none.
             request: async (path, init, options) => {
                 const response = await send(path, init, options);
@@ -910,7 +910,8 @@ it('replaces the recovery key at a Home without an address, but not when its cha
                 return Response.json({ ...description, capabilities: { ...description.capabilities, server: { canonicalServerUrl: homeUrl } } });
             },
             accountId: account.accountId, homeId, homeOrigin: homeUrl, currentBackup: account.backup, password: null,
-        })).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
+        });
+        await expect(candidate.commit()).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
         await rotate(account);
     } finally {
         database.resetEnv();

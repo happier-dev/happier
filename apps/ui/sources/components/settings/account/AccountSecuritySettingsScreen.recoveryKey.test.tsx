@@ -122,6 +122,63 @@ it('reads the security projection once through the real mounted reader', async (
     expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
 });
 
+it('refreshes the mounted Account and Security email and recovery rows with one read for their Home', async () => {
+    await prepare();
+    const otherHome = await homes.addHome({
+        name: 'Other Home', serverUrl: 'https://security-recovery-key-b.example.test', accountId: 'account-a', active: false,
+    });
+    const { AccountSignInSecuritySection } = await import('./AccountSignInSecuritySection');
+    const { Item } = await import('@/components/ui/lists/Item');
+    const { useAccountSecurityProjection } = await import('./useAccountSecurityProjection');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    function Overview() {
+        const security = useAccountSecurityProjection();
+        return <AccountSignInSecuritySection homeName="Security Home" credentials={credentials}
+            profile={{ linkedProviders: [] }} applyProfile={() => {}} security={security} />;
+    }
+    const screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
+        <Overview />
+        <AccountSecuritySettingsScreen />
+    </AuthProvider>);
+    const newEmail = 'updated@example.test';
+    const path = '/v1/account/security';
+    const readHomes = () => homes.requestsFor(path).map(request => request.serverId);
+    const shownEmail = () => screen.findAllByType(Item).find(row => row.props.testID === 'settings-account-sign-in-email')?.props.detail;
+    await vi.waitFor(() => expect(shownEmail()).toBe('person@example.test'));
+    expect(readHomes()).toEqual([homeId]);
+
+    homes.answer(homeId, path, { body: projection('e2ee', newEmail) });
+    await act(async () => publishHomeAccountChange(otherHome, ['self'], { changeKinds: ['account'] }));
+    expect(readHomes()).toEqual([homeId]);
+    await act(async () => publishHomeAccountChange(homeId, ['self'], { source: 'socket', changesCatchUp: true, changeKinds: ['account'] }));
+    expect(readHomes()).toEqual([homeId]);
+    await act(async () => publishHomeAccountChange(homeId, ['self'], { changeKinds: ['account'] }));
+
+    await vi.waitFor(() => expect(shownEmail()).toBe(newEmail));
+    const { SettingRow } = await import('@/components/settings/shell/SettingRow');
+    expect(screen.findAllByType(SettingRow).find(row => row.props.testID === 'settings-account-email-password')?.props.subtitle).toContain(newEmail);
+    expect(readHomes()).toEqual([homeId, homeId]);
+    const { AccountRecoveryKeyItem } = await import('./AccountRecoveryKeyItem');
+    expect(screen.findAllByType(AccountRecoveryKeyItem).map(row => row.props.recoveryEmail)).toEqual([newEmail, newEmail]);
+    const { SecretValueControls } = await import('@/components/ui/copy/SecretValueDisclosure');
+    await act(async () => screen.findAllByType(AccountRecoveryKeyItem)[1]!.findByType(SecretValueControls).props.onToggleReveal());
+    expect(modal.show.mock.lastCall?.[0]).toMatchObject({ props: { email: newEmail } });
+
+    // A reply already in flight cannot restore an older email after the next verification.
+    const olderReply = createDeferred<void>();
+    homes.answer(homeId, path, { body: projection('e2ee', newEmail), respondAfter: olderReply.promise });
+    await act(async () => publishHomeAccountChange(homeId, ['self'], { changeKinds: ['account'] }));
+    expect(readHomes()).toEqual([homeId, homeId, homeId]);
+    const latestEmail = 'latest@example.test';
+    homes.answer(homeId, path, { body: projection('e2ee', latestEmail) });
+    await act(async () => publishHomeAccountChange(homeId, ['self'], { changeKinds: ['account'] }));
+    await vi.waitFor(() => expect(shownEmail()).toBe(latestEmail));
+    await act(async () => olderReply.resolve());
+    expect(screen.findAllByType(SettingRow).find(row => row.props.testID === 'settings-account-email-password')?.props.subtitle).toContain(latestEmail);
+    expect(screen.findAllByType(AccountRecoveryKeyItem).map(row => row.props.recoveryEmail)).toEqual([latestEmail, latestEmail]);
+    expect(readHomes()).toEqual([homeId, homeId, homeId, homeId]);
+});
+
 it('re-links a predecessor content credential through the exact Home and Account', async () => {
     await prepare();
     const screen = await renderSecurity();
@@ -397,16 +454,20 @@ it.each([
                 challenge: keyChallengeV2Fixture({ audience: { origin: 'https://security-recovery-key.example.test', serverIdentityId } }) },
         });
     }
+    let challengeExpiresAt = 0;
     homes.answer(homeId, `POST ${path}`, { select: input => {
         const request = AccountRecoveryRotationRequestV1Schema.parse(input);
         switch (request.operation) {
             case 'read': return { body: prepared };
-            case 'challenge': return { body: { status: 'challenge', challenge: {
-                challengeId: 'rotation_saved_key_challenge', nonce: 'bm9uY2U',
-                audience: { origin: 'https://security-recovery-key.example.test', serverIdentityId },
-                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            } } };
+            case 'challenge':
+                challengeExpiresAt = Date.now() + 60_000;
+                return { body: { status: 'challenge', challenge: {
+                    challengeId: 'rotation_saved_key_challenge', nonce: 'bm9uY2U',
+                    audience: { origin: 'https://security-recovery-key.example.test', serverIdentityId },
+                    issuedAt: new Date(Date.now()).toISOString(), expiresAt: new Date(challengeExpiresAt).toISOString(),
+                } } };
             case 'commit':
+                if (Date.now() >= challengeExpiresAt) return { status: 409, body: { error: 'stale_binding' } };
                 if (reply === 'lost') return { dispatchThenFail: true };
                 if (reply === 'stale') return { status: 409, body: { error: 'stale_binding' } };
                 return { body: { status: 'rotated' } };
@@ -436,7 +497,7 @@ it.each([
             const button = reply === 'cancelled' ? 'recovery-key-later' : 'secret-key-backup-close';
             await dialog.pressByTestIdAsync(button);
             expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
-                .toEqual(['read', 'challenge']);
+                .toEqual(['read']);
             await vi.waitFor(() => expect(result).toEqual({ status: 'cancelled' }));
             if (reply === 'cancelled') {
                 const secondary = dialog.findHostByTestId(button);
@@ -467,18 +528,25 @@ it.each([
             vi.unstubAllGlobals();
         }
     }
-    expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
-        .toEqual(['read', 'challenge']);
     const backup = modal.show.mock.lastCall?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
     const parsed = parseRecoveryKey(backup.props.secret);
     expect(parsed).toMatchObject({ ok: true, locator });
     if (!parsed.ok) throw new Error('Expected the new tagged backup');
     expect(parsed.bytes).not.toEqual(oldSecret);
     const priorCredentials = getCurrentAuth()?.credentials;
-    await act(async () => await backup.props.onSaved());
-    await act(async () => await backup.props.onSaved());
-    expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
-        .toEqual(['read', 'challenge', 'commit']);
+    const now = Date.now;
+    const clock = reply.startsWith('confirmed') ? vi.spyOn(Date, 'now').mockImplementation(() => now() + 10 * 60_000) : null;
+    try {
+        await act(async () => await backup.props.onSaved());
+        await act(async () => await backup.props.onSaved());
+    } finally {
+        clock?.mockRestore();
+    }
+    const requests = homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input));
+    expect(requests.map(request => request.operation)).toEqual(['read', 'challenge', 'commit']);
+    const commit = requests.find(request => request.operation === 'commit');
+    expect(commit?.binding.mlDsa65Pk).toBe(encodeBase64(
+        await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(parsed.bytes)), 'base64url'));
     if (reply === 'stale') {
         await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledWith('common.error', 'settingsAccount.rotateRecoveryKeyBackupStale'));
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
@@ -486,6 +554,6 @@ it.each([
         await vi.waitFor(() => expect(modal.alert).toHaveBeenCalled());
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
     } else {
-        await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toBeNull());
+        await vi.waitFor(() => expect(Boolean(getCurrentAuth()?.credentials)).toBe(false));
     }
 });

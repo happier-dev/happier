@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
 
 import { useAuth } from '@/auth/context/AuthContext';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     captureActiveServerAccountScopeCurrentness,
     getActiveServerAccountScope,
@@ -11,6 +12,7 @@ import { createAccountSecurityActionClient } from './accountSecurityActionClient
 import {
     accountSecurityProjectionScopeKey,
     getLastKnownAccountSecurityProjection,
+    observeAccountSecurityProjection,
     readAccountSecurityProjection,
 } from './accountSecurityProjectionStore';
 
@@ -54,18 +56,44 @@ export function useAccountSecurityProjection(): AccountSecurityProjectionState {
     return useAccountSecurityProjectionReader().state;
 }
 
+/** Request the shared projection while the surface is presented. */
+export function usePresentedAccountSecurityProjectionRefresh(
+    scopeKey: string | null,
+    read: () => void | (() => void),
+): void {
+    const presentation = useLayoutPresentationSignal();
+    React.useEffect(() => {
+        if (!scopeKey) return;
+        return followSignal(presentation, shown => {
+            if (!shown) return;
+            let release: void | (() => void);
+            const refresh = () => {
+                release?.();
+                release = read();
+            };
+            const stop = observeAccountSecurityProjection(scopeKey, refresh);
+            refresh();
+            return () => {
+                stop();
+                release?.();
+            };
+        });
+    }, [presentation, read, scopeKey]);
+}
+
 /** The same read, for a surface that says when it failed and asks again. */
 export function useAccountSecurityProjectionReader() {
     const auth = useAuth();
     const activeScope = auth.credentials ? getActiveServerAccountScope() : null;
+    const serverId = activeScope?.serverId;
     const scopeKey = activeScope
         ? accountSecurityProjectionScopeKey(activeScope.serverId, activeScope.accountId)
         : null;
     const { state, publishProjection } = useScopedAccountSecurityProjection(scopeKey);
 
     const read = React.useCallback(() => {
-        if (!scopeKey) return;
-        const client = createAccountSecurityActionClient();
+        if (!scopeKey || !serverId) return;
+        const client = createAccountSecurityActionClient({ resolveServerId: () => serverId });
         const lifetime = captureActiveServerAccountScopeCurrentness();
         let current = true;
         const settled = readAccountSecurityProjection(scopeKey, signal => client.read(signal)).then((projection) => {
@@ -77,8 +105,9 @@ export function useAccountSecurityProjectionReader() {
             publishProjection(null);
         });
         return { settled, release: () => { current = false; } };
-    }, [publishProjection, scopeKey]);
-    React.useEffect(() => read()?.release, [read]);
+    }, [publishProjection, scopeKey, serverId]);
+    const refresh = React.useCallback(() => read()?.release, [read]);
+    usePresentedAccountSecurityProjectionRefresh(scopeKey, refresh);
     const retry = React.useCallback(() => read()?.settled, [read]);
 
     return { state, retry };

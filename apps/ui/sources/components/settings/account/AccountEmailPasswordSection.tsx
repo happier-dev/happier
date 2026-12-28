@@ -66,6 +66,7 @@ import {
     readAccountSecurityProjection,
 } from './accountSecurityProjectionStore';
 import { presentAccountRecoveryKeyEntry } from './presentAccountRecoveryKeyEntry';
+import { usePresentedAccountSecurityProjectionRefresh } from './useAccountSecurityProjection';
 
 type SectionState =
     | Readonly<{ kind: 'loading' }>
@@ -321,8 +322,8 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     }, [accountId, activeServer.serverId, activeServer.serverUrl, openForm]);
 
     /**
-     * Reads the projection through the shared owner. The mount read joins a read already in flight
-     * for this scope (the Account overview's); every later read (retry, after a mutation) is fresh.
+     * Presentation and Home changes share reads with the Account overview. Explicit retry and
+     * post-mutation reads start fresh.
      */
     const reload = React.useCallback(async (options?: Readonly<{ joinInFlight?: boolean }>) => {
         if (!auth.credentials || !scopeKey) return;
@@ -340,12 +341,16 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         } catch (cause) {
             if (!mountedRef.current || !accountLifetime.isCurrent()
                 || scopeKeyRef.current !== requestedScopeKey) return;
-            setState({ kind: 'unavailable', scopeKey: requestedScopeKey, problem: describeEmailPasswordFailure(cause) });
-            onProjectionRef.current?.(null);
+            const known = options?.joinInFlight ? getLastKnownAccountSecurityProjection(requestedScopeKey) : null;
+            setState(known
+                ? { kind: 'ready', scopeKey: requestedScopeKey, projection: known }
+                : { kind: 'unavailable', scopeKey: requestedScopeKey, problem: describeEmailPasswordFailure(cause) });
+            onProjectionRef.current?.(known);
         }
     }, [auth.credentials, client, scopeKey]);
 
-    React.useEffect(() => { void reload({ joinInFlight: true }); }, [reload]);
+    const refresh = React.useCallback(() => { void reload({ joinInFlight: true }); }, [reload]);
+    usePresentedAccountSecurityProjectionRefresh(scopeKey, refresh);
 
     const closeForm = React.useCallback(() => {
         setPendingPlainPasswordOAuth(null);
