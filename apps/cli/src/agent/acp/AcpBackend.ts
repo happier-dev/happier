@@ -148,7 +148,7 @@ import type {
   AcpExtensionContextFactory,
   AcpExtensionRegistration,
 } from './connection/types';
-import { handleAcpSessionNotification, isPromptTurnSessionUpdate } from './updates/handleSessionNotification';
+import { handleAcpSessionNotification, isPromptTurnSessionUpdate, readAcpSessionUpdateCandidates } from './updates/handleSessionNotification';
 import { extractTextFromContentBlock } from './updates/content';
 import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from './turn/outcome';
 import { mapStopReasonToAcpTurnOutcome, readPromptStopReason, type AcpPromptStopReasonProjector } from './turn/completion';
@@ -553,6 +553,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private negotiatedSessionCapabilities = NO_NEGOTIATED_SESSION_CAPABILITIES;
   private disposed = false;
   private replayCapture: Readonly<{ sessionId: SessionId; capture: AcpReplayCapture }> | null = null;
+  private loadReplayTimeout: Readonly<{ sessionId: SessionId; timer: ReturnType<typeof setTimeout> }> | null = null;
   /** Sole legacy ACP tool lifecycle owner. */
   private readonly toolCalls: LegacyAcpToolRuntime;
   /** Unanswered provider permission requests by tool call; the provider may stop waiting and close the call. */
@@ -1416,6 +1417,11 @@ export class AcpBackend implements CatalogAcpBackend {
 
     const providerClientHandlers = createAcpClientHandlers({
       onSessionUpdate: (notification) => {
+        const replayTimeout = this.loadReplayTimeout;
+        if (replayTimeout?.sessionId === notification.sessionId
+          && readAcpSessionUpdateCandidates(notification).some(isPromptTurnSessionUpdate)) {
+          replayTimeout.timer.refresh();
+        }
         const record = getHolderReplayRecord(notification);
         if (journalOwnedNotifications.has(notification)) {
           record?.finishDispatch();
@@ -2236,7 +2242,6 @@ export class AcpBackend implements CatalogAcpBackend {
     // definite named MCP startup rejection permits one changed request. Callers
     // tear the ambiguous connection/process down, and a refused resume never degrades
     // into `session/new`.
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     return await recoverMcpSessionStart({
       operation: 'LoadSession',
       mcpServers: request.mcpServers,
@@ -2244,18 +2249,18 @@ export class AcpBackend implements CatalogAcpBackend {
       start: async mcpServers => {
         // Only a native session/load replays history. A held Agent answers from its stored handshake.
         if (replay && !reentersHeldSession) this.replayCapture = { sessionId, capture: replay };
+        const timeout = Promise.withResolvers<never>();
+        const timer = setTimeout(() => timeout.reject(this.createStartupTimeoutError('Load session', timeoutMs)), timeoutMs);
+        if (!resume && !reentersHeldSession) this.loadReplayTimeout = { sessionId, timer };
         try {
           return await Promise.race([
             resume ? connection.peer.resumeSession({ ...request, mcpServers })
               : connection.peer.loadSession({ ...request, mcpServers }),
-            new Promise<never>((_, reject) => {
-              timeoutHandle = setTimeout(() => {
-                reject(this.createStartupTimeoutError('Load session', timeoutMs));
-              }, timeoutMs);
-            }),
+            timeout.promise,
           ]);
         } finally {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
+          clearTimeout(timer);
+          if (this.loadReplayTimeout?.timer === timer) this.loadReplayTimeout = null;
           this.replayCapture = null;
         }
       },
@@ -2363,9 +2368,7 @@ export class AcpBackend implements CatalogAcpBackend {
       if (!foreign && !needsTurnUpdateFiltering && !this.options.nativeChildCapabilities && !backgroundReplyId) return params;
       const distinctChild = foreign && this.options.hasDistinctChildSessions
         ? this.toolCalls.readRunningNativeChild(params.sessionId) : null;
-      const sourceUpdates = raw.update !== undefined
-        ? (Array.isArray(raw.update) ? raw.update : [raw.update])
-        : (Array.isArray(raw.updates) ? raw.updates : []);
+      const sourceUpdates = readAcpSessionUpdateCandidates(params);
       if (sourceUpdates.length === 0) return params;
 
       const processable: unknown[] = [];

@@ -79,6 +79,14 @@ type AcpWire = Readonly<{
   recordPrompt?: (env: Readonly<Record<string, string | undefined>>, mode: string | undefined, text: string) => AcpPromptRecording;
 }>;
 
+type HeldLoad = Readonly<{
+  method: string;
+  sessionId: string;
+  update(update: object): Promise<void>;
+  finish(): void;
+  exit(): void;
+}>;
+
 type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any;
   error?: { code: number; message: string; data?: unknown }; stderr?: string }>;
 
@@ -90,6 +98,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     vendor: {
       emitStdout(line: string): void;
       loseConversation(): void;
+      holdNextLoad(): Promise<HeldLoad>;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
     };
     writePreflightExecutable(name: string): string;
@@ -114,9 +123,21 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let launchEnv: Readonly<Record<string, string | undefined>> = {};
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; correlationId: string; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
+    let heldLoad: ((load: HeldLoad) => void) | undefined;
     let recordedApproval: Promise<void> | undefined;
     let recordedStop: (() => void) | undefined;
     const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
+    const flush = async (socket: Socket) => {
+      const id = `flush-${++calls}`;
+      const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
+        reject(error) {
+          if ('code' in error && error.code === RequestError.methodNotFound('_fixture/flush').code) resolve();
+          else reject(error);
+        },
+      }));
+      write(socket, { id, method: '_fixture/flush', params: {} });
+      await flushed;
+    };
     const readLive = () => { if (!live) throw new Error('The vendor has no running turn'); return live; };
     const home = join(cwd, 'home');
     mkdirSync(home);
@@ -264,8 +285,25 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             if (wire.journal === 'gemini' && (!file || !existsSync(file))) {
               write(socket, { id, error: { code: -32000, message: 'Gemini native conversation is missing' } });
             } else {
-              resumed = params.sessionId;
-              write(socket, { id, result: describe() });
+              const sessionId: string = params.sessionId;
+              const finish = () => {
+                resumed = sessionId;
+                write(socket, { id, result: describe() });
+              };
+              if (heldLoad) {
+                const resolve = heldLoad;
+                heldLoad = undefined;
+                resolve({
+                  method, sessionId, finish,
+                  async update(update) {
+                    write(socket, { method: 'session/update', params: { sessionId, update } });
+                    await flush(socket);
+                  },
+                  exit: () => { socket.end(); },
+                });
+              } else {
+                finish();
+              }
             }
           }
           else if (method === 'session/set_config_option' && ['model', effortOption].includes(params.configId)) {
@@ -348,16 +386,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               holdCancelledReply(async () => {
                 write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
                 // The response to this request confirms the client has read the preceding reply.
-                const id = `flush-${promptId}`;
-                const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
-                  reject(error) {
-                    // ACP acknowledges the barrier by rejecting the unknown fixture method.
-                    if ('code' in error && error.code === RequestError.methodNotFound('_fixture/flush').code) resolve();
-                    else reject(error);
-                  },
-                }));
-                write(socket, { id, method: '_fixture/flush', params: {} });
-                await flushed;
+                await flush(socket);
               });
             } else {
               endTurn({ result: { stopReason: 'cancelled' } });
@@ -544,6 +573,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           },
           refuseStart(message, code = -32603, data) { refusal = { code, message, ...(data === undefined ? {} : { data }) }; },
           loseConversation() { conversationLost = true; },
+          holdNextLoad() {
+            return new Promise<HeldLoad>(resolve => { heldLoad = resolve; });
+          },
           get fsCapabilities() { return fsCapabilities; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
