@@ -65,11 +65,11 @@ it('uses the sole observed running Workflow step name for the activity preview',
             completed: 1,
             total: 2,
             destinations: [{
-                sourceKey: 'source-a', blockId: 'step-a', name: 'Compile', sessionIds: [],
+                sourceKey: '$root', blockId: 'step-a', ordinal: 1, name: 'Compile', sessionIds: [],
                 observation: { recordId: '018f9427-ce27-4182-8f02-941f590b88ef', sequence: '1',
                     attempt: '1', contentRevision: '1', lifecycle: 'completed' },
             }, {
-                sourceKey: 'source-a', blockId: 'step-b', name: 'Run checks', sessionIds: [],
+                sourceKey: '$root', blockId: 'step-b', ordinal: 2, name: 'Run checks', sessionIds: [],
                 observation: { recordId: '018f9427-ce27-4182-8f02-941f590b88ff', sequence: '2',
                     attempt: '1', contentRevision: '1', lifecycle: 'running' },
             }],
