@@ -49,7 +49,12 @@ export function applyPresetSetupSelection(
 }
 
 const ENVIRONMENT_FIELDS = ['extraEnvironmentVariables', 'envVarRequirements'] as const;
-const { placement: _placement, ...AGENT_SETUP_SHAPE } = SessionSetupBodyV1Schema.shape;
+const {
+    placement: _placement,
+    approvalProfileId: _approvalProfileId,
+    defaultPersistenceModeByTargetKey: _defaultPersistenceModeByTargetKey,
+    ...AGENT_SETUP_SHAPE
+} = SessionSetupBodyV1Schema.shape;
 /** Fields that only make sense together: an Agent with its model and Tools, the variables with what they require. */
 const JOINED_FIELDS: readonly (readonly string[])[] = [Object.keys(AGENT_SETUP_SHAPE), ENVIRONMENT_FIELDS];
 
