@@ -186,6 +186,7 @@ describe('Machine detail navigation and terminal entry', () => {
         const route = boundary.push.mock.calls.at(-1)?.[0] as { pathname: string; params: { draftId: string } };
         expect(route).toEqual({ pathname: '/new', params: {
             draftId: expect.any(String), draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            machineId: 'machine-1', spawnServerId: serverId,
         } });
         expect(readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId })).toMatchObject({
             selectedMachineId: 'machine-1', targetServerId: serverId,

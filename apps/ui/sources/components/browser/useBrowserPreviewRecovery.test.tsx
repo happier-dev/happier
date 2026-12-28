@@ -298,7 +298,8 @@ describe('useBrowserPreviewRecovery', () => {
     });
     const serviceTarget = { kind: 'managed_service' as const, managedServiceId: 'instance_new',
       machineId: 'machine_1', cwd: '/repo', declaration };
-    const reopenedTarget = { ...target, targetId: 'preview_new', sessionId: undefined, serviceTarget };
+    const { sessionId: _sessionId, ...sessionlessTarget } = target;
+    const reopenedTarget = { ...sessionlessTarget, targetId: 'preview_new', serviceTarget };
     const resource = {
       previewId: reopenedTarget.targetId, machineId: 'machine_1', owner: { kind: 'user' as const, id: 'viewer-account' },
       target: { scheme: 'http' as const, host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' },
@@ -364,8 +365,7 @@ describe('useBrowserPreviewRecovery', () => {
         expect(onOpenTarget).not.toHaveBeenCalled();
         expect(onClose).not.toHaveBeenCalled();
       } else {
-        await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledWith(reopenedTarget,
-          expect.objectContaining({ currentUrl: preview.accessUrl })));
+        await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledExactlyOnceWith(reopenedTarget, { platform: 'web' }));
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(hook.getCurrent().openAgainFailure).toBeNull();
       }

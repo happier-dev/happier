@@ -64,6 +64,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal');
 const { Item } = await import('@/components/ui/lists/Item');
+const { ExecutionRunRow } = await import('@/components/sessions/runs/ExecutionRunRow');
 const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -88,7 +89,9 @@ function renderScreen(element: React.ReactElement) {
         }) });
 }
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
-function runRows(screen: Screen, runId: string) { return screen.findAll(row => row.props.run?.runId === runId); }
+function runRows(screen: Screen, runId: string) {
+    return screen.findAllByType(ExecutionRunRow).filter(row => row.props.run.runId === runId);
+}
 function runGroups(screen: Screen) { return screen.findAllByType(ItemGroup).filter(group => group.props.title === 'runs.title'); }
 function finishedFilters(screen: Screen) { return screen.findAllByType(Item).filter(item => item.props.title === 'runs.showFinished'); }
 function listRequests() { return rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST || request.method.endsWith(`:${RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST}`)); }
