@@ -193,6 +193,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "machines.isolation.get",
     "machines.list",
     "machines.local.service.status",
+    "machines.localHistory.cleanup.preview",
     "machines.localHistory.due.list",
     "machines.localHistory.sessions.list",
     "machines.localHistory.status.get",
