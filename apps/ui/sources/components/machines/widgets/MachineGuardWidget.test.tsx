@@ -22,6 +22,7 @@ import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/gua
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
+import { formatGuardClock } from '../guard/guardPresentation';
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -342,6 +343,62 @@ describe('MachineGuardWidget', () => {
       await vi.waitFor(() => expect(kept).toHaveLength(1));
     });
     expect(kept[0]).toMatchObject({ machineId: 'machine', sessionId: 's-1' });
+  });
+
+  it('lets a Use guest keep their own terminal running without policy controls', async () => {
+    const kept: unknown[] = [];
+    const view = createMachineGuardViewFixture({
+      policy: MachineGuardPolicyV1Schema.parse({ idleTerminals: { enabled: true } }),
+      idleTerminals: [{
+        terminalId: 'own-terminal', terminalKey: 'build', label: 'My terminal',
+        idleMs: 120_000, eligible: true, commandRunning: false, status: 'stops_at',
+        stopAt: Date.now() + 240_000, reasons: [],
+      }],
+      othersWorkCount: 1,
+    });
+    const { screen } = await mount({
+      view, size: 'tall',
+      overrides: { isShared: true, access: {
+        role: 'use', custodian: { accountId: 'custodian', displayName: 'Custodian' },
+        resourceMode: 'plain', accessState: 'ready',
+      } },
+      rpc: (method, payload) => {
+        if (method !== RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING) return undefined;
+        kept.push(payload);
+        return { status: 'kept' };
+      },
+    });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Stopping My terminal'));
+    expect(screen.findByTestId('guard-widget.policies')).toBeNull();
+    await screen.pressByTestIdAsync('guard-widget.keepRunning');
+    await vi.waitFor(() => expect(kept).toEqual([expect.objectContaining({ machineId: 'machine', terminalId: 'own-terminal' })]));
+  });
+
+  it.each(['small', 'tall'] as const)('shows Off, Paused and resumed memory protection at %s size', async size => {
+    const until = Date.now() + 3_600_000;
+    const paused = createDeferred<unknown>();
+    const resumed = createDeferred<unknown>();
+    const snapshot = (enabled: boolean, pausedUntil: number | null) => createMachineGuardViewFixture({
+      policy: MachineGuardPolicyV1Schema.parse({ idleSessions: { enabled: true }, memoryGuard: { enabled, pausedUntil } }),
+      ladder: {
+        ...createMachineGuardViewFixture().ladder,
+        steps: [{ rung: 'browsers', enabled: true, status: 'next', freesAboutBytes: GiB,
+          candidates: [{ ref: 'browser', kind: 'browser', label: 'Browser sidecar', qualifier: 'Idle 41 min', footprintBytes: GiB }] }],
+      },
+    });
+    const { screen } = await mount({
+      size, view: snapshot(false, null),
+      rpc: (method, { since }) => method === RPC_METHODS.DAEMON_GUARD_WATCH
+        ? since === 0 ? paused.promise : since === 1 ? resumed.promise : undefined : undefined,
+    });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineGuard.memory.off')));
+    expect(screen.getTextContent()).not.toContain('Browser sidecar');
+    await act(async () => paused.resolve({ changed: true, since: 1, view: snapshot(true, until) }));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineGuard.memory.paused', { time: formatGuardClock(until) })));
+    expect(screen.getTextContent()).not.toContain('Browser sidecar');
+    await act(async () => resumed.resolve({ changed: true, since: 2, view: snapshot(true, null) }));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Browser sidecar'));
+    expect(screen.getTextContent()).not.toContain(t('machineGuard.memory.off'));
   });
 
   it('lists what Guard would stop first, numbered, with the real candidates', async () => {
