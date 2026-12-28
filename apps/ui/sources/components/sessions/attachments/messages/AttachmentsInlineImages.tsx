@@ -15,9 +15,9 @@ export type InlineImageAttachmentSummary = Readonly<{
 }>;
 
 export const AttachmentsInlineImages = React.memo(function AttachmentsInlineImages(props: (
-    | Readonly<{ sessionId: string; previewSource?: undefined }>
+    | Readonly<{ sessionId: string; serverId?: string | null; previewSource?: undefined }>
     /** A message whose files its conversation reads itself (a Discussion attachment). */
-    | Readonly<{ previewSource: SessionMediaInlinePreviewSource; sessionId?: undefined }>
+    | Readonly<{ previewSource: SessionMediaInlinePreviewSource; sessionId?: undefined; serverId?: undefined }>
 ) & Readonly<{
     attachments: readonly InlineImageAttachmentSummary[];
     onOpenPath: (path: string) => void;
@@ -52,7 +52,7 @@ export const AttachmentsInlineImages = React.memo(function AttachmentsInlineImag
 
     return (
         <SessionMediaInlineImages
-            {...(props.previewSource !== undefined ? { previewSource: props.previewSource } : { sessionId: props.sessionId })}
+            {...(props.previewSource !== undefined ? { previewSource: props.previewSource } : { sessionId: props.sessionId, serverId: props.serverId })}
             media={media}
             onOpenPath={props.onOpenPath}
             fileOpenEnabled={props.fileOpenEnabled}
