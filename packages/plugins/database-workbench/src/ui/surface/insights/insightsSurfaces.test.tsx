@@ -2589,6 +2589,82 @@ describe('Database Insights surfaces', () => {
     } finally { await detail.dispose(); }
   });
 
+  it.each(['setup', 'read error'] as const)('opens independent rail Findings during statement %s and can retry', async failure => {
+    let unavailable = true;
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const read = daemon(() => unavailable ? extensionMissing : statements());
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const target = { kind: 'session' as const, sessionId: 'session-1' };
+    const rail = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-unavailable', mountNonce: failure },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-rail' },
+          container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), openSurface, async executeAction(call) {
+        if (unavailable && failure === 'read error' && call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) {
+          throw new PluginError({ code: 'offline' });
+        }
+        return read(call);
+      } },
+    });
+    try {
+      await settle();
+      const findings = await rail.queryByRole('button', { name: 'Findings' });
+      expect.soft(findings).toBeTruthy();
+      if (findings) {
+        await rail.press(findings);
+        expect(openSurface.mock.lastCall?.[0]).toMatchObject({
+          view: { localId: 'insights-session-details' }, input: { scope, descriptor },
+        });
+        const opened = openSurface.mock.lastCall![0];
+        if (typeof opened.view === 'string') throw new Error('Expected the addressed Details contribution');
+        expect(opened.input).not.toHaveProperty('place');
+        const details = await createPluginUiTestkit({
+          identity: { instanceId: 'rail-findings-details', mountNonce: failure },
+          authorPlugin: { id: 'happier.database', version: '0.0.0' },
+          surface: renderRail,
+          launchInput: opened.input,
+          surfaceContext: createSurfaceContextFixture({
+            mount: { kind: 'destination', destination: opened.view, container: 'detailsTab' }, target,
+          }),
+          adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+          handlers: { ...resourceHandlers(), executeAction: async call => {
+            if (call.action !== listId) return read(call);
+            if (DatabaseFindingsListInputV1Schema.parse(call.input).request.group !== 'tables') {
+              return projectNativeJsonValueForTransport({ ok: false, status: 'unavailable',
+                code: 'database_stats_unavailable', reason: 'extension_missing', observation: extensionMissing });
+            }
+            return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({
+              ok: true, completeness: { complete: true },
+              observation: { v: 1, sourceRef: { pluginId: 'happier.database', localId: listId },
+                sourceScope: { machineId: scope.workspace.machineId, serverId: scope.workspace.serverId },
+                evidenceIdentity: 'rail-table-observation', kind: 'tables', observedWindow: { fromMs: 1, toMs: 1 },
+                coverage: { status: 'complete' }, summary: { records: 1 } },
+              findings: [{ recordKey: 'invoice-lines', reason: 'full_scans', summary: { records: 1 },
+                object: { kind: 'table', relation: { schema: 'public', name: 'invoice_lines' } } }],
+            }));
+          } },
+        });
+        try {
+          await settle();
+          await details.press(await details.getByRole('radio', { name: 'Tables' }));
+          await settle();
+          expect((await details.getAllByRole('button')).some(button => button.name?.startsWith('invoice_lines,'))).toBe(true);
+        } finally { await details.dispose(); }
+      }
+      unavailable = false;
+      await rail.press(await rail.getByRole('button', { name: 'Try again' }));
+      await settle();
+      expect(await rail.getByText(SLOW)).toBeTruthy();
+    } finally { await rail.dispose(); }
+  });
+
   it('records only the shown rail statements and opens the selected details tab', async () => {
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
     const observe = vi.fn<HostDatabaseLastLook['observe']>(() => ({
