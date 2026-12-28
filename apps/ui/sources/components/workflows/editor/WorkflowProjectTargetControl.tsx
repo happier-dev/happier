@@ -506,12 +506,13 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         enabled: machine?.isShared === true || hasUnresolvedRequesterDirectories({ machine }) });
     const machineHomeDir = resolveMachineHomeDirectory({ machine, ownStatus: ownIsolation.status }) ?? props.machineHomeDir;
     const machinePlatform = machine?.metadata?.platform ?? null;
-    const readOwnStatus = ownIsolation.readStatus;
+    const { readStatus: readOwnStatus, isCurrent: isRequesterReadCurrent } = ownIsolation;
     const canChooseMachine = (machines !== undefined || props.machineEditable === true) && onChange !== undefined;
     const selectMachine = React.useCallback(async (selected: Machine) => {
         if (!canChooseMachine || !onChange) return;
         const needsRequesterStatus = selected.isShared === true || hasUnresolvedRequesterDirectories({ machine: selected });
         const ownStatus = needsRequesterStatus ? await readOwnStatus(selected.id) : null;
+        if (needsRequesterStatus && !isRequesterReadCurrent()) return false as const;
         onChange(selectWorkflowProjectMachine({
             current: target,
             machineId: selected.id,
@@ -524,7 +525,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
             serverId,
             workspaceRefs,
         }));
-    }, [canChooseMachine, machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
+    }, [canChooseMachine, isRequesterReadCurrent, machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
     const placement = target !== null && isWorkflowTriggerProject(target) ? target.sessionPlacement : undefined;
     const presetPlacement = placement?.kind === 'preset' ? placement : null;
     const sandboxPlacement = placement?.kind === 'machine' && placement.configuredSandbox ? placement : undefined;
@@ -601,7 +602,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         machineHomeDir,
         recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
-        ...(canChooseMachine ? { ...(machines ? { machines } : {}), resolveMachineAvailability: workflowMachineAvailability, onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
+        ...(canChooseMachine ? { ...(machines ? { machines } : {}), resolveMachineAvailability: workflowMachineAvailability, onSelectMachine: selectMachine,
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
             managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project,
             ...(serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {

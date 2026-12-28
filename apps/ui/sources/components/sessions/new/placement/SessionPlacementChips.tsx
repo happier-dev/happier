@@ -94,7 +94,7 @@ export type SessionPlacementChoiceProps = Readonly<{
     /** Exposes the Machine list to an agent's UI commands as `${scope}.machine`. */
     currentUiContextCommandScope?: string;
     /** Absent: the Machine is fixed by the host and its chip only names it. */
-    onSelectMachine?: (machine: Machine, serverId: string | null) => void;
+    onSelectMachine?: SessionMachineChoiceParams['selectMachineTarget'];
     onSelectPath: (path: string) => void;
     /** Offers "No folder" in the folder picker. */
     onSelectNoFolder?: () => void;

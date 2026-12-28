@@ -321,6 +321,53 @@ describe('workflow project target control', () => {
         await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '' }));
     });
 
+    it("keeps a shared computer's requester folder read alive when choosing where to start", async () => {
+        const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+        const sharedMachine = createMachineFixture({
+            ...MACHINES[1],
+            isShared: true,
+            access: { custodian: { accountId: 'owner-account', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            metadata: { ...MACHINES[1]!.metadata!, agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } },
+        });
+        const machines = [MACHINES[0]!, sharedMachine];
+        storage.getState().applyMachines(machines, true, { sourceServerId: account!.home.id });
+        const requesterStatus = createDeferred<{
+            protection: 'member_separated';
+            status: { kind: 'effective'; platform: 'linux' };
+            directories: { home: string; workspace: string };
+        }>();
+        const serveMachineRpc = machineRpc.getMockImplementation()!;
+        machineRpc.mockImplementation(request => request.method === RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS
+            ? requesterStatus.promise : serveMachineRpc(request));
+        const start = vi.fn();
+        const initial = { machineId: MACHINES[0]!.id, directory: '/Users/me/original' };
+        function Start() {
+            const [target, setTarget] = React.useState<import('@/sync/domains/workflows/workflowProjectTarget').WorkflowAuthoringTarget>(initial);
+            return <WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onCancel={() => {}}
+                onRun={() => start(target)} startPlacement={{ target, onChange: setTarget, machines,
+                    machineName: machines.find(machine => machine.id === target.machineId)?.metadata?.displayName ?? null,
+                    testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where' }} />;
+        }
+        const screen = await renderScreen(<Start />, { wrapper: ModalHost });
+        await screen.pressByTestIdAsync('workflow-start-where-chip');
+        const option = 'workflow-start-where-machine-option:machine-2';
+        await screen.pressByTestIdAsync(option);
+        expect(screen.findHostByTestId(option)).toBeTruthy();
+        await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledWith(
+            expect.objectContaining({ method: RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS })));
+        await act(async () => requesterStatus.resolve({ protection: 'member_separated',
+            status: { kind: 'effective', platform: 'linux' },
+            directories: { home: '/requester/home', workspace: '/requester/workspace' } }));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Linux box'));
+        await screen.pressByTestIdAsync('workflow-start-where-chip-folder');
+        await act(async () => {
+            screen.findByType(PathSelectionList).props.onCommit('/requester/workspace/selected');
+        });
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(start).toHaveBeenCalledWith({ machineId: sharedMachine.id, directory: '/requester/workspace/selected' });
+    });
+
     it('opens placement and edits its directory through mounted commands using the same project adapter', async () => {
         const { WorkflowProjectTargetControl } = await import('./WorkflowProjectTargetControl');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');

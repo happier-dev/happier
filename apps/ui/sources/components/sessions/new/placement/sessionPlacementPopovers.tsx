@@ -141,7 +141,7 @@ export type SessionMachineChoiceParams = Readonly<{
   selectedMachine: Machine | null;
   selectedServerId: string | null;
   targetServerId: string | null;
-  selectMachineTarget: (machine: Machine, serverId: string | null) => void;
+  selectMachineTarget: (machine: Machine, serverId: string | null) => void | Promise<void | false>;
   /**
    * New Session's one resolved Home-group set (Pools and Machines from the same Homes). A host without
    * it passes `machineInventory`, which the open popover resolves itself.
@@ -305,6 +305,12 @@ function SubscribedMachineSelectionContent(props: Readonly<{
   });
   const leadingOptions = sandboxChoices ?? renderParams.leadingOptions;
   const temporary = renderParams.temporaryComputers;
+  const selectMachineAndClose = async (machine: Machine, serverId: string | null) => {
+    renderParams.machinePoolSelection.cancelPendingSelection();
+    const selection = renderParams.selectMachineTarget(machine, serverId);
+    if (selection && await selection === false) return;
+    requestClose();
+  };
   // One shared row owner with the full-screen picker: the composer
   // popover and the picker route must never disagree about whether
   // Temporary computer is offerable, or why it is not.
@@ -384,19 +390,8 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       favoriteMachines={renderParams.favoriteMachineItems}
       serverId={renderParams.selectedServerId}
       isolationWorkKind={renderParams.isolationWorkKind}
-      onSelectMachine={(machine) => {
-        renderParams.machinePoolSelection.cancelPendingSelection();
-        renderParams.selectMachineTarget(
-          machine,
-          renderParams.selectedServerId,
-        );
-        requestClose();
-      }}
-      onSelectScopedMachine={(machine) => {
-        renderParams.machinePoolSelection.cancelPendingSelection();
-        renderParams.selectMachineTarget(machine, machine.serverId);
-        requestClose();
-      }}
+      onSelectMachine={(machine) => selectMachineAndClose(machine, renderParams.selectedServerId)}
+      onSelectScopedMachine={(machine) => selectMachineAndClose(machine, machine.serverId)}
       // Pools are listed only for a host that can start on one.
       onSelectPool={renderParams.takesMachinePools ? async (selection) => {
         if (renderParams.onChooseMachinePool) {

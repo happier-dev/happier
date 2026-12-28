@@ -53,5 +53,5 @@ export function useMachineOwnIsolationStatus(input: Readonly<{
         launchPreparable: current && isRequesterDirectoryLaunchPreparable(state.status),
         // A successful status read can still leave the requester's folders unavailable.
         failed: current && (state.failed || (state.status !== null
-            && hasUnresolvedRequesterDirectories({ machine: input.machine, ownStatus: state.status }))), retry, readStatus };
+            && hasUnresolvedRequesterDirectories({ machine: input.machine, ownStatus: state.status }))), retry, readStatus, isCurrent: execution.isCurrent };
 }
