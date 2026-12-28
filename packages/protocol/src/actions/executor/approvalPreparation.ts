@@ -53,7 +53,7 @@ import { admitWidgetActionSurfaceV1, readWidgetActionSurfaceAdmissionV1 } from '
 import { WidgetInstanceV1Schema } from '../../widgets/widgetInstanceV1.js';
 import { isSameWidgetDefinitionV1, readBuiltinWidgetDescriptorV1 } from '../../widgets/builtinWidgetDescriptorV1.js';
 import { projectPublicProfilePreparedReview } from '../specs/accountProfile.js';
-import { ProjectPrepareInputV1Schema, readProjectSetupTrustRequestOperationV1 } from '../projectActionFamily.js';
+import { ProjectPrepareInputV1Schema, readProjectSetupTrustRequestOperationV1, type ProjectPrepareInputV1 } from '../projectActionFamily.js';
 import { ProjectDefinitionInspectOutputSchema } from '../projectDefinitionActionFamily.js';
 import { TeamInvitationAcceptApprovalPrepareResultV1Schema, TeamInvitationAcceptInputV1Schema } from '../../teams/invitation.js';
 import { MachineSetupApplyInputV1Schema, ManagedAcquireInputV1Schema,
@@ -443,7 +443,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   /** Already read by the caller; null when the step strands nothing. */
   teamArtifactCustody?: TeamArtifactCustodyReviewV1 | null;
   executeCanonicalAction?: ExecutePreparationAction;
-}>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteResult | null> {
+}>): Promise<Readonly<{ actionArgs: unknown; preview: unknown; confirmedSetupInput?: ProjectPrepareInputV1 }> | ActionExecuteResult | null> {
   const spec = getActionSpec(params.actionId);
   const scm = await prepareScmApproval({ deps: params.deps, spec, input: params.input, context: params.context });
   if (scm && 'ok' in scm) return scm;
@@ -939,6 +939,15 @@ export async function prepareApprovalRequest(params: Readonly<{
   // never leaves it, and a replay without that invocation fails closed.
   if (carriedContributedInput || spec.approvalInputCustody === 'live_only') {
     return { actionArgs: observedInput, preview };
+  }
+
+  if (setupReview && setupInput?.success && setupInput.data.phase === 'setup'
+    && !setupInput.data.expectedEffectDigest && !setupInput.data.skipForInvocation) {
+    // When the person confirms this exact review, the Machine can consume it
+    // directly. An explicit digest already carries the caller's own setup choice.
+    return { actionArgs: params.actionArgs, preview, confirmedSetupInput: {
+      ...setupInput.data, expectedEffectDigest: setupReview.reviewedEffectDigest, consentScope: 'thisTime',
+    } };
   }
 
   if (params.actionId !== 'teams.invitations.accept' || !params.deps.homeDomainAction) {

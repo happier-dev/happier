@@ -1962,6 +1962,59 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
+    it.each(['confirm', 'cancel', 'change'] as const)('uses the setup review for the admitted invocation (%s)', async decision => {
+        const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
+        const h = await harness(manifest('echo original'));
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const actionsSettings = normalizeActionsSettingsV1({ v: 1, actions: {
+            'projects.prepare': { approvalRequiredSurfaces: ['ui'] },
+        } });
+        const actor = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
+            serverId: h.address.serverId, serverIdentityId: h.address.serverId, actionRequestId: 'reviewed-setup', actionsSettings } as const;
+        const projectDefinitionAction = createProjectDefinitionAction({
+            serverId: h.address.serverId, machineId: h.address.machineId, workingDirectory: h.root,
+            accessPolicy: { kind: 'restrictedRoots', roots: [h.root] }, nativeIo: h.runtime.nativeIo,
+            inspectSetup: input => inspectProjectSetupFromRuntime({ ...input, runtime: h.runtime, ingress: h.context }),
+        });
+        let reviews = 0;
+        const executor = createActionExecutor({
+            projectDefinitionAction,
+            projectAction: createFiniteActionWithCapturedRequester(h.runtime, h.context),
+            presentUserActionConfirmation: async ({ preview }) => {
+                reviews++;
+                expect(preview).toMatchObject({ setupReview: { reviewedEffectDigest: expect.any(String) } });
+                if (decision === 'change') {
+                    await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
+                }
+                return decision !== 'cancel';
+            },
+        });
+        try {
+            const result = await executor.execute('projects.prepare', { workspace: h.address, phase: 'setup' }, actor);
+            expect(reviews).toBe(1);
+            if (decision === 'cancel') {
+                expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+                expect(h.operationRuntime.store.get(scope, 'operation')).toBeNull();
+            } else {
+                expect(result).toMatchObject({ ok: true, result: { operation: { operationId: 'operation' } } });
+                await expect.poll(() => {
+                    const snapshot = h.operationRuntime.store.get(scope, 'operation');
+                    return h.spawned.length > 0 ? 'launched' : snapshot?.setupReview?.code ?? snapshot?.error?.errorCode;
+                }).toBe(decision === 'confirm' ? 'launched' : 'project_setup_effect_changed');
+            }
+            expect(h.spawned).toHaveLength(decision === 'confirm' ? 1 : 0);
+            expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
+            if (decision === 'confirm') {
+                h.spawned[0]!.pty.exit(0);
+                await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+                expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ state: 'succeeded' });
+            }
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
     it('holds a reviewed setup for remembered consent even when invocation approval is waived', async () => {
         const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         const scope = { accountId: 'owner', machineId: 'machine' };

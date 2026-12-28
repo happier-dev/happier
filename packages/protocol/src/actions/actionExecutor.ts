@@ -6178,7 +6178,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
             // Review projections omit live-only operands. Keep execution on
             // the admitted invocation, just as blocking approvals do.
-            const executionInput = spec.approvalInputCustody === 'live_only' ? admittedInput : confirmationInput;
+            const executionInput = spec.approvalInputCustody === 'live_only' ? admittedInput
+              : policyReview.confirmedSetupInput ?? confirmationInput;
             const erasureReview = actionId === ACCOUNT_DELETE_ACTION_ID_V1
               ? AccountErasureReviewV1Schema.safeParse(readRecord(policyReview.preview).accountErasure) : null;
             const requesterDisclosure = readConfirmedRequesterDisclosureV1(policyReview.preview);
