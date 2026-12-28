@@ -536,6 +536,26 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(await draw(kept)).toMatchObject({ ok: false });
         draft.registersBrowserAgain();
 
+        // Voice works on the tab itself: the person sees that live, and an older picture must not come up over it.
+        const beforeStep = await getPicture();
+        expect(await draw(beforeStep)).toMatchObject({ ok: true });
+        expect(await draft.call('browser.automation.queryElements', { payload: { locator: '#to' }, timeoutMs: 2_000 })).toMatchObject({ ok: true });
+        expect(stage()).toBeTruthy();
+        await act(async () => { expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true }); });
+        expect(value('#to')).toBe('nora@example.test');
+        expect(stage()).toBeNull();
+        expect(await draw(beforeStep)).toMatchObject({ ok: false });
+        // The person's own draft of the page stays, only Voice's marks on it go.
+        const ownDraft = await takeDraft();
+        const changeOwnDraft = await showDraft(ownDraft);
+        expect(await draw(await getPicture())).toMatchObject({ ok: true });
+        expect(shownMarks()).toEqual(['arrow']);
+        await act(async () => { expect(await draft.fill('#subject', 'Lunch')).toMatchObject({ ok: true }); });
+        expect(shownMarks()).toBeUndefined();
+        expect(shared.findByTestId('browser-annotator-comment')).toBeTruthy();
+        expect(changeOwnDraft).not.toHaveBeenCalled();
+        await shared.update(render());
+
         const leave = async (retire: () => void) => {
             const captureId = await getPicture();
             expect(await draw(captureId)).toMatchObject({ ok: true });

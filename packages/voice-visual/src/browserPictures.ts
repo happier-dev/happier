@@ -62,6 +62,8 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
     };
     return {
         viewer,
+        /** Voice works on the page itself now: the person watches it live, and its older pictures are out of date. */
+        leaveForLivePage: () => show(null),
         readAnnotationTarget() {
             const picture = annotationTarget.read()?.picture;
             return picture && host?.readNavigation(selection) === navigation

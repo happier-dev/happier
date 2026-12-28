@@ -322,6 +322,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     const parsed = BrowserAutomationActionResultV1Schema.safeParse(answer ?? details);
                     return parsed.success ? parsed.data : null;
                 };
+                if (access === 'use' && 'automationRequestId' in request) selected.picture.leaveForLivePage();
                 let result = await dispatch(request, actionRequestId);
                 const page = readPage(result);
                 let observedNavigationGeneration: number | undefined;
