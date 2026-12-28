@@ -114,7 +114,7 @@ export function CrewEditor(props: CrewEditorProps) {
         const result = await savePreset(preset);
         return result ? { ok: true, apply: row => ({ ...row, setup: { kind: 'preset', presetId: result.profile.id, presetName: result.profile.name } }) }
             : { ok: false, error: 'action_failed', errorCode: 'action_failed', presetRefusal: presetRefusal.current };
-    }) === null;
+    });
     const creating = saved === null;
     const parentIssues = React.useMemo(() => creating
         ? findCrewRosterIssuesV1(crew.members, crew.lead?.rowId).filter(issue => issue.path[1] === 'parentRowId')

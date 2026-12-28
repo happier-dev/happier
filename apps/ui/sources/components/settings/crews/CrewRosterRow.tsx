@@ -23,7 +23,11 @@ import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { launchProfileSaveRefusalReason } from '@/components/settings/profiles/LaunchProfileSaveNotice';
+import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
+import { Modal } from '@/modal';
 import { t } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewEditField } from './CrewEditField';
@@ -32,7 +36,7 @@ import { projectCrewRowRoleModel } from './crewRoleAuthoring';
 import { acceptsCrewChildren, projectCrewRows, updateCrewRow } from './crewRows';
 import type { CrewRowSetupProblem } from './useCrewRowEngines';
 import { useCrewRowDrag, type CrewRowDragContext } from './useCrewRowDrag';
-import type { CrewEditorModel } from './useCrewEditor';
+import type { CrewEditorModel, CrewSaveFailure } from './useCrewEditor';
 
 const NO_ROLE = 'no-role';
 /** A page row's leading column: its mark and the gap before the title. */
@@ -120,7 +124,8 @@ export function CrewRosterRow(props: Readonly<{
     onSaveRole?: () => void;
     onCopyRole?: () => void;
     SetupControl?: CrewRowSetupControl;
-    onSavePreset: (preset: AiLaunchProfile) => Promise<boolean>;
+    /** Saves the Preset and gives the row it; what stopped either, or null. */
+    onSavePreset: (preset: AiLaunchProfile) => Promise<CrewSaveFailure | null>;
 }>) {
     const { row, role, lead, model, editable, hasChildren, open } = props;
     const { theme } = useUnistyles();
@@ -151,6 +156,28 @@ export function CrewRosterRow(props: Readonly<{
     const change = <K extends 'label' | 'job' | 'instructions' | 'setup'>(key: K, value: CrewRowV1[K], startedFrom?: string) => {
         void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }),
             startedFrom === undefined ? undefined : crew => (projectCrewRows(crew).byId.get(row.rowId)?.row[key] ?? '') === startedFrom);
+    };
+
+    // The row's own Custom agent, named and saved. Why the Preset was refused is said beside its name; once it is
+    // saved, a Crew that could not take it says so on the row, which can try that again.
+    const saveCustomAgent = useEventCallback(async (name: string): Promise<string | null> => {
+        if (!name) return t('profiles.nameRequired');
+        if (row.setup?.kind !== 'custom') return null;
+        const failure = await props.onSavePreset({ ...createEmptyCustomProfile(), ...row.setup.setup, name });
+        if (failure?.presetRefusal) return launchProfileSaveRefusalReason(failure.presetRefusal);
+        if (!failure) setCustomAgent(false);
+        return null;
+    });
+    const promptPresetName = () => {
+        let refused = '';
+        void Modal.prompt(t('crews.saveAsPreset'), undefined, {
+            placeholder: t('crews.presetName'), confirmText: t('common.save'), cancelText: t('common.cancel'),
+            beforeConfirm: async value => {
+                refused = await saveCustomAgent(value.trim()) ?? '';
+                if (refused) throw new Error('crew_preset_not_saved');
+            },
+            describeFailure: () => refused,
+        });
     };
 
     const problem = props.roleProblem ? { testID: `${id}.roleProblem`, fix: t('crews.chooseRole'),
@@ -185,7 +212,7 @@ export function CrewRosterRow(props: Readonly<{
         <Text variant="label">{t('crews.setup')}</Text>
         {editable && props.SetupControl ? <props.SetupControl row={row} role={role} scope={props.dragContext.scope} lead={lead} hasChildren={hasChildren}
                 editing={customAgent} onEditingChange={setCustomAgent} inheritedEngine={props.inheritedEngine} startedBySession={props.startedBySession}
-                onSavePreset={props.onSavePreset} onSelect={value => change('setup', value)} /> : <Text variant="body">{setup}</Text>}
+                onSavePreset={async preset => await props.onSavePreset(preset) === null} onSelect={value => change('setup', value)} /> : <Text variant="body">{setup}</Text>}
     </View> : null;
 
     return <View style={open ? styles.openCard : undefined}>
@@ -216,6 +243,7 @@ export function CrewRosterRow(props: Readonly<{
                         { id: 'add-session', title: t('crews.addSessionUnder', { name: title }) },
                         { id: 'add-subagent', title: t('crews.addSubagentUnder', { name: title }) },
                     ] : []),
+                    ...(row.setup?.kind === 'custom' ? [{ id: 'save-preset', title: t('crews.saveAsPreset') }] : []),
                     ...(props.onSaveRole ? [{
                         id: 'save-role',
                         title: t('crews.saveRole'),
@@ -229,6 +257,7 @@ export function CrewRosterRow(props: Readonly<{
                     if (item === 'move') drag.open?.();
                     if (item === 'add-session') props.onAddUnder('session');
                     if (item === 'add-subagent') props.onAddUnder('subagent');
+                    if (item === 'save-preset') promptPresetName();
                     if (item === 'save-role') props.onSaveRole?.();
                     if (item === 'copy-role') props.onCopyRole?.();
                     if (item === 'branch') props.onSaveBranch?.();

@@ -11,7 +11,7 @@ import { readCrewCreation, type CrewEditorActions, type CrewActionFailure, type 
 import type { PreparedPortableCrewDraft } from './preparePortableCrewDraft';
 
 /** Why a change was not saved; one that saves a Preset first carries that Preset's own refusal. */
-type CrewSaveFailure = CrewActionFailure & Readonly<{ presetRefusal?: LaunchProfileSaveRefusal }>;
+export type CrewSaveFailure = CrewActionFailure & Readonly<{ presetRefusal?: LaunchProfileSaveRefusal }>;
 type PreparedRow = Readonly<{ ok: true; apply: (row: CrewRowV1) => CrewRowV1 }> | CrewSaveFailure;
 type Change = (crew: CrewArtifactV1) => CrewArtifactV1;
 type Location = string;
@@ -68,7 +68,7 @@ export function useCrewEditor(
         });
     }
 
-    function enqueue(location: Location, operation: () => Promise<CrewActionFailure | null | void>) {
+    function enqueue(location: Location, operation: () => Promise<CrewSaveFailure | null | void>): Promise<CrewSaveFailure | null> {
         const run = queue.current.then(async () => {
             if (!active.current) return null;
             setPending(location);
