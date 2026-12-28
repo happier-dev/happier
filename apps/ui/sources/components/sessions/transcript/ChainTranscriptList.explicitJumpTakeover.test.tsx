@@ -66,6 +66,49 @@ function createChainTestRoot(Content: typeof import('./ChainTranscriptList')['Ch
 describe('ChainTranscriptList explicit jump takeover', () => {
     afterEach(standardCleanup);
 
+    it('lands on a native target added by the final older page', async () => {
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        const ChainTranscriptList = createChainTestRoot(ChainContent);
+        const olderLoad = createDeferred<{ loaded: number; hasMore: boolean; status: 'loaded' }>();
+        const capture = legendListCapture.state;
+        if (!capture) throw new Error('LegendList mock did not initialize');
+        capture.refHandle.scrollToIndex.mockClear();
+        const message = (id: string, createdAt: number) => ({
+            kind: 'agent-text' as const, id, localId: null, createdAt, text: id, isThinking: false,
+        });
+        const newest = message('newest', 3);
+        const target = message('target', 2);
+        const oldest = message('oldest', 1);
+        const props = {
+            sessionId: 'sidechain-final-page',
+            datasetKey: 'sidechain:sidechain-final-page:1',
+            metadata: null,
+            interaction: { canSendMessages: true, canApprovePermissions: true },
+            jumpToMessageId: target.id,
+            loadOlder: vi.fn(() => olderLoad.promise),
+        };
+        try {
+            const screen = await renderScreen(<ChainTranscriptList {...props} messages={[newest]} />);
+            try {
+                expect(props.loadOlder).toHaveBeenCalledTimes(1);
+                await screen.update(<ChainTranscriptList {...props} messages={[oldest, target, newest]} />);
+                olderLoad.resolve({ loaded: 2, hasMore: false, status: 'loaded' });
+                await vi.waitFor(() => {
+                    expect(capture.refHandle.scrollToIndex).toHaveBeenCalledWith(
+                        expect.objectContaining({ animated: true, index: 1 }),
+                    );
+                });
+                expect(props.loadOlder).toHaveBeenCalledTimes(1);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
     it('acquires renderer takeover before older loading and aborts the request on unmount', async () => {
         const { Platform } = await import('react-native');
         const ChainTranscriptList = createChainTestRoot(ChainContent);

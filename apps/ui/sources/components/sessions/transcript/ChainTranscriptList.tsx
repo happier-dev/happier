@@ -524,7 +524,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                         containsMessageId: doesHeaderUnitContainMessageId,
                         estimatedItemSizePx: estimatedItemSize,
                         getItems: () => committedProjectionRef.current.renderedItems,
-                        listRef: listRef.current,
+                        getListRef: () => listRef.current,
                         loadOlder,
                         messageId: jumpToMessageId,
                         ownsMessageId: doesItemOwnMessageId,

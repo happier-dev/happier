@@ -63,7 +63,7 @@ describe('sidechain jump to message', () => {
             containsMessageId: (item, messageId) => item.contains.includes(messageId),
             estimatedItemSizePx: 88,
             getItems: () => currentItems,
-            listRef: { scrollToIndex },
+            getListRef: () => ({ scrollToIndex }),
             loadOlder: async () => {
                 events.push('load');
                 currentItems.unshift({ id: 'older-target', owns: ['target-message'], contains: [] });
@@ -100,7 +100,7 @@ describe('sidechain jump to message', () => {
             containsMessageId: (item, messageId) => item.contains.includes(messageId),
             estimatedItemSizePx: 88,
             getItems: () => currentItems,
-            listRef: { scrollToIndex },
+            getListRef: () => ({ scrollToIndex }),
             loadOlder: async () => {
                 events.push('load-final');
                 currentItems.unshift({ id: 'final-target', owns: ['target-message'], contains: [] });
@@ -133,7 +133,7 @@ describe('sidechain jump to message', () => {
             containsMessageId: (item: Item, messageId) => item.contains.includes(messageId),
             estimatedItemSizePx: 88,
             getItems: () => [],
-            listRef: { scrollToIndex: vi.fn() },
+            getListRef: () => ({ scrollToIndex: vi.fn() }),
             loadOlder,
             messageId: 'missing',
             ownsMessageId: (item: Item, messageId) => item.owns.includes(messageId),
@@ -153,7 +153,7 @@ describe('sidechain jump to message', () => {
             containsMessageId: (item: Item, messageId) => item.contains.includes(messageId),
             estimatedItemSizePx: 88,
             getItems: () => [],
-            listRef: { scrollToIndex: vi.fn() },
+            getListRef: () => ({ scrollToIndex: vi.fn() }),
             loadOlder,
             messageId: 'missing',
             ownsMessageId: (item: Item, messageId) => item.owns.includes(messageId),
@@ -175,7 +175,7 @@ describe('sidechain jump to message', () => {
             containsMessageId: (item, messageId) => item.contains.includes(messageId),
             estimatedItemSizePx: 88,
             getItems: () => currentItems,
-            listRef: { scrollToIndex },
+            getListRef: () => ({ scrollToIndex }),
             loadOlder: async () => {
                 loadCount += 1;
                 if (loadCount === SIDECHAIN_JUMP_TO_MESSAGE_MAX_OLDER_LOAD_ATTEMPTS) {
@@ -211,7 +211,7 @@ describe('sidechain jump to message', () => {
             containsMessageId: (item: Item, messageId) => item.contains.includes(messageId),
             estimatedItemSizePx: 88,
             getItems: () => [],
-            listRef: { scrollToIndex },
+            getListRef: () => ({ scrollToIndex }),
             loadOlder: async () => {
                 signal.aborted = true;
                 return { loaded: 1, hasMore: true, status: 'loaded' };
