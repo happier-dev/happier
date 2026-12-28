@@ -408,7 +408,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 }
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
                 if (prior !== null && next === null && (!parsed.siteId
-                    || (await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {
+                    || (await readGrowthPlacementForAdmissionInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {
                     return { ok: false, error: 'placement_conflict' } as const;
                 }
             }
@@ -680,7 +680,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     const parsed = scheduledPosts.schema.parse(value);
                     if (!parsed.siteId || !parsed.cloudCredential) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
                     if (parsed.outcome !== null) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
-                    if ((await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud') {
+                    if ((await readGrowthPlacementForAdmissionInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud') {
                         return { ok: false, error: 'placement_conflict' } as const;
                     }
                     if (parsed.teamId && !await resolveGrantableTeamForActorInTx(tx, {
