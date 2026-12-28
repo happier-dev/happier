@@ -278,13 +278,13 @@ export function createConversationOutwardDeliverySupervisorRuntime(
               now: clock.now,
               sessionStatus,
               sessionActivity: sessions.activity,
-              scheduleWork: (key, work, projectBinding) => {
+              scheduleWork: (key, work, { projectBinding, hasRetainedRows }) => {
                 const workKey = JSON.stringify(key);
                 const bindingId = key[0] === 'binding' ? key[1] : undefined;
                 const active = inFlightWork.get(workKey);
                 if (active !== undefined) {
                   if (projectBinding && bindingId !== undefined) changedBindingIds.add(bindingId);
-                  else active.rescan = true;
+                  if (hasRetainedRows) active.rescan = true;
                   return;
                 }
                 // Register before running so synchronous completion cannot leave

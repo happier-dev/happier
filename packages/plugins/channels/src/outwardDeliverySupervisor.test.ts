@@ -2153,6 +2153,107 @@ describe('Channels outward-delivery supervisor', () => {
     },
   );
 
+  it.each([true, false])(
+    'preserves a Workflow reply across binding rediscovery when custody is present: %s', async hasReply => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_700_000_000_000);
+      const state = new MemoryCollection();
+      const deliveries = new MemoryCollection();
+      await state.put(connectionRow(), { expectedRevision: 'absent' });
+      const binding = bindingRow();
+      const bindingId = 'automation-binding';
+      await state.put({ ...binding, id: bindingId, 'binding-id': bindingId, 'session-id': null,
+        payload: { ...binding.payload,
+          target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'finalResult' } },
+        },
+      }, { expectedRevision: 'absent' });
+      const watchState = state.watch.bind(state);
+      vi.spyOn(state, 'watch').mockImplementation((request, next) => watchState(request, notice => {
+        next(notice.kind === 'changed' ? { ...notice, rowIds: [bindingId] } : notice);
+      }));
+      const watchDeliveries = deliveries.watch.bind(deliveries);
+      let resetWillCoverAdmission = false;
+      vi.spyOn(deliveries, 'watch').mockImplementation((request, next) => watchDeliveries(request, notice => {
+        if (!resetWillCoverAdmission) next(notice);
+      }));
+      let releaseRead: () => void = () => {};
+      const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
+      const deliver = vi.fn(async () => ({
+        result: { kind: 'delivered', providerMessageIds: ['workflow-receipt'] }, executionOrigin: providerTransportOrigin,
+      }));
+      const context = backgroundContext({ state, deliveries, execute: vi.fn(),
+        executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+      const stateQueries = vi.spyOn(state, 'query');
+      const deliveryQueries = vi.spyOn(deliveries, 'query');
+      const supervisor = createConversationOutwardDeliverySupervisor();
+      const running = supervisor.run(context);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        const get = state.get.bind(state);
+        let targetedReadStarted = false;
+        vi.spyOn(state, 'get').mockImplementation(async rowId => {
+          if (rowId === bindingId && !targetedReadStarted) {
+            targetedReadStarted = true;
+            await heldRead;
+          }
+          return get(rowId);
+        });
+        await state.put({ ...binding, id: bindingId, 'binding-id': bindingId, 'session-id': null,
+          payload: { ...binding.payload,
+            target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'finalResult' } },
+          },
+        }, { expectedRevision: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(targetedReadStarted).toBe(true);
+        let custodyId: string | undefined;
+        if (hasReply) {
+          // The reset is the only wake that reports the newly admitted row.
+          resetWillCoverAdmission = true;
+          const accepted = await deliverConversationAutomationResultForInvocation({
+            v: 1, handoffId: 'workflow-handoff', runId: 'run-1', automationId: 'automation-1',
+            source: { kind: 'automationResult', automationRunId: 'run-1', resultId: 'workflow-handoff',
+              automationId: 'automation-1', resultDelivery: 'finalResult' },
+            result: { v: 1, kind: 'text', text: 'Workflow reply' },
+            opaqueContext: { v: 1, kind: 'conversationAutomationResultDelivery', connectionId: 'connection-1',
+              bindingId, bindingRevision: 1, connectionAuthorityEpoch: 4, bindingAuthorityEpoch: 7,
+              endpoint, reply: { providerMessageId: 'workflow-input' }, linkPreviewPolicy: 'suppress' },
+          }, { ...context, caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1', cause: {
+            kind: 'conversation', occurrenceKey: 'a'.repeat(43) as Extract<NonNullable<Extract<PluginInvocationContext['caller'],
+              { kind: 'automationRun' }>['cause']>, { kind: 'conversation' }>['occurrenceKey'], occurredAt: Date.now(),
+          } } });
+          resetWillCoverAdmission = false;
+          if (accepted.kind !== 'accepted') throw new Error('Expected accepted Workflow reply: ' + JSON.stringify(accepted));
+          custodyId = accepted.custodyId;
+        }
+        const scansBeforeReset = deliveryQueries.mock.calls.length;
+        state.resetObservation();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(deliveryQueries.mock.calls.length).toBeGreaterThan(scansBeforeReset);
+        expect(deliver).not.toHaveBeenCalled();
+        const scansBeforeRelease = deliveryQueries.mock.calls.length;
+        releaseRead();
+        await vi.advanceTimersByTimeAsync(0);
+        if (custodyId !== undefined) {
+          expect(deliveries.rows.get(custodyId)?.value.payload).toMatchObject({ state: 'delivered' });
+          expect(deliver).toHaveBeenCalledOnce();
+        } else {
+          expect(deliveryQueries).toHaveBeenCalledTimes(scansBeforeRelease);
+          expect(deliver).not.toHaveBeenCalled();
+        }
+        const idleStateReads = stateQueries.mock.calls.length;
+        const idleDeliveryReads = deliveryQueries.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(stateQueries).toHaveBeenCalledTimes(idleStateReads);
+        expect(deliveryQueries).toHaveBeenCalledTimes(idleDeliveryReads);
+      } finally {
+        releaseRead();
+        await supervisor.dispose();
+        await running;
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('discovers ready custody arriving behind an exhausted scan without waiting for an unrelated future retry', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);

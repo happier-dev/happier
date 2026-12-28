@@ -123,7 +123,7 @@ export type ConversationOutwardDeliveryCycleOptions = Readonly<{
   scheduleWork?: (
     key: readonly ['binding' | 'custody', string],
     work: () => Promise<Pick<ConversationOutwardDeliveryCycleResult, 'nextWakeAt' | 'nextBindingIds' | 'hasPendingRetainedDeliveries'>>,
-    projectBinding: boolean,
+    demand: Readonly<{ projectBinding: boolean; hasRetainedRows: boolean }>,
   ) => void;
 }>;
 
@@ -1141,7 +1141,11 @@ export async function runConversationOutwardDeliveryCycle(
   else for (const item of work) input.scheduleWork(item.key, async () => {
     await item.run();
     return takeSchedulingResult();
-  }, item.key[0] === 'binding' && projectionBindingIds.has(item.key[1]));
+  }, {
+    projectBinding: item.key[0] === 'binding' && projectionBindingIds.has(item.key[1]),
+    hasRetainedRows: item.key[0] === 'custody'
+      || retainedDeliveriesByBindingId.has(item.key[1]) || retainedPermissionWaits.has(item.key[1]),
+  });
 
   if (context.signal.aborted) return cycleResult();
 
