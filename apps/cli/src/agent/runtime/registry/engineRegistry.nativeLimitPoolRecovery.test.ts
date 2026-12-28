@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, expect, it, vi } from 'vitest';
 
+import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
@@ -12,6 +13,10 @@ import { createLifecycleParams, createMetadata } from '@/agent/runtime/session/l
 import { isHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
+import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
+import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -21,6 +26,8 @@ import { createCurrentSessionPresentationHost } from '@/session/presentation/cur
 import { createDeferred } from '@/testkit/async/deferred';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+
+import { writeOpenCodeResponsesBoundary } from '../../../../../../packages/tests/src/testkit/openCodeNativeBoundary';
 
 import { resolveBackendEngineAdapterResolution } from './engineRegistry';
 
@@ -45,8 +52,8 @@ type Ending = Readonly<{ error: Readonly<Record<string, unknown>> }> | Readonly<
  */
 const agents: readonly Readonly<{
   name: string; agentId: string; serviceId: string; model?: string; purpose?: string; hasUsageReader?: true;
-  environment?(account: string): Record<string, string>; other: Ending; spent: Ending;
-}>[] = [{
+  environment?(account: string, cwd: string): Record<string, string>;
+} & ({ other: Ending; spent: Ending } | { nativeServer: 'opencode'; model: string; purpose: string })>[] = [{
   name: 'a failed request with the program\'s own type (Kiro)',
   agentId: 'kiro', serviceId: 'happier.agent.kiro/kiro-account',
   other: { error: { code: -32000, message: 'Too many requests. Please wait and try again.', data: { errorType: 'ModelThrottleError', retryErrorType: 'THROTTLING' } } },
@@ -55,7 +62,7 @@ const agents: readonly Readonly<{
 }, {
   name: 'a failed request with the vendor\'s sentence (Kilo)',
   agentId: 'kilo', serviceId: 'happier.agent.claude/anthropic', model: 'claude-haiku-4-5', purpose: 'anthropic-api-key',
-  environment: account => ({ ANTHROPIC_API_KEY: account }),
+  environment: account => ({ ANTHROPIC_API_KEY: account, FIXTURE_CREDENTIAL_KEY: 'HAPPIER_KILO_PROVIDER_API_KEY' }),
   other: { error: { code: -32603, message: "Internal error: This request would exceed your organization's rate limit of 30,000 input tokens per minute.",
     data: { service: 'session', errorName: 'APIError' } } },
   spent: { error: { code: -32603, message: 'Internal error: Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.',
@@ -71,34 +78,71 @@ const agents: readonly Readonly<{
   agentId: 'cursor', serviceId: 'happier.agent.cursor/cursor-account', hasUsageReader: true,
   other: { chunks: ['The page shows this sentence:', '\n\n"Upgrade your plan to continue"'], stopReason: 'end_turn' },
   spent: { chunks: ['Half an answer', '\n\nUpgrade your plan to continue'], stopReason: 'end_turn' },
+}, {
+  name: 'a native response with an exhausted OpenAI plan (OpenCode)',
+  agentId: 'opencode', serviceId: 'happier.voice.openai/openai', model: 'openai/gpt-5.6', purpose: 'openai-api-key',
+  nativeServer: 'opencode',
+}, {
+  name: 'the membership allowance (Kimi)',
+  agentId: 'kimi', serviceId: 'happier.agent.kimi/kimi-code', hasUsageReader: true, purpose: 'primary',
+  environment: (account, cwd) => ({ KIMI_CODE_HOME: cwd, HAPPIER_KIMI_ACCESS_TOKEN: account }),
+  other: { error: { code: -32603, message: 'Too many requests (429)', data: { code: 'provider.rate_limit' } } },
+  spent: { error: { code: -32603, message: "You've reached your 5-hour usage limit.", data: { code: 'provider.api_error' } } },
 }];
 
 const nativeSession = '01a221eb-92f1-724c-a468-7d220e4cf02d';
 const vendorScript = String.raw`
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-const account = process.env.FIXTURE_ACCOUNT;
+const kimiHome = process.env.KIMI_CODE_HOME;
+const { FIXTURE_CREDENTIAL_KEY } = process.env;
+const account = kimiHome ? process.env.HAPPIER_KIMI_ACCESS_TOKEN
+  : FIXTURE_CREDENTIAL_KEY ? process.env[FIXTURE_CREDENTIAL_KEY] : process.env.FIXTURE_ACCOUNT;
 const model = process.env.FIXTURE_MODEL || 'auto';
 const endings = JSON.parse(process.env.FIXTURE_ENDINGS);
 const sessionId = '01a221eb-92f1-724c-a468-7d220e4cf02d';
+const kimiSessionDir = kimiHome && join(kimiHome, 'sessions', 'workspace', sessionId);
+const kimiJournalDir = kimiSessionDir && join(kimiSessionDir, 'agents', 'main');
+const record = value => { if (kimiJournalDir) appendFileSync(join(kimiJournalDir, 'wire.jsonl'), JSON.stringify(value) + '\n'); };
+let turnId = 0;
 const send = value => console.log(JSON.stringify({ jsonrpc: '2.0', ...value }));
 const models = { currentModelId: model, availableModels: [{ modelId: model, name: model }] };
+const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] };
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined || !method) continue;
   let result = {};
-  if (method === 'initialize') result = { protocolVersion: 1, authMethods: [{ id: 'cursor_login', name: 'Login' }],
+  if (method === 'initialize') result = { protocolVersion: 1,
+    ...(kimiHome ? { authMethods: [], agentInfo: { name: 'kimi', version: '2.9.0' } }
+      : { authMethods: [{ id: 'cursor_login', name: 'Login' }] }),
     agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } };
-  if (method === 'session/new') result = { sessionId, models };
+  if (method === 'session/new') {
+    if (kimiJournalDir) {
+      mkdirSync(kimiJournalDir, { recursive: true });
+      appendFileSync(join(kimiHome, 'session_index.jsonl'), JSON.stringify({ sessionId, workDir: params.cwd, sessionDir: kimiSessionDir }) + '\n');
+      record({ type: 'metadata', protocol_version: '1.5' });
+      writeFileSync(join(kimiSessionDir, 'context'), '');
+    }
+    result = { sessionId, models, ...(kimiHome ? { modes } : {}) };
+  }
   if (method === 'session/load' || method === 'session/resume') {
     if (params.sessionId !== sessionId) throw Error('Wrong native Session');
-    result = { models };
+    result = { models, ...(kimiHome ? { modes } : {}) };
   }
   if (method === 'session/prompt') {
     const text = params.prompt.filter(block => block.type === 'text').map(block => block.text).join('\n').trim().split('\n').at(-1);
     appendFileSync('wire', JSON.stringify({ account, text }) + '\n');
     const ending = endings[text] ?? { chunks: [account + ' answered'], stopReason: 'end_turn' };
-    if (ending.error) { send({ id, error: ending.error }); continue; }
+    const currentTurn = turnId++;
+    record({ type: 'turn.prompt', agentId: 'main', turnId: currentTurn, origin: { kind: 'user' } });
+    if (ending.error) {
+      if (kimiHome) record({ type: 'turn.ended', agentId: 'main', turnId: currentTurn, reason: 'failed',
+        error: { code: ending.error.data.code, message: ending.error.message } });
+      send({ id, error: ending.error });
+      continue;
+    }
+    record({ type: 'turn.ended', agentId: 'main', turnId: currentTurn, reason: 'completed' });
     for (const chunk of ending.chunks) send({ method: 'session/update', params: { sessionId,
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } } } });
     result = { stopReason: ending.stopReason };
@@ -109,7 +153,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(agents)('moves the pool on after $name, and only then', async agent => withTempDir('native-limit-pool-', async cwd => {
+const cases = agents.flatMap(agent => [
+  ...(agent.agentId === 'kimi' ? [] : [{ scope: 'Session', agent, name: agent.name }]),
+  ...('nativeServer' in agent ? [] : [{ scope: 'Run', agent, name: agent.name }]),
+]);
+
+it.each(cases)('moves the $scope pool on after $name, and only then', async ({ scope, agent }) => withTempDir('native-limit-pool-', async cwd => {
   const { agentId, serviceId } = agent;
   const pluginId = `happier.agent.${agentId}`;
   const sessionId = 'pool-session';
@@ -125,16 +174,28 @@ it.each(agents)('moves the pool on after $name, and only then', async agent => w
   };
   const selection = () => ({ kind: 'group', serviceId, groupId, activeProfileId: pool.activeProfileId!,
     generation: pool.generation, fallbackProfileId: 'backup', policy: null, credentialRevision: revision } as const);
-  const script = join(cwd, 'native.mjs');
-  await writeFile(script, vendorScript);
+  const nativeServer = 'nativeServer' in agent;
+  const script = join(cwd, nativeServer ? 'fake-opencode-native.mjs' : 'native.mjs');
+  const openCodePath = join(cwd, process.platform === 'win32' ? 'opencode.cmd' : 'opencode');
+  if (nativeServer) {
+    await writeOpenCodeResponsesBoundary(cwd, {
+      keepConversations: true, nativeReply: { modelId: agent.model, text: 'Ready.' },
+      rateLimitedModelId: agent.model, rateLimitedPrompt: 'Other',
+      accountLimit: { exhaustedPrompt: 'Spend',
+        responseBody: { error: { code: 'insufficient_quota' } } },
+    });
+  } else {
+    await writeFile(script, vendorScript);
+  }
   await writeFile(join(cwd, 'wire'), '');
   await mkdir(join(cwd, '.fx'), { mode: 0o700 });
   const agentCliLaunch = { localAgentId: agentId, spec: { source: 'override', resolvedPath: script,
     command: process.execPath, args: [script], providerExitOwnership: 'direct' } } as const;
   const environment = () => ({
     PATH: process.env.PATH ?? '', HOME: cwd, FIXTURE_ACCOUNT: pool.activeProfileId!, FIXTURE_MODEL: agent.model ?? '',
-    FIXTURE_ENDINGS: JSON.stringify({ Other: agent.other, Spend: agent.spent }),
-    ...agent.environment?.(pool.activeProfileId!),
+    ...(nativeServer ? { HAPPIER_OPENCODE_BACKEND_MODE: 'server', HAPPIER_OPENCODE_PATH: openCodePath }
+      : { FIXTURE_ENDINGS: JSON.stringify({ Other: agent.other, Spend: agent.spent }) }),
+    ...agent.environment?.(pool.activeProfileId!, cwd),
     [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection()])!,
   });
   const [servicePluginId, localId] = serviceId.split('/') as [string, string];
@@ -145,10 +206,12 @@ it.each(agents)('moves the pool on after $name, and only then', async agent => w
       return { dispose() {} };
     },
     async getBinding(purpose) {
+      if (nativeServer && purpose !== agent.purpose) return null;
       const accountId = pool.activeProfileId!;
       return { purpose, service, account: { service, accountId }, target: { kind: 'account', displayName: accountId } };
     },
     async materialize() {
+      if (nativeServer) return { kind: 'environment', env: { OPENAI_API_KEY: pool.activeProfileId! } };
       return { kind: 'environment', env: { accessToken: pool.activeProfileId!, expiresAt: new Date(nowMs() + 3_600_000).toISOString(),
         profileArn: 'arn:aws:codewhisperer:us-east-1:123455432100:profile/TestProfile', provider: 'Github' } };
     },
@@ -188,6 +251,56 @@ it.each(agents)('moves the pool on after $name, and only then', async agent => w
     if (!resolved) throw new Error('Missing admitted Agent runtime');
     const engine = resolved.engineAdapter.runtimeCore;
     const agentTargetKey = `agent:${pluginId}/${agentId}`;
+    const modelSelection = agent.model
+      ? { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: agent.model } } as const
+      : undefined;
+    if (scope === 'Run') {
+      const runId = 'pool-run';
+      const initialSelection = selection();
+      const registry = new ConnectedServiceRuntimeRegistry();
+      const target = registry.registerRunTarget({
+        runKey: runId, pid: process.pid, agentId,
+        connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([initialSelection]),
+      });
+      const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+        nowMs, store: { read: () => null, write() {} },
+        resume: async () => { throw new Error('Confirmed usage exhaustion should rotate'); },
+      });
+      const run = engine.createExecutionRunBackend({
+        cwd, runId, scope: 'detached', backendId: agentId, permissionMode: 'default',
+        start: { intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable' },
+        isolation: { env: environment() }, modelId: agent.model,
+        ...(agent.purpose ? { runnerConnectedAccountPurposes: [agent.purpose] } : {}),
+        async prepareRuntimeFailureRecovery({ diagnostic, interruptedOriginId, signal }) {
+          const classification = await classifyConnectedServiceRuntimeFailureForTarget({ target, diagnostic });
+          if (!classification) return { status: 'failed' };
+          const recovery = await recoverConnectedServiceRuntimeFailure({
+            scope: { kind: 'run', runId }, selection: initialSelection, classification,
+            switchCoordinator: coordinator, temporaryThrottleScheduler: scheduler,
+            signal, nowMs, isCurrent: () => !signal.aborted,
+            continuation: { interruptedOriginId, recoveryKind: classification.kind,
+              resumePromptMode: 'standard', customResumePrompt: null },
+          });
+          return recovery.status === 'continue' && recovery.rematerialize
+            ? { status: 'continue', input: recovery.input, prepareResume: async () => ({ values: environment(), unset: [] }) }
+            : { status: 'failed' };
+        },
+      });
+      const messages: AgentMessage[] = [];
+      const unsubscribe = run.subscribeMessages(message => messages.push(message));
+      close = async () => { unsubscribe(); scheduler.dispose(); await run.dispose(); };
+      spent = true;
+      await expect(run.provisionRuntime({ initialPrompt: 'Spend' })).resolves.toEqual({ runtimeId: runId });
+      if (!run.waitForTurnCompletion) throw new Error('Missing Run completion');
+      await expect(run.waitForTurnCompletion()).resolves.toBeUndefined();
+      expect(pool).toMatchObject({ activeProfileId: 'backup', generation: 2 });
+      expect(messages.flatMap(message => message.type === 'model-output' && message.textDelta ? [message.textDelta] : []).join(''))
+        .toMatch(/backup answered$/);
+      expect((await readFile(join(cwd, 'wire'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))).toEqual([
+        { account: 'primary', text: 'Spend' }, { account: 'backup', text: 'Continue where you left off' },
+      ]);
+      return;
+    }
     async function open(resume?: string) {
       const base = createLifecycleParams({ sessionId, policyAgentId: agentId, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
       base.session.getProjectKey = () => null;
@@ -199,7 +312,8 @@ it.each(agents)('moves the pool on after $name, and only then', async agent => w
       const running = runInHostedSessionScope({ environment: launch }, async () => {
         const plan = await engine.createSessionRuntime({ credentials: base.opts.credentials,
           directory: cwd, environmentVariables: launch, agentCliLaunch, backendTarget: { kind: 'backend', backendId: agentId },
-          ...(agent.model ? { modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: agent.model } } } : {}),
+          ...(nativeServer ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: agent.model } } }
+            : modelSelection ? { modelSelection } : {}),
           ...(agent.purpose ? { resolveLateEnvironment: async () => ({ environmentVariables: launch, unsetEnvironmentVariables: [],
             sensitiveEnvironmentVariableNames: [],
             sessionConnectedAccounts: [{ purpose: agent.purpose!, account: { service, accountId: pool.activeProfileId! } }] }) } : {}),
@@ -253,9 +367,15 @@ it.each(agents)('moves the pool on after $name, and only then', async agent => w
     expect(await primary.send('Spend')).toMatchObject({ action: 'fail', issue: { source: 'usage_limit' } });
     await expect.poll(() => pool.activeProfileId).toBe('backup');
     await close?.();
-    const backup = await open(nativeSession);
+    const readWire = async () => (await readFile(join(cwd, nativeServer ? 'native-opencode-account-wire.log' : 'wire'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line) as { account: string; text: string; sessionId?: string });
+    const resumeId = nativeServer ? (await readWire()).at(-1)?.sessionId : nativeSession;
+    expect(resumeId).toBeTruthy();
+    const backup = await open(resumeId);
     expect(await backup.send('Next')).toMatchObject({ action: 'complete' });
-    expect((await readFile(join(cwd, 'wire'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))).toEqual([
+    const wire = await readWire();
+    if (nativeServer) expect(wire.map(entry => entry.sessionId)).toEqual(Array(4).fill(resumeId));
+    expect(wire.map(({ account, text }) => ({ account, text: text.trim().split('\n').at(-1) }))).toEqual([
       { account: 'primary', text: 'Other' }, { account: 'primary', text: 'Still here' },
       { account: 'primary', text: 'Spend' }, { account: 'backup', text: 'Next' },
     ]);

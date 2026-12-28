@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
 import { writeAtomicTextFileIfChanged } from '@happier-dev/plugin-sdk/fs';
 import { buildConnectedAccountRequestAuthClientSource, CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { AgentAcpModelControls, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpModelControls, AgentExecutionRunOpenRequest, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { prepareKiloConnectedAccountKey, requireKiloConnectedAccountModel, selectKiloConnectedAccountKey } from './connectedAccountKeys.js';
 import { kiloNativeUpstreamModelControls } from '../providerBinding/models.js';
 
@@ -48,7 +48,10 @@ export default async () => ({ auth: { provider: 'openai', methods: [], loader: a
 `;
 }
 
-export async function prepareKiloConnectedAccount(request: Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'providerBinding' | 'connectedAccounts'> & Readonly<{ modelId?: string | null }>): Promise<Readonly<{
+export type KiloConnectedAccountLaunch = Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'providerBinding' | 'connectedAccounts'>
+  & Pick<AgentExecutionRunOpenRequest, 'runnerConnectedAccountPurposes'>;
+
+export async function prepareKiloConnectedAccount(request: KiloConnectedAccountLaunch & Readonly<{ modelId?: string | null }>): Promise<Readonly<{
   env: Readonly<Record<string, string>>;
   launchEnvironment?: AgentSessionOpenRequest['launchEnvironment'];
   models?: AgentAcpModelControls;
@@ -56,7 +59,7 @@ export async function prepareKiloConnectedAccount(request: Pick<AgentSessionOpen
   connectedServiceId?: string;
 }>> {
   const capabilityPath = request.launchEnvironment?.values[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV];
-  const purposes = request.connectedAccounts?.map(row => row.purpose) ?? [];
+  const purposes = request.runnerConnectedAccountPurposes ?? request.connectedAccounts?.map(row => row.purpose) ?? [];
   const selected = selectKiloConnectedAccountKey(purposes, Boolean(request.providerBinding || capabilityPath || purposes.includes(KILO_CODEX_PURPOSE)));
   if (selected) {
     const model = requireKiloConnectedAccountModel(request.modelId);

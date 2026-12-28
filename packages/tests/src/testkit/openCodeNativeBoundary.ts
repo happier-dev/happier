@@ -10,6 +10,7 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   nativeReply?: { modelId: string; text: string };
   rateLimitedModelId?: string;
   rateLimitedPrompt?: string;
+  accountLimit?: { exhaustedPrompt: string; responseBody: unknown };
   /** Answers every message with its own words, streams them, and keeps the conversations in a file across restarts. */
   echo?: boolean;
   /** With `echo`: a message containing `words` is answered after `ms`. */
@@ -59,6 +60,7 @@ const publish = (type, properties) => {
 const subscribers = new Set();
 const rateLimitedModelId = ${JSON.stringify(options?.rateLimitedModelId ?? null)};
 const rateLimitedPrompt = ${JSON.stringify(options?.rateLimitedPrompt ?? null)};
+const accountLimit = ${JSON.stringify(options?.accountLimit ?? null)};
 const auditNativeSessions = ${options?.auditNativeSessions === true};
 const nativeReply = ${JSON.stringify(options?.nativeReply ?? null)};
 const declaredModel = nativeReply?.modelId ?? rateLimitedModelId;
@@ -248,6 +250,10 @@ createServer(async (request, response) => {
   const prompt = await payload();
   const text = prompt.parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
   if (stopOpenRequest) audit('prompt', { sessionId, text });
+  if (accountLimit) {
+    const account = expandEnvironment(config.provider?.[nativeProviderId]?.options?.apiKey);
+    appendFileSync(new URL('./native-opencode-account-wire.log', import.meta.url), JSON.stringify({ sessionId, account, text }) + '\n');
+  }
   // As OpenCode does: the question and the still empty answer are in the conversation from the start.
   const begin = (providerID, modelID) => {
     const now = Date.now();
@@ -271,8 +277,9 @@ createServer(async (request, response) => {
       publish('message.updated', { info: opened.info });
     }
     const selectedModelId = prompt.model && prompt.model.providerID + '/' + prompt.model.modelID;
-    const rateLimited = rateLimitedModelId !== null && selectedModelId === rateLimitedModelId
-      && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt));
+    const exhausted = accountLimit !== null && text.trimEnd().endsWith(accountLimit.exhaustedPrompt);
+    const rateLimited = exhausted || (rateLimitedModelId !== null && selectedModelId === rateLimitedModelId
+      && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt)));
     // Permission and question occurrences have different V1 withdrawal events in OpenCode 1.19.6.
     const askPermission = async () => {
       const input = { command: 'printf native_probe' };
@@ -312,7 +319,8 @@ createServer(async (request, response) => {
     const { info } = opened ?? begin(answer.providerId, answer.model);
     const { id: messageId, parentID: userId } = info;
     const now = Date.now();
-    const error = { name: 'APIError', data: { statusCode: 429, isRetryable: true } };
+    const error = { name: 'APIError', data: { statusCode: 429, isRetryable: true,
+      ...(exhausted ? { responseBody: JSON.stringify(accountLimit.responseBody) } : {}) } };
     const assistant = { info: { id: messageId, sessionID: sessionId, parentID: userId, role: 'assistant',
       time: { created: info.time.created, completed: now }, modelID: answer.model, providerID: answer.providerId,
       mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,
