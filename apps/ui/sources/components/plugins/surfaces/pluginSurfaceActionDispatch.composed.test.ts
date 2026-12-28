@@ -16856,7 +16856,7 @@ describe('mounted Design browser Account placement', () => {
             readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
         })));
         const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-home-native' };
-        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, callerPageOrigin: { kind: 'account' },
             callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
                 occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
             actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action),
@@ -16887,7 +16887,15 @@ describe('mounted Design browser Account placement', () => {
                         header: { title: 'Untitled design' } });
                     if (!artifact?.isDecrypted || typeof artifact.body !== 'string') throw new Error('Created Work is unavailable');
                     expect(JSON.parse(artifact.body)).toMatchObject({ roots: ['page-1'], frames: { 'frame-1': { frameId: 'frame-1' } } });
-                    expect(homes.artifacts(serverId).read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion);
+                    const row = homes.artifacts(serverId).read(created.artifactId)!;
+                    expect(row.bodyVersion).toBe(1);
+                    homes.answer(serverId, `GET /v1/artifacts/${created.artifactId}/revisions`, {
+                        body: { retentionCount: 1, revisions: [{ bodyVersion: row.bodyVersion, body: row.body,
+                            createdAt: row.updatedAt, sizeBytes: Buffer.byteLength(row.body!), provenance: row.provenance }] },
+                    });
+                    await expect(account.listArtifactRevisions({ artifactId: created.artifactId })).resolves.toMatchObject({
+                        revisions: [{ bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId: lifetime.scope.accountId } } }],
+                    });
                 }
             } finally { await carrier.dispose(); }
         } finally {

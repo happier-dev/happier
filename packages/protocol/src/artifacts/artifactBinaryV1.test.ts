@@ -12,8 +12,8 @@ describe('Artifact author attribution', () => {
             { kind: 'automationRun', runId: 'run-one', automationId: 'automation-one', cause: { kind: 'manual', invokedAt: 1 } },
         ];
         for (const actionCaller of runs) {
-            expect(artifactSavedByFromActionContextV1({ ...base, authority: 'present_user', actionCaller }))
-                .toEqual({ kind: 'agent', accountId: 'account-one' });
+            expect(artifactWriteAttributionFromActionContextV1({ ...base, authority: 'present_user', actionCaller }, true))
+                .toMatchObject({ savedBy: { kind: 'agent', accountId: 'account-one' } });
         }
         expect(artifactSavedByFromActionContextV1({ ...base, authority: 'present_user' }))
             .toEqual({ kind: 'person', accountId: 'account-one' });
@@ -36,6 +36,8 @@ describe('Artifact write authority', () => {
     it('uses the person’s credential for active mounted content updates only', () => {
         expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount, true)).toBeUndefined();
         expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount)).toBe('account_automation');
+        expect(artifactWriteAttributionFromActionContextV1({ ...activeMount, runtimeAccountId: 'account-one' }, true))
+            .toEqual({ savedBy: { kind: 'person', accountId: 'account-one' } });
     });
 
     it('keeps an Agent’s content save attributed to its originating Session', () => {
@@ -57,7 +59,8 @@ describe('Artifact write authority', () => {
                 origin: { surface: 'ui', accountId: 'requester', caller: { kind: 'host' } } } },
         ];
         for (const context of restricted) {
-            expect(artifactWriteAuthorityCeilingFromActionContextV1(context, true)).toBe('account_automation');
+            expect(artifactWriteAttributionFromActionContextV1({ ...context, runtimeAccountId: 'account-one' }, true))
+                .toMatchObject({ authorityCeiling: 'account_automation', savedBy: { kind: 'agent' } });
         }
     });
 });
