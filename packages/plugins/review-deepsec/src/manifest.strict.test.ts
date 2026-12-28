@@ -2,7 +2,7 @@ import { ingestPluginManifestV2 } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { PLUGIN_MANIFEST } from './manifest.js';
-import { DEEPSEC_THINKING_LEVELS } from './agent/reviews/command.js';
+import { DEEPSEC_OPENAI_ACCESS_PROGRAMS, DEEPSEC_THINKING_LEVELS } from './agent/reviews/command.js';
 
 describe('DeepSec strict plugin manifest', () => {
   it('declares reasoning effort, parallel batches and a folder only where the whole repository is read', () => {
@@ -20,7 +20,11 @@ describe('DeepSec strict plugin manifest', () => {
         path: 'thinkingLevel', title: expect.objectContaining({ fallback: 'Reasoning effort' }), widget: 'select',
         description: expect.any(Object), unsetLabel: expect.objectContaining({ fallback: 'xhigh (DeepSec default)' }),
         options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: expect.objectContaining({ fallback: value }) })),
-      }]);
+      }, expect.objectContaining({
+        path: 'openAiAccess', widget: 'select', visibleWhen: { op: 'eq', path: 'reviewRunnerAgent', value: 'happier.agent.codex/codex' },
+        options: DEEPSEC_OPENAI_ACCESS_PROGRAMS.map(value => ({ value, label: expect.any(Object) })),
+      })]);
+      expect(profile.optionsSchema?.properties?.openAiAccess?.enum).toEqual([...DEEPSEC_OPENAI_ACCESS_PROGRAMS]);
       expect(profile.optionsSchema?.properties?.thinkingLevel?.enum).toEqual([...DEEPSEC_THINKING_LEVELS]);
     }
   });

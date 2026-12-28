@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk/reviews';
 
 import { markdownCode, parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
-import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
+import { isDeepSecOpenAiAccessProgram, isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecOpenAiAccessProgram, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
 import { DEEPSEC_DEFAULT_CONCURRENCY } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
 import { normalizeDeepSecFindings, withDeepSecFindingKeys } from './findings.js';
@@ -29,7 +29,7 @@ import {
 } from './run.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, resolveAgentCliReadiness, readDeepSecAgentCli, DeepSecProviderHarnessMismatchError, type DeepSecAgentCli } from './modelAccess.js';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { DeepSecPrerequisite } from './readiness.js';
 import { DEEPSEC_SCOPE_FAILED, preflightDeepSecReviewScope } from './scopePreflight.js';
 import { buildDeepSecCostWarning } from './costWarning.js';
@@ -42,6 +42,7 @@ type NormalizedDeepSecStart = Readonly<{
   preferredExecutablePath?: string | null;
   agentCli?: DeepSecAgentCli | null;
   thinkingLevel?: DeepSecThinkingLevel;
+  accessProgram?: DeepSecOpenAiAccessProgram;
   concurrency: number;
   limit?: number;
   changedOnly: boolean;
@@ -133,6 +134,7 @@ function normalizeDeepSecStart(params: Readonly<{
       ?? null,
     agentCli: readDeepSecAgentCli(engineConfig.agentCli) ?? readDeepSecAgentCli(reviewInput.agentCli) ?? null,
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    ...(isDeepSecOpenAiAccessProgram(engineConfig.openAiAccess) ? { accessProgram: engineConfig.openAiAccess } : {}),
     ...(readString(reviewInput.projectId) ? { projectId: readString(reviewInput.projectId) } : {}),
     ...(readString(reviewInput.workspaceId) ? { workspaceId: readString(reviewInput.workspaceId) } : {}),
   };
@@ -394,6 +396,10 @@ function createRuntime(
           ? `DeepSec cannot read ${unreadable} in this folder.` : 'There are no files for DeepSec to read in this change.' } };
       }
       const modelAccess = prepareDeepSecModelAccess(request, startInput.agentCli);
+      if (startInput.accessProgram && !modelAccess.nativeLogin) throw new PluginError({
+        code: 'deepsec_openai_access_unsupported',
+        message: 'OpenAI security access needs a ChatGPT login, but this review uses an API key or gateway. Connect your ChatGPT account and choose it, or set OpenAI security access to Codex default.',
+      });
       const agentCli = usesDeepSecBundledClaude(modelAccess) ? 'claude' : await resolveAgentCliReadiness({
         context,
         configuredAgentCli: modelAccess.agentCli,
@@ -424,6 +430,7 @@ function createRuntime(
         selectedFiles: selectedScope?.paths,
         preferredExecutablePath: startInput.preferredExecutablePath,
         thinkingLevel: startInput.thinkingLevel,
+        accessProgram: startInput.accessProgram,
         concurrency: startInput.concurrency,
         limit: startInput.limit,
         folder: startInput.folder,

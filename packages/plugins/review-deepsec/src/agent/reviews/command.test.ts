@@ -22,6 +22,12 @@ describe('buildDeepSecCommand', () => {
     expect(buildDeepSecCommand({ mode: 'repository_security_audit_process' })).not.toContain('--concurrency');
     expect(buildDeepSecCommand({ mode: 'repository_security_audit', concurrency: 4 })).not.toContain('--concurrency');
   });
+  it('names the chosen OpenAI access program for the paid investigation only', () => {
+    expect(buildDeepSecCommand({ mode: 'repository_security_audit_process', agentCli: 'codex', nativeLogin: true, accessProgram: 'daybreak_blue' }))
+      .toEqual(expect.arrayContaining(['--cyber-access-program', 'daybreak_blue']));
+    expect(buildDeepSecCommand({ mode: 'staged', agentCli: 'codex', nativeLogin: true })).not.toContain('--cyber-access-program');
+    expect(buildDeepSecCommand({ mode: 'repository_security_audit', accessProgram: 'daybreak_blue' })).not.toContain('--cyber-access-program');
+  });
   it('restricts repository investigation to a folder prefix boundary', () => {
     const args = buildDeepSecCommand({ mode: 'repository_security_audit_process', folder: './apps\\server/' });
     expect(args.slice(args.indexOf('--filter'), args.indexOf('--filter') + 2)).toEqual(['--filter', 'apps/server/']);

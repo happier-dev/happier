@@ -10,7 +10,7 @@ import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from
 import type { AgentExecutionRunOpenRequest, AgentFiniteExecutionRunProgressEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildDeepSecClaudeLauncherSource, findDeepSecBundledClaude } from './claudeLauncher.js';
-import { buildDeepSecCommand, DEEPSEC_REVIEW_PROJECT_ID, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
+import { buildDeepSecCommand, DEEPSEC_REVIEW_PROJECT_ID, type DeepSecReviewMode, type DeepSecOpenAiAccessProgram, type DeepSecThinkingLevel } from './command.js';
 import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
@@ -112,6 +112,7 @@ export type RunDeepSecReviewParams = Readonly<{
   nativeLogin?: boolean;
   model?: string;
   thinkingLevel?: DeepSecThinkingLevel;
+  accessProgram?: DeepSecOpenAiAccessProgram;
   concurrency?: number;
   limit?: number;
   folder?: string;
@@ -603,6 +604,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       nativeLogin: params.nativeLogin,
       model: params.model,
       thinkingLevel: params.thinkingLevel,
+      accessProgram: params.accessProgram,
       concurrency: params.concurrency,
       limit: params.limit,
       folder: params.folder,

@@ -1,4 +1,4 @@
-import { DEEPSEC_REVIEW_MODES, DEEPSEC_THINKING_LEVELS } from './command.js';
+import { DEEPSEC_OPENAI_ACCESS_PROGRAMS, DEEPSEC_REVIEW_MODES, DEEPSEC_THINKING_LEVELS } from './command.js';
 import { DEEPSEC_COUNT_ACTION } from './countAction.js';
 import { DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID } from './profileMode.js';
 
@@ -11,6 +11,17 @@ const DEEPSEC_THINKING_LEVEL_OPTIONS = [
   { value: 'high', label: { key: 'bundledPlugins.reviewDeepsec.text.high', fallback: 'high' } },
   { value: 'xhigh', label: { key: 'bundledPlugins.reviewDeepsec.text.xhigh', fallback: 'xhigh' } },
 ];
+
+const DEEPSEC_OPENAI_ACCESS_OPTIONS = [
+  { value: 'standard', label: { key: 'deepSec.options.openAiAccess.standard', fallback: 'Standard' } },
+  { value: 'daybreak_blue', label: { key: 'deepSec.options.openAiAccess.daybreakBlue', fallback: 'Daybreak Blue' } },
+  { value: 'daybreak_red', label: { key: 'deepSec.options.openAiAccess.daybreakRed', fallback: 'Daybreak Red' } },
+];
+
+const openAiAccessText = {
+  title: { key: 'deepSec.options.openAiAccess.title', fallback: 'OpenAI security access' },
+  description: { key: 'deepSec.options.openAiAccess.description', fallback: 'Choose a program only if OpenAI has enrolled your ChatGPT account in it. It does not work with an API key.' },
+};
 
 const deepSecCostConsentText = {
   title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: 'Accept DeepSec charges' },
@@ -67,6 +78,12 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
         unsetLabel: { key: 'deepSec.options.thinkingLevel.unset', fallback: 'xhigh (DeepSec default)' },
         options: DEEPSEC_THINKING_LEVEL_OPTIONS,
       },
+      {
+        path: 'openAiAccess', ...openAiAccessText, widget: 'select' as const,
+        unsetLabel: { key: 'deepSec.options.openAiAccess.unset', fallback: 'Codex default' },
+        visibleWhen: { op: 'eq' as const, path: 'reviewRunnerAgent', value: 'happier.agent.codex/codex' },
+        options: DEEPSEC_OPENAI_ACCESS_OPTIONS,
+      },
     ] },
     optionsSchema: {
       type: 'object' as const,
@@ -81,6 +98,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
         mode: { type: 'string' as const, enum: [...DEEPSEC_REVIEW_MODES], title: 'Review scope' },
         profileId: { type: 'string' as const, enum: [DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID] },
         thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort', description: 'Set how much reasoning the model uses. Leave blank for DeepSec’s default, xhigh in 2.3.16.' },
+        openAiAccess: { type: 'string' as const, enum: [...DEEPSEC_OPENAI_ACCESS_PROGRAMS], title: openAiAccessText.title.fallback, description: openAiAccessText.description.fallback },
         confirmedCostWarning: { type: 'boolean' as const, title: deepSecCostConsentText.title.fallback, description: deepSecCostConsentText.description.fallback },
         preferredExecutablePath: { type: 'string' as const, title: 'Executable path' },
         executablePath: { type: 'string' as const },

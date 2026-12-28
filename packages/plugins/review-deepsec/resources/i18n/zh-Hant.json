@@ -9,5 +9,11 @@
   "deepSec.options.count.title": "統計檔案",
   "deepSec.options.count.description": "在套用檔案數量上限或開始付費調查之前統計檔案。",
   "deepSec.options.changedOnly.title": "僅審查自上次稽核以來變更的檔案",
-  "deepSec.options.changedOnly.description": "沿用相同執行器和模型在上次稽核中已完成的檔案結果。DeepSec 仍會檢查新增的檔案和上次未完成檢查的檔案。"
+  "deepSec.options.changedOnly.description": "沿用相同執行器和模型在上次稽核中已完成的檔案結果。DeepSec 仍會檢查新增的檔案和上次未完成檢查的檔案。",
+  "deepSec.options.openAiAccess.title": "OpenAI 安全存取",
+  "deepSec.options.openAiAccess.description": "僅在 OpenAI 已為你的 ChatGPT 帳戶開通該計畫時才選擇。使用 API 金鑰時無效。",
+  "deepSec.options.openAiAccess.unset": "Codex 預設值",
+  "deepSec.options.openAiAccess.standard": "標準",
+  "deepSec.options.openAiAccess.daybreakBlue": "Daybreak Blue",
+  "deepSec.options.openAiAccess.daybreakRed": "Daybreak Red"
 }

@@ -530,6 +530,30 @@ describe('activate', () => {
     expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_runner_account_unsupported' } });
     expect(fixture.run).not.toHaveBeenCalled();
   });
+  it.each(['ChatGPT login', 'Gateway'])('uses the chosen OpenAI security access only with a ChatGPT login (%s)', async route => {
+    const fixture = createRuntimeContext({ run: runEmptyReview,
+      checkReadiness: async request => ({ launchable: request.candidates.map(agentId => ({ agentId })) }) });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const request = createOpenRequest();
+    const opened = await runtime.executionRuns?.open({ ...request,
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      launchEnvironment: { values: route === 'Gateway' ? { AI_GATEWAY_API_KEY: 'fixture-gateway' } : {}, unset: [] },
+      input: { ...request.input, structuredInput: { ...request.input.structuredInput,
+        engines: { deepsec: { confirmedCostWarning: true, openAiAccess: 'daybreak_blue' } } } },
+    }, fixture.context);
+    if (!opened) throw new Error('Expected DeepSec execution');
+    const events = await watchToTerminal(opened);
+    await opened.dispose();
+    const process = fixture.run.mock.calls.find(([call]) => call.args?.[0] === 'process')?.[0];
+    if (route === 'Gateway') {
+      expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_openai_access_unsupported',
+        message: expect.stringContaining('ChatGPT') } });
+      expect(process).toBeUndefined();
+    } else {
+      expect(events.at(-1)?.kind).toBe('run-complete');
+      expect(process?.args).toEqual(expect.arrayContaining(['--cyber-access-program', 'daybreak_blue']));
+    }
+  });
   it('pins an admitted Codex subscription home and suppresses an ambient Gateway', async () => {
     const fixture = createRuntimeContext({ checkReadiness: async request => ({ launchable: request.candidates.map(agentId => ({ agentId })) }) });
     const { runtime } = await createNativeDeepSecRuntime();

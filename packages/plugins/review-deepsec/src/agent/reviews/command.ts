@@ -18,6 +18,13 @@ const PROJECT_ARGS = ['--project-id', DEEPSEC_REVIEW_PROJECT_ID] as const;
 export const DEEPSEC_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type DeepSecThinkingLevel = typeof DEEPSEC_THINKING_LEVELS[number];
 
+// OpenAI grants these programs to an account. DeepSec refuses one without a Codex login.
+export const DEEPSEC_OPENAI_ACCESS_PROGRAMS = ['standard', 'daybreak_blue', 'daybreak_red'] as const;
+export type DeepSecOpenAiAccessProgram = typeof DEEPSEC_OPENAI_ACCESS_PROGRAMS[number];
+export function isDeepSecOpenAiAccessProgram(value: unknown): value is DeepSecOpenAiAccessProgram {
+  return DEEPSEC_OPENAI_ACCESS_PROGRAMS.some(program => program === value);
+}
+
 export function isDeepSecThinkingLevel(value: unknown): value is DeepSecThinkingLevel {
   return DEEPSEC_THINKING_LEVELS.some(level => level === value);
 }
@@ -31,6 +38,7 @@ export type DeepSecCommandInput = Readonly<{
   nativeLogin?: boolean;
   model?: string;
   thinkingLevel?: DeepSecThinkingLevel;
+  accessProgram?: DeepSecOpenAiAccessProgram;
   concurrency?: number;
   limit?: number;
   folder?: string;
@@ -51,6 +59,7 @@ export function buildDeepSecCommand(input: DeepSecCommandInput): readonly string
   const model = input.provider?.model ?? input.model;
   const args = [...buildProcessCommand(input), ...(model ? ['--model', model] : []),
     ...(input.thinkingLevel ? ['--thinking-level', input.thinkingLevel] : []),
+    ...(input.accessProgram ? ['--cyber-access-program', input.accessProgram] : []),
     ...(input.concurrency === undefined ? [] : ['--concurrency', String(input.concurrency)])];
   if (input.claudeSubscription) {
     // An explicit endpoint prevents a persisted DeepSec model route replacing

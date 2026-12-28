@@ -310,7 +310,7 @@ export default {
       label: 'Scan your whole codebase',
       html: `<article id="codebase-scans" class="rv-hunts"><h3>Too big for one prompt? No problem.</h3><p>Codebase scans with Clawpatch and DeepSec work through repositories that no agent could read in one go. You follow along, and stop or retry whenever you like.</p>${facts([
         ['Bugs and missing tests', 'Clawpatch shows how to reproduce what it finds, and where a test is missing.'],
-        ['Security', 'DeepSec audits the repository or one folder. Count the files flagged by a free scan, set a file limit or batch count, and see how many files the audit covered. Turn on changed files only to reuse unchanged results from the last audit. DeepSec can recognize the same finding in a later round when its anchored code stays the same. Accept the cost on each paid start. If OpenAI blocks a Codex batch, the Review shows the reason.'],
+        ['Security', 'DeepSec audits the repository or one folder. Count the files flagged by a free scan, set a file limit or batch count, and see how many files the audit covered. Turn on changed files only to reuse unchanged results from the last audit. DeepSec can recognize the same finding in a later round when its anchored code stays the same. Accept the cost on each paid start. If OpenAI blocks a Codex batch, the Review shows the reason. An account enrolled in Daybreak can name its program.'],
         ['Known problems stay known', 'Findings carry forward from earlier sweeps. With a unique finding key from the same reviewer, your decision follows the finding even if the tool rewords it.'],
       ])}</article>`,
     },

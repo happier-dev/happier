@@ -9,5 +9,11 @@
   "deepSec.options.count.title": "Policz pliki",
   "deepSec.options.count.description": "Zlicza pliki przed zastosowaniem limitu lub rozpoczęciem płatnej analizy.",
   "deepSec.options.changedOnly.title": "Tylko pliki zmienione od ostatniego audytu",
-  "deepSec.options.changedOnly.description": "Zachowuje wyniki ukończone w poprzednim audycie z tym samym środowiskiem i modelem. DeepSec sprawdza nowe pliki i te, których wcześniej nie udało się sprawdzić."
+  "deepSec.options.changedOnly.description": "Zachowuje wyniki ukończone w poprzednim audycie z tym samym środowiskiem i modelem. DeepSec sprawdza nowe pliki i te, których wcześniej nie udało się sprawdzić.",
+  "deepSec.options.openAiAccess.title": "Dostęp OpenAI do prac nad bezpieczeństwem",
+  "deepSec.options.openAiAccess.description": "Wybierz program tylko wtedy, gdy OpenAI przyznało do niego dostęp Twojemu kontu ChatGPT. Nie działa z kluczem API.",
+  "deepSec.options.openAiAccess.unset": "Domyślne ustawienie Codex",
+  "deepSec.options.openAiAccess.standard": "Standardowy",
+  "deepSec.options.openAiAccess.daybreakBlue": "Daybreak Blue",
+  "deepSec.options.openAiAccess.daybreakRed": "Daybreak Red"
 }
