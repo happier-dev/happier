@@ -82,7 +82,8 @@ describe("W80 Corridor 4 — CLI SkillStore & NativeSkillScan perf cost contract
     it("runs skillStore readRoots and collect removals concurrently instead of serially", async () => {
         const home = await realpath(await mkdtemp(join(tmpdir(), "w80-skill-store-")));
         scratch.push(home);
-        const sessionsDir = join(home, "skills", "sessions");
+        const scopeId = "fixture-home";
+        const sessionsDir = join(home, "skills", "scopes", scopeId, "sessions");
         const cacheDir = join(home, "skills", "cache");
         await mkdir(sessionsDir, { recursive: true });
         await mkdir(cacheDir, { recursive: true });
@@ -101,7 +102,7 @@ describe("W80 Corridor 4 — CLI SkillStore & NativeSkillScan perf cost contract
             await mkdir(join(cacheDir, stale), { recursive: true });
         }
 
-        const store = createSkillStore({ happyHomeDir: home });
+        const store = createSkillStore({ happyHomeDir: home, scopeId });
         tracker.delayReadFileMs = 15;
         tracker.delayRmMs = 15;
         await store.collectSkillCache({ libraryDigests: [] });

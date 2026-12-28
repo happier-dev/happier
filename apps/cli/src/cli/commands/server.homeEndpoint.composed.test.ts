@@ -21,8 +21,18 @@ import { handleServerCommand } from './server';
 
 const launches = vi.hoisted(() => [] as Array<Readonly<{ args: readonly string[]; env: NodeJS.ProcessEnv | undefined }>>);
 
-// Only process creation is replaced: publication, disk continuity, HTTP,
-// authenticated observation, profile admission and launch resolution stay real.
+// Replace the Linux process observation and detached launch boundaries. Publication,
+// disk continuity, HTTP, profile admission and launch resolution stay real.
+vi.mock('@happier-dev/cli-common/process', async importOriginal => {
+  const actual = await importOriginal<typeof import('@happier-dev/cli-common/process')>();
+  const execFileWithDeadline: typeof actual.execFileWithDeadline = async (command, args, options) => {
+    if (command === 'systemctl' && args[0] === '--user' && args[1] === 'show' && args.includes('--property=ControlGroup')) {
+      return { stdout: 'ControlGroup=/user.slice/user-1000.slice/user@1000.service\nVersion=255\n', stderr: '' };
+    }
+    return actual.execFileWithDeadline(command, args, options);
+  };
+  return { ...actual, execFileWithDeadline };
+});
 vi.mock('child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('child_process')>();
   return {
@@ -31,7 +41,9 @@ vi.mock('child_process', async importOriginal => {
       if (!Array.isArray(args)) return actual.spawn(command, args);
       if (!args.includes('start-sync')) return actual.spawn(command, args, options ?? {});
       launches.push({ args, env: options?.env });
-      return new actual.ChildProcess();
+      const child = new actual.ChildProcess();
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
     },
   };
 });

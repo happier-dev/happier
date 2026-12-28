@@ -522,7 +522,9 @@ describe('plugin command host registry synchronization', () => {
     }) as typeof process.stdout.write);
     const previousExitCode = process.exitCode;
     try {
+      const signal = new AbortController().signal;
       await handlePluginCommandCliCommand('memo', {
+        signal,
         args: ['memo', 'add', '--input', '{"value":"hello"}', '--json'],
         rawArgv: ['happier', 'memo', 'add', '--input', '{"value":"hello"}', '--json'],
         terminalRuntime: null,
@@ -533,7 +535,7 @@ describe('plugin command host registry synchronization', () => {
         actionId: 'happier.bundled.notes/add-local-command',
         input: { value: 'hello' },
         surface: 'cli',
-      });
+      }, { signal });
       expect(runtimeLeaseMock.acquire).not.toHaveBeenCalled();
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('"kind":"plugin_command"'),
@@ -558,7 +560,7 @@ describe('plugin command host registry synchronization', () => {
       await handlePluginCommandCliCommand('notes', { args, rawArgv: ['happier', ...args], terminalRuntime: null });
       expect(daemonCommandMock.execute).not.toHaveBeenCalled();
       expect(boundary.calls).toMatchObject([{ name: 'action_execute',
-        arguments: { actionId: 'happier.bundled.notes/add-local-command', input: { value: 'hello' } } }]);
+        arguments: { actionId: 'happier.bundled.notes/actions/add-local-command', input: { value: 'hello' } } }]);
       expect(output.json()).toMatchObject({ ok: true, kind: 'plugin_command', data: { actionId: 'happier.bundled.notes/add-local-command' } });
     } finally {
       output.restore();
@@ -605,7 +607,7 @@ describe('plugin command host registry synchronization', () => {
       output.mockRestore();
     }
 
-    expect(daemonCommandMock.execute).toHaveBeenCalledWith(expect.objectContaining({ input: { value: 'hello' } }));
+    expect(daemonCommandMock.execute).toHaveBeenCalledWith(expect.objectContaining({ input: { value: 'hello' } }), { signal: undefined });
   });
 
   it('validates whole-input JSON against the canonical Action schema before daemon execution', async () => {
@@ -666,7 +668,7 @@ describe('plugin command host registry synchronization', () => {
       actionId: 'acme.notes/add',
       input: { input: 'not-a-transport-flag' },
       surface: 'cli',
-    });
+    }, { signal: undefined });
   });
 
   it('does not interpret help or output flags after the option terminator', async () => {

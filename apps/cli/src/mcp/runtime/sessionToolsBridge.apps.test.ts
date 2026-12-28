@@ -141,7 +141,7 @@ describe.runIf(process.platform === 'linux')('Managed Session MCP Apps', () => {
         content: [{ type: 'text', text: '1' }], structuredContent: { received: arguments_ },
       });
       await expect(agent.callTool({ name: 'other', arguments: arguments_ })).resolves.toMatchObject({
-        isError: true, structuredContent: { errorCode: 'permission_denied' },
+        isError: true, structuredContent: { errorCode: 'unlisted_tool_denied' },
       });
     } finally { await agent.close(); await fixture.close(); await permission.reset(); }
   });

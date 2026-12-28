@@ -229,11 +229,11 @@ it('keeps a linked native Claude transcript readable, pageable and searchable ac
         try {
             find.setQuery('older fixture needle');
             failNextPage = true;
-            find.searchOlder();
+            find.searchHistory();
             await find.settled();
             expect(find.status).toMatchObject({ total: 0, coverage: 'partialErrors' });
             expect(corpus.history.hasOlder).toBe(true);
-            find.searchOlder();
+            find.searchHistory();
             await find.settled();
             expect(find.status).toMatchObject({ total: 1, coverage: 'complete' });
             expect(machinePages).toBeGreaterThanOrEqual(4);

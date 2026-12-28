@@ -210,7 +210,7 @@ describe('createCliActionDeps plugin caller forwarding', () => {
       token: 'token', sessionId: 'cli-global', mode: 'plain', ctx: null,
       rawSession: { get path() { workspaceReads += 1; return '/unrelated-session'; } },
     });
-    const input = { kind, path: kind === 'npm' ? '@acme/plugin' : '/tmp/acme-plugin.tgz', dryRun: true };
+    const input = { kind, path: kind === 'npm' ? '@acme/plugin' : 'https://plugins.example.test/acme-plugin.tgz', dryRun: true };
     const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
     await expect(deps.buildApprovalPreview?.({ actionId: 'plugins.install', input, context,
       defaultPreview: { actionId: 'plugins.install', actionArgs: input, summary: 'Install plugin' },
