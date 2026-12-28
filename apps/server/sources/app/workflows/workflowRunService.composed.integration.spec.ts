@@ -64,6 +64,9 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { createFakeSocket } from "@/app/api/testkit/socketHarness";
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
+import { materializeNextPendingMessage } from "@/app/session/pending/materializeNextPendingMessage";
 import { recordMachineDisconnect } from "@/app/presence/timeout";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -2835,6 +2838,73 @@ describe("workflowRunService (integration)", () => {
         if (custody === "settled") await expect(removal).resolves.toEqual({ deleted: true, runId });
         else await expect(removal).rejects.toMatchObject({ code: "custody_pending" });
     });
+
+    it.each(["own", "shared", "revoked", "taken", "other author"] as const)(
+        "takes back only the Run's waiting input when a Session can start it (%s)",
+        async (scenario) => {
+            harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+            const runner = await seedPendingAdmission();
+            const owner = scenario === "own" ? runner : await seed();
+            const { accountId, runId, invocationId } = runner;
+            const { sessionId, machineId } = owner;
+            const grant = owner === runner ? undefined : await db.sessionGrant.create({
+                data: { principalKind: "account", sessionId, createdByAccountId: owner.accountId, accountId, accessLevel: "edit" },
+            });
+            const installationId = await readMachineInstallationId(machineId);
+            const homeId = await getOrCreateServerIdentityId();
+            await db.machine.update({ where: { id: machineId }, data: {
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            await db.accessKey.create({ data: { accountId: owner.accountId, sessionId, machineId, data: "fixture" } });
+            await db.session.update({ where: { id: sessionId }, data: {
+                active: true, runtimeMachineTarget: { homeId, accountId: owner.accountId, sessionId, machineId, installationId },
+            } });
+            const presence = createSessionPublisherPresence();
+            const socket = createFakeSocket();
+            const binding = { accountId: owner.accountId, sessionId, machineId };
+            const publisher = await presence.registerPublisher({ socket, binding,
+                completeActivitySnapshot: { state: "idle", activeCount: 0 } });
+            if (publisher.status !== "registered") throw new Error("Session publisher is unavailable");
+            try {
+                const claim = (foregroundState: "ready" | "active_steerable") => materializeNextPendingMessage({
+                    actorUserId: owner.accountId, sessionId, deliveryState: "provider", deliveryTiming: "after_foreground_ready",
+                    foregroundState, publisherAuthority: { ...binding, committedFence: publisher.committedFence },
+                });
+                const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: "invocation", runId, invocationRecordId: invocationId });
+                await commitWorkflowInvocationFact({ ...runner.fact, lifecycle: "running" });
+                const enqueued = await enqueuePendingMessage({
+                    actorUserId: scenario === "other author" ? owner.accountId : accountId, sessionId, localId,
+                    authentication: createPresentUserSessionAccessAuthentication(),
+                    messageRole: "user",
+                    requestedAction: { v: 1, kind: "enqueue" },
+                    content: { t: "plain", v: { role: "user", content: { type: "text", text: "Waiting task" } } },
+                });
+                expect(enqueued.ok ? enqueued.didWrite : enqueued).toBe(true);
+                expect(await claim("active_steerable")).toMatchObject({ ok: true, didMaterialize: false });
+                if (scenario === "taken") {
+                    expect(await claim("ready")).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                }
+                if (scenario === "revoked" && grant) await db.sessionGrant.delete({ where: { id: grant.id } });
+                await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+                expect(await cancelWorkflowRun({ accountId, runId, expectedRevision: 2 }))
+                    .toMatchObject({ run: { state: "cancelled" } });
+
+                if (scenario === "taken") {
+                    expect(await db.sessionPendingMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId } },
+                        select: { deliveryState: true },
+                    })).toEqual({ deliveryState: "delivering" });
+                } else if (scenario === "other author") {
+                    expect(await claim("ready")).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                } else {
+                    expect(await claim("ready")).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+                }
+            } finally {
+                await presence.closePublisher({ socket });
+            }
+        },
+    );
 
     it("rejects a different child slot after Cancel with stale and fresh parent revisions", async () => {
         const seeded = await seedPendingAdmission();

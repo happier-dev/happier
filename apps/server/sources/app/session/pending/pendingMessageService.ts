@@ -4256,22 +4256,36 @@ export async function withdrawWorkflowRunTasksInTx(tx: Tx, input: Readonly<{
     const recordOfTask = new Map(input.invocationRecordIds.map(invocationRecordId =>
         [deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: input.runId, invocationRecordId }), invocationRecordId]));
     if (recordOfTask.size === 0) return [];
-    const waiting = await tx.sessionPendingMessage.findMany({
-        where: { status: 'queued', session: { accountId: input.accountId }, localId: { in: [...recordOfTask.keys()] } },
-        select: { sessionId: true, localId: true },
+    const queued = { status: 'queued' as const, targetExecutionRunId: null, localId: { in: [...recordOfTask.keys()] } };
+    const select = { id: true, sessionId: true, localId: true } as const;
+    // Keep the Session-owner lookup indexed and avoid joining unrelated rows in the author lookup.
+    const owned = await tx.sessionPendingMessage.findMany({
+        where: { ...queued, session: { accountId: input.accountId } },
+        select,
     });
+    const authored = await tx.sessionPendingMessage.findMany({
+        where: { ...queued, authorAccountId: input.accountId },
+        select,
+    });
+    const ownedIds = new Set(owned.map(task => task.id));
+    const waiting = [...owned, ...authored.filter(task => !ownedIds.has(task.id))];
     if (waiting.length === 0) return [];
     await acquireSessionAccountCursorLocksInTx(tx, [...new Set(waiting.map(task => task.sessionId))]);
     const removed: string[] = [];
     for (const task of waiting) {
         const record = recordOfTask.get(task.localId);
-        const outcome = await withdrawQueuedInputInTx(tx, { ...task, actorUserId: input.accountId }, "workflow-run-ended");
+        const outcome = await withdrawQueuedInputInTx(tx, {
+            sessionId: task.sessionId, localId: task.localId, actorUserId: input.accountId,
+            requiredAuthorAccountId: ownedIds.has(task.id) ? undefined : input.accountId,
+        }, "workflow-run-ended");
         if (record !== undefined && outcome === 'removed') removed.push(record);
     }
     return removed;
 }
 
-async function withdrawQueuedInputInTx(tx: Tx, input: QueuedInput, operation: string): Promise<PendingMessageWithdrawOutcomeV1> {
+async function withdrawQueuedInputInTx(tx: Tx, input: QueuedInput & Readonly<{
+    requiredAuthorAccountId?: string;
+}>, operation: string): Promise<PendingMessageWithdrawOutcomeV1> {
     const result = await deletePendingMessageInTx(tx, { ...input, targetExecutionRunId: null, withdraw: true });
     if (!result.ok || !result.outcome) throw new Error("Pending input withdrawal did not settle");
     if (result.outcome === "removed" && result.recipientCursors.length) {
@@ -4338,23 +4352,28 @@ async function markWithdrawnTranscriptInputInTx(tx: Tx, input: Readonly<{ sessio
     });
 }
 
-async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExecutionRunId, withdraw, withdrawReason }: Readonly<{
+async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExecutionRunId, withdraw, withdrawReason, requiredAuthorAccountId }: Readonly<{
     sessionId: string;
     localId: string;
     targetExecutionRunId: string | null;
     withdraw: boolean;
     withdrawReason?: SessionPendingWithdrawReasonV1;
+    requiredAuthorAccountId?: string;
 }>): Promise<PendingPublicationFields<DeletePendingMessageResult>> {
+    const author = requiredAuthorAccountId === undefined ? {} : { authorAccountId: requiredAuthorAccountId };
+    const existing = await tx.sessionPendingMessage.findUnique({
+        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId, ...author },
+        select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true, replyProgress: true, deliveryFailure: true },
+    });
+    if (requiredAuthorAccountId !== undefined && !existing) {
+        return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), outcome: 'delivery_unknown' } as const;
+    }
+    if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)),
+        ...(withdraw ? { outcome: 'already_delivered' as const } : {}) } as const;
     const alreadyDelivered = withdraw
         ? await tx.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } },
             select: { deliveryResolution: true, replyProgress: true } })
         : null;
-    const existing = await tx.sessionPendingMessage.findUnique({
-        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
-        select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true, replyProgress: true, deliveryFailure: true },
-    });
-    if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)),
-        ...(withdraw ? { outcome: 'already_delivered' as const } : {}) } as const;
     // Continue can take the input once the original failed wait is preserved in the transcript.
     const movingRefusedWait = withdrawReason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1
         && alreadyDelivered !== null && existing?.status === 'discarded' && existing.discardedReason === 'resume_failed'
@@ -4404,7 +4423,7 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
         }
         // Keep original outcome/identity custody while removing the input from the executable queue.
         const removed = await tx.sessionPendingMessage.updateMany({ where: {
-            sessionId, localId, targetExecutionRunId, status: existing.status, deliveryState: existing.deliveryState,
+            sessionId, localId, targetExecutionRunId, ...author, status: existing.status, deliveryState: existing.deliveryState,
             providerAction: existing.providerAction, deliveryBlockedReason: existing.deliveryBlockedReason, discardedReason: existing.discardedReason,
         }, data: { ...pendingDeliveryStatusToPersistence({ status: 'discarded', reason: 'cancelled' }), discardedAt: new Date() } });
         if (removed.count !== 1) return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)),
@@ -4413,7 +4432,7 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
     } else if (withdraw) {
         // Delivery claim and removal contend on this same row; a stale read cannot withdraw claimed input.
         const removed = await tx.sessionPendingMessage.deleteMany({ where: {
-            sessionId, localId, targetExecutionRunId, status: existing.status,
+            sessionId, localId, targetExecutionRunId, ...author, status: existing.status,
             deliveryState: existing.deliveryState, providerAction: existing.providerAction,
             deliveryBlockedReason: existing.deliveryBlockedReason, discardedReason: existing.discardedReason,
         } });
