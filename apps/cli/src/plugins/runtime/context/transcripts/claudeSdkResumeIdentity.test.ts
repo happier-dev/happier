@@ -104,11 +104,13 @@ async function createIdentityFixture(member = false) {
     hooks.service.observeSessionHook.mockImplementation(async request => {
         await hookOwner.observeSessionHook({ ...request, providerId: 'claude', sessionId: scope.sessionId });
     });
+    const writeSystemRecord = vi.fn(async (_record: unknown) => undefined);
     const context = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
         exec: exec.service, sessionHooks: hooks.service, transcripts: { fileFollow },
+        sessionWriteSystemRecord: writeSystemRecord,
     });
     const ctx = member ? { ...context, agentRuntime: { ...context.agentRuntime, startsRemote: true as const } } : context;
-    return { root, path, providerSessionId, ctx, exec, hooks, memberReadFailures, memberOpenCount: () => memberOpenCount };
+    return { root, path, providerSessionId, ctx, exec, hooks, writeSystemRecord, memberReadFailures, memberOpenCount: () => memberOpenCount };
 }
 
 function nativeRows(providerSessionId: string, prompt: string) {
@@ -236,6 +238,92 @@ describe('Claude SDK native resume proof with the host file follower', () => {
         } finally {
             nativeOpenBoundary.redirect = undefined;
             publication();
+            await operations.disposeProviderSession();
+            await rm(fixture.root, { recursive: true, force: true });
+        }
+    });
+
+    it('combines the native workflow journal and completed run record with live SDK progress', async () => {
+        const fixture = await createIdentityFixture();
+        const runId = 'wf_review';
+        const toolUseId = 'toolu_workflow';
+        const sessionRoot = join(fixture.root, fixture.providerSessionId);
+        const transcriptDir = join(sessionRoot, 'subagents', 'workflows', runId);
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx: fixture.ctx, directory: fixture.root, launchEnv: {}, permissionMode: 'default',
+            happierSessionId: 'happier-session', enableSessionResumability: true, enableSessionWorkState: true,
+        });
+        const emit = (frame: object) => fixture.exec.emit({ ...frame, session_id: fixture.providerSessionId });
+        const progress = { type: 'workflow_agent', index: 1, agentId: 'agent_review', state: 'running' };
+        const journalResult = 'The reviewer found the missing edge case';
+        try {
+            await writeFile(fixture.path, nativeRows(fixture.providerSessionId, 'Review the draft'));
+            await mkdir(transcriptDir, { recursive: true });
+            await writeFile(join(transcriptDir, 'journal.jsonl'), [
+                { type: 'started', key: 'lane-1', agentId: 'agent_review' },
+                { type: 'result', key: 'lane-1', agentId: 'agent_review', result: { message: journalResult } },
+            ].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+            await operations.sendProviderTurnPrompt('Review the draft');
+            await fixture.exec.emitSessionHook(fixture.providerSessionId, {
+                hook_event_name: 'SessionStart', source: 'startup',
+                session_id: fixture.providerSessionId, transcript_path: fixture.path,
+            });
+            const neighboringDirectory = join(fixture.root, 'neighbor', 'subagents', 'workflows', runId);
+            await mkdir(neighboringDirectory, { recursive: true });
+            const neighboringJournal = join(neighboringDirectory, 'journal.jsonl');
+            await writeFile(neighboringJournal, '{}\n');
+            await expect(fixture.ctx.agentRuntime.transcripts.fileFollow.follow({
+                path: neighboringJournal, startAt: 'beginning', onLine() {},
+            })).rejects.toMatchObject({ code: 'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_PATH_DENIED' });
+            await emit({ type: 'system', subtype: 'init' });
+            await emit({
+                type: 'assistant', uuid: 'workflow-use', parent_tool_use_id: null,
+                message: { id: 'workflow-message', role: 'assistant', content: [{
+                    type: 'tool_use', id: toolUseId, name: 'Workflow',
+                    input: { script: "export const meta = { name: 'Review the draft' }" },
+                }] },
+            });
+            await emit({
+                type: 'user', uuid: 'workflow-launch', parent_tool_use_id: null,
+                message: { role: 'user', content: [{
+                    type: 'tool_result', tool_use_id: toolUseId, content: 'Workflow launched in background.',
+                }] },
+                toolUseResult: { status: 'async_launched', taskId: runId, taskType: 'local_workflow', transcriptDir },
+            });
+            await emit({ type: 'system', subtype: 'task_progress', task_id: runId, tool_use_id: toolUseId,
+                task_type: 'local_workflow', workflow_progress: [progress] });
+            await vi.waitFor(() => expect(fixture.writeSystemRecord).toHaveBeenCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({ runId: toolUseId, agents: expect.arrayContaining([expect.objectContaining({ vendorRef: 'agent_review' })]) }),
+            })));
+
+            const recordDirectory = join(sessionRoot, 'workflows');
+            await mkdir(recordDirectory);
+            await writeFile(join(recordDirectory, runId + '.json'), JSON.stringify({
+                runId, status: 'completed', workflowProgress: [
+                    { type: 'workflow_phase', index: 1, title: 'Review' },
+                    { ...progress, label: 'Draft reviewer', phaseIndex: 1, phaseTitle: 'Review', state: 'done' },
+                ],
+            }));
+            await emit({ type: 'system', subtype: 'task_updated', task_id: runId, patch: { status: 'completed' } });
+            await emit({ type: 'result', subtype: 'success', is_error: false, result: 'done', queued_turn_count: 0 });
+            await operations.waitForProviderTurnCompletion();
+
+            const records = fixture.writeSystemRecord.mock.calls.map(([record]) => record);
+            expect(records).toContainEqual(expect.objectContaining({
+                payload: expect.objectContaining({
+                    runId: toolUseId, status: 'complete',
+                    agents: expect.arrayContaining([expect.objectContaining({
+                        vendorRef: 'agent_review', title: 'Draft reviewer', phaseIndex: 1, phaseTitle: 'Review',
+                    })]),
+                }),
+            }));
+            expect(records).toContainEqual(expect.objectContaining({
+                payload: expect.objectContaining({ agents: expect.arrayContaining([
+                    expect.objectContaining({ vendorRef: 'agent_review', resultPreview: journalResult }),
+                ]) }),
+            }));
+        } finally {
             await operations.disposeProviderSession();
             await rm(fixture.root, { recursive: true, force: true });
         }
