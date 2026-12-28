@@ -11,6 +11,7 @@ import { homeTransportFields, type HomeCarrier, type HomeTransportFields } from 
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { isStackContext } from './serverContext';
 import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from './url/serverUrlCanonical';
+import { isLoopbackServerUrl } from './url/serverUrlClassification';
 import { createRelayOriginComparableKey } from './relayDrift/relayDriftModel';
 import { readWebServerUrlOverrideFromLocation } from './url/webServerUrlOverride';
 import { sanitizeServerUrlForShareableLink } from './url/shareableServerUrl';
@@ -554,8 +555,28 @@ function parsePreconfiguredServersFromEnv(): PreconfiguredServer[] {
     return entries;
 }
 
-function findProfileByEquivalentUrl(servers: Record<string, ServerProfile>, serverUrl: string): ServerProfile | null {
-    return findProfilesByEquivalentUrl(servers, serverUrl)[0] ?? null;
+/** A loopback address is relative to each Home's machine. Unidentified profiles still claim it. */
+export function isOtherIdentifiedHomeAtLoopbackUrl(
+    serverUrl: string,
+    serverIdentityId: string | null | undefined,
+    profile: Pick<ServerProfile, 'serverIdentityId' | 'legacyServerIds'>,
+): boolean {
+    const aliases = profile.legacyServerIds;
+    return Boolean(serverIdentityId && (profile.serverIdentityId || aliases?.length)
+        && profile.serverIdentityId !== serverIdentityId && !aliases?.includes(serverIdentityId)
+        && isLoopbackServerUrl(serverUrl));
+}
+
+function findProfileByEquivalentUrl(
+    servers: Record<string, ServerProfile>,
+    serverUrl: string,
+    serverIdentityId?: string | null,
+): ServerProfile | null {
+    const matches = findProfilesByEquivalentUrl(servers, serverUrl);
+    if (!serverIdentityId || matches.length === 0 || !isLoopbackServerUrl(serverUrl)) return matches[0] ?? null;
+    return matches.find((profile) => profile.serverIdentityId === serverIdentityId || profile.legacyServerIds?.includes(serverIdentityId))
+        ?? matches.find((profile) => !isOtherIdentifiedHomeAtLoopbackUrl(serverUrl, serverIdentityId, profile))
+        ?? null;
 }
 
 function findProfilesByEquivalentUrl(servers: Record<string, ServerProfile>, serverUrl: string): ServerProfile[] {
@@ -635,12 +656,14 @@ function createUniqueServerId(
     servers: Record<string, ServerProfile>,
     baseIdRaw: string,
     serverUrl: string,
+    serverIdentityId?: string | null,
 ): string {
     const targetUrlKey = comparableUrlKey(serverUrl);
     const baseId = String(baseIdRaw ?? '').trim() || 'custom';
     let id = baseId;
     let suffix = 2;
-    while (servers[id] && comparableUrlKey(servers[id]!.serverUrl) !== targetUrlKey) {
+    while (servers[id] && (comparableUrlKey(servers[id]!.serverUrl) !== targetUrlKey
+        || isOtherIdentifiedHomeAtLoopbackUrl(serverUrl, serverIdentityId, servers[id]!))) {
         id = `${baseId}-${suffix}`;
         suffix += 1;
     }
@@ -2369,7 +2392,7 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
     const parsed = HomeConnectionDescriptorV1Schema.safeParse(params.descriptor);
     const observedIdentity = normalizeServerIdentityId(params.observedServerIdentityId);
     const state = readPersistedState();
-    const profile = findProfileByEquivalentUrl(state.servers, normalizeUrl(params.serverUrl))
+    const profile = findProfileByEquivalentUrl(state.servers, normalizeUrl(params.serverUrl), observedIdentity)
         ?? (observedIdentity ? findProfileByServerIdentifier(state.servers, observedIdentity) : null);
     if (!parsed.success) {
         return { kind: 'conflict', code: 'invalid_descriptor', profile };
@@ -2508,7 +2531,9 @@ function resolveHomeProfileAdoption(
     }
     const state = readPersistedState();
     const byIdentity = identity ? Object.values(state.servers).filter((p) => p.serverIdentityId === identity || (p.legacyServerIds ?? []).includes(identity)) : [];
-    const byUrlProfiles = findProfilesByEquivalentUrl(state.servers, normalizeUrl(descriptor.canonicalServerUrl ?? url));
+    const byUrlProfiles = findProfilesByEquivalentUrl(state.servers, url).filter(
+        (profile) => !isOtherIdentifiedHomeAtLoopbackUrl(url, identity, profile),
+    );
     const byUrl = byUrlProfiles[0] ?? null;
     if (identity && byIdentity.length > 1) throw new Error('Ambiguous Home identity');
     const conflictingProfile = identity ? byUrlProfiles.find((profile) => (
@@ -2646,6 +2671,7 @@ function adoptHomeProfileWithOptionsUnlocked(
         : undefined;
     const profile = existing ?? buildUpsertedServerProfile(state, {
         serverUrl: url,
+        serverIdentityId: identity,
         name: displayName,
         source: params.source,
         replaceEquivalentStoredUrl: true,
@@ -2851,14 +2877,14 @@ type UpsertServerProfileParams = Readonly<{
 
 function buildUpsertedServerProfile(
     state: Required<PersistedServerState>,
-    params: UpsertServerProfileParams,
+    params: UpsertServerProfileParams & { serverIdentityId?: string | null },
 ): ServerProfile {
     const url = normalizeUrl(params.serverUrl);
     if (!url) throw new Error('serverUrl is required');
 
-    const existingEquivalent = findProfileByEquivalentUrl(state.servers, url);
+    const existingEquivalent = findProfileByEquivalentUrl(state.servers, url, params.serverIdentityId);
     const id = existingEquivalent?.id
-        ?? createUniqueServerId(state.servers, deriveServerIdFromUrl(url), url);
+        ?? createUniqueServerId(state.servers, deriveServerIdFromUrl(url), url, params.serverIdentityId);
     const existing = state.servers[id];
     const now = nowMs();
     const descriptorSource = existingEquivalent?.homeConnectionDescriptor
@@ -2956,14 +2982,21 @@ export function getOrCreateHappierCloudServerProfile(): Promise<ServerProfile> {
     });
 }
 
-function setServerProfileIdentityForUrlUnlocked(serverUrlRaw: string, identityRaw: string | null | undefined): ServerProfile | null {
+function setServerProfileIdentityForUrlUnlocked(
+    serverUrlRaw: string,
+    identityRaw: string | null | undefined,
+    expectedServerId?: string,
+): ServerProfile | null {
     const url = normalizeUrl(serverUrlRaw);
     const serverIdentityId = normalizeServerIdentityId(identityRaw);
     if (!url || !serverIdentityId) return null;
 
     const state = readPersistedState();
-    const existing = findProfileByEquivalentUrl(state.servers, url);
-    if (existing?.serverIdentityId && existing.serverIdentityId !== serverIdentityId) {
+    const expectedProfile = expectedServerId ? findProfileByServerIdentifier(state.servers, expectedServerId) : null;
+    if (expectedProfile && isOtherIdentifiedHomeAtLoopbackUrl(url, serverIdentityId, expectedProfile)) return null;
+    const existing = findProfileByEquivalentUrl(state.servers, url, serverIdentityId);
+    if ((existing?.serverIdentityId && existing.serverIdentityId !== serverIdentityId)
+        || (!existing && findProfileByEquivalentUrl(state.servers, url))) {
         return null;
     }
     // Public feature discovery may learn an identity only for the URL it
@@ -2979,7 +3012,8 @@ function setServerProfileIdentityForUrlUnlocked(serverUrlRaw: string, identityRa
         profile.id !== existing?.id
         && (
             profile.serverIdentityId === serverIdentityId
-            || comparableUrlKey(profile.serverUrl) === comparableUrlKey(url)
+            || (comparableUrlKey(profile.serverUrl) === comparableUrlKey(url)
+                && !isOtherIdentifiedHomeAtLoopbackUrl(url, serverIdentityId, profile))
         )
     ));
     if (
@@ -3048,9 +3082,10 @@ function setServerProfileIdentityForUrlUnlocked(serverUrlRaw: string, identityRa
 export function setServerProfileIdentityForUrl(
     serverUrlRaw: string,
     identityRaw: string | null | undefined,
+    expectedServerId?: string,
 ): Promise<ServerProfile | null> {
     return withPersistedStateMutation(() => (
-        setServerProfileIdentityForUrlUnlocked(serverUrlRaw, identityRaw)
+        setServerProfileIdentityForUrlUnlocked(serverUrlRaw, identityRaw, expectedServerId)
     ));
 }
 

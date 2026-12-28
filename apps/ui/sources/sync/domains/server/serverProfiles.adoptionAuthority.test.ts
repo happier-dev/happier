@@ -19,6 +19,78 @@ describe('serverProfiles adoption authority', () => {
         profiles.resetServerProfilesRuntimeForTests();
     });
 
+    it.each([false, true])('keeps independently named Homes at their own loopback address (SSH first: %s)', async (sshFirst) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const canonicalServerUrl = 'http://127.0.0.1:3005';
+        const local = { homeServerIdentityId: 'srv_local_home', serverUrl: canonicalServerUrl, canonicalServerUrl };
+        const remote = {
+            v: 1 as const, homeServerIdentityId: 'srv_ssh_home', canonicalServerUrl, revision: 1,
+            endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+        };
+        const inputs = [
+            { descriptor: local, suggestedName: 'Local Home', source: 'manual' as const },
+            { descriptor: remote, suggestedName: 'SSH Home', source: 'manual' as const },
+        ];
+        const [first, second] = sshFirst ? inputs.reverse() : inputs;
+        const openedFirst = await profiles.adoptHomeProfile(first!);
+        await profiles.setServerProfileShareableUrl(openedFirst.id, 'https://share.example.test');
+        const savedFirst = profiles.getServerProfileById(openedFirst.id)!;
+        expect(savedFirst.shareableServerUrl).toBe('https://share.example.test');
+        const savedSecond = await profiles.adoptHomeProfile(second!);
+        expect(savedSecond.id).toBe(`${savedFirst.id}-2`);
+        expect(savedFirst).toMatchObject({ name: first!.suggestedName, serverIdentityId: first!.descriptor.homeServerIdentityId });
+        expect(savedSecond).toMatchObject({ name: second!.suggestedName, serverIdentityId: second!.descriptor.homeServerIdentityId });
+        expect(savedSecond.shareableServerUrl).toBeUndefined();
+        const savedRemote = sshFirst ? savedFirst : savedSecond;
+        const savedLocal = sshFirst ? savedSecond : savedFirst;
+        expect(savedLocal.homeConnectionDescriptor).toBeUndefined();
+        expect(savedRemote.homeConnectionDescriptor).toEqual(remote);
+
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(profiles.resolveSavedServerProfileByUrl(canonicalServerUrl).kind).toBe('ambiguous');
+        expect(profiles.getServerProfileById(savedLocal.id)).toEqual(savedLocal);
+        expect(profiles.getServerProfileById(savedRemote.id)).toEqual(savedRemote);
+        expect(await profiles.setServerProfileIdentityForUrl(canonicalServerUrl, remote.homeServerIdentityId)).toMatchObject({ id: savedRemote.id });
+        const nextRemote = { ...remote, revision: 2 };
+        const reconciled = await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            serverUrl: canonicalServerUrl, observedServerIdentityId: remote.homeServerIdentityId, descriptor: nextRemote,
+        });
+        expect(reconciled).toMatchObject({ kind: 'applied', profile: { id: savedRemote.id, homeConnectionDescriptor: nextRemote } });
+        const reopened = await profiles.adoptHomeProfile({
+            descriptor: { ...nextRemote, revision: 3 }, source: 'manual', suggestedName: 'Updated SSH Home',
+        });
+        expect(reopened).toMatchObject({ id: savedRemote.id, name: 'Updated SSH Home' });
+        expect(profiles.getServerProfileById(savedLocal.id)).toEqual(savedLocal);
+
+        await profiles.removeServerProfile(savedLocal.id);
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(profiles.getServerProfileById(savedLocal.id)).toBeNull();
+        expect(profiles.resolveSavedServerProfileByUrl(canonicalServerUrl)).toMatchObject({
+            kind: 'resolved', profile: { id: savedRemote.id, name: 'Updated SSH Home' },
+        });
+    });
+
+    it('adopts an unidentified loopback profile in place', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const serverUrl = 'http://127.0.0.1:3005';
+        const saved = await profiles.upsertServerProfile({ serverUrl, name: 'Existing Home' });
+        await expect(profiles.adoptHomeProfile({
+            source: 'manual', descriptor: { serverUrl, homeServerIdentityId: 'srv_existing_profile' },
+        })).resolves.toMatchObject({ id: saved.id, name: saved.name, serverIdentityId: 'srv_existing_profile' });
+    });
+
+    it('still refuses a second identity at a public address', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const canonicalServerUrl = 'https://public-home.example.test';
+        const first = await profiles.adoptHomeProfile({
+            source: 'manual', descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: 'srv_first_public' },
+        });
+        await expect(profiles.adoptHomeProfile({
+            source: 'manual', descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: 'srv_second_public' },
+        })).rejects.toMatchObject({ code: 'identity_mismatch' });
+        expect(profiles.getServerProfileById(first.id)).toEqual(first);
+    });
+
     it.each(['stale', 'advisory'] as const)('refuses Keep for a different canonical address when %s adoption retains the saved descriptor', async (authority) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_keep_existing',

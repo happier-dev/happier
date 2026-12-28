@@ -24,6 +24,7 @@ import {
     areServerProfileIdentifiersEquivalent,
     getActiveServerId,
     getActiveServerUrl,
+    isOtherIdentifiedHomeAtLoopbackUrl,
     listServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
@@ -598,13 +599,15 @@ function resolveServerIdForUrl(serverUrl: string, preferredServerId?: string | n
  * Profiles that can currently derive the anonymous URL-hash scope for this URL,
  * through either their canonical routing URL or a retained legacy/manual alias.
  */
-function listProfilesClaimingUrl(...normalizedUrls: string[]) {
+function listProfilesClaimingUrl(normalizedUrls: readonly string[], serverIdentityId?: string) {
     const addresses = normalizedUrls.filter(Boolean);
     if (addresses.length === 0) return [];
-    return listServerProfiles().filter((profile) => (
-        addresses.includes(normalizeUrl(profile.serverUrl))
-        || addresses.includes(normalizeUrl(profile.canonicalServerUrl ?? ''))
-    ));
+    return listServerProfiles().filter((profile) => {
+        const routing = normalizeUrl(profile.serverUrl);
+        const canonical = normalizeUrl(profile.canonicalServerUrl ?? '');
+        return addresses.some((address) => (address === routing || address === canonical)
+            && !isOtherIdentifiedHomeAtLoopbackUrl(address, serverIdentityId, profile));
+    });
 }
 
 function findServerProfileForIdentifier(serverId: string | null | undefined) {
@@ -636,8 +639,9 @@ type HomeCredentialIdentityResolution = Readonly<{
  * scope that actually receives the write.
  *
  * - Explicit identity without a profile: enrollment/adoption may persist
- *   credentials before the profile exists only while no other profile owns the
- *   URL, so the validated stable identity is the primary scope directly.
+ *   credentials before the profile exists while no conflicting profile claims
+ *   the URL. Other identified Homes at a loopback URL have independent scopes,
+ *   so the validated stable identity is the primary scope directly.
  *   URL-hash scopes are excluded from this strict pre-adoption scope: anonymous
  *   URL data belongs to no identity and must never be migrated into one (or
  *   read as one). Profile-backed reads remain the only URL-hash migration input.
@@ -657,7 +661,8 @@ function resolveHomeCredentialIdentity(
     const requestedProfile = findServerProfileForIdentifier(requestedServerId);
     if (!requestedProfile) {
         const profileAtUrl = listServerProfiles().find(
-            (profile) => normalizeUrl(profile.serverUrl) === normalizedServerUrl,
+            (profile) => normalizeUrl(profile.serverUrl) === normalizedServerUrl
+                && !isOtherIdentifiedHomeAtLoopbackUrl(normalizedServerUrl, requestedServerId, profile),
         );
         if (profileAtUrl) {
             return { serverId: null, preProfile: false, conflict: true };
@@ -836,7 +841,7 @@ async function getServerScopedKeys(
     const resolvedProfileId = findServerProfileForIdentifier(serverId)?.id ?? null;
     const urlHashScopeIsShared = [normalizedUrl, legacyNormalizedUrlForHash]
         .filter((candidate) => Boolean(candidate))
-        .some((candidate) => listProfilesClaimingUrl(candidate)
+        .some((candidate) => listProfilesClaimingUrl([candidate])
             .some((profile) => profile.id !== resolvedProfileId));
     // A strict pre-adoption identity scope is identity-keyed only. URL-hash data
     // belongs to no identity; it must never migrate into (or be readable as) one.
@@ -2601,8 +2606,9 @@ export async function readAccountSignInCustody(target: Readonly<{
     const homeCustody = credentials ? readAccountE2eeCustody(credentials) : 'absent';
     if (homeCustody === 'active') return homeCustody;
 
-    // A descriptor's claimed identity cannot clear an active pin at either address.
-    for (const profile of listProfilesClaimingUrl(normalizeUrl(target.endpointUrl), normalizeUrl(target.canonicalServerUrl))) {
+    // A descriptor's claimed identity cannot clear an active pin at an address it shares.
+    const addresses = [normalizeUrl(target.endpointUrl), normalizeUrl(target.canonicalServerUrl)];
+    for (const profile of listProfilesClaimingUrl(addresses, target.serverIdentityId)) {
         if (profile.id === homeProfile?.id) continue;
         const addressCredentials = await readHomeCredentials(profile.serverUrl, {
             serverId: profile.id,

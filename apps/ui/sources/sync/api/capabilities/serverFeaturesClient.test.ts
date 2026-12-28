@@ -367,6 +367,7 @@ describe('serverFeaturesClient', () => {
         expect(setServerProfileIdentityForUrlMock).toHaveBeenCalledWith(
             'https://active.example.test',
             'srv_active_identity',
+            'server-a',
         );
     });
 

@@ -1,6 +1,9 @@
+import { resolveHomeCarrierPreferredTransport } from '@happier-dev/cli-common/homeEnrollment';
+
 import type { ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { getSavedHomeConnectionSnapshot, getServerProfileById, listServerProfiles, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
-import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot, getSavedHomeConnectionSnapshot, getServerProfileById, listServerProfiles, resolveHomeCarrierDescriptor, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 
 function resolveSelectedHomeCarrierDescriptor(serverId: string) {
@@ -22,6 +25,20 @@ export function doesHomeUrlRequireSelectedTransport(serverUrl: string): boolean 
     const canonical = canonicalizeServerUrl(serverUrl);
     return !!canonical && listServerProfiles().some((profile) => !!resolveHomeCarrierDescriptor(profile)
         && [profile.serverUrl, profile.canonicalServerUrl].some((url) => !!url && canonicalizeServerUrl(url) === canonical));
+}
+
+/**
+ * A non-local Iroh Home's loopback address names a listener on its own machine. The connection owner publishes
+ * that address only after the Home answering there proved its identity, as in the web app a Home serves itself.
+ */
+export function requiresSelectedTransportAtCanonicalLoopback(profile: ServerProfile | null, runtimeOrigin: string): boolean {
+    if (!profile?.serverIdentityId || profile.personalHomeBootstrapCompleted || !isLoopbackServerUrl(runtimeOrigin)) return false;
+    const canonical = profile.canonicalServerUrl ?? profile.serverUrl;
+    if (createServerUrlComparableKey(runtimeOrigin) !== createServerUrlComparableKey(canonical)) return false;
+    const active = getActiveServerSnapshot();
+    if (active.carrier === 'https' && areServerProfileIdentifiersEquivalent(active.serverId, profile.id)) return false;
+    const descriptor = resolveHomeCarrierDescriptor(profile);
+    return !!descriptor && resolveHomeCarrierPreferredTransport(descriptor) === 'iroh';
 }
 
 /**

@@ -60,7 +60,7 @@ installTokenStorageWebPlatformMocks({
 });
 installTokenStorageTestIsolation('token_storage_credential_lookup');
 
-const { TokenStorage, setHomeCredentialsWithRollbackUnderMutationAuthority } = await import('./tokenStorage');
+const { readAccountSignInCustody, TokenStorage, setHomeCredentialsWithRollbackUnderMutationAuthority } = await import('./tokenStorage');
 const { withHomeMutationAuthority } = await import('@/sync/domains/server/homeMutationLock');
 
 const SERVER_URL = 'https://api.example.test';
@@ -140,6 +140,21 @@ describe('TokenStorage credential lookup (native keychain)', () => {
         const legacyReadCount = secureStoreState.getItemAsync.mock.calls.length - 1;
         expect(legacyReadCount).toBeGreaterThan(1);
         expect(secureStoreState.maxConcurrentReads).toBe(legacyReadCount);
+    });
+
+    it.each([
+        ['http://127.0.0.1:3005', 'absent'],
+        [SERVER_URL, 'active'],
+    ] as const)('scopes sign-in custody at %s', async (serverUrl, expected) => {
+        const first = homeProfileForTests('first-home', serverUrl, { canonicalServerUrl: serverUrl, serverIdentityId: 'srv_first_home' });
+        const second = homeProfileForTests('second-home', serverUrl, { canonicalServerUrl: serverUrl, serverIdentityId: 'srv_second_home' });
+        await seedPersistedHomeProfilesForTests({ profiles: [first, second], activeServerId: first.id });
+        await expect(TokenStorage.setCredentialsForServerUrl(
+            serverUrl, { serverId: first.id }, { token: 'first-token', secret: 'first-secret' },
+        )).resolves.toBe(true);
+        await expect(readAccountSignInCustody({
+            endpointUrl: serverUrl, canonicalServerUrl: serverUrl, serverIdentityId: 'srv_second_home',
+        })).resolves.toBe(expected);
     });
 
     it('does not probe legacy scopes at all when the primary scope answers', async () => {
@@ -268,6 +283,40 @@ describe('TokenStorage credential lookup (native keychain)', () => {
         expect(secureStoreState.values.get(primaryKey)).toBe(concurrentRaw);
         expect(secureStoreState.values.get(legacyKey!)).toBe(legacyRaw);
         expect(secureStoreState.setItemAsync).not.toHaveBeenCalledWith(primaryKey, legacyRaw);
+    });
+
+    it.each([false, true])('keeps separate sign-ins when Homes share a loopback address (SSH first: %s)', async (sshFirst) => {
+        const { adoptHomeProfile, removeServerProfile, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        const canonicalServerUrl = 'http://127.0.0.1:3005';
+        const local = { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: 'srv_local_login' };
+        const remote = {
+            v: 1 as const, canonicalServerUrl, homeServerIdentityId: 'srv_ssh_login', revision: 1,
+            endpoints: [{ kind: 'iroh' as const, endpointId: 'b'.repeat(64) }],
+        };
+        const [first, second] = sshFirst ? [remote, local] : [local, remote];
+        const firstIdentity = { serverId: first.homeServerIdentityId };
+        const secondIdentity = { serverId: second.homeServerIdentityId };
+        const savedFirst = await adoptHomeProfile({ descriptor: first, source: 'manual' });
+        await expect(TokenStorage.setCredentialsForServerUrl(canonicalServerUrl, firstIdentity, { token: 'first-token' })).resolves.toBe(true);
+        await expect(TokenStorage.getCredentialsForServerUrl(canonicalServerUrl, secondIdentity)).resolves.toBeNull();
+        await expect(TokenStorage.setCredentialsForServerUrl(canonicalServerUrl, secondIdentity, { token: 'second-token' })).resolves.toBe(true);
+        const savedSecond = await adoptHomeProfile({ descriptor: second, source: 'manual' });
+
+        resetServerProfilesRuntimeForTests();
+        await expect(TokenStorage.getCredentialsForServerUrl(canonicalServerUrl, { serverId: savedFirst.id })).resolves.toEqual({ token: 'first-token' });
+        await expect(TokenStorage.getCredentialsForServerUrl(canonicalServerUrl, { serverId: savedSecond.id })).resolves.toEqual({ token: 'second-token' });
+        await expect(TokenStorage.getCredentialsForServerUrl(canonicalServerUrl, {})).resolves.toBeNull();
+        await removeServerProfile(savedFirst.id);
+        await expect(TokenStorage.getCredentialsForServerUrl(canonicalServerUrl, { serverId: savedSecond.id })).resolves.toEqual({ token: 'second-token' });
+    });
+
+    it.each([
+        { url: SERVER_URL, savedIdentity: 'srv_public_login' },
+        { url: 'http://127.0.0.1:3005', savedIdentity: null },
+    ])('refuses pre-profile credentials for an address with a conflicting profile ($url)', async ({ url, savedIdentity }) => {
+        const profile = homeProfileForTests('existing-home', url, { serverIdentityId: savedIdentity });
+        await seedPersistedHomeProfilesForTests({ profiles: [profile], activeServerId: profile.id });
+        await expect(TokenStorage.setCredentialsForServerUrl(url, { serverId: 'srv_other_login' }, { token: 'other-token' })).resolves.toBe(false);
     });
 
     it('never promotes an anonymous URL-hash credential into an identity that shares that URL with another Home', async () => {

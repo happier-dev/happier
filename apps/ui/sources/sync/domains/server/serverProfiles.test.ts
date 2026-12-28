@@ -1262,7 +1262,7 @@ describe('serverProfiles', () => {
         });
         expect(personalHome.personalHomeBootstrapCompleted).toBe(true);
 
-        await expect(profiles.adoptHomeProfile({
+        const secondHome = await profiles.adoptHomeProfile({
             source: 'qr',
             preserveUserLabel: true,
             descriptor: {
@@ -1272,12 +1272,14 @@ describe('serverProfiles', () => {
                 revision: 2,
                 endpoints: [{ kind: 'https', url: 'http://127.0.0.1:43123' }],
             },
-        })).rejects.toThrow('Home identity conflicts with URL');
-
+        });
+        expect(secondHome.id).not.toBe(personalHome.id);
+        expect(secondHome.personalHomeBootstrapCompleted).toBeUndefined();
         expect(profiles.getServerProfileById(personalHome.id)?.personalHomeBootstrapCompleted).toBe(true);
 
         await profiles.removeServerProfile(personalHome.id);
         expect(profiles.getServerProfileById(personalHome.id)).toBeNull();
+        expect(profiles.getServerProfileById(secondHome.id)?.serverIdentityId).toBe('srv_personal_home_identity_b');
         expect(profiles.listServerProfiles().some((profile) => profile.personalHomeBootstrapCompleted === true)).toBe(false);
     });
 

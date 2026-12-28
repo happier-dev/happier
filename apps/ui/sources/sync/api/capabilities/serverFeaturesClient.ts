@@ -19,6 +19,7 @@ import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActi
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
+    isOtherIdentifiedHomeAtLoopbackUrl,
     readActiveHomeTransport,
     resolveHomeCarrierDescriptor,
     resolveServerProfileScopeIdForIdentifier,
@@ -38,7 +39,7 @@ import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isServerRuntimeTransportPublished, requiresSelectedTransportAtCanonicalLoopback } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { isAbortError } from '@/sync/http/abortError';
 import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
@@ -278,9 +279,14 @@ const pendingReadKeys = new Set<string>();
 function resolveSameHomeReadKey(cacheKey: string): string {
     if (pendingReadKeys.has(cacheKey)) return cacheKey;
     const targetUrl = publicSnapshotServerUrl(cacheKey);
+    const targetProfile = getServerProfileById(cacheKey);
+    const targetIdentity = targetProfile?.serverIdentityId ?? targetProfile?.legacyServerIds?.[0];
     for (const key of pendingReadKeys) {
         if (areServerProfileIdentifiersEquivalent(key, cacheKey)) return key;
-        if (targetUrl && publicSnapshotServerUrl(key) === targetUrl) return key;
+        if (targetUrl && publicSnapshotServerUrl(key) === targetUrl) {
+            const pendingProfile = getServerProfileById(key);
+            if (!pendingProfile || !isOtherIdentifiedHomeAtLoopbackUrl(targetUrl, targetIdentity, pendingProfile)) return key;
+        }
     }
     return cacheKey;
 }
@@ -773,6 +779,9 @@ async function getServerFeaturesSnapshotWithRetry(
                                 }
                             }
                         } else {
+                            if (explicitRuntimeOrigin && requiresSelectedTransportAtCanonicalLoopback(explicitServerProfile, explicitRuntimeOrigin)) {
+                                return publishSnapshot({ status: 'error', reason: 'home_unreachable' });
+                            }
                             response = await runtimeFetchWithServerReachability({
                                 serverUrl: explicitServerUrl!,
                                 runtimeOrigin: explicitRuntimeOrigin!,
@@ -965,6 +974,7 @@ async function getServerFeaturesSnapshotWithRetry(
                     const learnedProfile = await setServerProfileIdentityForUrl(
                         observedServerUrl,
                         serverIdentityId,
+                        isExplicitServerRequest ? explicitServerId : activeSnapshot.serverId,
                     );
                     throwIfAborted(signal);
                     if (!learnedProfile) {
@@ -1399,6 +1409,7 @@ export async function probeServerFeaturesAtUrl(
             && cache.isFresh(canonicalEntry)
             && !transientRetryAtByHome.has(canonicalKey)
             && normalizeExplicitEndpointUrl(publicSnapshotServerUrl(canonicalKey) ?? '') === endpointUrl
+            && !requiresSelectedTransportAtCanonicalLoopback(getServerProfileById(canonicalKey), endpointUrl)
         ) {
             return canonicalEntry.value;
         }

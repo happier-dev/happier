@@ -10,7 +10,7 @@ async function readStoredAccountNoticeKey(serverId: string): Promise<Uint8Array 
         import('@happier-dev/protocol/crypto/keyDerivation'),
     ]);
     const profile = getServerProfileById(serverId);
-    const credentials = profile ? await TokenStorage.getCredentialsForServerUrl(profile.serverUrl) : null;
+    const credentials = profile ? await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id }) : null;
     if (!credentials) return null;
     const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
     try {

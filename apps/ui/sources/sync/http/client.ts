@@ -42,6 +42,7 @@ import {
 } from './accountStoredContentCompatibility';
 import {
     isServerRuntimeTransportPublished,
+    requiresSelectedTransportAtCanonicalLoopback,
     resolveActiveServerRuntimeOrigin,
     resolveSavedHomeRuntimeOrigin,
 } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
@@ -143,6 +144,8 @@ type EndpointRequestContext = Readonly<{
      * moves the bytes.
      */
     runtimeOrigin: string;
+    /** The caller named the route its connection selected, rather than only the Home's own address. */
+    routeSelected?: true;
     /**
      * A Home carrier that owns its own bytes (browser Iroh). Everything above
      * the transport — compatibility headers, auth, credential invalidation,
@@ -766,6 +769,10 @@ async function requestAtEndpoint<T>(
                 `Refused authenticated request to ${absoluteRequestUrl.origin}; active server is ${activeServerUrl.origin}`,
             );
         }
+        if (!context.routeSelected && !context.homeCarrier && !context.certificateEndpoint
+            && requiresSelectedTransportAtCanonicalLoopback(getServerProfileById(context.serverId), transportOrigin)) {
+            throw new ServerScopedTransportUnavailableError();
+        }
     }
 
     const idempotentRead = isIdempotentServerRead(method, normalizedPath);
@@ -1263,6 +1270,7 @@ export function createServerFetchAtEndpoint(
     const context: EndpointRequestContext = {
         endpointUrl,
         runtimeOrigin,
+        ...(params.runtimeOrigin ? { routeSelected: true as const } : {}),
         serverId,
         active: false,
         ...(params.superviseReachability === true ? { superviseReachability: true } : {}),
