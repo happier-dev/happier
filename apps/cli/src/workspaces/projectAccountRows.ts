@@ -1,4 +1,5 @@
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -48,7 +49,7 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createHttpStatusError, isAuthenticationError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
-import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
   activeProjectAccountRowsSnapshot as active,
@@ -298,6 +299,15 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
     'These Projects are encrypted, and this computer does not have the key to open them.');
   return result.mode;
 }
+async function resolveProjectRowReadStorage(input: ReadInput, credentials: StoredCredentials) {
+  try {
+    return await resolveCliAccountContentStorageContext({ credentials, usage: 'identity',
+      serverBaseUrl: baseUrl(input), signal: input.signal, predecessor: 'read' });
+  } catch (error) {
+    if (readActionErrorCodeV1(error) === 'account_storage_currentness_unavailable') throw new PairingContentRelinkRequiredError();
+    throw error;
+  }
+}
 async function prepareRowReader(input: ReadInput, mode: 'plain' | 'e2ee') {
   const projection = input.authorization?.requesterAccountProjection?.projectAccountRowCipher;
   if (projection) return projection;
@@ -307,8 +317,7 @@ async function prepareRowReader(input: ReadInput, mode: 'plain' | 'e2ee') {
   if (!readRotatedSettingsEncryption(credentials)) {
     return createProjectAccountRowReaderV1({ mode, material: resolveCliAccountScopedCryptoMaterial(credentials) });
   }
-  const admitted = await resolveCliAccountContentStorageContext({ credentials, usage: 'identity',
-    serverBaseUrl: baseUrl(input), signal: input.signal, predecessor: 'read' });
+  const admitted = await resolveProjectRowReadStorage(input, credentials);
   await assertRequesterCurrent(input);
   if (admitted.mode !== mode) throw rowError('project_account_mode_mismatch');
   return createProjectAccountRowReaderV1({ mode, material: admitted.material, readPredecessorHistory: admitted.readPredecessorHistory });
@@ -462,6 +471,15 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
   } catch (error) {
     input.signal?.throwIfAborted();
     if (isActionExecuteFailure(error)) throw error;
+    // Untagged custody can still open legacy rows. Ask the Account storage owner only after an open fails.
+    if (mode === 'e2ee' && !input.authorization && input.credentials && !readRotatedSettingsEncryption(input.credentials)) {
+      try {
+        await resolveProjectRowReadStorage(input, input.credentials);
+      } catch (currentnessError) {
+        input.signal?.throwIfAborted();
+        if (currentnessError instanceof PairingContentRelinkRequiredError) throw currentnessError;
+      }
+    }
     throw rowError('project_account_row_invalid');
   }
   if (reader.openStoredRows) await assertRequesterCurrent(input);

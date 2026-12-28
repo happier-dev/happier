@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { t } from '@/text';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -15,6 +16,11 @@ describe('Project Open refusal presentation', () => {
     it.each(INSTALLATION_KEY_REFUSAL_CODES_V1)('shows computer key recovery for %s', code => {
         expect(projectOpenRefusalPresentation(code, null)).toEqual({
             title: t('deploymentRecovery.remedy.installation_key_unbound'), details: [code],
+        });
+    });
+    it('asks the person to pair the computer again when its Account key is outdated', () => {
+        expect(projectOpenRefusalPresentation(PAIRING_CONTENT_RELINK_REQUIRED, null)).toEqual({
+            title: t('errors.ownMachineKeysOutdated'), details: [PAIRING_CONTENT_RELINK_REQUIRED],
         });
     });
     it('shows the credential repair supplied by the owning clone failure', () => {

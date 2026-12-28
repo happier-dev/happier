@@ -11,6 +11,8 @@ import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/proj
 import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
@@ -1240,6 +1242,28 @@ describe('Project Account row transport', () => {
     expect(writes[0]?.[1]).toMatchObject({ topologyChange: false, expectedRefs: [], mutations: [
       { key: { ...key, id: first.id }, expectedRevision: 3 },
     ] });
+  });
+
+  it('asks the paired computer to reconnect when a Project row uses the replacement Account key', async () => {
+    const { original, contentRoot, locator, currentness } = await createTwiceReplacedRecoveryAccount({
+      homeId: 'srv_project_rotation', accountId: 'project-rotation-account',
+    });
+    const cipher = createProjectAccountRowCipherV1({
+      mode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+      writePolicy: admitAccountWritePolicy(currentness), randomBytes: n => new Uint8Array(n).fill(5),
+    });
+    boundary([{ key, revision: 1, content: cipher.seal({ key, value: ref }) }]);
+    vi.mocked(axios.get).mockImplementation(async url => ({
+      status: 200, data: url.endsWith('/currentness') ? currentness : { mode: 'e2ee', updatedAt: 1 },
+    }));
+
+    const read = { serverId: ref.serverId, selection: { key } };
+    await expect(readProjectAccountRows({ ...read, credentials: {
+      token: 'project-old-pairing', encryption: { type: 'legacy', secret: original },
+    } })).rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
+    await expect(readProjectAccountRows({ ...read, credentials: {
+      token: 'project-reconnected-pairing', encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: locator },
+    } })).resolves.toMatchObject({ workspaceRefs: [ref] });
   });
 
   it('refuses E2EE ciphertext bound to another physical ref and mode mismatches instead of projecting empty state', async () => {

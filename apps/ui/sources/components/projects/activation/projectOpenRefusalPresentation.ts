@@ -2,6 +2,7 @@ import { t } from '@/text';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isInstallationKeyRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -30,6 +31,7 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     if (nativeReason && !details.includes(nativeReason)) details.push(nativeReason);
     const shown = (title: string, description?: string): ProjectOpenRefusalPresentation =>
         ({ title, ...(description ? { description } : {}), details });
+    if (code === PAIRING_CONTENT_RELINK_REQUIRED) return shown(t('errors.ownMachineKeysOutdated'));
     if (isInstallationKeyRefusalV1(code)) return shown(t('deploymentRecovery.remedy.installation_key_unbound'));
     if (code === 'REMOTE_AUTH_REQUIRED') return shown(
         repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
