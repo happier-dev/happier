@@ -12,11 +12,9 @@ export function toRepositoryPath(printed: string, separator: string = sep): stri
     return separator === '/' ? printed : printed.replaceAll(separator, '/');
 }
 
-export function parseSaplingStatusLine(rawLine: string): SaplingStatusEntry | null {
-    const line = rawLine.trimEnd();
-    if (!line) return null;
+export function parseSaplingStatusLine(line: string): SaplingStatusEntry | null {
+    if (line[1] !== ' ') return null;
     const status = line[0];
-    if (!status) return null;
     const path = toRepositoryPath(line.slice(2));
     if (!path) return null;
 
