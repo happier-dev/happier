@@ -102,6 +102,12 @@ export type BundledPluginTranslationKey =
     | 'deepSec.options.limit.description'
     | 'deepSec.options.limit.title'
     | 'deepSec.options.limit.unset'
+    | 'deepSec.options.openAiAccess.daybreakBlue'
+    | 'deepSec.options.openAiAccess.daybreakRed'
+    | 'deepSec.options.openAiAccess.description'
+    | 'deepSec.options.openAiAccess.standard'
+    | 'deepSec.options.openAiAccess.title'
+    | 'deepSec.options.openAiAccess.unset'
     | 'deepSec.options.thinkingLevel.description'
     | 'deepSec.options.thinkingLevel.unset'
     | 'discord.automation.messageSource.setup.channel'
@@ -11942,6 +11948,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "deepSec.options.limit.description",
   "deepSec.options.limit.title",
   "deepSec.options.limit.unset",
+  "deepSec.options.openAiAccess.daybreakBlue",
+  "deepSec.options.openAiAccess.daybreakRed",
+  "deepSec.options.openAiAccess.description",
+  "deepSec.options.openAiAccess.standard",
+  "deepSec.options.openAiAccess.title",
+  "deepSec.options.openAiAccess.unset",
   "deepSec.options.thinkingLevel.description",
   "deepSec.options.thinkingLevel.unset",
   "discord.automation.messageSource.setup.channel",
