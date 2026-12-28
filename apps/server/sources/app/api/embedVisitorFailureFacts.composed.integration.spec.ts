@@ -8,6 +8,7 @@ import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_ST
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
 import { SESSION_OWNER_DISPLAY_PURPOSE_V1, SESSION_SHARED_DISPLAY_PURPOSE_V1 } from "@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1";
 import type { SessionRuntimeIssueV1 } from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
+import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams/credentials/sessionBindingIntentV1";
 import { readSharedMetadataActionConfirmationState } from "@happier-dev/session-core/pending";
 
 import { auth } from "@/app/auth/auth";
@@ -89,6 +90,8 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 await db.team.create({ data: { id, name: id, memberships: { create: { accountId: owner.id, role: "member" } } } });
                 await db.sessionGrant.create({ data: { principalKind: "team", sessionId, teamId: id, accessLevel: "view", effectiveAt: new Date() } });
             }
+            await db.team.create({ data: { id: "MARK-TEAMPRIMARY", name: "Primary", memberships: { create: { accountId: owner.id, role: "member" } } } });
+            await db.session.update({ where: { id: sessionId }, data: { primaryTeamId: "MARK-TEAMPRIMARY" } });
 
             const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
                 organization: { folderId: null, tagIds: [] }, style: null });
@@ -162,6 +165,10 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                     requestedConfiguration: { modelId: "MARK-RUNMODEL" }, sideQuestionEffectiveModelId: "MARK-RUNMODEL", usageLimitRecovery: { planType: "pro" }, error: { code: issue.code, runtimeIssueV1: issue } } as never } });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"run-1"'); });
             await vi.waitFor(() => { for (const seen of [ownerUpdates, visitorUpdates]) expect(JSON.stringify(seen)).toContain('"latestTurnStatus":"failed"'); });
+            const shared = await db.teamCredentialResource.create({ data: { id: "MARK-SHAREDMODEL", teamId: "MARK-TEAMPRIMARY", custodianAccountId: owner.id,
+                displayName: "Shared model", disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", sourceBindingJson: "{}" } });
+            await db.sessionTeamCredentialBinding.create({ data: { sessionId, slotKind: "provider_model:brokered",
+                slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: "provider_model" })), resourceId: shared.id, resourceRevision: shared.revision } });
             const read = async (url: string, token = visitor.token, known?: string) => {
                 const response = await app.inject({ method: "GET", url, headers: { ...headers(token), ...(known ? { "if-none-match": known } : {}) } });
                 return { status: response.statusCode, body: response.body, tag: response.headers.etag as string | undefined };
@@ -186,7 +193,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             for (const found of Object.values(owned)) expect(found).toContain("MARK-PROVIDERCODE");
             expect(owned.live).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE", "MARK-RUNMODEL", "MARK-RUNPROFILE"]));
             expect(owned.session).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE",
-                "MARK-DISPLAYHOST", "MARK-DISPLAYPATH", "MARK-TEAMFIRST", "MARK-TEAMSECOND"]));
+                "MARK-DISPLAYHOST", "MARK-DISPLAYPATH", "MARK-TEAMFIRST", "MARK-TEAMSECOND", "MARK-TEAMPRIMARY", "MARK-SHAREDMODEL"]));
             const list = await read("/v2/sessions", signed);
             expect(list.status).toBe(200);
             expect(facts(list.body)).toEqual(expect.arrayContaining(["MARK-DISPLAYHOST", "MARK-DISPLAYPATH"]));

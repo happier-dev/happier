@@ -82,12 +82,19 @@ function projectLegacyAgentState(row: Row): Row {
     return { requests, completedRequests, controlledByUser, localControl, capabilities, workStatus, nativeCatalogChangesV1 };
 }
 
-/** Also the body of a live Session or Pending update, which carries the same fields. */
-const projectSession = (grant: ApiTokenGrantV1) => (session: Row): Row => {
-    // Whom else the owner shares it with is the owner's own.
-    const projected = at(at(at(session, 'lastRuntimeIssue', projectIssue),
+/**
+ * Also the body of a live Session or Pending update, which carries the same fields. `forWriter` keeps the stored documents
+ * whole for the owner's computer: it writes them back changed, and Home compares them with what it stored.
+ */
+const projectSession = (grant: ApiTokenGrantV1, forWriter = false) => (session: Row): Row => {
+    // Whom else the owner shares it with, and in which Team it is, is the owner's own.
+    const { primaryTeamId: _team, ...visible } = session;
+    const kept = at(at(at(visible, 'lastRuntimeIssue', projectIssue),
         'pendingActivationFailureDetails', within(({ reason }) => ({ reason }))),
-        'effectiveAccess', within(({ audienceContext: _audience, ...access }) => access));
+        'effectiveAccess', within(({ audienceContext: _audience, primaryTeamId: _primaryTeam, ...access }) => access));
+    if (forWriter) return kept;
+    // Which shared model it runs on, and through which Team, is the owner's own too.
+    const { acceptedTeamCredentialBinding: _binding, ...projected } = kept;
     if (session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
         const owner = at(projected, 'ownerMetadata', value => projectDocument(value, projectOwnerMetadata(grant)));
         const display = at(owner, 'displayProjectionV1', projectDisplay);
@@ -130,10 +137,12 @@ function projectPending(row: Row): Row {
 }
 
 /** A Home answer for this request. Everybody but an Embed's visitor gets it as it is. */
-export function projectHttpAnswerForRequester<T>(request: Partial<Pick<FastifyRequest, 'apiTokenPrincipal'>>, answer: T): T {
+export function projectHttpAnswerForRequester<T>(
+    request: Partial<Pick<FastifyRequest, 'apiTokenPrincipal' | 'externalActionExecutionAuthorized'>>, answer: T): T {
     if (!request.apiTokenPrincipal || !readEmbedVisitorSender(request.apiTokenPrincipal) || !isRow(answer)) return answer;
     let projected: Row = answer;
-    projected = at(projected, 'session', within(projectSession(request.apiTokenPrincipal.grant)));
+    // Only the owner's computer signs a request; the visitor gets the result of its Action.
+    projected = at(projected, 'session', within(projectSession(request.apiTokenPrincipal.grant, request.externalActionExecutionAuthorized === true)));
     projected = at(projected, 'sessions', each(projectSession(request.apiTokenPrincipal.grant)));
     projected = at(projected, 'turns', each(projectTurn));
     projected = at(projected, 'message', within(projectMessage));

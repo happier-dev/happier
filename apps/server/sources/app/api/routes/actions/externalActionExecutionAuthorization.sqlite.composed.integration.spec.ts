@@ -12618,7 +12618,7 @@ describe("external Action execution authorization", () => {
         }
     });
 
-    it('executes a granted permission mode through the real signed writer without borrowing Account reads', async () => {
+    it.each(['API token', "Embed's visitor"] as const)('executes a granted permission mode for an %s through the real signed writer without borrowing Account reads', async caller => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
@@ -12633,6 +12633,13 @@ describe("external Action execution authorization", () => {
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
             targets: { sessions: [session.id], machines: [] }, permissionModes: ['default' as const, 'read-only' as const] };
         await db.accountApiToken.update({ where: { id: fixture.pat.tokenId }, data: { accessGrant: grant } });
+        if (caller === "Embed's visitor") {
+            const token = async () => ({ accountId: fixture.account.id, tokenId: crypto.randomUUID(), grant,
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, caller) });
+            const embed = await auth.createApiToken({ ...await token(), embedConfig: { v: 1, ui: { attachments: false }, newChat: null,
+                organization: { folderId: null, tagIds: [] }, style: null } });
+            fixture.pat = await auth.createApiToken({ ...await token(), parentTokenId: embed.tokenId, expiresAt: new Date(Date.now() + 600_000) });
+        }
         const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id, undefined, false, routes => {
             registerAutomationActionIndexRoutes(routes);
             registerSessionPatchRoute(routes);
@@ -12655,7 +12662,7 @@ describe("external Action execution authorization", () => {
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
                 const raw = await fetchSessionById({ token, serverUrl: origin, sessionId: session.id });
                 expect(tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: 'plain', rawSession: raw! }))
-                    .toMatchObject({ permissionMode: 'read-only' });
+                    .toMatchObject({ permissionMode: 'read-only', path: createTestMetadata().path });
                 expect(await cli.execute(actionId, { ...input, permissionMode: 'yolo' }, context))
                     .toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
                 for (const path of ['/v2/account/settings', `/v2/sessions/${session.id}x`]) {

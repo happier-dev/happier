@@ -181,8 +181,9 @@ A visitor's credential reads the allowed Session and its transcript. The frame u
 approval prompts, and the model and permission options available to its grant. The Account-wide Session list is
 reserved for Account access. For current-layout Sessions, Home sends the shared metadata and display, the plain
 composer projection where available, and opaque Account-encrypted owner envelopes where present. The visitor
-response omits the owner's workspace path, computer name and unneeded agent state. Retained plain Sessions
-also carry the approval ledger their frame uses. Chat messages and approval prompts can themselves mention
+response omits the owner's workspace path, computer name, Team ids and unneeded agent state. Retained plain Sessions
+also carry the approval ledger their frame uses. When the owner's computer runs an Action for the visitor, its signed read
+of the Session keeps the stored documents whole, because it writes them back; the visitor gets the Action's result. Chat messages and approval prompts can themselves mention
 the workspace or computer.
 
 A visitor's credential reads the owner's Session. Where an HTTP answer or a live update leaves Home for it, Home reduces
