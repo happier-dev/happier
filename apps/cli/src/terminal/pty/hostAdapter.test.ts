@@ -368,6 +368,38 @@ describe('createPtyTerminalHostAdapter', () => {
     ]);
   });
 
+  it('drops a cancelled prompt while the PTY settles and still delivers the next prompt', async () => {
+    const live = new AbortController();
+    const fake = createFakeProviderWithProcess(() => new FakePtyProcess((_process, data) => {
+      if (data === 'next edit\r') live.abort();
+    }));
+    const adapter = createPtyTerminalHostAdapter({ ptyProvider: fake.provider });
+    const handle = await adapter.createOrAttachHost({
+      sessionName: 'queued-prompt', workingDirectory: '/repo', spawnArgv: ['agent'], spawnEnv: {}, isolatedEnv: true,
+    });
+    const cancellation = new AbortController();
+    try {
+      const dropped = adapter.injectUserPrompt(handle, {
+        text: 'cancelled edit', multiline: false, origin: { kind: 'ui_pending', nonce: 'cancelled' },
+        scheduling: { deferredUntilQuietMs: 50 }, signal: cancellation.signal,
+      });
+      // The first screen capture is still settling. The pane stays open when the operation is cancelled.
+      cancellation.abort();
+      expect(await dropped).toMatchObject({ status: 'failed' });
+      expect(fake.processes[0]?.writes).toEqual([]);
+
+      const delivered = adapter.injectUserPrompt(handle, {
+        text: 'next edit', multiline: false, origin: { kind: 'ui_pending', nonce: 'next' },
+        scheduling: {}, signal: live.signal,
+      });
+      await expect(delivered).resolves.toMatchObject({ status: 'injected' });
+      expect(live.signal.aborted).toBe(true);
+      expect(fake.processes[0]?.writes).toEqual(['next edit\r']);
+    } finally {
+      await adapter.dispose(handle);
+    }
+  });
+
   it('stages private image bytes through the PTY before text and submits once', async () => {
     const prompt = 'Describe the picture';
     const bytes = Buffer.from('verified image bytes');
