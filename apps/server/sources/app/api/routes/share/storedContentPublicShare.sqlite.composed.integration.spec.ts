@@ -216,6 +216,17 @@ describe("stored-content public share owner (real SQLite)", () => {
                 comments: [{ id: posted.value.id, opened: { text: 'Keep this review on the renewed link' } }],
             } });
 
+            const unrelatedId = crypto.randomUUID();
+            await db.artifact.create({ data: { ...await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: {
+                accountId: true, header: true, headerVersion: true, body: true, bodyVersion: true, dataEncryptionKey: true, seq: true,
+            } }), id: unrelatedId } });
+            for (const address of [`${url}/${crypto.randomUUID()}`, updateUrl.replace(artifactId, unrelatedId)]) {
+                const unmatched = await app.inject({ method: 'DELETE', url: address, headers });
+                expect(unmatched.statusCode).toBe(404);
+            }
+            expect(await db.artifact.count({ where: { id: { in: [artifactId, unrelatedId] }, deletedAt: null } })).toBe(2);
+            expect((await guestContent()).status).toBe(200);
+
             const turnedOff = await app.inject({ method: 'DELETE', url: updateUrl, headers });
             expect(turnedOff.statusCode).toBe(200);
             const revoked = await renew(owner.ownerId);

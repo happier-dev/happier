@@ -99,9 +99,10 @@ Reviews default to `keep_forever`. To expire completed Review history, configure
 `HAPPIER_SERVER_RETENTION__REVIEWS__MODE=delete_older_than` and
 `HAPPIER_SERVER_RETENTION__REVIEWS__DAYS` policy and enable operator retention.
 
-Only Reviews with a terminal `finishedAt` older than the configured cutoff are eligible. Unfinished
-Reviews remain available. Deletion uses the Artifact lifecycle, removes the associated Review graph,
-and publishes the removal to its recipients. Expiring a linked execution run leaves the Review intact.
+The same cutoff applies to completed Reviews owned by Accounts and Teams. Preview counts Reviews
+whose latest round finished before that cutoff. Unfinished Reviews and Reviews with a reopened round
+remain available. Deletion uses the Artifact lifecycle, removes the associated Review graph, and
+publishes the removal to its readers. Expiring a linked execution run leaves the Review intact.
 
 ## Default behavior
 

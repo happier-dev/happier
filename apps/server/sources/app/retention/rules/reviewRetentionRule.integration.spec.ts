@@ -12,6 +12,7 @@ import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStor
     serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { deleteArtifact } from '@/app/artifacts/artifactWriteService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readHomeConfigEnv, setHomeSettings } from '@/app/home/settings/homeSettings';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
@@ -33,7 +34,7 @@ const env = {
     HAPPIER_SERVER_RETENTION__BATCH_SIZE: '1',
 };
 
-async function seedReview(accountId: string, finishedAt: Date | null, runId?: string) {
+async function seedReview(owner: string | { teamId: string }, finishedAt: Date | null, runId?: string) {
     const id = randomUUID();
     const state = finishedAt ? 'completed' : 'running';
     const header = ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: id,
@@ -43,7 +44,8 @@ async function seedReview(accountId: string, finishedAt: Date | null, runId?: st
         runs: runId ? [{ kind: 'workflow', runId }] : [],
     }] });
     return db.artifact.create({ data: {
-        id, accountId, kind: deriveArtifactStoredKindV1(header),
+        id, kind: deriveArtifactStoredKindV1(header),
+        ...(typeof owner === 'string' ? { accountId: owner } : { ownerTeamId: owner.teamId, teamEncryptionMode: 'plain' }),
         header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
         body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(body) })),
         dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
@@ -66,6 +68,7 @@ describe('Review retention through the shared sweep and Artifact deletion', () =
             () => db.artifact.deleteMany(),
             () => db.automationRun.deleteMany(),
             () => db.homeSettings.deleteMany(),
+            () => db.team.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -120,6 +123,37 @@ describe('Review retention through the shared sweep and Artifact deletion', () =
             .toHaveLength(3);
         expect((await db.accountChange.findMany({ where: { kind: 'artifact', entityId: expired.id }, select: { accountId: true } }))
             .map(row => row.accountId).sort()).toEqual([owner.id, viewer.id].sort());
+    });
+
+    it('expires Team-owned Reviews at the same cutoff and notifies all readers without admitting a member delete', async () => {
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Review owners' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: manager.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        const ownership = { teamId: team.id };
+        const expired = await seedReview(ownership, old);
+        const active = await seedReview(ownership, null);
+        const fresh = await seedReview(ownership, now);
+        await db.artifactGrant.create({ data: { artifactId: expired.id, principalKind: 'account',
+            accountId: viewer.id, accessLevel: 'view', createdByAccountId: manager.id } });
+        await expect(deleteArtifact({ actorUserId: member.id, artifactId: expired.id }))
+            .resolves.toEqual({ ok: false, error: 'artifact_access_forbidden' });
+        const dryRun = await runRetentionDryRun({ env, now });
+        expect(dryRun).toMatchObject({ status: 'ok', result: { byDomain: { reviews: { wouldDelete: 1 } } } });
+        expect(await db.artifact.findUnique({ where: { id: expired.id } })).not.toBeNull();
+        expect(await db.accountChange.count({ where: { entityId: expired.id } })).toBe(0);
+
+        const sweep = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), now });
+        expect(sweep.byRule.reviews).toBe(1);
+        expect(await db.artifact.findUnique({ where: { id: expired.id } })).toBeNull();
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId: expired.id } })).toBeNull();
+        expect(await db.artifact.count({ where: { id: { in: [active.id, fresh.id] } } })).toBe(2);
+        expect((await db.accountChange.findMany({ where: { kind: 'artifact', entityId: expired.id }, select: { accountId: true } }))
+            .map(row => row.accountId).sort()).toEqual([manager.id, member.id, viewer.id].sort());
     });
 
     it('cold-opens retained Review history after Run expiry until the Home owner chooses its retention boundary', async () => {
@@ -207,8 +241,8 @@ describe('Review retention through the shared sweep and Artifact deletion', () =
     });
 
     it('preserves a Review whose new round starts after candidate selection and before retirement', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const review = await seedReview(owner.id, old);
+        const team = await db.team.create({ data: { name: 'Reopened Review owners' } });
+        const review = await seedReview({ teamId: team.id }, old);
         const originalTransaction = db.$transaction;
         let restarted = false;
         // Instrument only the DB transaction boundary: commit the new round after the real
