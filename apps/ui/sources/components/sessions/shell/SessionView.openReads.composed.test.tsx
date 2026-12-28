@@ -889,6 +889,7 @@ it('renders only its focus readers when its retained Session tab is hidden and s
         const summary = JSON.stringify(Object.fromEntries([...renders].sort((a, b) => b[1] - a[1])));
         // Focus reaches the Session view's readers, not the view: its loaded frame, the cockpit
         // around it and the side rail draw nothing from a hide or show (a tab switch).
+        expect(renders.get('ManagedWorkspaceStartScope') ?? 0, summary).toBe(0);
         expect(renders.get('SessionViewLoaded') ?? 0, summary).toBe(0);
         expect(renders.get('RightSidebarActionRailView') ?? 0, summary).toBe(0);
         expect(renders.get('SessionCockpitPanePresentationBoundary') ?? 0, summary).toBe(0);
