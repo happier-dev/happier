@@ -447,6 +447,17 @@ describe('API token grant admission', () => {
       .toEqual({ ok: false, reason: 'target_required' });
   });
 
+  it('keeps the lists of every Workflow and Run from a limited token on its own computer', () => {
+    for (const actionId of ['workflow.run.list', 'workflow.definition.list']) {
+      expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'] } }), actionId, target: machine }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
+      expect(evaluate({ grant: grant(), actionId, target: machine }), actionId).toEqual({ ok: true });
+    }
+    // A computer it was given, a Run it can name and a Workflow it may start stay open to it.
+    for (const actionId of ['machines.list', 'workflow.run.get', 'workflow.run.start']) {
+      expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'] } }), actionId, target: machine }), actionId).toEqual({ ok: true });
+    }
+  });
+
   it('admits opaque contributed requests only at the pre-open stage and still requires exact resolved identity', () => {
     const allowedId = 'acme.workflow/actions/update-team';
     const g = grant({ actions: { families: [], ids: [allowedId] }, targets: { sessions: ['s1'], machines: [] } });

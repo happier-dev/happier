@@ -68,7 +68,9 @@ an Action on a computer it is granted. Those requests return
 `credential_scope_denied` with reason `target_not_granted`. **List Sessions** is the
 exception in 0.3 development builds: a token limited to Sessions or computers may list, and
 gets exactly the Sessions you chose and those on the computers you chose. A
-Session leaves the list as soon as the token can't open it any more. A token limited only
+Session leaves the list as soon as the token can't open it any more. A token limited to
+computers may also use **List machines**, and gets exactly those computers. The lists of all
+Workflows and Runs stay closed to it. A token limited only
 by Actions keeps Account-wide scope, so its allowed Actions can read that data.
 
 In 0.3 development builds, a token whose Actions include setting up computers can set up the

@@ -26289,6 +26289,56 @@ describe("external Action execution authorization", () => {
         }
     });
 
+    it("lists exactly the computers a limited token was given", async () => {
+        const fixture = await createFixture({ qualifiedPat: true });
+        const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...computer } = await db.machine.findUniqueOrThrow({ where: { id: fixture.machine.id } });
+        const [second, withheld] = await Promise.all([0, 1].map(() => db.machine.create({ data: { ...computer, id: crypto.randomUUID(),
+            installationId: crypto.randomUUID(), daemonState: null, operationProtocolCapabilities: undefined } as Parameters<typeof db.machine.create>[0]["data"] })));
+        // The Team shares both others with its member.
+        await db.machineGrant.createMany({ data: [second!.id, withheld!.id].map(machineId => ({ machineId, principalKind: "team" as const,
+            teamId: fixture.team.id, accessLevel: "view" as const, createdByAccountId: fixture.account.id })) });
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
+        try {
+            const limit = (targets: object | null, ids = ["machines.list"]) => db.accountApiToken.update({ where: { id: fixture.pat.tokenId },
+                data: { accessGrant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids }, targets } as object } });
+            const envelope = (): ExternalActionRequestEnvelopeV1 => ({ v: 1, requestId: crypto.randomUUID(),
+                target: { kind: "machine", machineId: fixture.machine.id }, input: {} });
+            const open = async () => {
+                const root = await mint(app, fixture, "machines.list", envelope());
+                return async (path = "/v1/machines") => {
+                    const response = await app.inject({ method: "GET", url: path, headers: machineHeaders({ authorizationToken: root.token,
+                        effectActionId: "machines.list", method: "GET", path, privateKey: fixture.keyPair.secretKey }) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { ids: response.json().map((machine: { id: string }) => machine.id).sort(), body: response.body };
+                };
+            };
+            const all = [fixture.machine.id, second!.id, withheld!.id].sort();
+            await limit(null);
+            expect((await (await open())()).ids).toEqual(all);
+            await limit({ sessions: [], machines: [fixture.machine.id, second!.id, "gone"] });
+            const read = await open();
+            const listed = await read();
+            expect(listed.ids).toEqual([fixture.machine.id, second!.id].sort());
+            for (const fact of [withheld!.id, withheld!.installationId!]) expect(listed.body).not.toContain(fact);
+            const shared = await read(`/v1/machines?sharedWithTeamId=${fixture.team.id}`);
+            expect(shared.ids).toContain(second!.id);
+            expect(shared.body).not.toContain(withheld!.id);
+            await db.machine.update({ where: { id: second!.id }, data: { revokedAt: new Date() } });
+            expect((await read()).ids).toEqual([fixture.machine.id]);
+            // Lists of every Workflow and Run need a token without this limit, and Sessions alone give no computer.
+            for (const [targets, actionId] of [[{ sessions: [], machines: [fixture.machine.id] }, "workflow.run.list"],
+                [{ sessions: [], machines: [fixture.machine.id] }, "workflow.definition.list"], [{ sessions: ["any"], machines: [] }, "machines.list"]] as const) {
+                await limit(targets, [actionId]);
+                const refused = await app.inject({ method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${fixture.pat.token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: envelope() } });
+                expect.soft(refused.statusCode, `${actionId} ${refused.body}`).toBe(403);
+                expect.soft(refused.json(), actionId).toMatchObject({ error: "credential_scope_denied" });
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
     it("lists exactly the Sessions a token limited to chosen Sessions and computers was given", async () => {
         const fixture = await createFixture({ qualifiedPat: true });
         const homeId = await getOrCreateServerIdentityId();

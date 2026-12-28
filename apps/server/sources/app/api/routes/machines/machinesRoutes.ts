@@ -1397,13 +1397,17 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const isApiTokenCaller = request.authTokenKind === "api_token";
         const projection = readMachineProjection(request);
         const discovery = { includeRevoked: includeRevokedOwned, persistentOnly: !isApiTokenCaller };
+        // An Action of a token limited to chosen targets sees exactly the computers it was given.
+        const grantedMachineIds = request.externalActionExecutionAuthorized === true
+            ? request.apiTokenPrincipal?.grant.targets?.machines : undefined;
         const byLastActive = (left: { machine: { lastActiveAt: Date } }, right: { machine: { lastActiveAt: Date } }) =>
             right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime();
         const result = await inReadSnapshot(async (tx) => {
             const sharedWithTeamScopes = request.query.sharedWithTeamId
                 ? await listScopedTeamMachineCandidatesInTx(tx, userId, request.query.sharedWithTeamId) : undefined;
-            const ids = sharedWithTeamScopes ? [...sharedWithTeamScopes.keys()]
+            const candidates = sharedWithTeamScopes ? [...sharedWithTeamScopes.keys()]
                 : await listMachineCandidatesInTx(tx, userId, { includeRevokedOwned });
+            const ids = grantedMachineIds ? candidates.filter(id => grantedMachineIds.includes(id)) : candidates;
             if (isApiTokenCaller && projection !== 'hostFacts') {
                 const openings = await readAccessibleMachineOpeningsInTx(tx, {
                     actorAccountId: userId,

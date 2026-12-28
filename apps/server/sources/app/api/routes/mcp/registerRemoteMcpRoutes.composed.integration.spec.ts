@@ -8,7 +8,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
-import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
@@ -340,6 +340,27 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(await call("session.list", {})).toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied", reason: "action_not_granted" } });
             expect(dispatch).not.toHaveBeenCalled();
             await db.accessKey.deleteMany();
+        });
+
+        it("asks one of the given computers for a limited connection's List machines", async () => {
+            const [given, second, other] = await Promise.all([1000, 2000, 3000].map(at => db.machine.create({ data: { id: crypto.randomUUID(), accountId,
+                installationId: crypto.randomUUID(), metadata: "opaque", active: true, lastActiveAt: new Date(at),
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } })));
+            const connect = async (targets: object | null) => {
+                token = (await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Limited"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["machines.list"] }, targets }) })).token;
+            };
+            dispatch.mockResolvedValue({ kind: "placement_error", code: "target_unavailable" });
+            await connect({ sessions: [], machines: [given!.id, second!.id] });
+            await call("machines.list", {});
+            expect(dispatch.mock.calls.map(([request]) => request.envelope.target)).toEqual([{ kind: "machine", machineId: second!.id }]);
+            await db.machine.updateMany({ where: { id: { in: [given!.id, second!.id] } }, data: { active: false } });
+            expect(await call("machines.list", {})).toMatchObject({ isError: true, value: { errorCode: "target_unavailable" } });
+            await connect({ sessions: ["any"], machines: [] });
+            expect(await call("machines.list", {})).toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied", reason: "target_required",
+                message: "This connection is not allowed to use that Action. You can change its access in Settings, API tokens." } });
+            expect(dispatch).toHaveBeenCalledOnce();
+            expect(other!.active).toBe(true);
         });
 
         it("lists plain Discussions over HTTP and MCP when Conversations are available", async () => {
@@ -1540,7 +1561,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 { actionId: "action.spec.get", executionAuthorization: { binding: { homeMcp: true } } },
             ]);
 
-            const workflowActionId = WORKFLOW_DEFINITION_LIST_ACTION_ID_V1;
+            const workflowActionId = WORKFLOW_DEFINITION_GET_ACTION_ID_V1;
             const otherMachine = await db.machine.create({ data: {
                 id: crypto.randomUUID(), accountId: plain.id, installationId: crypto.randomUUID(),
                 metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
@@ -1556,7 +1577,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 }),
             });
             const callBoth = async (machineId?: string) => {
-                const input = { limit: 1 };
+                const input = { definitionId: crypto.randomUUID() };
                 const http = await app.inject({
                     method: "POST", url: `/v1/actions/${workflowActionId}`,
                     headers: { authorization: `Bearer ${workflowPat.token}` },

@@ -17,7 +17,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, MACHINE_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { bindCallerInput } from "@happier-dev/protocol/actions/executor/callerInput";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
@@ -445,13 +445,26 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // online Machines answers; a token limited to exactly one Machine runs there. Never guess.
     const findOwnMachineId = () => findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
         ...(grantedMachineIds && !(grant && isApiTokenSessionListOpenOnAnyMachineV1(grant, actionId)) ? { withinMachineIds: grantedMachineIds } : {}) });
+    // The Home doesn't list computers itself. One of those given to a limited connection answers for all of them.
+    const listsGivenMachines = actionId === MACHINE_LIST_ACTION_ID_V1 && grantedMachineIds !== undefined;
     let ownMachineId: string | undefined;
     let accountState: HeadlessActionAccountState | null | undefined;
     if (accountPlaced && !homeDomain && !workflowRunCancel && !inputTarget && accountRead?.content !== "clear"
-        && (consented || (machineSelectable && grantedMachineIds?.length === 1))) {
+        && (consented || listsGivenMachines || (machineSelectable && grantedMachineIds?.length === 1))) {
+        // A connection that was given no computer has none to answer for it.
+        if (grant && grantedMachineIds?.length === 0) {
+            const untargeted = evaluateApiTokenGrantV1({ grant, actionId, surface: "mcp" });
+            if (!untargeted.ok && untargeted.reason === "target_required") {
+                return formatMcpToolError("credential_scope_denied", { reason: untargeted.reason });
+            }
+        }
         accountState = await readHeadlessActionAccountState(principal.accountId);
         const mode = accountState ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountState) : null;
-        if (mode?.status === "ready" && mode.mode === "e2ee") {
+        if (mode?.status === "ready" && mode.mode === "plain" && listsGivenMachines) {
+            const selected = await findOwnMachineId();
+            if (!selected) return formatMcpToolError("target_unavailable");
+            ownMachineId = selected;
+        } else if (mode?.status === "ready" && mode.mode === "e2ee" && (consented || grantedMachineIds?.length === 1)) {
             const selected = consented ? await findOwnMachineId() : grantedMachineIds?.[0];
             if (!selected) return formatMcpToolError("e2ee_machine_required", OWN_MACHINE_REQUIRED);
             ownMachineId = selected;

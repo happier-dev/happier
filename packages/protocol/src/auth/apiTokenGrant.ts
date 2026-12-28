@@ -9,7 +9,7 @@ import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, isWorkflowAccountListActionIdV1, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
 import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
@@ -411,9 +411,11 @@ export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): bo
  * declared variant decides. The Machine that opens the input passes the placement it resolved.
  * Session- and Machine-placed Actions run inside their target, and server transports are target-checked per
  * request at Home. Decisions keep their own target membership through the decision authority.
+ * The Workflow lists only read, but answer for the whole Account and carry no target of their own.
  */
 export function isApiTokenActionEffectWithinTargetV1(actionId: string, target: ExternalActionTargetV1,
   placement?: ActionExecutionPlacement): boolean {
+  if (isWorkflowAccountListActionIdV1(actionId)) return false;
   const findSpec = readLoadedActionSpecLookup();
   // Without the loaded catalog the effect is unknown, so the target-restricted token is refused.
   if (!findSpec) return false;

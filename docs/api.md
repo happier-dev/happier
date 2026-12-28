@@ -3109,6 +3109,8 @@ its existing full inventory rather than receiving the ordinary discovery subset.
 Exact owner reads retain revoked rows. Managed Machine listing explicitly
 includes revoked owned controllers so retained resources, cleanup, and archived
 history remain visible.
+A signed Action request of a token limited to chosen targets lists only the Machines in its grant.
+Such a token's own bearer request keeps the content-free list it needs to address a Machine.
 
 #### Managed Machine sign-in occurrences (0.3 development)
 

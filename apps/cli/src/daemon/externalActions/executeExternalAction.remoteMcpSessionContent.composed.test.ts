@@ -1111,6 +1111,49 @@ it('lists exactly the Sessions a limited remote assistant was given, and opens w
   });
 }, 90_000);
 
+it('lists exactly the computers a limited remote assistant was given, and no Workflows', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, machineId, sessionId, connect, own, saveWorkflow }) => {
+    const other = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'opaque', active: true } });
+    const automationId = await saveWorkflow();
+    const asked = await own('workflow.trigger.run_now', { automationId }) as { result?: { artifactId?: string } };
+    await own('approval.request.decide', { artifactId: asked.result?.artifactId, decision: 'approve' });
+    const run = await db.automationRun.findFirstOrThrow({ where: { accountId }, select: { id: true } });
+    const definitionId = randomUUID();
+    expect(await own('workflow.definition.create', { definitionId, metadata: { title: 'Look around' }, definition: { version: 1,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [{ kind: 'step', id: 'work', document: { text: 'Look around', references: [], attachments: [] } }] } })).toMatchObject({ ok: true });
+    const open = (targets: ApiTokenGrantV1['targets']) => connect(token, true, { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: ['machines.list', 'workflow.run.list', 'workflow.definition.list'] }, targets });
+    const read = (body: string) => {
+      const { result } = JSON.parse(body);
+      expect(result.isError, body).toBeFalsy();
+      return JSON.parse(result.content[0].text);
+    };
+    const computers = (body: string) => read(body).items.map((item: { id: string }) => item.id).sort();
+    const refused = (body: string) => {
+      expect.soft(body).toContain('credential_scope_denied');
+      expect.soft(body).toContain('This connection is not allowed to use that Action.');
+      for (const id of [other.id, other.installationId!, run.id, definitionId]) expect.soft(body).not.toContain(id);
+    };
+    const full = await open(null);
+    const [one, two, sessionsOnly] = [await open({ sessions: [], machines: [machineId] }),
+      await open({ sessions: [sessionId], machines: [machineId, other.id] }), await open({ sessions: [sessionId], machines: [] })];
+    // The Home finds the computer that opens the list when the assistant names none.
+    for (const target of [{ machineId }, {}]) {
+      expect(computers(await full('machines.list', {}, target))).toEqual([machineId, other.id].sort());
+      expect(JSON.stringify(read(await full('workflow.run.list', {}, target)))).toContain(run.id);
+      expect(JSON.stringify(read(await full('workflow.definition.list', {}, target)))).toContain(definitionId);
+      const body = await one('machines.list', {}, target);
+      expect.soft(computers(body)).toEqual([machineId]);
+      expect.soft(body).not.toContain(other.id);
+      expect.soft(body).not.toContain(other.installationId!);
+      expect(computers(await two('machines.list', {}, target))).toEqual([machineId, other.id].sort());
+      refused(await sessionsOnly('machines.list', {}, target));
+      for (const call of [one, two, sessionsOnly]) for (const actionId of ['workflow.run.list', 'workflow.definition.list']) refused(await call(actionId, {}, target));
+    }
+  });
+}, 90_000);
+
 it("never asks the person's open app for a remote assistant", async () => {
   await withRemoteAssistantHome(async ({ token, connect, openApp, own }) => {
     const call = await connect(token);
