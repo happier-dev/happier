@@ -616,6 +616,51 @@ describe('rich markdown ready-panel boundary (web)', () => {
         expect(controller).toBeNull();
     });
 
+    it.each([
+        { name: 'paragraph and heading', value: 'Plan the route\n\n## Pack supplies', expected: 'Plan the route\n\nPack supplies' },
+        { name: 'heading inside a quote', value: '> ## Take a map', expected: 'Take a map' },
+        { name: 'paragraph and list', value: 'Pack supplies\n\n- Water\n- Food', expected: 'Pack supplies\n\nWater\n\nFood' },
+        { name: 'list inside a quote', value: '> - Water\n> - Food', expected: 'Water\n\nFood' },
+        { name: 'heading', value: '## Bring a **map**', expected: 'Bring a **map**' },
+    ])('changes $name to paragraphs from the block menu', async ({ value, expected }) => {
+        engine.ready = true;
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const editorRef = { current: null as TextEditorHandle | null };
+        const key = (id: string) => document.querySelector<HTMLElement>(`[data-testid="markdown-selection-bubble:${id}"]`);
+        // Supply the browser geometry used to position the dropdown's portal.
+        const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(100, 100, 200, 40));
+        try {
+            await act(async () => root.render(<RichMarkdownEditorPanel resetKey="text" value={value}
+                editorRef={editorRef} onChange={() => {}} presentation="canvas" selectionBubble changeDebounceMs={0} />));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const editor = engine.current!;
+            vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({ left: 20, right: 60, top: 50, bottom: 70 });
+            const blocks = editor.view.dom.querySelectorAll('p, h2');
+            const first = blocks[0]!;
+            const last = blocks[blocks.length - 1]!;
+            await act(async () => {
+                editor.commands.setTextSelection({
+                    from: editor.view.posAtDOM(first, 0),
+                    to: editor.view.posAtDOM(last, last.childNodes.length),
+                });
+            });
+            await act(async () => { key('block')!.click(); });
+            await vi.waitFor(() => expect(key('block:paragraph')).not.toBeNull());
+            await act(async () => { key('block:paragraph')!.click(); });
+            await vi.waitFor(() => expect(key('block:paragraph')).toBeNull());
+            await vi.waitFor(async () => {
+                await act(async () => { await editorRef.current!.flushPendingChange(); });
+                expect(editorRef.current!.getValue().trimEnd()).toBe(expected);
+            });
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            layout.mockRestore();
+        }
+    });
+
     it('formats a text selection from the selection bubble, which reads the toolbar\'s command list', async () => {
         engine.ready = true;
         const container = document.createElement('div');

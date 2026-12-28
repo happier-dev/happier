@@ -90,6 +90,7 @@ export function parseMarkdownEditorCommandEnvelopePayload(
         case 'toggleOrderedList':
         case 'toggleTaskList':
         case 'toggleBlockquote':
+        case 'clearBlock':
         case 'toggleCodeBlock':
         case 'setHorizontalRule':
         case 'unlink':

@@ -149,17 +149,3 @@ export function buildMarkdownFormattingCommands(): readonly MarkdownFormattingCo
     },
   ];
 }
-
-/**
- * The command that returns the current line to text: the active block's own toggle (the editor turns a
- * heading, list, quote or code block back into a paragraph when it runs again). `null` on a text line.
- */
-export function resolveMarkdownTextBlockCommand(
-  commands: readonly MarkdownFormattingCommand[],
-  state: MarkdownSelectionState,
-): MarkdownEditorCommand | null {
-  const active = commands.find(
-    (entry) => entry.group === 'block' && entry.isActive(state),
-  );
-  return active ? active.command : null;
-}

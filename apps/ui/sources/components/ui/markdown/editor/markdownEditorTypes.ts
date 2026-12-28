@@ -118,6 +118,7 @@ export type MarkdownEditorCommand =
     | { kind: 'toggleItalic' }
     | { kind: 'toggleStrike' }
     | { kind: 'toggleCode' }
+    | { kind: 'clearBlock' }
     | { kind: 'setHeading'; level: 1 | 2 | 3 }
     | { kind: 'toggleBulletList' }
     | { kind: 'toggleOrderedList' }

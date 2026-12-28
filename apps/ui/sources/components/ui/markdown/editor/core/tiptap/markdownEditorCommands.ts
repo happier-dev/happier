@@ -78,6 +78,9 @@ export function runMarkdownEditorCommand(
         case 'toggleCode':
             chain().toggleCode().run();
             return;
+        case 'clearBlock':
+            chain().clearNodes().run();
+            return;
         case 'setHeading': {
             const level = command.level;
             // Toggling the same level returns to a paragraph (matches toolbar UX).

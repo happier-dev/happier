@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import type { Editor } from '@tiptap/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
     evaluateMarkdownRichEligibility,
@@ -135,6 +136,30 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
         } finally {
             if (previous) Object.defineProperty(Element.prototype, 'scrollIntoView', previous);
             else Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+            runtime.destroy();
+            root.remove();
+        }
+    });
+
+    it('sets the selected list inside a quote to paragraphs through the bridge', () => {
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const root = document.body.appendChild(document.createElement('div'));
+        const runtime = api.createRuntime({ root, postEnvelope: message => messages.push(message), config: { readOnly: false, changeDebounceMs: 0 } });
+        try {
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: '> - Water\n> - Food' } });
+            const element = root.querySelector<HTMLElement & { editor: Editor }>('.tiptap')!;
+            const editor = element.editor;
+            const [first, last] = element.querySelectorAll('blockquote li p');
+            editor.commands.setTextSelection({
+                from: editor.view.posAtDOM(first!, 0),
+                to: editor.view.posAtDOM(last!, last!.childNodes.length),
+            });
+
+            runtime.onEnvelope({ v: 1, type: 'command', payload: { name: 'clearBlock', args: {} } });
+            runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId: 'save' } });
+            expect(messages.filter(message => message.type === 'docSnapshot').at(-1)?.payload)
+                .toEqual({ requestId: 'save', doc: expect.stringMatching(/^Water\n\nFood\n*$/) });
+        } finally {
             runtime.destroy();
             root.remove();
         }

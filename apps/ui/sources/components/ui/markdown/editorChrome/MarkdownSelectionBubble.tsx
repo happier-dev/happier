@@ -34,7 +34,6 @@ import { t } from '@/text';
 import {
   buildMarkdownFormattingCommands,
   MARKDOWN_IDLE_SELECTION_STATE,
-  resolveMarkdownTextBlockCommand,
 } from './markdownFormattingCommands';
 
 const PARAGRAPH_ID = 'paragraph';
@@ -152,17 +151,15 @@ function MarkdownSelectionBubbleBody(
 
   const onSelectBlock = React.useCallback(
     (id: string) => {
-      // Choosing the line's current type changes nothing; Text undoes the current type.
-      if (id === activeBlockId) return;
       if (id === PARAGRAPH_ID) {
-        const command = resolveMarkdownTextBlockCommand(commands, selection);
-        if (command) run(command);
+        run({ kind: 'clearBlock' });
         return;
       }
+      if (id === activeBlockId) return;
       const entry = blocks.find((candidate) => candidate.id === id);
       if (entry) run(entry.command);
     },
-    [activeBlockId, blocks, commands, run, selection],
+    [activeBlockId, blocks, run],
   );
 
   if (props.view === 'link') {
