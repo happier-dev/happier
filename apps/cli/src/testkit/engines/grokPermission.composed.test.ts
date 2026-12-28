@@ -97,7 +97,7 @@ it('still stops a Grok Session when a person refuses the same command', () => wi
   } finally { await session.dispose(); }
 }));
 
-it('delivers the next Grok Session input after cancellation evidence, with the old RPC still pending', () => withGrokEngine(async engine => {
+it('waits for the cancelled Grok prompt reply before delivering the next Session input', () => withGrokEngine(async engine => {
   const session = await openSession(engine, 'Inspect recent changes');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
@@ -113,6 +113,11 @@ it('delivers the next Grok Session input after cancellation evidence, with the o
     }]);
     expect(await session.outcome()).toMatchObject({ status: 'cancelled' });
     await session.send('Continue without using the shell');
+    // Widen the gap between the cancellation notification and the matching reply.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const promptsBeforeReply = engine.vendor.prompts.length;
+    await engine.vendor.replay!([permissionRejected]);
+    expect(promptsBeforeReply).toBe(1);
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     expect(engine.vendor.prompts[1]?.text).toContain('Continue without using the shell');
     await engine.vendor.say('The requested review is ready.');

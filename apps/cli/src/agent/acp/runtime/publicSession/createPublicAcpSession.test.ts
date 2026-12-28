@@ -1494,18 +1494,12 @@ function writePublicComposerAgent(dir: string): string {
                 });
               } else {
                 successorPrompt = request.id;
-                if (cancelledPrompt !== null) {
-                  ok(cancelledPrompt, { stopReason: 'end_turn', _meta: {
-                    usage: { inputTokens: 22040, outputTokens: 41, totalTokens: 22081 },
-                  } });
-                  cancelledPrompt = null;
-                  send({
-                    jsonrpc: '2.0',
-                    id: 'extension-2',
-                    method: 'acme/old_response_released',
-                    params: {},
-                  });
-                }
+                send({
+                  jsonrpc: '2.0',
+                  id: 'extension-2',
+                  method: 'acme/previous_turn_evidence',
+                  params: {},
+                });
               }
             } else if (scenario.startsWith('declared-steer')) {
               if (!request.params._meta?.acme?.steer) {
@@ -1892,6 +1886,12 @@ function writePublicComposerAgent(dir: string): string {
               delayedPrompt = null;
             }
           } else if (request.method === 'session/cancel') {
+            if (cancelledPrompt !== null) {
+              ok(cancelledPrompt, { stopReason: 'cancelled',
+                usage: { inputTokens: 22040, outputTokens: 41, totalTokens: 22081 },
+              });
+              cancelledPrompt = null;
+            }
             if (delayedPrompt !== null) {
               ok(delayedPrompt, { stopReason: 'cancelled' });
               delayedPrompt = null;
@@ -8193,13 +8193,13 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('fences a cancelled prompt response and completion evidence while a successor turn completes', async () => {
+  it('keeps the stopped prompt’s usage and completion evidence out of the successor', async () => {
     await withTempDir('happier-public-acp-cancel-successor-', async (dir) => {
       const fixture = createFixture(dir, 'cancel-successor');
       const events: AgentSessionRuntimeEvent[] = [];
       let submitCancelledTurnEvidence: (() => boolean) | null = null;
       let staleEvidenceAccepted: boolean | null = null;
-      let oldResponseObservedForTurn: string | null = null;
+      let staleEvidenceObservedForTurn: string | null = null;
       const session = await createPublicAcpSession({
         kind: 'create', sessionId: 'host-cancel-successor', cwd: dir,
       }, {
@@ -8215,8 +8215,8 @@ describe('createPublicAcpSession', () => {
               });
               return { observed: true };
             },
-            'acme/old_response_released': (_params, context) => {
-              oldResponseObservedForTurn = context.currentTurn?.turnId ?? null;
+            'acme/previous_turn_evidence': (_params, context) => {
+              staleEvidenceObservedForTurn = context.currentTurn?.turnId ?? null;
               staleEvidenceAccepted = submitCancelledTurnEvidence?.() ?? null;
               return { observed: true };
             },
@@ -8251,19 +8251,21 @@ describe('createPublicAcpSession', () => {
           delivery: { kind: 'newTurn', turnId: 'turn-cancel-successor-second' },
         })).resolves.toEqual({ status: 'admitted' });
         await waitForCondition(
-          () => oldResponseObservedForTurn !== null,
-          { timeoutMs: 5_000, intervalMs: 10, label: 'stale prompt response release' },
+          () => staleEvidenceObservedForTurn !== null,
+          { timeoutMs: 5_000, intervalMs: 10, label: 'stale completion evidence' },
         );
 
-        expect(oldResponseObservedForTurn).toBe('turn-cancel-successor-second');
+        expect(staleEvidenceObservedForTurn).toBe('turn-cancel-successor-second');
         expect(staleEvidenceAccepted).toBe(false);
-        expect(events.filter(event => event.kind === 'usage-observed')).toEqual([]);
         expect(events.some((event) => (
           event.kind === 'turn-complete'
           && event.turnId === 'turn-cancel-successor-second'
         ))).toBe(false);
 
         await collectUntil(events, 'turn-complete');
+        expect(events.filter(event => event.kind === 'usage-observed')).toEqual([
+          expect.objectContaining({ turnId: 'turn-cancel-successor-first' }),
+        ]);
         expect(events.filter((event) => (
           event.kind === 'turn-complete'
           || event.kind === 'turn-failed'

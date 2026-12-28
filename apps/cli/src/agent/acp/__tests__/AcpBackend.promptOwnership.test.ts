@@ -12,7 +12,9 @@ describe('AcpBackend raw prompt ownership', () => {
     cancel?: ReturnType<typeof vi.fn<() => Promise<void>>>;
   }> = {}) {
     vi.useFakeTimers();
-    const prompt = vi.fn(() => new Promise<never>(() => {}));
+    const firstReply = Promise.withResolvers<{ stopReason: 'end_turn' | 'cancelled' }>();
+    const prompt = vi.fn(() => new Promise<{ stopReason: string }>(() => {}))
+      .mockImplementationOnce(() => firstReply.promise);
     const cancel = params.cancel ?? vi.fn<() => Promise<void>>(async () => undefined);
     const close = vi.fn();
     const backend = new AcpBackend({
@@ -31,7 +33,7 @@ describe('AcpBackend raw prompt ownership', () => {
       closed: Promise.resolve(),
     });
     Reflect.set(backend, 'acpSessionId', 'session-1');
-    return { backend, prompt, cancel, close };
+    return { backend, prompt, cancel, close, firstReply };
   }
 
   async function emitUpdate(
@@ -52,78 +54,78 @@ describe('AcpBackend raw prompt ownership', () => {
     });
   }
 
-  async function acceptPendingPrompt(backend: AcpBackend): Promise<void> {
+  async function acceptPendingPrompt(
+    backend: AcpBackend,
+    kind: 'completed' | 'cancelled' = 'completed',
+  ): Promise<void> {
     const firstPrompt = backend.sendPrompt('session-1', 'first');
     await Promise.resolve();
     await emitUpdate(backend, 'agent_message_chunk', 'first update');
-    expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
+    expect(backend.submitCompletionEvidence({ kind })).toBe(true);
     await expect(firstPrompt).resolves.toEqual({
       kind: 'accepted_by_correlated_provider_effect',
     });
   }
 
-  it('rejects a successor while the raw predecessor prompt RPC is still settling', async () => {
-    const { backend, prompt } = createPendingPromptBackend();
-    await acceptPendingPrompt(backend);
+  it('rejects an overlapping send during an active turn', async () => {
+    const { backend, prompt, firstReply } = createPendingPromptBackend();
+    const first = backend.sendPrompt('session-1', 'first');
+    await emitUpdate(backend, 'agent_message_chunk', 'first update');
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
 
-    const successor = backend.sendPrompt('session-1', 'must not overlap');
-    await Promise.resolve();
-    expect(prompt).toHaveBeenCalledOnce();
-    await expect(successor).rejects.toThrow(
+    await expect(backend.sendPrompt('session-1', 'must not overlap')).rejects.toThrow(
       'Previous ACP prompt request is still settling',
     );
+    expect(prompt).toHaveBeenCalledOnce();
+    firstReply.resolve({ stopReason: 'end_turn' });
   });
 
-  it('releases cancelled raw prompt ownership so a successor can start before the old response settles', async () => {
-    const { backend, prompt, cancel, close } = createPendingPromptBackend();
+  it('waits for the prompt reply after the provider reports completion', async () => {
+    const { backend, prompt, firstReply } = createPendingPromptBackend();
     await acceptPendingPrompt(backend);
 
-    await expect(backend.cancel('session-1')).resolves.toBeUndefined();
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(close).not.toHaveBeenCalled();
-    expect(prompt).toHaveBeenCalledOnce();
-
     const successor = backend.sendPrompt('session-1', 'successor');
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(prompt).toHaveBeenCalledOnce();
+    firstReply.resolve({ stopReason: 'end_turn' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(prompt).toHaveBeenCalledTimes(2);
     await emitUpdate(backend, 'user_message_chunk', 'successor');
     expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
-    await expect(successor).resolves.toEqual({
-      kind: 'accepted_by_correlated_provider_effect',
-    });
+    await expect(successor).resolves.toEqual({ kind: 'accepted_by_correlated_provider_effect' });
   });
 
-  it.each(['before', 'after'] as const)('shows the whole answer after a stop when the Agent ends the stopped prompt %s the next one, without its late words', async (ended) => {
-    const { backend, prompt } = createPendingPromptBackend();
-    const stopped = Promise.withResolvers<{ stopReason: string }>();
-    prompt.mockImplementationOnce((() => stopped.promise) as never);
+  it('shows the whole next answer after Stop and ignores late words from the stopped turn', async () => {
+    const { backend, prompt, firstReply } = createPendingPromptBackend();
     const shown: string[] = [];
     backend.onMessage(message => { if (message.type === 'model-output' && message.textDelta) shown.push(message.textDelta); });
-    void backend.sendPrompt('session-1', 'first');
-    await vi.advanceTimersByTimeAsync(0);
+    const first = backend.sendPrompt('session-1', 'first');
     await emitUpdate(backend, 'agent_message_chunk', 'first words');
-    await backend.cancel('session-1');
-    shown.length = 0;
-    const endStopped = async () => {
-      await emitUpdate(backend, 'agent_message_chunk', 'late words of the stopped answer');
-      stopped.resolve({ stopReason: 'cancelled' });
-      await vi.advanceTimersByTimeAsync(0);
-    };
-
-    if (ended === 'before') await endStopped();
-    void backend.sendPrompt('session-1', 'successor');
     await vi.advanceTimersByTimeAsync(0);
-    if (ended === 'after') await endStopped();
+    await first;
+    const cancellation = backend.cancel('session-1');
+    const successor = backend.sendPrompt('session-1', 'successor');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(prompt).toHaveBeenCalledOnce();
+    shown.length = 0;
+    await emitUpdate(backend, 'agent_message_chunk', 'late words of the stopped answer');
+    firstReply.resolve({ stopReason: 'cancelled' });
+    await cancellation;
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(prompt).toHaveBeenCalledTimes(2);
     await emitUpdate(backend, 'agent_message_chunk', 'the whole ');
     await emitUpdate(backend, 'agent_message_chunk', 'answer');
-
+    expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
+    await successor;
     expect(shown.join('')).toBe('the whole answer');
   });
 
   it('rejects new steers while cancellation is releasing raw prompt custody', async () => {
     let acknowledge!: () => void;
     const acknowledged = new Promise<void>(resolve => { acknowledge = resolve; });
-    const { backend, prompt } = createPendingPromptBackend({ cancel: vi.fn(async () => acknowledged) });
+    const { backend, prompt, firstReply } = createPendingPromptBackend({ cancel: vi.fn(async () => acknowledged) });
     const sending = backend.sendPrompt('session-1', 'denied tool turn');
     await Promise.resolve();
     let settled = false;
@@ -134,6 +136,8 @@ describe('AcpBackend raw prompt ownership', () => {
     expect(settled).toBe(false);
     const steering = backend.sendSteerPrompt('session-1', 'late steer');
     acknowledge();
+    await vi.advanceTimersByTimeAsync(0);
+    firstReply.resolve({ stopReason: 'cancelled' });
     await cancelling;
     await sending;
     expect(await waiting).toMatchObject({ name: 'AbortError' });
@@ -147,15 +151,63 @@ describe('AcpBackend raw prompt ownership', () => {
     await expect(successor).resolves.toEqual({ kind: 'accepted_by_correlated_provider_effect' });
   });
 
-  it('fails closed on transport loss while the cancelled raw prompt remains unsettled', async () => {
-    const cancel = vi.fn(async () => {
-      throw new Error('transport lost');
-    });
+  it('sends the next prompt on the same connection at the deadline when Stop was written and the agent stays silent', async () => {
+    const { backend, prompt, close, firstReply } = createPendingPromptBackend();
+    const first = backend.sendPrompt('session-1', 'first');
+    await emitUpdate(backend, 'agent_message_chunk', 'first update');
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
+
+    const cancellation = backend.cancel('session-1');
+    const successor = backend.sendPrompt('session-1', 'successor');
+    void successor.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(cancellation).resolves.toBeUndefined();
+    expect(close).not.toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledTimes(2);
+
+    firstReply.resolve({ stopReason: 'cancelled' });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(backend.sendPrompt('session-1', 'must not overlap')).rejects.toThrow(
+      'Previous ACP prompt request is still settling',
+    );
+    await emitUpdate(backend, 'user_message_chunk', 'successor');
+    expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
+    await expect(successor).resolves.toEqual({ kind: 'accepted_by_correlated_provider_effect' });
+  });
+
+  it.each(['cancelled', 'completed'] as const)(
+    'sends the next prompt on the same connection at the deadline after a provider reports %s without replying',
+    async kind => {
+      const { backend, prompt, close } = createPendingPromptBackend();
+      await acceptPendingPrompt(backend, kind);
+
+      const successor = backend.sendPrompt('session-1', 'successor');
+      void successor.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(prompt).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).not.toHaveBeenCalled();
+      expect(prompt).toHaveBeenCalledTimes(2);
+
+      await emitUpdate(backend, 'user_message_chunk', 'successor');
+      expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
+      await expect(successor).resolves.toEqual({ kind: 'accepted_by_correlated_provider_effect' });
+    },
+  );
+
+  it('closes the connection at the existing Stop deadline when the notice cannot be written', async () => {
+    const cancel = vi.fn(() => new Promise<never>(() => {}));
     const { backend, prompt, close } = createPendingPromptBackend({ cancel });
     await acceptPendingPrompt(backend);
 
     const cancellation = backend.cancel('session-1');
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     await expect(cancellation).resolves.toBeUndefined();
     expect(close).toHaveBeenCalledOnce();
     expect(prompt).toHaveBeenCalledOnce();
@@ -165,7 +217,7 @@ describe('AcpBackend raw prompt ownership', () => {
   it('joins overlapping cancellations before admitting a successor turn', async () => {
     const { promise: acknowledgement, resolve: acknowledge } = Promise.withResolvers<void>();
     const cancel = vi.fn(async () => acknowledgement);
-    const { backend, prompt } = createPendingPromptBackend({ cancel });
+    const { backend, prompt, firstReply } = createPendingPromptBackend({ cancel });
     await acceptPendingPrompt(backend);
 
     const cancellations = [
@@ -173,6 +225,7 @@ describe('AcpBackend raw prompt ownership', () => {
       backend.cancel('session-1'),
     ];
     acknowledge();
+    firstReply.resolve({ stopReason: 'cancelled' });
     await Promise.all(cancellations);
     expect(cancel).toHaveBeenCalledOnce();
 
@@ -198,7 +251,7 @@ describe('AcpBackend raw prompt ownership', () => {
       acknowledgeCancel = resolve;
     });
     const cancel = vi.fn(async () => await cancelAcknowledgement);
-    const { backend } = createPendingPromptBackend({ cancel });
+    const { backend, firstReply } = createPendingPromptBackend({ cancel });
     await acceptPendingPrompt(backend);
 
     const statuses: string[] = [];
@@ -217,6 +270,7 @@ describe('AcpBackend raw prompt ownership', () => {
     Reflect.set(backend, 'acpSessionId', 'session-2');
 
     acknowledgeCancel();
+    firstReply.resolve({ stopReason: 'cancelled' });
     await cancellation;
     expect(statuses).toEqual([]);
   });

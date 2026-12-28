@@ -125,7 +125,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
     let heldLoad: ((load: HeldLoad) => void) | undefined;
     let recordedApproval: Promise<void> | undefined;
-    let recordedStop: (() => void) | undefined;
+    let recordedStop: (() => Promise<void>) | undefined;
     const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
     const flush = async (socket: Socket) => {
       const id = `flush-${++calls}`;
@@ -374,20 +374,19 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               content: { type: 'text', text: 'Working on it.' } });
           } else if (method === 'session/cancel' && live?.socket === socket) {
             stops += 1;
-            if (recordedStop) {
-              const replayStop = recordedStop;
-              recordedStop = undefined;
-              replayStop();
-              continue;
-            }
+            const replayStop = recordedStop;
+            recordedStop = undefined;
             if (holdCancelledReply) {
               const { promptId } = live;
               live = null;
               holdCancelledReply(async () => {
-                write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
-                // The response to this request confirms the client has read the preceding reply.
+                if (replayStop) await replayStop();
+                else write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
+                // Confirm the client read the cancelled prompt's reply.
                 await flush(socket);
               });
+            } else if (replayStop) {
+              void replayStop();
             } else {
               endTurn({ result: { stopReason: 'cancelled' } });
             }
@@ -625,7 +624,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
                   });
                   void recordedApproval.catch(() => undefined);
                 } else if (!frame.method && frame.result && (frame.id === undefined || frame.id === promptId)) {
-                  endTurn({ result: frame.result });
+                  if (live?.socket === socket && live.promptId === promptId) endTurn({ result: frame.result });
+                  else write(socket, { id: promptId, result: frame.result });
                   continue;
                 }
                 write(socket, frame);

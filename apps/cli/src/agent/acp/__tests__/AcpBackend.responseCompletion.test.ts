@@ -116,11 +116,12 @@ function writeFakeAcpAgentScript(params: {
   return scriptPath;
 }
 
-function writeFakeAcpHangingToolCallAgentScript(params: { dir: string }): string {
+function writeFakeAcpHangingToolCallAgentScript(params: { dir: string; replyOnCancel?: boolean }): string {
   const scriptPath = join(params.dir, 'fake-acp-hanging-tool-call-agent.mjs');
   const src = `
     const decoder = new TextDecoder();
     let buf = '';
+    let activePromptId = null;
 
     function send(obj) {
       process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -155,7 +156,8 @@ function writeFakeAcpHangingToolCallAgentScript(params: { dir: string }): string
         }
 
         if (method === 'session/prompt') {
-          ok(id, {});
+          if (${params.replyOnCancel === true}) activePromptId = id;
+          else ok(id, {});
           // Emit a tool call update that never completes so the client keeps waiting.
           send({
             jsonrpc: '2.0',
@@ -172,6 +174,12 @@ function writeFakeAcpHangingToolCallAgentScript(params: { dir: string }): string
               },
             },
           });
+          continue;
+        }
+
+        if (method === 'session/cancel' && activePromptId !== null) {
+          ok(activePromptId, { stopReason: 'cancelled' });
+          activePromptId = null;
           continue;
         }
 
@@ -1081,7 +1089,7 @@ describe('AcpBackend.waitForResponseComplete', () => {
 
   it('rejects waitForResponseComplete with AbortError after cancel', async () => {
     await withTempDir('happier-acp-cancel-', async (dir) => {
-      const scriptPath = writeFakeAcpHangingToolCallAgentScript({ dir });
+      const scriptPath = writeFakeAcpHangingToolCallAgentScript({ dir, replyOnCancel: true });
       let backendForCleanup: AcpBackend | undefined;
 
       try {
@@ -1097,10 +1105,9 @@ describe('AcpBackend.waitForResponseComplete', () => {
         const started = await backend.startSession();
         await backend.sendPrompt(started.sessionId, 'hi');
 
-        const waiting = backend.waitForResponseComplete(5_000);
+        const stopped = expect(backend.waitForResponseComplete(5_000)).rejects.toMatchObject({ name: 'AbortError' });
         await backend.cancel(started.sessionId);
-
-        await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+        await stopped;
       } finally {
         await backendForCleanup?.dispose().catch(() => {});
       }

@@ -705,12 +705,7 @@ export class AcpBackend implements CatalogAcpBackend {
       return false;
     }
     if (outcome.kind === 'cancelled') {
-      // The provider ended this exact prompt. Its delayed RPC reply no longer owns dispatch.
       this.endedPromptTurnGeneration = this.turnGeneration;
-      if (this.rawPromptRequestTurnGeneration === this.turnGeneration) {
-        this.rawPromptRequest = null;
-        this.rawPromptRequestTurnGeneration = null;
-      }
     }
     this.settlePendingPromptSubmissionEffect(this.turnGeneration, 'completion');
     this.finalizeTurnOutcome(
@@ -3323,12 +3318,56 @@ export class AcpBackend implements CatalogAcpBackend {
     this.idleRejecter = null;
   }
 
-  /** Reject overlapping prompt, continuation or cancellation ownership before dispatch, then preserve evidence of provider acceptance. */
+  private async waitForPrecedingPromptReply(request: Promise<unknown> | null, stopWrite?: Promise<void>): Promise<void> {
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        Promise.all([stopWrite, request?.then(() => undefined, () => undefined)]),
+        new Promise<void>(resolve => {
+          timeout = setTimeout(resolve, 5_000);
+          timeout.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+
+    if (request !== null && this.rawPromptRequest === request) {
+      // The deadline releases dispatch. The old reply is still fenced by its closed turn.
+      this.rawPromptRequest = null;
+      this.rawPromptRequestTurnGeneration = null;
+    }
+  }
+
+  /** Wait for the preceding terminal turn's wire request before admitting the next prompt. */
   async sendPrompt(
     sessionId: SessionId,
     prompt: string | readonly ContentBlock[],
     options: AcpPromptOptions = {},
   ): Promise<AcpPromptSubmissionResult> {
+    if (this.sessionCancellation) {
+      // Journal-backed sessions retain their own close and reopen admission boundary.
+      if (!this.providerTurns) await this.sessionCancellation;
+    } else if (
+      this.rawPromptRequest !== null
+      && this.isCurrentTurnGenerationClosed()
+      && (this.lastTurnOutcome?.kind === 'completed' || this.lastTurnOutcome?.kind === 'aborted')
+    ) {
+      // A provider can publish the turn outcome before replying to session/prompt.
+      await this.waitForPrecedingPromptReply(this.rawPromptRequest);
+    }
+
+    if (this.disposed) {
+      throw new Error('Backend has been disposed');
+    }
+
+    if (!this.connection || !this.acpSessionId) {
+      throw new Error('Session not started');
+    }
+    if (this.rawPromptRequest !== null || this.providerTurns?.isActive() || this.sessionCancellation) {
+      throw new Error('Previous ACP prompt request is still settling');
+    }
+
     // Check if prompt contains change_title instruction (via optional callback)
     const promptText = typeof prompt === 'string'
       ? prompt
@@ -3341,19 +3380,9 @@ export class AcpBackend implements CatalogAcpBackend {
     // Reset tool call counter and set flag
     this.toolCallCountSincePrompt = 0;
     this.recentPromptHadChangeTitle = promptHasChangeTitle;
-    
+
     if (promptHasChangeTitle) {
       logger.debug('[AcpBackend] Prompt contains change_title instruction - will auto-approve first "other" tool call if it matches pattern');
-    }
-    if (this.disposed) {
-      throw new Error('Backend has been disposed');
-    }
-
-    if (!this.connection || !this.acpSessionId) {
-      throw new Error('Session not started');
-    }
-    if (this.rawPromptRequest !== null || this.providerTurns?.isActive() || this.sessionCancellation) {
-      throw new Error('Previous ACP prompt request is still settling');
     }
 
     // ACP tool-call ids are only turn-scoped. Preserve same-turn prompt replay,
@@ -4297,74 +4326,33 @@ export class AcpBackend implements CatalogAcpBackend {
     const rawPromptRequest = this.rawPromptRequest;
     if (!connection || !acpSessionId) return;
 
-    const cancelAcknowledged = connection.peer
-      .cancel({ sessionId: acpSessionId })
-      .then(
-        () => true,
-        (error) => {
-          logger.debug('[AcpBackend] Error cancelling:', error);
-          return false;
-        },
-      );
-    const rawPromptSettled = rawPromptRequest
-      ? rawPromptRequest.then(() => undefined, () => undefined)
-      : Promise.resolve();
-    let timeout: ReturnType<typeof setTimeout> | null = null;
-    const cancellationSettled = await Promise.race([
-      cancelAcknowledged.then(async (acknowledged) => {
-        if (acknowledged) return true;
-        await rawPromptSettled;
-        return false;
-      }),
-      new Promise<false>((resolve) => {
-        timeout = setTimeout(() => resolve(false), 5_000);
-        timeout.unref?.();
-      }),
-    ]);
-    if (timeout) clearTimeout(timeout);
-
-    let cleanedUpCancelledConnection = false;
-    if (
-      cancellationSettled
-      && rawPromptRequest !== null
-      && this.rawPromptRequest === rawPromptRequest
-    ) {
-      this.settlePendingPromptSubmissionEffect(cancelledTurnGeneration, 'completion');
-      // An acknowledged ACP cancellation closes this turn's provider custody even when the
-      // original prompt RPC settles later. Release only the local request owner so a successor
-      // prompt can start; the old response remains fenced by its closed turn generation.
-      this.rawPromptRequest = null;
-      this.rawPromptRequestTurnGeneration = null;
-    } else if (
-      !cancellationSettled
-      && this.connection === connection
-      && this.acpSessionId === acpSessionId
-    ) {
-      await this.cleanupInitializedProcessConnection({ graceMs: 250 });
-      cleanedUpCancelledConnection = true;
-      if (this.rawPromptRequest === rawPromptRequest) {
-        this.rawPromptRequest = null;
-        this.rawPromptRequestTurnGeneration = null;
-      }
-    }
-
-    if (
+    const ownsCancelledTurn = () =>
       this.turnGeneration === cancelledTurnGeneration
-      && (
-        cleanedUpCancelledConnection
-        || (
-          this.connection === connection
-          && this.acpSessionId === acpSessionId
-        )
-      )
-    ) {
-      // Publish terminal turn state only after this cancellation has released
-      // its raw prompt ownership. A permission denial otherwise lets the host
-      // admit the next input while that exact prompt is still settling.
-      if (this.waitingForResponse) {
-        this.failPendingResponseWait(makeAbortError('Cancelled by user'));
-      }
+      && this.connection === connection
+      && this.acpSessionId === acpSessionId;
+    const publishStopped = () => {
+      if (!ownsCancelledTurn() || !this.waitingForResponse) return;
+      this.settlePendingPromptSubmissionEffect(cancelledTurnGeneration, 'completion');
+      this.failPendingResponseWait(makeAbortError('Cancelled by user'));
       this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
+    };
+
+    let stopWritten = false;
+    const stopWrite = connection.peer.cancel({ sessionId: acpSessionId }).then(
+      () => {
+        stopWritten = true;
+        publishStopped();
+      },
+      (error) => {
+        logger.debug('[AcpBackend] Error cancelling:', error);
+      },
+    );
+    // Let the person see Stop as soon as its notice is written, while the reply can still arrive.
+    await this.waitForPrecedingPromptReply(rawPromptRequest, stopWrite);
+
+    if (!stopWritten && ownsCancelledTurn()) {
+      publishStopped();
+      await this.cleanupInitializedProcessConnection({ graceMs: 250 });
     }
   }
 
