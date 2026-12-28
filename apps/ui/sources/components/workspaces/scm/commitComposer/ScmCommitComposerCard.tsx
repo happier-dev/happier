@@ -276,7 +276,7 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                         textAlignVertical: 'top' as any,
                     }}
                 />
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8 }}>
                     {generatorEnabled ? (
                         <IconButton
                             variant="plain"
@@ -343,8 +343,8 @@ export const ScmCommitComposerCard = React.memo((props: ScmCommitComposerCardPro
                             ? <ActivitySpinner size={iconMatchedSpinnerSize(COMPOSER_GLYPH_SIZE_PX)} color={props.theme.colors.text.secondary} />
                             : undefined}
                         onPress={() => onCommit(trimmedMessage)}
-                        // In a narrow pane the change count shortens first, then a branch in the label; the button stays whole.
-                        style={{ flexShrink: 1, minWidth: 0, maxWidth: '80%' }}
+                        // The change count shortens first. A narrow row gives Commit its own line, where a long branch still shortens.
+                        style={{ marginStart: 'auto', maxWidth: '100%' }}
                     />
                 </View>
             </View>
