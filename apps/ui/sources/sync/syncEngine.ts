@@ -126,7 +126,7 @@ import { InvalidateSync, SupersededOperationError } from '@/utils/sessions/sync'
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { captureSessionReactionAccountLifetime } from '@/sync/api/session/sessionMessageReactions';
+import { admitSessionMessageReactionPage, captureSessionReactionAccountLifetime } from '@/sync/api/session/sessionMessageReactions';
 import { PauseController } from '@/utils/timing/pauseController';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { consumeActionOperationSnapshotPush } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
@@ -785,6 +785,7 @@ import {
     fetchAndApplyOlderMessages,
     handleDeleteSessionSocketUpdate,
     handleNewMessageSocketUpdate,
+    type PrefetchedSessionMessagesPage,
 } from './engine/sessions/syncSessions';
 import {
     advanceOrdinarySessionListFrontier,
@@ -1610,7 +1611,7 @@ class Sync {
     private sessionListScrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
     private sessionListScrollIdleResolvers: Array<() => void> = [];
     private messagesSync = new Map<string, InvalidateSync & {
-        stageInitialPage: (read: () => SessionMessagesPageV1 | undefined) => void;
+        stageInitialPage: (read: () => PrefetchedSessionMessagesPage | undefined) => void;
     }>();
     private readonly sessionTranscriptReadControllers = new Map<string, Set<AbortController>>();
     private activeServerSessionIds = new Set<string>();
@@ -5067,6 +5068,7 @@ class Sync {
                     if (DEBUG_SESSION_HYDRATE) {
                         log.log(`[sessionHydrate] fetching session by id ${normalized}`);
                     }
+                    const reactionOrder = admitSessionMessageReactionPage();
                     const result = await fetchSessionByIdWithServerScope({
                         sessionId: normalized,
                         serverId: preferredServerId,
@@ -5160,7 +5162,7 @@ class Sync {
                     if (initialPage && hydratedSession && storage.getState().sessionMessages[normalized]?.isLoaded !== true) {
                         this.getOrCreateMessagesSync(normalized).stageInitialPage(() => (
                             isHydrationCurrent() && readHydrationSession(normalized) === hydratedSession
-                                ? initialPage : undefined
+                                ? { page: initialPage, reactionOrder } : undefined
                         ));
                     }
                     // A newer metadata push can retire the rotation caller's read. The exact
@@ -13164,7 +13166,7 @@ class Sync {
         return true;
     }
 
-    private fetchMessages = (sessionId: string, takeInitialPage?: () => SessionMessagesPageV1 | undefined): Promise<void> =>
+    private fetchMessages = (sessionId: string, takeInitialPage?: () => PrefetchedSessionMessagesPage | undefined): Promise<void> =>
         this.withTranscriptRetentionLifetime(sessionId, async signal => {
             const isCurrent = this.createServerScopeGuard();
             const serverId = storage.getState().sessions[sessionId]?.serverId;
@@ -13195,7 +13197,7 @@ class Sync {
             }
         });
 
-    private fetchMessagesInternal = async (sessionId: string, takeInitialPage: (() => SessionMessagesPageV1 | undefined) | undefined, signal: AbortSignal) => {
+    private fetchMessagesInternal = async (sessionId: string, takeInitialPage: (() => PrefetchedSessionMessagesPage | undefined) | undefined, signal: AbortSignal) => {
         // Decide what to fetch from the transcript this client has already received: live rows
         // still waiting for their frame are applied first, so a gap fetch starts at the covered prefix.
         const settling = settleReceivedSessionMessages(sessionId);
@@ -15715,7 +15717,7 @@ class Sync {
         private getOrCreateMessagesSync(sessionId: string) {
             let ex = this.messagesSync.get(sessionId);
             if (!ex) {
-                let initialPage: (() => SessionMessagesPageV1 | undefined) | undefined;
+                let initialPage: (() => PrefetchedSessionMessagesPage | undefined) | undefined;
                 const queue = new InvalidateSync(() => this.fetchMessages(sessionId, () => {
                     const page = initialPage;
                     initialPage = undefined;
@@ -15732,7 +15734,7 @@ class Sync {
                     shouldRetry: shouldRetrySyncInvalidation,
                 });
                 ex = Object.assign(queue, {
-                    stageInitialPage: (read: () => SessionMessagesPageV1 | undefined) => { initialPage = read; },
+                    stageInitialPage: (read: () => PrefetchedSessionMessagesPage | undefined) => { initialPage = read; },
                 });
                 this.messagesSync.set(sessionId, ex);
             }

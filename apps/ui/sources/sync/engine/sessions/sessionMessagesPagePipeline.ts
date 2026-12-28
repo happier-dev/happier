@@ -5,7 +5,7 @@ import type { DecryptOptions } from '@/sync/encryption/encryptor';
 import type { OnOpenedToolOutput } from '@/sync/encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
-import { publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
+import { admitSessionMessageReactionPage, publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
@@ -427,6 +427,7 @@ export async function runSessionMessagesPagePipeline(params: {
     purpose: MessagePagePurpose;
     page: SessionMessagesPageRequest;
     prefetchedPage?: SessionMessagesPageV1;
+    prefetchedReactionOrder?: number;
     lifecyclePolicy: LifecyclePolicy;
     getSessionEncryption: (sessionId: string) => SessionMessagesEncryption | null;
     isSessionKnown?: (sessionId: string) => boolean;
@@ -461,6 +462,7 @@ export async function runSessionMessagesPagePipeline(params: {
         && resolveSessionMessagesEncryption(params) === encryption;
     if (params.shouldStartPage?.(isCurrent) === false) return skippedSupersededResult(params.page.direction);
 
+    const reactionOrder = params.prefetchedReactionOrder ?? admitSessionMessageReactionPage();
     const data = params.prefetchedPage ?? await fetchSessionMessagesPageWithTelemetry({
         sessionId: params.sessionId,
         purpose: params.purpose,
@@ -711,7 +713,7 @@ export async function runSessionMessagesPagePipeline(params: {
         const reactionEncryption = encryption && typeof (encryption as Partial<SessionReactionEncryption>).openMessageReaction === 'function'
             ? (encryption as unknown as SessionReactionEncryption)
             : null;
-        void publishSessionMessagePageReactions(params.reactionLifetime, params.sessionId, data.messages, reactionEncryption);
+        void publishSessionMessagePageReactions(params.reactionLifetime, params.sessionId, data.messages, reactionEncryption, reactionOrder);
     }
 
     const appliedMessageIds: string[] = new Array(normalizedMessages.length);

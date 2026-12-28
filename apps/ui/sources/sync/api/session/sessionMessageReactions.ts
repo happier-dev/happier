@@ -44,10 +44,17 @@ const EMPTY_STATE: SessionMessageReactionState = Object.freeze({ reactions: EMPT
 
 type Listener = () => void;
 const listenersByKey = new Map<string, Set<Listener>>();
-const pendingOpenings = new Map<string, symbol>();
+const pendingOpenings = new Map<string, number>();
+let reactionOrder = 0;
+
+export function admitSessionMessageReactionPage(): number {
+    return ++reactionOrder;
+}
+
+type OrderedReactionState = Readonly<{ order: number; state: SessionMessageReactionState }>;
 const reactionsByScope = new Map<string, Readonly<{
     lifetime: ServerAccountScopeLifetime;
-    values: Map<string, SessionMessageReactionState>;
+    values: Map<string, OrderedReactionState>;
     dispose: () => void;
 }>>();
 
@@ -74,7 +81,7 @@ export function readSessionMessageReactionState(scope: ServerAccountScope | null
     if (!scope) return EMPTY_STATE;
     return reactionsByScope.get(serverAccountScopeKeySuffix(scope))?.values.get(
         serverAccountScopedResourceKey(scope, sessionId, messageId),
-    ) ?? EMPTY_STATE;
+    )?.state ?? EMPTY_STATE;
 }
 
 function readOwnedSessionMessageReactions(
@@ -85,7 +92,7 @@ function readOwnedSessionMessageReactions(
     if (!lifetime) return EMPTY_REACTIONS;
     const entry = reactionsByScope.get(serverAccountScopeKeySuffix(lifetime.scope));
     if (entry?.lifetime !== lifetime) return EMPTY_REACTIONS;
-    return entry.values.get(serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId))?.reactions ?? EMPTY_REACTIONS;
+    return entry.values.get(serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId))?.state.reactions ?? EMPTY_REACTIONS;
 }
 
 export function setSessionMessageReactions(
@@ -96,26 +103,39 @@ export function setSessionMessageReactions(
     availability: SessionMessageReactionState['availability'] = 'ready',
 ): void {
     if (!lifetime?.isCurrent()) return;
+    commitSessionMessageReactions(lifetime, serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId),
+        reactions, availability, ++reactionOrder, true);
+}
+
+function commitSessionMessageReactions(
+    lifetime: ServerAccountScopeLifetime,
+    key: string,
+    reactions: readonly OpenedMessageReactionV1[],
+    availability: SessionMessageReactionState['availability'],
+    order: number,
+    rememberEmpty: boolean,
+): void {
+    if (!lifetime.isCurrent()) return;
     const scopeKey = serverAccountScopeKeySuffix(lifetime.scope);
-    const key = serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId);
-    pendingOpenings.delete(key);
     const values = reactionsByScope.get(scopeKey)?.values;
-    if (reactions.length === 0 && availability === 'ready') {
-        if (!values?.delete(key)) return;
-    } else {
-        const previous = values?.get(key);
-        const retained = retainDeep(previous, { reactions, availability });
-        if (retained === previous) return;
-        if (!values) {
-            const ownedValues = new Map([[key, retained]]);
-            const retirement = lifetime.onRetire(() => {
-                reactionsByScope.delete(scopeKey);
-                for (const ownedKey of ownedValues.keys()) notifyKey(ownedKey);
-            });
-            reactionsByScope.set(scopeKey, { lifetime, values: ownedValues, dispose: retirement.dispose });
-        } else values.set(key, retained);
+    const previous = values?.get(key);
+    const interruptedOpening = pendingOpenings.delete(key);
+    const before = previous?.state ?? EMPTY_STATE;
+    const state = reactions.length === 0 && availability === 'ready' ? EMPTY_STATE : retainDeep(before, { reactions, availability });
+    // Remember a confirmed removal even though readers see the same shared empty state.
+    // Ordinary unreacted page rows need no entry unless an earlier opening must be retired.
+    if (!previous && !interruptedOpening && state === EMPTY_STATE && !rememberEmpty) return;
+    const entry = { order, state };
+    if (values) values.set(key, entry);
+    else {
+        const ownedValues = new Map([[key, entry]]);
+        const retirement = lifetime.onRetire(() => {
+            reactionsByScope.delete(scopeKey);
+            for (const ownedKey of ownedValues.keys()) notifyKey(ownedKey);
+        });
+        reactionsByScope.set(scopeKey, { lifetime, values: ownedValues, dispose: retirement.dispose });
     }
-    notifyKey(key);
+    if (state !== before) notifyKey(key);
 }
 
 export function clearSessionMessageReactions(): void {
@@ -183,29 +203,35 @@ async function openAndPublishSessionFacts(
     messageId: string,
     facts: readonly ReactionFactV1[],
     encryption: SessionReactionEncryption | null,
-    keepUnavailable: boolean,
+    source: 'page' | 'mutation',
+    order: number,
 ): Promise<readonly OpenedMessageReactionV1[]> {
+    const key = lifetime?.isCurrent() ? serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId) : null;
+    if (key !== null && lifetime && source === 'page') {
+        const previous = reactionsByScope.get(serverAccountScopeKeySuffix(lifetime.scope))?.values.get(key);
+        if ((pendingOpenings.get(key) ?? 0) > order || (previous?.order ?? 0) > order) return EMPTY_REACTIONS;
+    }
     if (facts.length === 0) {
-        setSessionMessageReactions(lifetime, sessionId, messageId, EMPTY_REACTIONS);
+        if (key !== null && lifetime) {
+            commitSessionMessageReactions(lifetime, key, EMPTY_REACTIONS, 'ready', order, source === 'mutation');
+        }
         return EMPTY_REACTIONS;
     }
 
-    const key = lifetime?.isCurrent() ? serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId) : null;
-    const opening = Symbol();
-    if (key !== null) pendingOpenings.set(key, opening);
+    if (key !== null) pendingOpenings.set(key, order);
     let availability: SessionMessageReactionState['availability'] = 'ready';
     try {
         const opened = await openSessionFacts(messageId, facts, encryption).catch((error: unknown) => {
-            if (!keepUnavailable || !(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+            if (source !== 'page' || !(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
             availability = 'encrypted_content_unavailable';
             return readOwnedSessionMessageReactions(lifetime, sessionId, messageId);
         });
-        if (key !== null && pendingOpenings.get(key) === opening) {
-            setSessionMessageReactions(lifetime, sessionId, messageId, opened, availability);
+        if (key !== null && lifetime && pendingOpenings.get(key) === order) {
+            commitSessionMessageReactions(lifetime, key, opened, availability, order, source === 'mutation');
         }
         return opened;
     } finally {
-        if (key !== null && pendingOpenings.get(key) === opening) pendingOpenings.delete(key);
+        if (key !== null && pendingOpenings.get(key) === order) pendingOpenings.delete(key);
     }
 }
 
@@ -215,9 +241,10 @@ export async function publishSessionMessagePageReactions(
     sessionId: string,
     messages: readonly Readonly<{ id: string; reactions?: readonly ReactionFactV1[] }>[],
     encryption: SessionReactionEncryption | null,
+    order = admitSessionMessageReactionPage(),
 ): Promise<void> {
     await Promise.all(messages.map((message) =>
-        openAndPublishSessionFacts(lifetime, sessionId, message.id, message.reactions ?? [], encryption, true),
+        openAndPublishSessionFacts(lifetime, sessionId, message.id, message.reactions ?? [], encryption, 'page', order),
     ));
 }
 
@@ -303,7 +330,8 @@ export async function mutateSessionMessageReaction(input: Readonly<{
         const parsed = MessageReactionMutationResponseV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'failed', errorCode: 'outcome_unknown' };
         const opened = await openAndPublishSessionFacts(
-            accountLifetime, sessionId, messageId, parsed.data.facts, encryptionMode === 'e2ee' ? encryption : null, false,
+            accountLifetime, sessionId, messageId, parsed.data.facts, encryptionMode === 'e2ee' ? encryption : null,
+            'mutation', ++reactionOrder,
         );
         return {
             kind: 'succeeded',

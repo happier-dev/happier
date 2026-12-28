@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
 import {
     clearSessionMessageReactions,
+    mutateSessionMessageReaction,
+    useSessionMessageReactions,
     readSessionMessageReactions,
     setSessionMessageReactions,
 } from '@/sync/api/session/sessionMessageReactions';
@@ -62,6 +67,92 @@ describe('Plan E Session reaction page clearing and wake event presentation', ()
         });
 
         expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toEqual([]);
+    });
+
+    it.each(['remove', 'add'] as const)('keeps a confirmed %s after an older HTTP page and after reopening the transcript', async (operation) => {
+        const scope = { serverId: 'message-page-home', accountId: 'alice' };
+        const sessionId = 'sess-1';
+        const messageId = 'msg-1';
+        const lifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+        const target = { targetKind: 'session_message', targetId: messageId, actorId: scope.accountId } as const;
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const equalityToken = deriveMessageReactionEqualityTokenV1(target, reaction, null);
+        const fact: ReactionFactV1 = { ...target, equalityToken, encryptedPayload: { t: 'plain', v: reaction } };
+        const previous = operation === 'remove' ? [fact] : [];
+        const confirmed = operation === 'remove' ? [] : [fact];
+        const page = (reactions: ReactionFactV1[]) => Response.json({
+            messages: [{
+                id: messageId,
+                seq: 1,
+                createdAt: 1_700_000_000_000,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Ship it?' } } },
+                ...(reactions.length ? { reactions } : {}),
+            }],
+            hasMore: false,
+        });
+        const sessionReceivedMessages = new Map<string, Map<string, number>>();
+        const readPage = (request: () => Promise<Response>) => runSessionMessagesPagePipeline({
+            sessionId,
+            purpose: 'initial',
+            page: { direction: 'initial', scope: 'main', requestPath: '/v1/sessions/sess-1/messages' },
+            reactionLifetime: lifetime,
+            lifecyclePolicy: 'emit',
+            sessionEncryptionMode: 'plain',
+            getSessionEncryption: () => null,
+            request,
+            sessionReceivedMessages,
+            applyMessages: () => {},
+            log: { log: () => {} },
+        });
+        await readPage(async () => page(previous));
+        const mountTranscriptReaction = () => renderHook(
+            () => useSessionMessageReactions(scope, sessionId, messageId).reactions.map((item) => item.equalityToken),
+        );
+        const open = await mountTranscriptReaction();
+        const response = createDeferred<Response>();
+        const started = createDeferred<void>();
+        const stalePage = page(previous);
+        const inFlight = readPage(() => {
+            started.resolve();
+            return response.promise;
+        });
+        try {
+            expect(open.getCurrent()).toEqual(previous.map((item) => item.equalityToken));
+            await Promise.race([started.promise, inFlight.then(() => { throw new Error('Page finished before HTTP request'); })]);
+            await act(async () => {
+                const outcome = await mutateSessionMessageReaction({
+                    sessionId,
+                    messageId,
+                    actorId: scope.accountId,
+                    accountLifetime: lifetime,
+                    encryptionMode: 'plain',
+                    encryption: null,
+                    change: operation === 'remove' ? { operation, equalityToken } : { operation, reaction },
+                    request: async () => Response.json({ facts: confirmed }),
+                });
+                expect(outcome.kind).toBe('succeeded');
+            });
+            const expected = confirmed.map((item) => item.equalityToken);
+            expect(open.getCurrent()).toEqual(expected);
+            await act(async () => {
+                response.resolve(stalePage);
+                await inFlight;
+            });
+            expect.soft(open.getCurrent(), 'after the older HTTP page arrived').toEqual(expected);
+        } finally {
+            response.resolve(stalePage);
+            await inFlight;
+            await open.unmount();
+        }
+        // Reopening a retained transcript mounts a fresh subscriber to the same Session and message.
+        const reopened = await mountTranscriptReaction();
+        try {
+            expect(reopened.getCurrent(), 'after reopening the transcript').toEqual(confirmed.map((item) => item.equalityToken));
+            await act(async () => { await readPage(async () => page(previous)); });
+            expect(reopened.getCurrent(), 'after a newly admitted page').toEqual(previous.map((item) => item.equalityToken));
+        } finally {
+            await reopened.unmount();
+        }
     });
 
     it('keeps ordinary text and renders only the admitted reaction through the transcript, Find, and copy paths', async () => {
