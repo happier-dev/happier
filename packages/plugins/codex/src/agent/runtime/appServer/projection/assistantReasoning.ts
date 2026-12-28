@@ -177,6 +177,20 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
     };
 
     return {
+        hasAssistantOutput(streamScopeId: string): boolean {
+            const prefix = `${streamScopeId}:`;
+            const planKey = buildPlanStateKey(streamScopeId);
+            for (const texts of [assistantTextByItemId, normalizedAssistantFinals]) {
+                for (const [key, text] of texts) {
+                    if ((key.startsWith(prefix) || key === planKey) && text.trim()) return true;
+                }
+            }
+            for (const pending of rawAssistantFinalByItemKey.values()) {
+                if (pending.streamScopeId === streamScopeId && pending.text.trim()) return true;
+            }
+            return false;
+        },
+
         observeStreamUpdate(
             update: CodexAppServerAssistantReasoningStreamUpdate,
             context: CodexAppServerAssistantReasoningProjectionContext,

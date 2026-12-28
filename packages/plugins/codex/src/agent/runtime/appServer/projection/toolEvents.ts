@@ -620,6 +620,9 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
     }
   };
   const projector = {
+    hasToolActivity(scopeId: string): boolean {
+      return (publishedByScope.get(scopeId)?.size ?? 0) > 0 || scopes.has(scopeId) || refusedReviews.has(scopeId);
+    },
     clear: () => {
       publishedByScope.clear();
       lateResultCallIdsByScope.clear();

@@ -179,12 +179,14 @@ describe('Codex native compaction control', () => {
       await f.notify('item/completed', { ...item, turnId: 'wrong-turn' });
       await f.notify('item/completed', item);
       await f.notify('item/completed', item);
-      await f.notify('turn/completed', { threadId: 'main', turn: { id: 'compact-turn', status: 'completed' } });
+      await f.notify('turn/completed', { threadId: 'main', turn: {
+        id: 'compact-turn', status: 'completed', error: null, items: [], itemsView: 'notLoaded',
+      } });
       expect(f.events.filter(event => event.kind === 'context-compaction')).toMatchObject([
         { compactionId: 'host-compact', trigger, phase: 'started' },
         { compactionId: 'host-compact', trigger, phase: 'completed' },
       ]);
-      expect(f.events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
+      expect(f.events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed')).toBe(false);
       expect(await f.runtime.send({ inputIds: ['next'], input: { text: 'Continue' }, delivery: { kind: 'newTurn', turnId: 'next-host' } }))
         .toMatchObject({ status: 'admitted' });
       await f.notify('turn/completed', { threadId: 'main', turn: { id: 'next-turn', status: 'completed' } });

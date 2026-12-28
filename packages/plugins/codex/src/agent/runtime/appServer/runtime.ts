@@ -317,7 +317,9 @@ type PendingTurn = {
   startUserMessageSeq: number | null;
   userMessageSeqs: number[];
   reportedSkillNames?: Set<string>;
-  interruptWhenProviderTurnIdArrives: boolean;
+  interruptRequested: boolean;
+  stoppedByPromptHookTurnId?: string;
+  publishedGeneratedMedia?: true;
   providerOperationIdentity: CodexConnectedServiceRuntimeIdentity | null;
   providerAccountScope: CodexActiveProviderAccount['accountScope'];
   failureSettling?: boolean;
@@ -746,7 +748,7 @@ function readCodexAppServerUsageLimitQuotaScope(value: unknown) {
 function buildCodexAppServerTurnFailureIssue(
   error: Error,
   activeTurn?: PendingTurn,
-  promptHookFeedback?: string,
+  failurePreview?: string,
 ): CodexAppServerRuntimeIssue {
   const failureCause = readCodexAppServerFailureCause(error);
   const failureDiagnostic = readCodexAppServerTurnFailureDiagnostic(error);
@@ -772,7 +774,7 @@ function buildCodexAppServerTurnFailureIssue(
     source: readCodexAppServerRuntimeIssueSource(error),
     occurredAt: Date.now(),
     agentId: 'codex',
-    failureCause: promptHookFeedback ? { ...failureCause, providerErrorMessage: promptHookFeedback } : failureCause,
+    failureCause: failurePreview ? { ...failureCause, providerErrorMessage: failurePreview } : failureCause,
     ...(limitClassification ? { usageLimit: {
       v: 1,
       resetAtMs: typeof limitClassification.resetsAtMs === 'number' ? limitClassification.resetsAtMs : null,
@@ -783,7 +785,7 @@ function buildCodexAppServerTurnFailureIssue(
       ...(limitCategory.success ? { limitCategory: limitCategory.data } : {}),
     } } : {}),
     ...(activeTurn?.agentTurnId ? { agentTurnId: activeTurn.agentTurnId } : {}),
-    sanitizedPreview: promptHookFeedback ?? (authenticationRequired ? error.message
+    sanitizedPreview: failurePreview ?? (authenticationRequired ? error.message
       : usageLimit ? 'Codex usage limit reached. Try another connected account or try again after your limit resets.'
       : modelUnavailable ? (refusedModelId
         ? `The connected account cannot use model '${refusedModelId}'. Choose another model.`
@@ -859,7 +861,7 @@ function createPendingTurn(
     providerPrompt,
     startUserMessageSeq,
     userMessageSeqs,
-    interruptWhenProviderTurnIdArrives: false,
+    interruptRequested: false,
     providerOperationIdentity,
     providerAccountScope: undefined,
     promise,
@@ -2062,14 +2064,20 @@ export function createCodexAppServerRuntime(
     return published;
   };
 
-  const publishGeneratedMediaFromNotification = (method: string, notificationParams: unknown): void => {
-    if (method !== 'item/completed' || !params.host.publishGeneratedMedia) return;
+  const publishGeneratedMediaFromNotification = (
+    method: string,
+    notificationParams: unknown,
+    activeTurn: PendingTurn | null,
+  ): void => {
+    if (disposed || method !== 'item/completed' || !params.host.publishGeneratedMedia) return;
+    if (!activeTurn && (!threadId || readThreadId(notificationParams) !== threadId)) return;
     const item = readProviderEventItemRecord(notificationParams);
     const itemId = readProviderEventItemId(notificationParams);
     if (!item || !itemId || publishedGeneratedMediaItemIds.has(itemId)) return;
     const candidate = extractCodexGeneratedMediaCandidate(itemId, item);
     if (!candidate) return;
     publishedGeneratedMediaItemIds.add(itemId);
+    if (activeTurn) activeTurn.publishedGeneratedMedia = true;
     void params.host.publishGeneratedMedia(candidate).catch((error: unknown) => {
       params.host.logger.debug('Codex app-server generated media publication failed (ignored)', {
         code: 'codex_generated_media_publish_failed',
@@ -2284,6 +2292,21 @@ export function createCodexAppServerRuntime(
     // Item notifications are the normal projection path, while the terminal
     // summary supplies the authoritative assistant item when those receipts are absent.
     if (status === 'completed') projectCompletedTurnSummaryItems(notificationParams);
+    const activeTurn = pendingTurn;
+    const terminalTurn = readRecord(readRecord(notificationParams)?.turn);
+    // An unloaded summary is also normal after streamed output. Use the same
+    // turn's projected evidence before the terminal paths release it.
+    if (status === 'completed' && !lengthStop && terminalTurn?.status === 'completed'
+      && terminalTurn.error === null && Array.isArray(terminalTurn.items) && terminalTurn.items.length === 0
+      && activeTurn.providerPrompt && !activeTurn.compaction && !activeTurn.interruptRequested
+      && activeTurn.stoppedByPromptHookTurnId !== readTurnId(notificationParams)
+      && !activeTurn.publishedGeneratedMedia
+      && !assistantReasoningProjector.hasAssistantOutput(activeTurn.sessionTurnId)
+      && !toolEventProjector.hasToolActivity(activeTurn.sessionTurnId)) {
+      const preview = 'The agent finished without returning an answer.';
+      failPendingTurn(new Error(preview), undefined, preview);
+      return;
+    }
     // Exact late tool results retain their original correlation independently.
     finishPendingTurn(status, notificationParams, lengthStop);
   };
@@ -2291,7 +2314,7 @@ export function createCodexAppServerRuntime(
   const failPendingTurn = (
     error: Error,
     failure = createCodexAppServerTurnFailure({ value: error, providerConnectionId: params.initialProviderConnectionId }),
-    promptHookFeedback?: string,
+    failurePreview?: string,
   ): void => {
     const activeTurn = pendingTurn;
     if (!activeTurn || activeTurn.failureSettling) return;
@@ -2305,7 +2328,7 @@ export function createCodexAppServerRuntime(
     }
     // The provider's sentence may repeat the conversation: the issue carries it to the person, the log never does.
     const { providerErrorMessage: _providerMessage, ...diagnostic } = readCodexAppServerFailureCause(failure);
-    const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn, promptHookFeedback);
+    const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn, failurePreview);
     Object.assign(error, { runtimeIssueV1: issue });
     activeTurn.failureSettling = true;
     publishSteerAvailability();
@@ -2678,21 +2701,24 @@ export function createCodexAppServerRuntime(
       const reasonKind = run.status === 'blocked' ? 'feedback' : run.status === 'stopped' ? 'stop' : null;
       if (!reasonKind) return;
       const hookTurnId = readTurnId(notificationParams);
-      const blockedTurn = reasonKind === 'feedback' && hookTurnId && readThreadId(notificationParams)
+      const hookTurn = hookTurnId && readThreadId(notificationParams)
         && notificationMatchesPendingTurn(notificationParams) ? pendingTurn : null;
       const messages = run.entries.flatMap(entry => {
         const output = readRecord(entry);
         const message = output?.kind === reasonKind ? trimStringValue(output.text) : null;
         return message ? [redactBugReportSensitiveText(message)] : [];
       });
-      if (blockedTurn && hookTurnId) {
-        // A blocking hook can precede a nominally successful terminal notification.
-        blockedTurn.failureEvidence = {
-          kind: 'promptHook',
-          agentTurnId: hookTurnId,
-          feedback: messages.join(' ').slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH).trim(),
-        };
-        return;
+      if (hookTurn && hookTurnId) {
+        if (reasonKind === 'feedback') {
+          // A blocking hook can precede a nominally successful terminal notification.
+          hookTurn.failureEvidence = {
+            kind: 'promptHook',
+            agentTurnId: hookTurnId,
+            feedback: messages.join(' ').slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH).trim(),
+          };
+          return;
+        }
+        hookTurn.stoppedByPromptHookTurnId = hookTurnId;
       }
       for (const message of messages) publishNotice(notificationParams, { type: 'message', message }, true);
     });
@@ -2803,23 +2829,28 @@ export function createCodexAppServerRuntime(
         const providerTurnId = readProviderEventTurnId(notificationParams);
         if ((method === 'item/completed' || method === 'rawResponseItem/completed')
           && providerTurnId && terminatedProviderTurnIds.has(providerTurnId)) {
+          publishGeneratedMediaFromNotification(method, notificationParams, null);
           publishToolEventsFromNotification(method, notificationParams);
           return;
         }
-        if (!adoptProviderTurnFromActivity(notificationParams, {
+        const activeTurn = adoptProviderTurnFromActivity(notificationParams, {
           allowUnownedAdoption: method === 'item/agentMessage/delta'
             || method === 'item/plan/delta'
             || method === 'turn/diff/updated'
             || method === 'item/reasoning/summaryTextDelta'
             || method === 'item/reasoning/textDelta'
             || method === 'item/started',
-        })) return;
-        if (pendingTurn?.compaction) {
+        });
+        if (!activeTurn) {
+          if (!pendingTurn) publishGeneratedMediaFromNotification(method, notificationParams, null);
+          return;
+        }
+        if (activeTurn.compaction) {
           if (method === 'item/started' || method === 'item/completed') {
             const item = readRecord(readRecord(notificationParams)?.item);
             const itemId = trimStringValue(item?.id);
             if (item?.type === 'contextCompaction' && itemId) {
-              pendingTurn.compaction.observeItem(itemId, method === 'item/completed');
+              activeTurn.compaction.observeItem(itemId, method === 'item/completed');
             }
           }
           return;
@@ -2847,7 +2878,7 @@ export function createCodexAppServerRuntime(
         if (method === 'item/started') {
           publishProviderNativeUserMessage(notificationParams);
         }
-        publishGeneratedMediaFromNotification(method, notificationParams);
+        publishGeneratedMediaFromNotification(method, notificationParams, activeTurn);
         publishToolEventsFromNotification(method, notificationParams);
         observeAssistantReasoningNotification(method, notificationParams);
       });
@@ -3588,7 +3619,7 @@ export function createCodexAppServerRuntime(
       nativeReadyThreadId = activeTurn.threadId;
       publishThreadIdentity(activeTurn.threadId);
       activeTurn.providerStartAcknowledged = true;
-      if (activeTurn.interruptWhenProviderTurnIdArrives) {
+      if (preAckCancelledTurns.has(activeTurn)) {
         if (agentTurnId) {
           terminatedProviderTurnIds.set(agentTurnId, activeTurn.sessionTurnId);
           await requestCodexTurnInterrupt({
@@ -3743,9 +3774,9 @@ export function createCodexAppServerRuntime(
       setActive(false);
       return;
     }
+    activeTurn.interruptRequested = true;
     const agentTurnId = activeTurn.agentTurnId;
     if (!agentTurnId) {
-      activeTurn.interruptWhenProviderTurnIdArrives = true;
       preAckCancelledTurns.add(activeTurn);
       flushAssistantReasoningProjection('abort');
       settlePendingTurnAgentTurnIdObservation(activeTurn);

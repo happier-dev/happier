@@ -1041,13 +1041,30 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       },
     }));
 
+    const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
+    emitNotification('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'turn-1', status: 'completed', error: null, items: [], itemsView: 'notLoaded' },
+    });
+    await expect(completion).resolves.toBeUndefined();
+    emitNotification('item/completed', {
+      ...notification,
+      item: { ...notification.item, id: 'late-image' },
+    });
+    expect(publishGeneratedMedia).toHaveBeenCalledTimes(2);
+    expect(publishGeneratedMedia).toHaveBeenLastCalledWith(expect.objectContaining({ itemId: 'late-image' }));
+
+    await runtime.send({ v: 1, text: 'continue' }, { turnId: 'codex-turn-next' });
+    emitNotification('item/completed', { ...notification, turnId: 'turn-2' });
+    expect(publishGeneratedMedia).toHaveBeenCalledTimes(2);
+
     await runtime.dispose();
     emitNotification('item/completed', {
       ...notification,
       item: { ...notification.item, id: 'image-after-dispose' },
     });
     await Promise.resolve();
-    expect(publishGeneratedMedia).toHaveBeenCalledTimes(1);
+    expect(publishGeneratedMedia).toHaveBeenCalledTimes(2);
   });
 
   it('attributes only actual request auth and reports unknown native attribution after an in-turn account switch', async () => {
