@@ -302,13 +302,15 @@ export function rebindRequesterAccountActionContext(
     requesterAccountProjection: { value: projection, enumerable: false },
   });
   const verifiedRequester = readRetainedVerifiedExternalActionRequester(previous);
-  // Enriching private Account ports keeps the admitted root's proof. A copied
-  // descriptor, a different token or a changed signed binding cannot confer it.
-  const bound = verifiedRequester && authorization.token === previous.token
-    && sameStrictJsonValue(authorization.binding, previous.binding)
+  const approvedData = approvedAskPluginData.get(previous);
+  // Enriching private Account ports keeps the exact admitted root's proof and Ask values.
+  const sameRoot = (verifiedRequester || approvedData) && authorization.token === previous.token
+    && sameStrictJsonValue(authorization.binding, previous.binding);
+  const bound = verifiedRequester && sameRoot
     ? retainVerifiedExternalActionRequester({ authorization: carrier, isCurrent: verifiedRequester.isCurrent,
       ...(verifiedRequester.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}) })
     : carrier;
+  if (approvedData && sameRoot) approvedAskPluginData.set(bound, approvedData);
   Object.defineProperty(projection, requesterActionContext, {
     value: Object.freeze({ ...context, authorization: bound }), enumerable: false,
   });

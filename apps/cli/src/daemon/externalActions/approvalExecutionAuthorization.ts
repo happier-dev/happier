@@ -10,7 +10,7 @@ import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryptio
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
-import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, retainApprovedAskPluginData, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitOwnAccountAction, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
@@ -277,6 +277,13 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       const actionsSettings = workflowRequester ? workflowRequester.actionsSettings : authorization.invocationTransportKey ? undefined
         : readRequesterAccountActionContext(authorization)?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
           ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
+      const decidingRequester = input.requesterAccountContext;
+      const approvedAsk = decidingRequester?.invocation?.requesterPolicy?.approvedAsk;
+      const decision = decidingRequester?.authorization.binding.approvalDecisionAdmission;
+      if (decidingRequester && approvedAsk && decision?.decision === 'approve'
+        && approvedAsk.artifactId === decision.artifactId && approvedAsk.actionId === request.approvedAction?.actionId) {
+        retainApprovedAskPluginData(authorization, decidingRequester.authorization);
+      }
       return { ...prepared, ...(actionsSettings ? { actionsSettings } : {}),
         signExternalActionApprovalInput: ({ actionId, input: approvedInput, target, requesterConfirmation, sessionTargetsV1 }) =>
           signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
