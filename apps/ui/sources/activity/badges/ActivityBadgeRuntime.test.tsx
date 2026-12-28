@@ -45,6 +45,10 @@ let changelogUnreadValue = false;
 // Home has answered yet", which the runtime treats as "do not write the badge".
 const DEFAULT_BADGE_HOME_MEMBERSHIP: Readonly<Record<string, readonly string[]>> = { 'server-1': [] };
 const DEFAULT_BADGE_HOME_QUERY_STATES = {};
+const ANSWERED_HOME_QUERY_STATE = {
+    requestedQueryKey: 'personal', appliedQueryKey: 'personal', appliedSourceKind: 'query', phase: 'ready', hasNext: true, attentionHasNext: false,
+};
+let personalSessionQueryStatesValue: Readonly<Record<string, typeof ANSWERED_HOME_QUERY_STATE>> = DEFAULT_BADGE_HOME_QUERY_STATES;
 let personalSessionMembershipValue: Readonly<Record<string, readonly string[]>> = DEFAULT_BADGE_HOME_MEMBERSHIP;
 let rejectBroadActivitySourceRead = false;
 let rejectBroadLocalSettingsRead = false;
@@ -211,7 +215,7 @@ vi.mock('@/activity/source/useActivityAttentionSource', () => ({
 vi.mock('@/activity/source/activityPersonalSessionMembership', () => ({
     useActivityPersonalSessionMembership: () => ({
         membershipByServerId: personalSessionMembershipValue,
-        statesByServerId: DEFAULT_BADGE_HOME_QUERY_STATES,
+        statesByServerId: personalSessionQueryStatesValue,
         coverageComplete: true,
     }),
 }));
@@ -269,6 +273,7 @@ describe('ActivityBadgeRuntime', () => {
         updateAvailableValue = false;
         changelogUnreadValue = false;
         personalSessionMembershipValue = DEFAULT_BADGE_HOME_MEMBERSHIP;
+        personalSessionQueryStatesValue = DEFAULT_BADGE_HOME_QUERY_STATES;
         rejectBroadActivitySourceRead = false;
         rejectBroadLocalSettingsRead = false;
         rejectBroadAccountSettingsRead = false;
@@ -797,6 +802,7 @@ describe('ActivityBadgeRuntime', () => {
             'server-1': [],
             'server-2': [personalAttention.id],
         };
+        personalSessionQueryStatesValue = { 'server-1': ANSWERED_HOME_QUERY_STATE, 'server-2': ANSWERED_HOME_QUERY_STATE };
 
         const { ActivityBadgeRuntime } = await import('./ActivityBadgeRuntime');
 

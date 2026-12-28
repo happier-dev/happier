@@ -69,6 +69,100 @@ async function prepare(enabled: boolean) {
     return { serverId, hook, scopes, reads, signals };
 }
 
+it('writes the combined badge from the first page of every Home, without reading the rest', async () => {
+    const { Platform } = await import('react-native');
+    const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    try {
+        const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { ActivityBadgeRuntime } = await import('@/activity/badges/ActivityBadgeRuntime');
+        const { listServerProfiles, removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const activeId = await homes.addHome({ name: 'Active', serverUrl, accountId: 'alice', currentAccount: true });
+        const secondaryId = await homes.addHome({ name: 'Other', serverUrl: 'https://activity-badge-other.test', accountId: 'bob', currentAccount: true });
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
+        const row = (serverId: string, ownerAccountId: string, id: string, unread: boolean) => {
+            const session = createSessionFixture({ id, serverId, ownerAccountId, seq: unread ? 3 : 1, encryptionMode: 'plain',
+                access: createSessionAccessFixture('owner'), viewer: createSessionViewerFixture(unread ? {
+                    readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: 100 },
+                    attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' },
+                } : {}) });
+            return { ...createPlainSessionByIdResponseFixture(session).session, ownerAccountId, viewer: session.viewer };
+        };
+        for (const [serverId, accountId] of [[activeId, 'alice'], [secondaryId, 'bob']] as const) {
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+            homes.answer(serverId, '/v2/sessions', { body: { sessions: [], hasNext: false, nextCursor: null } });
+            homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+            homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });
+            homes.answer(serverId, mutePath, { body: { scopes: [] } });
+            const head = row(serverId, accountId, `${accountId}-head`, serverId === activeId);
+            const attention = row(serverId, accountId, 'waiting', true);
+            homes.answer(serverId, '/v2/sessions/query', { select: input => {
+                const query = SessionListQueryV1Schema.parse(input);
+                const isPartial = !query.cursor && !query.attentionCursor;
+                return { body: createSessionListSourceFixture({
+                    sessions: serverId === secondaryId ? [head, attention] : [head],
+                    hasNext: isPartial, nextCursor: isPartial ? encodeV2SessionListCursorV1(head.id) : null,
+                    attentionHasNext: false, attentionNextCursor: null,
+                }) };
+            } });
+        }
+        restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
+            credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
+            additionalRequestOrigins: ['https://activity-badge-other.test'],
+            configureSocket: configureConnectedServerSocketBoundary, request: createSessionReadBatchFetchBoundary(homes.request) });
+        await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+        for (const profile of listServerProfiles()) {
+            if (profile.id !== activeId && profile.id !== secondaryId
+                && profile.serverIdentityId !== activeId && profile.serverIdentityId !== secondaryId) {
+                await removeServerProfile(profile.id);
+            }
+        }
+        await homes.selectHomes([activeId, secondaryId]);
+        startConcurrentSessionCacheSync();
+        saveAccountSettings({ serverId: activeId, accountId: 'alice' }, settingsParse({}), 1);
+        saveAccountSettings({ serverId: secondaryId, accountId: 'bob' }, settingsParse({}), 1);
+        const setBadgeCountAsync = vi.fn(async () => true);
+        vi.spyOn(await import('@/utils/platform/loadExpoNotifications'), 'loadExpoNotifications')
+            .mockResolvedValue({ setBadgeCountAsync } as unknown as Awaited<ReturnType<typeof import('@/utils/platform/loadExpoNotifications').loadExpoNotifications>>);
+        const setBadgeEnabled = (enabled: boolean) => {
+            const { attentionDeviceOverridesV1 } = localSettingsParse({ attentionDeviceOverridesV1: { badge: { enabled } } });
+            getStorage().getState().applyLocalSettings({ attentionDeviceOverridesV1 }, { persist: false });
+        };
+        setBadgeEnabled(false);
+        const hook = await renderHook(() => useActivityPersonalSessionMembership(), {
+            wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>
+                <ActivityBadgeRuntime />
+                {children}
+            </ActivityPersonalSessionMembershipProvider>,
+        });
+        await vi.waitFor(() => {
+            expect(hook.getCurrent().statesByServerId[secondaryId]).toMatchObject({ phase: 'ready', hasNext: true });
+            expect(hook.getCurrent().membershipByServerId[secondaryId]).toEqual(['bob-head', 'waiting']);
+        });
+        const continuations = () => homes.requests.filter(({ path, input }) => {
+            if (path !== '/v2/sessions/query') return false;
+            const query = SessionListQueryV1Schema.parse(input);
+            return query.cursor !== undefined || query.attentionCursor !== undefined;
+        });
+        expect(continuations()).toHaveLength(0);
+        await act(async () => { setBadgeEnabled(true); });
+        await vi.waitFor(() => expect(setBadgeCountAsync).toHaveBeenLastCalledWith(2));
+        expect(hook.getCurrent().coverageComplete).toBe(false);
+        expect(continuations()).toHaveLength(0);
+    } finally {
+        stopConcurrentSessionCacheSync();
+        vi.restoreAllMocks();
+        Object.defineProperty(Platform, 'OS', platform);
+    }
+});
+
 it.each([false, true])('keeps unrelated arrivals at zero mute GETs and refreshes changed policy (Activity enabled: %s)', async enabled => {
     const { serverId, hook, scopes, reads } = await prepare(enabled);
     const baseline = reads();
