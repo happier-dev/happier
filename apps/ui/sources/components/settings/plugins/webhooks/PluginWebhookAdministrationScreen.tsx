@@ -23,6 +23,7 @@ import {
 } from '@/sync/api/plugins/webhooks/endpointActions';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
+    isPluginMachineExecutionOriginCandidateSelectable,
     type PluginMachineReleaseClassificationV1,
     type PluginMachineExecutionOriginCandidateV1,
 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
@@ -418,12 +419,9 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const selectedTargetIsCurrent = selectedTarget !== null
         && arePluginMachineMaterializationRefsEqual(selectedTarget, endpoint.targetMaterialization);
     const selectableOrigins = React.useMemo(() => selection.candidates.filter((candidate): candidate is PluginMachineExecutionOriginCandidateV1 => (
-        'materialization' in candidate
-        &&
-        candidate.validation.kind === 'admitted'
-        && candidate.releaseContent === 'matched'
-        && candidate.materialization.portableRelease
+        'materialization' in candidate && isPluginMachineExecutionOriginCandidateSelectable(candidate)
     )), [selection.candidates]);
+    const pinnedTargetUnavailable = selection.state.kind === 'unavailable' && selection.state.storedTarget != null;
     const targetSelection = React.useMemo(() => ({ ...selection, candidates: selectableOrigins }), [selection, selectableOrigins]);
 
     return (
@@ -468,7 +466,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     onRevision={acknowledgeSendersRevision}
                 />
             </ExpandableItem>
-            {selectableOrigins.length > 1 ? (
+            {(selectableOrigins.length > 1 || (selectableOrigins.length === 1 && pinnedTargetUnavailable)) ? (
                 <Item
                     title={t('settingsPlugins.webhookAdministration.selectTarget')}
                     mode="info"
