@@ -28,7 +28,7 @@ import { createWorkspaceNavigationAdapter, workspaceMoveKeepsTab, type Workspace
 import { setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
 import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
-import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
+import { stepWorkspaceNavigation, type WorkspaceNavigationEntry } from './workspaceNavigationHistory';
 import { useWorkspaceDisplayLayout, useWorkspaceState } from './useWorkspaceState';
 import { useWorkspaceTabSync } from './useWorkspaceTabSync';
 import { useWorkspaceFocusedRoute, WorkspaceNavigationProvider, type WorkspaceNavigationContextValue, type WorkspacePhoneControls, type WorkspaceDestinationTitle } from './WorkspaceNavigationContext';
@@ -305,17 +305,23 @@ export function WorkspaceProvider(props: Readonly<{
         if (!isCurrentUiOwner()) return;
         runNavigation(() => { if (isCurrentUiOwner()) operation(); }, undefined, keepsTab);
     }, [isCurrentUiOwner]);
-    const guardTraversal = React.useCallback((direction: -1 | 1, proceed: () => void, intent?: NavigationDepartureIntent) => {
-        if (!isCurrentUiOwner()) return false;
-        return runGuardedNavigation(() => {
-            if (!isCurrentUiOwner()) return;
-            const state = latest.current.owner.getState();
-            const tabId = state.groups[state.focusedGroupId].activeTabId;
-            if (direction === -1 && backSteps.current.get(tabId)?.()) return;
-            proceed();
-        }, intent);
-    }, [isCurrentUiOwner]);
     const runtime = React.useMemo(() => {
+        const activeTabId = () => {
+            const state = latest.current.owner.getState();
+            return state.groups[state.focusedGroupId].activeTabId;
+        };
+        const guardTraversal = (direction: -1 | 1, proceed: () => void, intent?: NavigationDepartureIntent, entry?: WorkspaceNavigationEntry) => {
+            if (!isCurrentUiOwner()) return false;
+            // A tab-local Back step can leave its editor before workspace history moves.
+            const retainsDraft = entry && (direction !== -1 || !backSteps.current.has(activeTabId()))
+                ? keepsTab(navigation => navigation.acceptUrl(hrefForDestinationRef(latest.current.catalog, entry.target) ?? '/', entry))
+                : undefined;
+            return runGuardedNavigation(() => {
+                if (!isCurrentUiOwner()) return;
+                if (direction === -1 && backSteps.current.get(activeTabId())?.()) return;
+                proceed();
+            }, intent, retainsDraft);
+        };
         // Hosted web destinations keep their transport across width changes.
         const hostsBrowserHistory = !props.appWindow && !phoneTransport && Platform.OS === 'web' && typeof window !== 'undefined';
         const mirror = (href: string, entry?: WorkspaceNavigationEntry, transition?: WorkspacePageTransition, replace?: boolean) => {
@@ -360,12 +366,10 @@ export function WorkspaceProvider(props: Readonly<{
                 accept: (href, entry, position) => adapter.acceptUrl(href, entry, position),
                 guard: guardTraversal,
                 needsGuard: (direction) => {
-                    const state = latest.current.owner.getState();
-                    const tabId = state.groups[state.focusedGroupId].activeTabId;
                     const guard = getActiveUnsavedChangesGuard();
                     return Boolean(guard && !guard.ignoreRef?.current
                         && (guard.isDirtyRef.current || guard.prepareGuard))
-                        || (direction === -1 && backSteps.current.has(tabId));
+                        || (direction === -1 && backSteps.current.has(activeTabId()));
                 },
             }) : null;
         let recentSessionPreviewKeepCount: number | undefined;
@@ -445,10 +449,16 @@ export function WorkspaceProvider(props: Readonly<{
             if (adapterInput.getState().tabs[tabId].preview) adapter.dispatch({ type: 'promoteTab', tabId });
             return true;
         };
-        const mounted = { adapter, keepsTab, browser, initialized: false, projectedHref: null as string | null,
+        const step = (direction: -1 | 1) => {
+            if (!isCurrentUiOwner()) return;
+            if (browser) adapter.step(direction);
+            else guardTraversal(direction, () => adapter.step(direction), 'history',
+                stepWorkspaceNavigation(adapter.history, direction).entry ?? undefined);
+        };
+        const mounted = { adapter, keepsTab, step, browser, initialized: false, projectedHref: null as string | null,
             admittedWindowLocation: null as Readonly<{ href: string; backTarget: DestinationRef }> | null };
         return mounted;
-    }, [guardTraversal, scopeKey, phoneTransport, Boolean(props.appWindow), props.appWindow?.chrome]);
+    }, [isCurrentUiOwner, scopeKey, phoneTransport, Boolean(props.appWindow), props.appWindow?.chrome]);
     const eligible = (inputPending ? displayDestination : routeDestination) !== null;
     const appWindowRef = React.useRef(props.appWindow);
     appWindowRef.current = props.appWindow;
@@ -799,11 +809,7 @@ export function WorkspaceProvider(props: Readonly<{
             if (!isCurrentUiOwner() || !latest.current.owner.getState().tabs[tabId]?.preview) return;
             runtime.adapter.dispatch({ type: 'promoteTab', tabId });
         };
-        const back = () => {
-            if (!isCurrentUiOwner()) return;
-            if (runtime.browser) runtime.adapter.step(-1);
-            else guardTraversal(-1, () => runtime.adapter.step(-1), 'history');
-        };
+        const back = () => runtime.step(-1);
         const canReturnToRetained = () => isCurrentUiOwner() && runtime.adapter.canReturnToRetained(tabId);
         const navigation: DestinationNavigation = {
             isFocusedDestination: (ref) => {
@@ -873,7 +879,7 @@ export function WorkspaceProvider(props: Readonly<{
         };
         tabNavigations.set(tabId, navigation);
         return navigation;
-    }, [guardTraversal, isCurrentUiOwner, nativeAppWindow, openHref, requestAppWindowOpen, runUiNavigation, runtime, tabNavigations]);
+    }, [isCurrentUiOwner, nativeAppWindow, openHref, requestAppWindowOpen, runUiNavigation, runtime, tabNavigations]);
     const phoneOnTab = phoneTabHref !== null;
     const phoneControls = React.useMemo<WorkspacePhoneControls | null>(() => {
         if (!phone || !owner.isReady) return null;
@@ -970,16 +976,8 @@ export function WorkspaceProvider(props: Readonly<{
             || action.type === 'moveTab' || action.type === 'splitTab' || action.type === 'reopenTab') runUiNavigation(() => runtime.adapter.dispatch(action), runtime.keepsTab(navigation => navigation.dispatch(action)));
         else runtime.adapter.dispatch(action);
     }, [activateTab, isCurrentUiOwner, props.appWindow?.record.windowId, runUiNavigation, runtime]);
-    const back = React.useCallback(() => {
-        if (!isCurrentUiOwner()) return;
-        if (runtime.browser) runtime.adapter.step(-1);
-        else guardTraversal(-1, () => runtime.adapter.step(-1), 'history');
-    }, [guardTraversal, isCurrentUiOwner, runtime]);
-    const forward = React.useCallback(() => {
-        if (!isCurrentUiOwner()) return;
-        if (runtime.browser) runtime.adapter.step(1);
-        else guardTraversal(1, () => runtime.adapter.step(1), 'history');
-    }, [guardTraversal, isCurrentUiOwner, runtime]);
+    const back = React.useCallback(() => runtime.step(-1), [runtime]);
+    const forward = React.useCallback(() => runtime.step(1), [runtime]);
     const navigation = React.useMemo<WorkspaceNavigationContextValue>(() => ({
         desktopPresentation: scope ? { ...scope, windowId: props.appWindow?.record.windowId ?? 'main',
             layoutId: props.appWindow?.record.layoutId ?? localOwner.windowId ?? undefined } : undefined,

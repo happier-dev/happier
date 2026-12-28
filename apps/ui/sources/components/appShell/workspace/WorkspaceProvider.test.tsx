@@ -3185,6 +3185,107 @@ describe('consumed workspace navigation owner', () => {
         expect({ distinct: longTab !== shortTab, visits }).toEqual({ distinct: true, visits: [shortTab, longTab, shortTab, longTab] });
     });
 
+    it.each(['browser', 'title strip'] as const)('keeps pinned drafts through Back and Forward by %s and asks for a real departure', async (control) => {
+        const initialHref = '/session/A1?serverId=home-a';
+        const location = new URL(initialHref, 'https://workspace.test');
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: initialHref }];
+        let index = 0;
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next };
+                location.href = new URL(next, location).href;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href });
+                index++;
+                location.href = new URL(href, location).href;
+            },
+            go(delta: number) {
+                index += delta;
+                location.href = new URL(entries[index]!.href, location).href;
+                window.dispatchEvent(new PopStateEvent('popstate', { state: entries[index]!.state }));
+            },
+        };
+        if (control === 'browser') {
+            boundary.platform = 'web';
+            installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        }
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const requestDecision = vi.fn(async () => 'keepEditing' as const);
+        function Draft(props: Readonly<{ tabId: string }>) {
+            const [text, setValue] = React.useState('');
+            const isDirtyRef = React.useRef(false);
+            const setText = (value: string) => {
+                isDirtyRef.current = value.length > 0;
+                setValue(value);
+            };
+            useUnsavedChangesBeforeRemoveGuard({ isDirty: text.length > 0, isDirtyRef, onContinue: () => {},
+                onDiscard: () => setText(''), requestDecision, tag: 'history-draft' });
+            return React.createElement('HistoryDraft', { tabId: props.tabId, text, setText });
+        }
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const state = navigation.state;
+            const group = state.groups[state.focusedGroupId];
+            return <>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
+                {group.tabIds.map(tabId => {
+                    const { target } = state.tabs[tabId];
+                    return <DestinationInstanceHost key={tabId} tabId={tabId} ref={target} pathname={hrefForDestinationRef(catalog, target) ?? '/'}
+                        focused={group.activeTabId === tabId} visible={group.activeTabId === tabId} navigation={navigation.navigationForTab(tabId)}>
+                        <Draft tabId={tabId} />
+                    </DestinationInstanceHost>;
+                })}
+            </>;
+        }}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+        const pin = (tabId: string) => navigation().dispatch({ type: 'setPinned', tabId, pinned: true });
+        const draft = (tabId: string) => screen.root.findAllByType('HistoryDraft').find(node => node.props.tabId === tabId)!.props;
+        const traverse = async (direction: -1 | 1) => {
+            if (control === 'browser') await act(async () => history.go(direction));
+            else await screen.pressByTestIdAsync(direction === -1 ? 'app-shell-back' : 'app-shell-forward');
+        };
+        const first = group().activeTabId;
+        await act(async () => {
+            await navigation().openHref('/session/A2?serverId=home-a', { tabId: first });
+            pin(first);
+            await navigation().openHref('/session/B1?serverId=home-a', { mode: 'newTab' });
+        });
+        const second = group().activeTabId;
+        expect(second).not.toBe(first);
+        await act(async () => pin(second));
+        await act(async () => draft(second).setText('second tab draft'));
+        await traverse(-1);
+        expect(requestDecision).not.toHaveBeenCalled();
+        expect(group().activeTabId).toBe(first);
+        expect(draft(second).text).toBe('second tab draft');
+
+        await act(async () => draft(first).setText('first tab draft'));
+        await traverse(-1);
+        expect(requestDecision).toHaveBeenCalledOnce();
+        expect(navigation().state.tabs[first].target.params.id).toBe('A2');
+        await traverse(1);
+        expect(requestDecision).toHaveBeenCalledOnce();
+        expect(group().activeTabId).toBe(second);
+        expect(draft(first).text).toBe('first tab draft');
+
+        const consumeBackStep = vi.fn(() => true);
+        const unregisterBackStep = navigation().registerBackStep(second, consumeBackStep);
+        await traverse(-1);
+        expect(requestDecision).toHaveBeenCalledTimes(2);
+        expect(consumeBackStep).not.toHaveBeenCalled();
+        expect(group().activeTabId).toBe(second);
+        unregisterBackStep();
+
+        await act(async () => { navigation().closeTab(group().id, second); });
+        expect(requestDecision).toHaveBeenCalledTimes(3);
+        expect(group().activeTabId).toBe(second);
+        expect(draft(second).text).toBe('second tab draft');
+    });
+
     it.each(['home', 'back', 'forward'] as const)('continues the title strip %s through the real workspace after one discard decision', async (operation) => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => <>
@@ -3581,20 +3682,29 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => {
             expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: { href: '/session/A3?serverId=home-a', mode: 'newTab' } })).toMatchObject({ ok: true });
         });
+        const thirdTabId = group().activeTabId;
+        expect(thirdTabId).not.toBe(editorTabId);
         await act(async () => {
             expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.activate', input: { tabId: editorTabId! } })).toMatchObject({ ok: true });
         });
         expect(group().activeTabId).toBe(editorTabId);
         expect(asked()).toBe(0);
-        const before = navigation().state;
-        // Elsewhere in the same tab, Back and closing the tab all take the draft's page away.
+        // Moving to a different page in this tab would replace the draft.
+        const editorBeforeBack = navigation().state.tabs[editorTabId!];
         await act(async () => { navigation().navigationForTab(editorTabId!).push('/session/A4?serverId=home-a'); });
         expect(asked()).toBe(1);
+        expect(navigation().state.tabs[editorTabId!]).toBe(editorBeforeBack);
+        // Back returns to the third tab and leaves the editor and its draft in their own tab.
         await act(async () => { navigation().back(); });
-        expect(asked()).toBe(1);
+        expect(asked()).toBe(0);
+        expect(group().activeTabId).toBe(thirdTabId);
+        expect(navigation().state.tabs[editorTabId!]).toMatchObject({ target, preview: false });
+        expect(guard.isDirtyRef.current).toBe(true);
+        await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+        const beforeClose = navigation().state;
         await act(async () => { navigation().closeTab(group().id, editorTabId!); });
         expect(asked()).toBe(1);
-        expect(navigation().state).toBe(before);
+        expect(navigation().state).toBe(beforeClose);
         await act(async () => { navigation().activateTab(group().id, besideId); });
         await act(async () => { navigation().closeTab(group().id, editorTabId!); });
         expect(asked()).toBe(1);
