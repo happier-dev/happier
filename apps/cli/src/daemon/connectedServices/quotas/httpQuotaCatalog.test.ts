@@ -198,7 +198,7 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
       configurationMalformed = malformed;
       return malformed ? { ...profile, configurationRevision: malformedConfigurationRevision } : profile;
     },
-    invoke: (requested = { ...profile, configurationRevision: configuration.configurationRevision }) => invokeQuota({ runtime: owner, profile: requested, fetchTimeoutMs: null,
+    invoke: (requested: typeof profile = { ...profile, configurationRevision: configuration.configurationRevision }) => invokeQuota({ runtime: owner, profile: requested, fetchTimeoutMs: null,
       now: () => observedAtMs, beforeInvoke: () => 'basis-unchanged', assertProviderCallAllowed() {},
       recoverUnauthorized: recover, onTimeout() {},
     }),

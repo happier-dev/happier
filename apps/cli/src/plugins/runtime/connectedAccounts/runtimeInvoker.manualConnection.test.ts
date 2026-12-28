@@ -252,21 +252,22 @@ describe('manual Connected Account production invocation', () => {
             snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
                 loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(capturedCredentials) },
         }) : undefined;
-        const attemptApi = createConnectedAccountAttemptTransactionApiBoundary();
-        const readAttempt = attemptApi.read;
-        const replaceAttempt = attemptApi.replace;
+        const attemptBoundary = createConnectedAccountAttemptTransactionApiBoundary();
         let simulateReadOutageAfterCommit = false;
         let configurationCommitted = false;
-        attemptApi.read = async (input) => {
-            if (simulateReadOutageAfterCommit && configurationCommitted) {
-                throw new Error('Home temporarily unavailable after saving configuration');
-            }
-            return readAttempt(input);
-        };
-        attemptApi.replace = async (input) => {
-            const committed = await replaceAttempt(input);
-            if (simulateReadOutageAfterCommit) configurationCommitted = true;
-            return committed;
+        const attemptApi: typeof attemptBoundary = {
+            ...attemptBoundary,
+            read: async (input) => {
+                if (simulateReadOutageAfterCommit && configurationCommitted) {
+                    throw new Error('Home temporarily unavailable after saving configuration');
+                }
+                return attemptBoundary.read(input);
+            },
+            replace: async (input) => {
+                const committed = await attemptBoundary.replace(input);
+                if (simulateReadOutageAfterCommit) configurationCommitted = true;
+                return committed;
+            },
         };
         const durableTransactions = createQualifiedConnectedAccountAttemptTransactionAdapters({ credentials: capturedCredentials,
             getAccountEncryptionMode: async () => fixture.accountMode ?? 'plain', getMachineId: () => machineId,
