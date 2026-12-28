@@ -128,6 +128,8 @@ describe('Certificate first setup', () => {
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).not.toBe(true);
         // Turned off by hand it stays off, also while the address is edited, and the step says what is missing.
         await act(async () => { trust()?.onValueChange(false); });
+        await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, ''); });
+        expect(trust()?.value).toBe(false);
         await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.5'); });
         await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
         expect(trust()?.value).toBe(false);

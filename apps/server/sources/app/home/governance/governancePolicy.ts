@@ -323,7 +323,12 @@ async function assessAuthenticationPolicyChangeInTx(
 
     if (policy?.enabledMethodIds) {
         const knownIds = new Set(effective.decisions.map((decision) => decision.id));
-        if (policy.enabledMethodIds.some((id) => !knownIds.has(id))) return { valid: false };
+        // A missing method already in the policy can be retained or removed. It offers no actions
+        // until its provider returns, just as it did before this edit.
+        const storedIds = storedPolicy.authentication.status === "narrowed"
+            ? new Set(storedPolicy.authentication.policy.enabledMethodIds)
+            : new Set<string>();
+        if (policy.enabledMethodIds.some((id) => !knownIds.has(id) && !storedIds.has(id))) return { valid: false };
     }
     if (!effective.decisions.some((decision) => decision.allowedProvisionModes.length > 0)) return { valid: false };
     if (policy?.recommendedProvisioningMode

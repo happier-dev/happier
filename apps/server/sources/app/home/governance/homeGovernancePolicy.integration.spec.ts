@@ -15,6 +15,7 @@ import { clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv }
 import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
+import { readHomeGovernanceProjectionInTx } from "./homeGovernanceService";
 
 import {
     HOME_GOVERNANCE_POLICY_ID,
@@ -528,6 +529,61 @@ describe("Home governance policy singleton", () => {
             revision: 1,
             teamCreationPolicy: "self_service",
         });
+    });
+
+    it("keeps unavailable stored methods through save and restores certificate Connect after repair", async () => {
+        const owner = await createAccount("owner");
+        const env = {
+            ...POLICY_ENV,
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+        };
+        const enabledMethodIds = ["key_challenge", "mtls", "retired_method"];
+        // This is a stored policy left by a deployment that used to offer the retired method.
+        await db.homeGovernancePolicy.create({ data: {
+            id: HOME_GOVERNANCE_POLICY_ID, revision: 1, authenticationPolicy: { v: 1, enabledMethodIds },
+        } });
+        const read = (deployment: NodeJS.ProcessEnv) => inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+            viewerAccountId: owner, env: deployment, emailDeliveryReady: false, teamsEnabled: false,
+        }));
+        const unavailable = await read(env);
+        expect(unavailable).toMatchObject({
+            status: "ok", result: { authenticationOptions: { methods: expect.arrayContaining([
+                expect.objectContaining({ id: "mtls", fixedBy: "HAPPIER_FEATURE_AUTH_MTLS__ENABLED",
+                    actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: false })]) }),
+            ]) } },
+        });
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env, patch: {
+                expectedRevision: 1,
+                authenticationPolicy: { v: 1, enabledMethodIds, admission: "invitation_only" },
+            },
+        })).toMatchObject({ status: "applied" });
+
+        const repairedEnv = { ...env, HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1" };
+        const reopened = await read(repairedEnv);
+        expect(reopened).toMatchObject({
+            status: "ok", result: {
+                policy: { revision: 2, authentication: { status: "narrowed", enabledMethodIds } },
+                authenticationOptions: { methods: expect.arrayContaining([
+                    expect.objectContaining({ id: "mtls",
+                        actions: expect.arrayContaining([expect.objectContaining({ id: "connect", enabled: true })]) }),
+                ]) },
+            },
+        });
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env: repairedEnv, patch: {
+                expectedRevision: 2,
+                authenticationPolicy: { v: 1, enabledMethodIds: [...enabledMethodIds, "unlisted_method"], admission: "invitation_only" },
+            },
+        })).toMatchObject({ status: "invalid_policy" });
+        expect(await setHomeGovernancePolicy({
+            actorAccountId: owner, env: repairedEnv, patch: {
+                expectedRevision: 2,
+                authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "mtls"], admission: "invitation_only" },
+            },
+        })).toMatchObject({ status: "applied" });
     });
 
     it("reports a stale authentication-policy editor as a revision conflict before validating its draft", async () => {

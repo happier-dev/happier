@@ -226,8 +226,9 @@ function GatewayTrustPart(props: SectionProps) {
                         entry={proxiesEntry}
                         stageValues={stageTrustedProxies}
                         onEdit={(next) => {
-                            // Naming the first gateway is the yes to its certificates, unless the owner already saved an answer.
-                            if (trust?.source === 'default' && canWrite(editor, trust) && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
+                            // Supply the initial choice only when the owner has neither saved nor drafted one.
+                            if (trust?.source === 'default' && canWrite(editor, trust) && values[trust.key] === undefined
+                                && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
                                 editor.stage(trust.key, stagedBoolean(trust, true));
                             }
                         }}
@@ -263,7 +264,9 @@ function GatewayTrustPart(props: SectionProps) {
                                 value={draftedValue(trust, values) === true}
                                 disabled={!canWrite(editor, trust)}
                                 accessibilityLabel={t('homeGovernance.certificate.forwardedTrustChoice')}
-                                onValueChange={(next) => editor.stage(trust.key, stagedBoolean(trust, next))}
+                                onValueChange={(next) => editor.stage(trust.key, trust.source === 'default' && !next
+                                    ? { kind: 'value', value: false }
+                                    : stagedBoolean(trust, next))}
                             />
                         )}
                     />

@@ -135,18 +135,6 @@ function methodEffectivelyOn(method: AuthenticationMethod): boolean {
         && (action.enabled || (action.reason !== undefined && action.reason !== 'method_not_enabled')));
 }
 
-/**
- * A method's switch: a deployment lock or a missing prerequisite answers first,
- * then the stored list, then what the Home offers today. A method that lacks its
- * prerequisite reads as the stored list has it, so one left on can be turned off.
- */
-function methodOn(method: AuthenticationMethod, draft: SignInPolicyDraft): boolean {
-    if (method.unavailable) return draft.enabledMethodIds?.includes(method.id) === true;
-    if (method.fixedBy) return methodEffectivelyOn(method)
-        || method.actions.some((action) => action.id === 'connect' && action.enabled);
-    return draft.enabledMethodIds ? draft.enabledMethodIds.includes(method.id) : methodEffectivelyOn(method);
-}
-
 function methodRowsFor(options: HomeAuthenticationOptionsV1, draft: SignInPolicyDraft): readonly AuthenticationMethod[] {
     const offered = new Set(options.methods.map((method) => method.id));
     // A stored method the deployment no longer lists stays visible so it can be removed.
@@ -156,10 +144,13 @@ function methodRowsFor(options: HomeAuthenticationOptionsV1, draft: SignInPolicy
     return [...options.methods, ...retained];
 }
 
-function onMethodIds(rows: readonly AuthenticationMethod[], draft: SignInPolicyDraft, offered: ReadonlySet<string>): string[] {
-    return rows
-        .filter((method) => (offered.has(method.id) ? methodOn(method, draft) : draft.enabledMethodIds?.includes(method.id) === true))
-        .map((method) => method.id);
+function inheritedMethodOn(method: AuthenticationMethod): boolean {
+    return method.unavailable === undefined && (methodEffectivelyOn(method)
+        || (method.fixedBy !== undefined && method.actions.some(action => action.id === 'connect' && action.enabled)));
+}
+
+function onMethodIds(options: HomeAuthenticationOptionsV1, draft: SignInPolicyDraft): readonly string[] {
+    return draft.enabledMethodIds ?? options.methods.filter(inheritedMethodOn).map(method => method.id);
 }
 
 function accountModesView(draft: SignInPolicyDraft, options: HomeAuthenticationOptionsV1): readonly AccountMode[] {
@@ -322,11 +313,12 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const interactive = editable && !saving;
     const offered = new Set(options.methods.map((method) => method.id));
     const methodRows = methodRowsFor(options, selected);
-    const onIds = onMethodIds(methodRows, selected, offered);
-    const committedOnIds = onMethodIds(methodRows, committed, offered);
+    const onIds = onMethodIds(options, selected);
+    const committedOnIds = onMethodIds(options, committed);
     // A fixed Connect/Restore method must stay in the list, but is not a standalone sign-in method.
-    const workingOnIds = methodRows.filter((method) => onIds.includes(method.id)
+    const workingOn = options.methods.filter((method) => onIds.includes(method.id)
         && method.unavailable === undefined && (!method.fixedBy || methodEffectivelyOn(method)));
+    const lastWorkingMethodId = workingOn.length === 1 ? workingOn[0]?.id : undefined;
     const modes = accountModesView(selected, options);
     const valid = (selected.enabledMethodIds === null || selected.enabledMethodIds.length > 0)
         && modes.length > 0
@@ -342,7 +334,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     };
     const toggleMethod = (method: AuthenticationMethod) => {
         const on = onIds.includes(method.id);
-        if (on && method.unavailable === undefined && workingOnIds.length === 1) return;
+        if (method.id === lastWorkingMethodId) return;
         patch({ enabledMethodIds: on ? onIds.filter((id) => id !== method.id) : [...onIds, method.id] });
     };
 
@@ -382,7 +374,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             // Turning a method off was refused for a reason that belongs to it (a Team needs it, an Account would
             // be left without a way in): say so at its row and show it on again, as the Home still has it.
             const draft = pendingPolicy.draft;
-            const withdrawn = committedOnIds.filter((id) => !onMethodIds(methodRows, draft, offered).includes(id));
+            const withdrawn = committedOnIds.filter((id) => !onMethodIds(options, draft).includes(id));
             if (outcome.failure.code !== null && METHOD_WITHDRAWAL_REFUSALS.has(outcome.failure.code) && withdrawn.length > 0) {
                 const restored: SignInPolicyDraft = {
                     ...draft,
@@ -478,7 +470,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     const committedOn = committedOnIds.includes(method.id);
                     const locked = method.fixedBy !== undefined || (method.unavailable !== undefined && !on && !committedOn);
                     const canToggle = interactive && !locked && (!retained || on)
-                        && !(on && method.unavailable === undefined && workingOnIds.length === 1);
+                        && method.id !== lastWorkingMethodId;
                     const missingKeys = method.fixedBy ? [] : method.unavailable?.requires ?? [];
                     // Keys this Home can set itself lead to the row that sets them (DR-03); only keys
                     // the deployment alone provides are named, as chips.
@@ -509,12 +501,10 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     }
                     const subtitle = method.fixedBy || missingKeys.length > 0
                         ? undefined
-                        : method.unavailable
+                        : method.unavailable || retained
                             ? t('homeGovernance.signInPolicy.methodUnavailable')
-                            : retained
-                                ? t('homeGovernance.policyEditingUnavailable')
-                                : on ? problemActionsDescription(method)
-                                    : method.id === 'mtls' && committedOn ? t('homeGovernance.signInPolicy.withdrawal.certificateStops') : undefined;
+                            : on ? problemActionsDescription(method)
+                                : method.id === 'mtls' && committedOn ? t('homeGovernance.signInPolicy.withdrawal.certificateStops') : undefined;
                     return (
                         <React.Fragment key={method.id}>
                         <Item
@@ -533,7 +523,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             rightElement={(
                                 <Switch
                                     testID={`home-policy-auth-method:${method.id}-switch`}
-                                    value={on}
+                                    value={method.fixedBy ? inheritedMethodOn(method) : on}
                                     disabled={!canToggle}
                                     onValueChange={() => toggleMethod(method)}
                                 />
