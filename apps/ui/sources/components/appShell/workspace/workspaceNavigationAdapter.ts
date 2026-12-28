@@ -149,17 +149,18 @@ type WorkspaceNavigationAdapterInput = Readonly<{
 /** One navigation, run on the workspace or on a copy of it. `false`: it did not happen. */
 export type WorkspaceMove = (navigation: ReturnType<typeof createWorkspaceNavigationAdapter>, getState: () => WorkspaceState) => boolean | void;
 
-/** Whether `move` leaves `tabId` open on its page. It runs on a copy with that tab kept, so the real rules answer. */
-export function workspaceMoveKeepsTab(input: WorkspaceNavigationAdapterInput, tabId: string, move: WorkspaceMove): boolean {
+/** Predict a tab's fate using the real navigation rules, with that tab kept if possible. */
+export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, tabId: string, move: WorkspaceMove): 'kept' | 'departed' | 'unavailable' {
     const before = input.getState();
-    if (!before.tabs[tabId]) return false;
+    if (!before.tabs[tabId]) return 'unavailable';
     let state = reduceWorkspaceState(before, { type: 'promoteTab', tabId });
     const copy = createWorkspaceNavigationAdapter({ ...input, getState: () => state,
         dispatch: action => { state = reduceWorkspaceState(state, action); },
         transport: { commit: () => {} }, onChange: () => {}, prepareOpen: undefined });
     const moved = move({ ...copy, openHref: (href, options, ...rest) => copy.openHref(href, { ...options, onOpened: undefined }, ...rest) }, () => state);
+    if (moved === false) return 'unavailable';
     const kept = state.tabs[tabId];
-    return moved !== false && kept !== undefined && sameDestinationRef(kept.target, before.tabs[tabId].target);
+    return kept && sameDestinationRef(kept.target, before.tabs[tabId].target) ? 'kept' : 'departed';
 }
 
 export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapterInput) {

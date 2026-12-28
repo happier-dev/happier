@@ -2,6 +2,8 @@ import type { AppPaneContextValue } from '../panes/AppPaneContext';
 import { setActiveUnsavedChangesGuard, clearActiveUnsavedChangesGuard, type ActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { AppPaneProvider, useAppPaneContext } from '../panes/AppPaneProvider';
 import { invokeWorkspaceAction } from './workspaceActionRuntime';
+import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
+import type { WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
 import { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
@@ -94,6 +96,76 @@ afterEach(async () => {
 });
 
 describe('workspace open-in-place through real entries', () => {
+    it.each([
+        ['Provider', '/settings/providers/new?contributionKey=demo%2Fa', '/settings/providers/new?contributionKey=demo%2Fb'],
+        ['Models', '/settings/providers/a/models', '/settings/providers/b/models'],
+    ] as const)('protects the retained %s draft when an Action replaces its background tab', async (_editor, hrefA, hrefB) => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
+        let decision: 'keepEditing' | 'discard' = 'keepEditing';
+        function Draft() {
+            const [selection, select] = React.useState<string | null>(null);
+            const [endpoint, setEndpoint] = React.useState('');
+            const isDirtyRef = React.useRef(false);
+            useUnsavedChangesBeforeRemoveGuard({
+                isDirty: isDirtyRef.current, isDirtyRef, onContinue: () => {},
+                requestDecision: async () => decision,
+                onDiscard: () => { select(null); setEndpoint(''); },
+                tag: 'background-draft',
+            });
+            return React.createElement('AddressedDraft', { selection, endpoint, fill: () => {
+                isDirtyRef.current = true;
+                select('selection for A');
+                setEndpoint('https://draft-a.example/v1');
+            } });
+        }
+        let editorTabId: string | undefined;
+        function mountEditor(navigation: WorkspaceNavigationContextValue) {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            const tab = editorTabId ? navigation.state.tabs[editorTabId] : undefined;
+            const href = tab ? hrefForDestinationRef(catalog, tab.target) : null;
+            return <>
+                {React.createElement('NavigationJourney', { navigation })}
+                {tab && href && <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={href.split('?')[0]!}
+                    focused={group.activeTabId === tab.id} visible={group.activeTabId === tab.id}>
+                    <Draft />
+                </DestinationInstanceHost>}
+            </>;
+        }
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{mountEditor}</WorkspaceProvider>, { wrapper: TestAuth });
+        onTestFinished(() => screen.unmount());
+        const navigation = () => screen.root.findByType('NavigationJourney').props.navigation as WorkspaceNavigationContextValue;
+        const activeTab = () => navigation().state.groups[navigation().state.focusedGroupId].activeTabId;
+        const draft = () => screen.root.findByType('AddressedDraft').props;
+        const open = (href: string, mode: 'newTab' | 'preview', tabId?: string) =>
+            invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: { href, mode, ...(tabId ? { tabId } : {}) } });
+
+        await act(async () => { expect(await open(hrefA, 'newTab')).toEqual({ ok: true }); });
+        editorTabId = activeTab();
+        await screen.update(<WorkspaceProvider enabled catalog={catalog}>{mountEditor}</WorkspaceProvider>);
+        await act(async () => { draft().fill(); });
+        const targetA = navigation().state.tabs[editorTabId].target;
+        await act(async () => { expect(await open('/machines', 'newTab')).toMatchObject({ ok: true }); });
+        const otherTabId = activeTab();
+        expect(otherTabId).not.toBe(editorTabId);
+
+        await act(async () => {
+            expect(await open(hrefB, 'preview', editorTabId)).toMatchObject({ ok: false, errorCode: 'workspace_navigation_cancelled' });
+        });
+        expect(activeTab()).toBe(otherTabId);
+        expect(navigation().state.tabs[editorTabId].target).toEqual(targetA);
+        expect(draft()).toMatchObject({ selection: 'selection for A', endpoint: 'https://draft-a.example/v1' });
+
+        await act(async () => { navigation().navigationForTab(editorTabId!).replace(hrefB); });
+        expect(navigation().state.tabs[editorTabId].target).toEqual(targetA);
+        expect(draft()).toMatchObject({ selection: 'selection for A', endpoint: 'https://draft-a.example/v1' });
+
+        decision = 'discard';
+        await act(async () => { expect(await open(hrefB, 'preview', editorTabId)).toMatchObject({ ok: true }); });
+        expect(activeTab()).toBe(editorTabId);
+        expect(hrefForDestinationRef(catalog, navigation().state.tabs[editorTabId].target)).toBe(hrefB);
+        expect(draft()).toMatchObject({ selection: null, endpoint: '' });
+    });
+
     it('asks once before an Expo fallback and stays put when Save fails', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
         const href = '/new/pick/profile-edit';
