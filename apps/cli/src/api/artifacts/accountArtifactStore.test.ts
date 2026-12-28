@@ -966,12 +966,14 @@ describe('createAccountArtifactStore', () => {
     expect(getAccountEncryptionMode).not.toHaveBeenCalled();
   });
 
-  it('fails closed when signed Artifact authority has no admitted requester mode', async () => {
-    const store = createAccountArtifactStore({ credentials: { token: 'custodian', encryption: null },
+  it.each([{ artifactId: 'unadmitted' }, { creationSource: 'private-source' }])(
+    'fails closed when signed Artifact authority has no admitted requester mode (%j)', async identity => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
+    const store = createAccountArtifactStore({ credentials: { token, encryption: null },
       getAccountEncryptionMode: async () => 'plain' });
     mockGet.mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture() });
     mockPost.mockResolvedValue({ status: 200, data: { id: 'unadmitted', headerVersion: 1, bodyVersion: 1 } });
-    await expect(store.create({ artifactId: 'unadmitted', header: { kind: 'example.v1' }, body: 'private',
+    await expect(store.create({ ...identity, header: { kind: 'example.v1' }, body: 'private',
       authorizationHeaders: async () => ({ 'x-happier-action-execution-authorization': 'wire-only-root' }) }))
       .rejects.toMatchObject({ code: 'account_encryption_mode_unavailable' });
     expect(mockPost).not.toHaveBeenCalled();

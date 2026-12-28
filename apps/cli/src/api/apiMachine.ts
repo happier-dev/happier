@@ -10,6 +10,8 @@ import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '
 import type { SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
 import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
+import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { readMachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1, refreshCliActionAutomationsFromChangesV1 } from './actionAutomations';
@@ -9092,6 +9094,20 @@ export class ApiMachineClient {
                 }
                 signal.throwIfAborted();
                 if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) return;
+                const approvalIngress = this.externalActionIngressOwner;
+                const approvalReplay = approvalIngress?.executor.replayApprovedApprovalRequest;
+                const serverIdentityId = approvalReplay ? this.lifecycleDependencies.resolveCurrentServerIdentityId?.() : null;
+                if (approvalIngress && approvalReplay && serverIdentityId) {
+                    const approvalArtifactIds = new Set(changes.filter(change => change.kind === 'artifact'
+                        && artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
+                            Object.values(APPROVAL_ARTIFACT_KINDS_V1))).map(change => change.entityId));
+                    for (const artifactId of approvalArtifactIds) {
+                        signal.throwIfAborted();
+                        await approvalReplay({ artifactId, signal, publishRecordedResultForMachineId: this.machine.id,
+                            currentAccount: { accountId, serverId: approvalIngress.currentServerId, serverIdentityId } });
+                    }
+                    signal.throwIfAborted();
+                }
                 if (this.sessionChangePageListeners.size && sessionChanges.size) {
                     const page = [...sessionChanges.values()];
                     // Explicit withdrawals and the other page consumers run first.

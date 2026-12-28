@@ -207,6 +207,11 @@ export function deriveDeploymentReceiptDataKeyV1(contentRoot: Uint8Array, receip
   }
 }
 
+/** The key of an Approval created with its Account's content root. */
+export function deriveAccountApprovalDataKeyV1(contentRoot: Uint8Array, artifactId: string): Uint8Array {
+  return deriveContentRootChild(contentRoot, `happier:approval_artifact:v1:${JSON.stringify(artifactId)}`);
+}
+
 /** The creator's private Discussion uses the same content key on every attempt with the same creation id. */
 export function deriveDiscussionCreationDataKeyV1(contentRoot: Uint8Array, creation: Readonly<{
   homeId: string;

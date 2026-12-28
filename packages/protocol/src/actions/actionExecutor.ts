@@ -929,6 +929,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     artifactId: string;
     signal?: AbortSignal;
     callerAuthority?: ActionRequiredAuthority;
+    /** Installed Account feed only. Observe a finished result owing to this Machine's asking Session. */
+    publishRecordedResultForMachineId?: string;
     /** Current credential-bound host facts, never read from the approval or RPC operands.
      * Its Action settings are that same Account's current policy snapshot. */
     currentAccount?: Readonly<{ accountId: string; serverId: string; serverIdentityId: string; actionsSettings?: ActionsSettingsV1 }>;

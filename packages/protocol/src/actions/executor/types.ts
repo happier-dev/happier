@@ -3621,7 +3621,10 @@ export type ActionExecutorDeps = Readonly<{
   approvalsReadContinuation?: (args: Readonly<{
     accountId: string; actionId: ActionId; occurrence: string; context: ActionExecutorContext;
   }>) => Promise<Awaited<ReturnType<typeof import('../../approvals/creation.js').readApprovalRequestContinuationV1>> | null>;
-  approvalsGet?: (args: Readonly<{ artifactId: string; serverId?: string | null }>) => Promise<ParsedApprovalArtifactBodyV1['request'] | null>;
+  approvalsGet?: (args: Readonly<{ artifactId: string; serverId?: string | null;
+    /** Unattended Machine publication requires proof of creation with the Account's own key. */
+    requireAccountApprovalKey?: true;
+  }>) => Promise<ParsedApprovalArtifactBodyV1['request'] | null>;
   approvalsUpdate?: (args: Readonly<{ artifactId: string; request: ApprovalRequest; serverId?: string | null; context?: ActionExecutorContext;
     /** Lifecycle basis observed by the settling owner, checked before the existing Artifact revision CAS. */
     expectedStatus?: ApprovalRequest['status'];

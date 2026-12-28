@@ -26,7 +26,7 @@ import { hasResourceAccessLevelV1, type ResourceTeamShareScopeV1 } from '@happie
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1 } from '@happier-dev/transfers';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { deriveAccountPrivateArtifactCreateIdentityV1, derivePrivateArtifactSourceIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { isDeepStrictEqual } from 'node:util';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
@@ -95,7 +95,7 @@ import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabl
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { deriveDeploymentReceiptDataKeyV1, deriveWorkflowQuestionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountApprovalDataKeyV1, deriveDeploymentReceiptDataKeyV1, deriveWorkflowQuestionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { isWorkflowQuestionConfirmedV1, keepWorkflowQuestionRunV1, nameWorkflowQuestionRunV1, type WorkflowQuestionRunV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { artifactKindCarriesApprovalSessionHintV1, deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -1116,6 +1116,12 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   const deriveReceiptDataKey = ({ encryption, environmentId }: DeploymentReceiptCustody, artifactId: string) =>
     withResourceContentRoot(encryption, root => deriveDeploymentReceiptDataKeyV1(root, { environmentId, artifactId }));
+  const deriveApprovalDataKey = (artifactId: string): Uint8Array | undefined => {
+    const { encryption } = contentCredentials;
+    return encryption && hasResourceContentRoot(encryption)
+      ? withResourceContentRoot(encryption, root => deriveAccountApprovalDataKeyV1(root, artifactId))
+      : undefined;
+  };
   let carriedAskExpectation = params.reviewKey?.expected;
   // A computer that can seal to the person but not open their items keeps the keys of the questions it is waiting on.
   const ownQuestions = new Map<string, Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>>();
@@ -2092,12 +2098,26 @@ export function createAccountArtifactStore(params: Readonly<{
       },
     };
   };
-  const readUpdateBasis = async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1],
+  type UpdateReadOptions = NonNullable<Parameters<typeof projectStoredArtifact>[1]> & Readonly<{
+    requireAccountApprovalKey?: true;
+  }>;
+  const readUpdateBasis = async (artifactId: string, options?: UpdateReadOptions,
     readBasis = readStoredArtifact) => {
     const basis = await readBasis(artifactId, options);
     if (!basis) return null;
     return await withContentEditHistory(basis, options, async history => {
       const { stored, codec } = await timeWebLatencyPhase('artifact.read.open', () => openContentEditBasis(basis, options, history));
+      if (options?.requireAccountApprovalKey && codec.mode === 'plain') {
+        admitOwnItemPlainMode({ own: true, custody: readAccountE2eeCustody(params.credentials ?? contentCredentials) });
+      } else if (options?.requireAccountApprovalKey && codec.mode === 'e2ee') {
+        const expected = deriveApprovalDataKey(artifactId);
+        if (!expected) return null;
+        try {
+          if (!timingSafeEqual(codec.dataKey, expected)) return null;
+        } finally {
+          expected.fill(0);
+        }
+      }
       const artifact = await projectStoredArtifact(stored, options, codec, history);
       return { stored, codec, artifact };
     });
@@ -2114,22 +2134,14 @@ export function createAccountArtifactStore(params: Readonly<{
       || (params.reviewKey.artifactId !== undefined && (input.artifactId !== params.reviewKey.artifactId
         || !isReviewArtifactHeaderV1(input.header, params.reviewKey.artifactId)))))
       throw new ArtifactEncryptionMaterialUnavailableError();
-    const questions = isApprovalArtifactKindV1(input.header.kind) ? params.workflowQuestions : undefined;
+    const isApproval = isApprovalArtifactKindV1(input.header.kind);
+    const questions = isApproval ? params.workflowQuestions : undefined;
     // The Home names the Account mode. The guest's device already chose encryption when it sent this key.
     if (questions && (mode !== 'e2ee' || !input.artifactId)) throw new ArtifactEncryptionMaterialUnavailableError();
     const receipts = params.deploymentReceipts;
     if (receipts && (mode !== 'e2ee' || !input.artifactId || input.header.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1))
       throw new ArtifactEncryptionMaterialUnavailableError();
-    const codec = params.reviewKey
-      ? codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey)
-      : await createCodec({ credentials: contentCredentials, mode,
-        ...(receipts && input.artifactId ? { dataKey: deriveReceiptDataKey(receipts, input.artifactId) } : {}),
-        ...(questions && input.artifactId ? { dataKey: deriveQuestionDataKey(questions.key, input.artifactId) } : {}),
-        purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
-        sealAsOwner: input.sealAsOwner !== false
-          && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId)) && (input.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || input.header.kind === REVIEW_ARTIFACT_KIND_V1
-          || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || input.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1),
-        readAccountRecipient: readCreateOwnerSealRecipient });
+    if (mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
     let artifactId: string;
     let idScope = input.idScope;
     if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || input.noticeAccountId !== undefined) {
@@ -2143,19 +2155,30 @@ export function createAccountArtifactStore(params: Readonly<{
       }
       const occurrence = accountNoticeOccurrence(accountId, notice);
       artifactId = noticeSourceId
-        ?? await withSourceIdKey(codec.mode, key => derivePrivateArtifactSourceIdV1(occurrence, key), input);
+        ?? await withSourceIdKey(mode, key => derivePrivateArtifactSourceIdV1(occurrence, key), input);
       // `writeNotice` passes the id of a notice it has just looked for in the whole list.
       if (await fetchStored(artifactId, input.signal)
-        || noticeSourceId === undefined && await findRetainedNotice(accountId, occurrence, codec.mode, input.signal)) {
+        || noticeSourceId === undefined && await findRetainedNotice(accountId, occurrence, mode, input.signal)) {
         throw Object.assign(new Error('conflict'), { code: 'conflict' });
       }
     } else if (input.creationSource !== undefined) {
       if (!contentAccountId) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
       const { creationSource } = input;
-      ({ artifactId, idScope } = await withSourceIdKey(codec.mode,
+      ({ artifactId, idScope } = await withSourceIdKey(mode,
         key => deriveAccountPrivateArtifactCreateIdentityV1(contentAccountId, creationSource, key), input));
     } else artifactId = input.artifactId ?? randomUUID();
-    if (codec.mode === 'e2ee' && !contentCredentials.encryption && !params.reviewKey && !questions && isApprovalArtifactKindV1(input.header.kind))
+    const codec = params.reviewKey
+      ? codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey)
+      : await createCodec({ credentials: contentCredentials, mode,
+        dataKey: receipts ? deriveReceiptDataKey(receipts, artifactId)
+          : questions ? deriveQuestionDataKey(questions.key, artifactId)
+            : isApproval && mode === 'e2ee' ? deriveApprovalDataKey(artifactId) : undefined,
+        purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
+        sealAsOwner: input.sealAsOwner !== false
+          && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId)) && (input.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || input.header.kind === REVIEW_ARTIFACT_KIND_V1
+          || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || input.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1),
+        readAccountRecipient: readCreateOwnerSealRecipient });
+    if (codec.mode === 'e2ee' && !contentCredentials.encryption && !params.reviewKey && !questions && isApproval)
       ownQuestions.set(artifactId, { dataKey: codec.dataKey, dataEncryptionKey: codec.dataEncryptionKey });
     await validateHtmlContent(input.header, input, artifactId, input.signal);
     const content = await prepareWriteContent(codec, input);
@@ -2393,7 +2416,7 @@ export function createAccountArtifactStore(params: Readonly<{
     /** Prepare with this Account's existing codec; the domain transaction owns the only write. */
     prepareJsonUpdate,
     /** One operation's read/validate/CAS, without a second row/key fetch. */
-    readForUpdate: async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1]): Promise<AccountArtifactUpdateHandle | null> => {
+    readForUpdate: async (artifactId: string, options?: UpdateReadOptions): Promise<AccountArtifactUpdateHandle | null> => {
       const basis = await readUpdateBasis(artifactId, options);
       return basis ? buildUpdateHandle(basis.stored, basis.codec, basis.artifact, options) : null;
     },

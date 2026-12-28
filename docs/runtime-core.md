@@ -5141,15 +5141,23 @@ Deferred approval-result inputs retain the originating approval's admitted cause
 through protected host input admission, so a resumed Agent turn keeps its original
 requester. The deciding person's current input, focus and permission level do not
 replace that cause or grant permission to the resumed turn.
-For new deferred Session approvals, the deciding App or standalone CLI sends
+For deferred Session approvals, the deciding App or standalone CLI can send
 the terminal result to the recorded asking Session host. The effect retains its
-own placement. The receiving daemon uses the original Account's existing custody
-and the stable input identity `approval-result:<artifactId>`. An unavailable
-publication route records a typed delivery refusal, unless the Home can keep the
-answer for an away computer ([Pending delivery](pending-delivery.md)). Replaying the same decision
-can deliver after the host returns, and subsequent replays return the saved receipt
-unless a person presses **Send again**. Built-in and plugin Actions use this one
-publication: done, failed with its reason, or refused.
+own placement. The requester's own daemon can also send a terminal result when
+its Account change feed names the Artifact and the result has no delivery
+receipt, including when the feed catches up after reconnect. The publisher uses
+the recorded Home and asking Session Machine, the requesting Account's custody,
+and the stable input identity `approval-result:<artifactId>` on every path.
+For encrypted Accounts, the daemon's feed path also requires the approval data
+key to match the key derived from the Account content root and the Artifact ID.
+Other approval readers open the existing recipient envelope. A person can still
+read an approval and use **Send again** when the feed lacks this proof.
+For a Session on someone else's Machine, the requesting Account's App or
+standalone CLI provides the custody for publication. The Home can retain inputs
+already accepted for an away computer ([Pending delivery](pending-delivery.md)).
+A failed publication can record a typed delivery refusal. A person can retry
+delivery from the approval with **Send again**. Built-in and plugin Actions use
+the same publication flow for executed, failed, and rejected decisions.
 Spawn first-input handoffs preserve the invoking Action's admitted cause, including
 for plugin and automation callers. Original UI, voice and CLI inputs requiring
 Machine admission retain the authenticated Account requester before content

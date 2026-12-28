@@ -348,11 +348,11 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
     },
 
-    approvalsGet: async ({ artifactId, serverId }) => {
+    approvalsGet: async ({ artifactId, serverId, requireAccountApprovalKey }) => {
       setApprovalTraceArtifactId(artifactId);
       approvalUpdateBasisByArtifactId.delete(artifactId);
       const current = await accountArtifactStore.readForUpdate(artifactId, {
-        prepareRecipients: false,
+        prepareRecipients: false, requireAccountApprovalKey,
         ...(params.approvalAuthorizationHeaders ? { authorizationHeaders: params.approvalAuthorizationHeaders } : {}),
       });
       if (!current) return null;
