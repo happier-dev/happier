@@ -9,6 +9,7 @@ import { PROFILES_COLLECTION_ROOT } from '@/components/settings/profiles/profile
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -75,18 +76,22 @@ export function NewSessionStartAsContent(props: Props) {
   const crews = useStartAsCrewSource(crewSelection, onNewCrew, serverId);
 
   const project = crewSelection?.project ?? null;
-  const projectRows = project ? [...projectPresetRows(project, presets.source), ...crews.projectRows] : [];
-  const sections: StartAsSection[] = [
-    ...(projectRows.length > 0 ? [{
-      id: 'project',
-      title: project?.name ?? t('newSession.crewStart.project'),
-      leads: true,
-      source: { status: 'ready' as const, rows: projectRows },
-    }] : []),
-    { id: 'presets', title: t('newSession.startAs.presetsTitle'), description: t('newSession.startAs.presetsDescription'), source: presets.source },
-    ...(crewSelection ? [{ id: 'crews', title: t('newSession.startAs.crewsTitle'), description: t('newSession.startAs.crewsDescription'), source: crews.source }] : []),
-    ...(roleSelection ? [{ id: 'roles', title: t('newSession.startAs.rolesTitle'), description: t('newSession.startAs.rolesDescription'), source: roles }] : []),
-  ];
+  const hasCrewSelection = crewSelection !== undefined;
+  const hasRoleSelection = roleSelection !== undefined;
+  const sections = React.useMemo((): StartAsSection[] => {
+    const projectRows = project ? [...projectPresetRows(project, presets.source), ...crews.projectRows] : [];
+    return [
+      ...(projectRows.length > 0 ? [{
+        id: 'project',
+        title: project?.name ?? t('newSession.crewStart.project'),
+        leads: true,
+        source: { status: 'ready' as const, rows: projectRows },
+      }] : []),
+      { id: 'presets', title: t('newSession.startAs.presetsTitle'), description: t('newSession.startAs.presetsDescription'), source: presets.source },
+      ...(hasCrewSelection ? [{ id: 'crews', title: t('newSession.startAs.crewsTitle'), description: t('newSession.startAs.crewsDescription'), source: crews.source }] : []),
+      ...(hasRoleSelection ? [{ id: 'roles', title: t('newSession.startAs.rolesTitle'), description: t('newSession.startAs.rolesDescription'), source: roles }] : []),
+    ];
+  }, [project, presets.source, crews.projectRows, crews.source, roles, hasCrewSelection, hasRoleSelection]);
 
   const selected: StartAsChoice = crewSelection?.value ? { kind: 'crew', id: crewSelection.value }
     : roleSelection?.value ? { kind: 'role', id: roleSelection.value }
@@ -105,7 +110,7 @@ export function NewSessionStartAsContent(props: Props) {
     ...(props.folderLabel ? [{ id: 'folder', label: t('newSession.wizardSection.folder'), value: props.folderLabel }] : []),
   ], [props.folderLabel, props.machineName]);
 
-  const onChoose = (row: StartAsRow) => {
+  const onChoose = useEventCallback((row: StartAsRow) => {
     if (row.kind === 'role') roleSelection?.onChange(row.id);
     else if (row.kind === 'crew') crewSelection?.onChange(row.id);
     else if (row.id === DEFAULT_SESSION_PRESET_ID) profilesListProps.onPressDefaultEnvironment?.();
@@ -113,7 +118,11 @@ export function NewSessionStartAsContent(props: Props) {
       const profile = presets.profileById.get(row.id);
       if (profile) void onPressProfile?.(profile);
     }
-  };
+  });
+  const onEditAll = useEventCallback(() => {
+    if (crewSelection?.value) router.push(crewSettingsHref(CREWS_COLLECTION_ROOT, props.serverId ?? undefined));
+    else router.push(PROFILES_COLLECTION_ROOT);
+  });
 
   return (
     <StartAsPicker
@@ -122,10 +131,7 @@ export function NewSessionStartAsContent(props: Props) {
       selected={selected}
       composerFacts={composerFacts}
       onChoose={onChoose}
-      onEditAll={() => {
-        if (crewSelection?.value) router.push(crewSettingsHref(CREWS_COLLECTION_ROOT, props.serverId ?? undefined));
-        else router.push(PROFILES_COLLECTION_ROOT);
-      }}
+      onEditAll={onEditAll}
       editAllLabel={crewSelection?.value ? t('newSession.crewStart.editCrews') : undefined}
       pagination={crews.pagination}
       useOwnAccount={props.useOwnAccount}

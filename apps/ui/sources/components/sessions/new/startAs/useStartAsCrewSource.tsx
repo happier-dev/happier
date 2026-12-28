@@ -97,9 +97,9 @@ export function useStartAsCrewSource(
   }), [items, onNewCrew, toRow]);
   const source = items.length > 0 || (!pending && !failure) ? read : unread;
 
-  const projectRows = projectCrewIds.map((id): StartAsRow => {
+  const projectRows = React.useMemo(() => projectCrewIds.map((id): StartAsRow => {
     const tag = t('newSession.crewStart.projectCrew');
-    const crew = crews.items.find((item) => item.crewId === id);
+    const crew = items.find((item) => item.crewId === id);
     if (crew) return { ...toRow(crew), tag };
     const reference = references.get(id);
     if (reference?.kind === 'ready') {
@@ -119,7 +119,7 @@ export function useStartAsCrewSource(
           : t('projects.sessionDefaults.referenceUnavailable') }
         : { reason: t('common.loading'), pending: true },
     };
-  });
+  }), [items, projectCrewIds, references, toRow]);
 
   return {
     source,
