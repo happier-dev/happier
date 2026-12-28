@@ -115,6 +115,9 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
         translate: (key: string, params?: Record<string, unknown>) => {
+            if (key === 'systemStatus.sections.machinesOtherServer' && params) {
+                return `${key}:${String(params.server)}`;
+            }
             if (key === 'machine.runtimeSummary' && params) {
                 return `summary:${String(params.cliVersion ?? '')}:${String(params.daemonVersion ?? '')}:${String(params.daemonRing ?? '')}:${String(params.installationCount ?? '')}:${String(params.serviceCount ?? '')}:${String(params.warningCount ?? '')}`;
             }
@@ -399,6 +402,19 @@ describe('SystemStatusView runtime inventory', () => {
         expect(sections.some((node) => node.props.title !== 'systemStatus.sections.machinesActiveServer' && !String(node.props.title).includes('machinesActiveServer'))).toBe(false);
     });
 
+    it('shows a second Home only once when its inventory uses the portable identity', async () => {
+        const profileId = await home.addHome({ name: 'Studio Home', serverUrl: 'https://studio.example',
+            serverIdentityId: 'srv_studio', active: false });
+        expect(profileId).not.toBe('srv_studio');
+        state.machineListByServerId.srv_studio = [{ ...state.createMachine('Studio Machine'), id: 'studio' }];
+
+        const screen = await renderStatus();
+        const text = screen.getTextContent();
+        expect(text).toContain('systemStatus.sections.machinesOtherServer:Studio Home');
+        expect(text.match(/systemStatus\.sections\.machinesOtherServer/g)).toHaveLength(1);
+        expect(text.match(/Studio Machine/g)).toHaveLength(1);
+    });
+
     it('names same-named machines apart with the canonical machine-name owner and hides an idle voice row', async () => {
         const first = state.createMachine('Studio');
         const second = { ...state.createMachine('Studio'), id: 'machine-2' };
@@ -573,6 +589,26 @@ describe('SystemStatusView runtime inventory', () => {
             signal: expect.any(AbortSignal),
             serverId: 'srv_1',
         }));
+    });
+
+    it('reports a failed check while continuing to show the last daemon snapshot and its age', async () => {
+        const { invokeDiagnosticAction } = await import('../diagnosis/diagnosticsActionRuntime');
+        const screen = await renderStatus();
+        const check = () => invokeDiagnosticAction('diagnostics.daemons.check', {
+            context: { serverId: 'srv_1', runtimeAccountId: 'acct_1' },
+            request: home.request,
+            assertCurrent: () => {},
+        });
+        await act(async () => {
+            expect(await check()).toEqual({ status: 'completed', machines: [{ machineId: 'machine-1', status: 'ready' }] });
+        });
+        expect(screen.getTextContent()).toContain('systemStatus.machine.daemonAttributionAge');
+
+        machineCollectBugReportDiagnosticsMock.mockRejectedValue(new Error('Daemon disconnected'));
+        await act(async () => {
+            expect(await check()).toEqual({ status: 'completed', machines: [{ machineId: 'machine-1', status: 'error' }] });
+        });
+        expect(screen.getTextContent()).toContain('systemStatus.machine.daemonAttributionAge');
     });
 
     it('does not flag daemon attribution mismatch for loopback-equivalent Relay URLs', async () => {

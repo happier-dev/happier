@@ -23,6 +23,12 @@ export type MachineDoctorSnapshotState =
     | { status: 'ready'; snapshot: DoctorSnapshot; cachedAt: number; source: 'rpc' | 'cache' }
     | { status: 'error'; detail: string };
 
+export function isFreshMachineDoctorSnapshot(
+    state: MachineDoctorSnapshotState | undefined,
+): state is Extract<MachineDoctorSnapshotState, { status: 'ready' }> & { source: 'rpc' } {
+    return state?.status === 'ready' && state.source === 'rpc';
+}
+
 export type ReadMachineDoctorSnapshotInput = Readonly<{
     serverId: string;
     machineId: string;

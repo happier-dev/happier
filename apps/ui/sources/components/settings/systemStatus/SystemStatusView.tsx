@@ -55,9 +55,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useMountedDiagnosticAction } from '../diagnosis/useMountedDiagnosticAction';
 import type { DiagnosticInvocation } from '../diagnosis/diagnosticsActionRuntime';
-import { readMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/readMachineDoctorSnapshot';
-
-import type { MachineDoctorSnapshotState } from '@/components/machines/doctorSnapshot/readMachineDoctorSnapshot';
+import { isFreshMachineDoctorSnapshot, type MachineDoctorSnapshotState } from '@/components/machines/doctorSnapshot/readMachineDoctorSnapshot';
 import { MachineDoctorRuntimeInventorySection } from '@/components/machines/doctorSnapshot/MachineDoctorRuntimeInventorySection';
 import {
   buildMachineDoctorSnapshotTargetKey,
@@ -171,11 +169,13 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
 
   const refreshMachineAttribution = React.useCallback(async (invocation: DiagnosticInvocation) => {
     invocation.assertCurrent();
-    await fetchMachineDoctorSnapshots(activeServerMachineCheckTargets);
+    const results = new Map(await fetchMachineDoctorSnapshots(activeServerMachineCheckTargets));
     invocation.assertCurrent();
     return DiagnosticsActionOutputSchemas['diagnostics.daemons.check'].parse({ status: 'completed',
-      machines: activeServerMachineCheckTargets.map(target => ({ machineId: target.machineId,
-        status: readMachineDoctorSnapshot(target) ? 'ready' : 'error' })),
+      machines: activeServerMachineCheckTargets.map(target => {
+        const result = results.get(buildMachineDoctorSnapshotTargetKey(target));
+        return { machineId: target.machineId, status: isFreshMachineDoctorSnapshot(result) ? 'ready' : 'error' };
+      }),
     });
   }, [activeServerMachineCheckTargets, fetchMachineDoctorSnapshots]);
   const refreshingMachines = useMountedDiagnosticAction('diagnostics.daemons.check', execution, refreshMachineAttribution);
@@ -291,12 +291,15 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
   });
 
   const machineGroups = React.useMemo(() => {
-    const ids = new Set<string>();
-    ids.add(activeServerSnapshot.serverId);
-    for (const id of Object.keys(machineListByServerId)) ids.add(id);
-    // The active Home is known by its identity and by its saved profile; it is one Home, one machines section.
-    for (const sp of serverProfiles) if (sp.serverIdentityId !== activeServerSnapshot.serverId) ids.add(sp.id);
-    return Array.from(ids);
+    // Keep the address of the active Home or loaded inventory; saved profiles fill the remaining sections.
+    const seen = new Set<string>();
+    return [activeServerSnapshot.serverId, ...Object.keys(machineListByServerId), ...serverProfiles.map(profile => profile.id)]
+      .filter(serverId => {
+        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+        if (seen.has(scopeId)) return false;
+        seen.add(scopeId);
+        return true;
+      });
   }, [activeServerSnapshot.serverId, machineListByServerId, serverProfiles]);
 
   const serverProfileById = React.useMemo(() => {
