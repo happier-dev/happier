@@ -58,11 +58,21 @@ async (kit, requests) => {
   expect(requests[0]?.variables).toEqual({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId, commitSha: reviewedSha });
 }));
 
-it.each(['restored', 'refused', 'another deployment', 'nothing new'] as const)('names the deployment a Railway rollback created only when Railway proves it (%s)', async outcome => {
+it.each([
+  'restored', 'empty baseline', 'missing service', 'missing latest deployment', 'malformed latest deployment',
+  'failed confirmation', 'refused', 'another deployment', 'nothing new',
+] as const)('names the deployment a Railway rollback created only when Railway proves it (%s)', async outcome => {
   const requests: GraphqlRequest[] = [];
+  const restored = { ...providerObservation, id: 'restored', status: 'DEPLOYING', snapshotId: 'snapshot',
+    meta: { commitHash: reviewedSha, reason: 'rollback' } };
   const latest = {
     refused: null,
-    restored: { ...providerObservation, id: 'restored', status: 'DEPLOYING', snapshotId: 'snapshot', meta: { commitHash: reviewedSha, reason: 'rollback' } },
+    restored,
+    'empty baseline': restored,
+    'missing service': restored,
+    'missing latest deployment': restored,
+    'malformed latest deployment': restored,
+    'failed confirmation': restored,
     'another deployment': { ...providerObservation, id: 'pushed', status: 'BUILDING', snapshotId: 'other', meta: { commitHash: 'b'.repeat(40), reason: 'deploy' } },
     // An earlier rollback to the same version was already the latest one.
     'nothing new': { ...providerObservation, id: 'current', snapshotId: 'snapshot', meta: { commitHash: reviewedSha, reason: 'rollback' } },
@@ -71,10 +81,17 @@ it.each(['restored', 'refused', 'another deployment', 'nothing new'] as const)('
     expect(request.credentialBinding).toMatchObject({ purpose: 'cloud-api' });
     const payload = JSON.parse(new TextDecoder().decode(request.body)) as GraphqlRequest;
     requests.push(payload);
+    if (outcome === 'failed confirmation' && payload.query.includes('ReadLatestDeployment')) throw new Error('Connection lost');
+    const before = outcome === 'missing service' ? null
+      : outcome === 'missing latest deployment' ? railwayServiceInstance
+      : { ...railwayServiceInstance, latestDeployment: outcome === 'empty baseline' || outcome === 'failed confirmation' ? null
+        : outcome === 'malformed latest deployment' ? {} : { id: 'current' } };
     const data = payload.query.includes('deploymentRollback') ? { deploymentRollback: outcome !== 'refused' }
       : payload.query.includes('ReadDeployment') ? { deployment: { ...providerObservation, snapshotId: 'snapshot' },
-          serviceInstance: { ...railwayServiceInstance, latestDeployment: { id: 'current' } } }
-        : { serviceInstance: { ...railwayServiceInstance, latestDeployment: latest } };
+          serviceInstance: before }
+        : payload.query.includes('ObserveDeployment') ? { deployment: restored,
+          serviceInstance: { ...railwayServiceInstance, latestDeployment: { id: restored.id }, activeDeployments: [{ id: restored.id }] } }
+          : { serviceInstance: { ...railwayServiceInstance, latestDeployment: latest } };
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data })) };
   } });
   const input = { ...lifecycle, priorDeployment: { environmentId: 'environment', deploymentId: 'prior',
@@ -82,9 +99,16 @@ it.each(['restored', 'refused', 'another deployment', 'nothing new'] as const)('
   const io = { http, signal: new AbortController().signal, now: () => 42 };
   const result = runRailwayHostedDeployment('rollback', input, io);
   if (outcome === 'refused') await expect(result).rejects.toMatchObject({ code: 'provider_request_failed', retryable: false });
-  else if (outcome === 'restored') await expect(result).resolves.toEqual({ v: 1, state: 'running', providerDeploymentId: 'restored',
-    builtSha: reviewedSha, observedAtMs: 42 });
+  else if (outcome === 'restored' || outcome === 'empty baseline') {
+    const rollback = await result;
+    expect(rollback).toEqual({ v: 1, state: 'running', providerDeploymentId: 'restored', builtSha: reviewedSha, observedAtMs: 42 });
+    await expect(runRailwayHostedDeployment('observe', { ...lifecycle, operation: 'rollback',
+      providerDeploymentId: rollback.providerDeploymentId }, io)).resolves.toMatchObject({ state: 'running', providerDeploymentId: 'restored' });
+  }
   else await expect(result).resolves.toEqual({ v: 1, state: 'outcome_unknown', observedAtMs: 42 });
+  expect(requests.filter(({ query }) => query.includes('ReadLatestDeployment'))).toHaveLength(
+    ['missing service', 'missing latest deployment', 'malformed latest deployment', 'refused'].includes(outcome) ? 0 : 1,
+  );
   expect(requests.filter(({ query }) => query.startsWith('mutation'))).toEqual([
     { query: expect.stringContaining('deploymentRollback(id: $id)'), variables: { id: nativeDeploymentId } }]);
 });

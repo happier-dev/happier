@@ -296,7 +296,8 @@ async function rollback(input: DeploymentTargetRollbackInputV1, context: Railway
   try {
     const { deployment, serviceInstance } = await graphql(readRollbackSource, { id, environmentId, serviceId });
     snapshotId = exactDeployment(deployment, scope, id).snapshotId;
-    latestId = object(object(serviceInstance)?.latestDeployment)?.id;
+    const latest = object(serviceInstance)?.latestDeployment;
+    latestId = latest === null ? null : object(latest)?.id;
   } catch (error) {
     return projectRailwayFailure(error, context, 'rollback.read');
   }
@@ -305,7 +306,7 @@ async function rollback(input: DeploymentTargetRollbackInputV1, context: Railway
     if (result.deploymentRollback === false) throw new PluginError({ code: 'provider_request_failed', retryable: false });
     if (result.deploymentRollback !== true) throw new PluginError({ code: 'outcome_unknown', retryable: false });
     const observedAtMs = context.now?.() ?? Date.now();
-    if (typeof snapshotId === 'string' && typeof latestId === 'string') try {
+    if (typeof snapshotId === 'string' && (latestId === null || typeof latestId === 'string')) try {
       const { serviceInstance } = await graphql(readLatestDeployment, { environmentId, serviceId });
       const latest = object(exactService(serviceInstance, scope).latestDeployment);
       if (typeof latest?.id === 'string' && latest.id !== latestId && latest.snapshotId === snapshotId

@@ -537,16 +537,6 @@ if [ "$OS_TYPE" = 'amzn' ]; then
     dnf install -y findutils >/dev/null
 fi
 
-# Fetch versions.json once and parse all values from it
-VERSIONS_JSON=$(curl -L --silent https://cdn.coollabs.io/coolify/versions.json)
-CHANNEL_VERSIONS=$(echo "$VERSIONS_JSON" | sed -n "/^    \\"$CHANNEL\\": {/,/^    }/p")
-LATEST_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"coolify"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
-LATEST_HELPER_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"helper"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
-
-if [ -z "$LATEST_HELPER_VERSION" ]; then
-    LATEST_HELPER_VERSION=latest
-fi
-
 case "$OS_TYPE" in
 arch | ubuntu | debian | raspbian | centos | fedora | rhel | ol | rocky | sles | opensuse-leap | opensuse-tumbleweed | almalinux | amzn | alpine | postmarketos | tencentos) ;;
 *)
@@ -554,22 +544,6 @@ arch | ubuntu | debian | raspbian | centos | fedora | rhel | ol | rocky | sles |
     exit 1
     ;;
 esac
-
-# Overwrite LATEST_VERSION if user pass a version number
-if [ "$1" != "" ]; then
-    LATEST_VERSION=$1
-    LATEST_VERSION="\${LATEST_VERSION,,}"
-    LATEST_VERSION="\${LATEST_VERSION#v}"
-fi
-
-echo "---------------------------------------------"
-echo "| Operating System  | $OS_TYPE $OS_VERSION"
-echo "| Docker            | $DOCKER_VERSION"
-echo "| Coolify           | $LATEST_VERSION"
-echo "| Helper            | $LATEST_HELPER_VERSION"
-echo "| Docker Pool       | $DOCKER_ADDRESS_POOL_BASE (size $DOCKER_ADDRESS_POOL_SIZE)"
-echo "| Registry URL      | $REGISTRY_URL"
-echo "---------------------------------------------"
 
 ui_flush_warnings
 step_start "Installing required packages" "curl wget git jq openssl"
@@ -621,6 +595,32 @@ else
     log "Required packages installed successfully"
 fi
 step_done
+
+# Fetch versions.json once and parse all values from it
+VERSIONS_JSON=$(curl -L --silent https://cdn.coollabs.io/coolify/versions.json)
+CHANNEL_VERSIONS=$(echo "$VERSIONS_JSON" | sed -n "/^    \\"$CHANNEL\\": {/,/^    }/p")
+LATEST_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"coolify"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
+LATEST_HELPER_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"helper"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
+
+if [ -z "$LATEST_HELPER_VERSION" ]; then
+    LATEST_HELPER_VERSION=latest
+fi
+
+# Overwrite LATEST_VERSION if user pass a version number
+if [ "$1" != "" ]; then
+    LATEST_VERSION=$1
+    LATEST_VERSION="\${LATEST_VERSION,,}"
+    LATEST_VERSION="\${LATEST_VERSION#v}"
+fi
+
+echo "---------------------------------------------"
+echo "| Operating System  | $OS_TYPE $OS_VERSION"
+echo "| Docker            | $DOCKER_VERSION"
+echo "| Coolify           | $LATEST_VERSION"
+echo "| Helper            | $LATEST_HELPER_VERSION"
+echo "| Docker Pool       | $DOCKER_ADDRESS_POOL_BASE (size $DOCKER_ADDRESS_POOL_SIZE)"
+echo "| Registry URL      | $REGISTRY_URL"
+echo "---------------------------------------------"
 
 step_start "Checking OpenSSH server configuration"
 
