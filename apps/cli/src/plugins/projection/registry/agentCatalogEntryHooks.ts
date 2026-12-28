@@ -256,6 +256,7 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
             if (!input.credential || !input.nativeHome || !stateSharingDescriptor) {
                 return unavailableNativeAuthVerification('native_auth_materialization_unavailable');
             }
+            let step: 'read_files' | 'inspect' = 'read_files';
             try {
                 const files = await input.nativeHome.readFiles(
                     stateSharingDescriptor.authIsolation.secretEntries,
@@ -263,6 +264,7 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
                 if (!params.isCurrent()) {
                     return unavailableNativeAuthVerification('plugin_generation_retired');
                 }
+                step = 'inspect';
                 return nativeAuthCodec.inspect({
                     selection: input.selection,
                     credential: input.credential,
@@ -270,6 +272,7 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
                 });
             }
             catch {
+                logger.debug('[Connected Services] Native auth operation failed', { step });
                 return unavailableNativeAuthVerification('native_auth_codec_failed');
             }
         }
@@ -292,9 +295,11 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
                 return unavailableNativeAuthVerification(currentness.reason);
             }
             let materialization: ReturnType<typeof nativeAuthCodec.materialize>;
+            let step: 'read_files' | 'materialize' = 'read_files';
             try {
                 const files = await input.nativeHome.readFiles(stateSharingDescriptor.authIsolation.secretEntries);
                 if (!params.isCurrent()) return unavailableNativeAuthVerification('plugin_generation_retired');
+                step = 'materialize';
                 materialization = nativeAuthCodec.materialize({
                     selection: input.selection,
                     credential: input.credential,
@@ -302,6 +307,7 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
                 });
             }
             catch {
+                logger.debug('[Connected Services] Native auth operation failed', { step });
                 return unavailableNativeAuthVerification('native_auth_codec_failed');
             }
             if (!params.isCurrent()) {

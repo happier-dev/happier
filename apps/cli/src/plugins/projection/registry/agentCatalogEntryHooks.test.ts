@@ -27,6 +27,7 @@ import { createPreflightCatalogCleanupScope } from '@/capabilities/probes/prefli
 import { runPreflightSessionControlsProbe } from '@/capabilities/probes/runPreflightSessionControlsProbe';
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/codex/src/agent/lifecycle/preflight/sessionControls';
 import { readAgentRuntimeMaxInputUnicodeCharacters } from '@/capabilities/probes/agentRuntimeInputCapacity';
+import { logger } from '@/ui/logger';
 
 import {
   createCliSessionCommandHandler,
@@ -660,7 +661,7 @@ describe('Agent registration catalog projections', () => {
     });
   });
 
-  it('keeps credential, declared-file, and currentness custody behind typed native-auth operations', async () => {
+  it('keeps native-auth custody and reports only the step of a caught failure', async ({ onTestFinished }) => {
     const materialize = vi.fn(({ credential, selection }) => ({
       files: {
         'auth.json': new TextEncoder().encode(JSON.stringify({
@@ -723,7 +724,7 @@ describe('Agent registration catalog projections', () => {
     });
     const adapter = await projected.getConnectedServiceRuntimeAuthAdapter?.();
     expect(adapter).not.toHaveProperty('probeQuota');
-    const result = await adapter?.hotApply({
+    const apply = () => adapter?.hotApply({
       target: { agentId: 'acme.external' },
       selection: {
         kind: 'profile',
@@ -755,7 +756,7 @@ describe('Agent registration catalog projections', () => {
       validateCurrentBeforeMutation,
     });
 
-    expect(result).toMatchObject({ applied: true });
+    expect(await apply()).toMatchObject({ applied: true });
     expect(materialize).toHaveBeenCalledTimes(1);
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(validateCurrentBeforeMutation).toHaveBeenCalledTimes(1);
@@ -765,6 +766,24 @@ describe('Agent registration catalog projections', () => {
       'auth.json': expect.any(Uint8Array),
     });
     expect(hotApply).toHaveBeenCalledTimes(1);
+
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    onTestFinished(() => { debug.mockRestore(); });
+    const failure = new Error('private credential detail');
+    const unavailable = { applied: false, verification: {
+      status: 'unavailable', retryable: true, reason: 'native_auth_codec_failed',
+    } };
+    readFiles.mockRejectedValueOnce(failure);
+    expect(await apply()).toMatchObject(unavailable);
+    materialize.mockImplementationOnce(() => { throw failure; });
+    expect(await apply()).toMatchObject(unavailable);
+    inspect.mockImplementationOnce(() => { throw failure; });
+    expect(await apply()).toMatchObject(unavailable);
+    expect(debug.mock.calls).toEqual([
+      ['[Connected Services] Native auth operation failed', { step: 'read_files' }],
+      ['[Connected Services] Native auth operation failed', { step: 'materialize' }],
+      ['[Connected Services] Native auth operation failed', { step: 'inspect' }],
+    ]);
   });
 
   it('rejects Connected Account launch environment outside registration-owned host access', () => {

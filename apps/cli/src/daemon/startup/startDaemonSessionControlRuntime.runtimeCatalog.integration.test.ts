@@ -20238,6 +20238,70 @@ describe('startDaemonSessionControlRuntime', () => {
         let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
         const rotatedRevisionA = 'csr_cccccccccccccccccccccc';
+        const signedInCredentials = new Map<string, ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse>>();
+        if (homeSignInMove) {
+            const { claudeSubscriptionConnectedAccountRuntime } = await import(
+                '../../../../../packages/plugins/claude/src/connectedAccounts/claudeSubscriptionRuntime'
+            );
+            const { projectQualifiedConnectedAccountCredentialPlaintextV1 } = await import(
+                '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility'
+            );
+            const oauth = claudeSubscriptionConnectedAccountRuntime.authentication.modes.oauth;
+            const refresh = claudeSubscriptionConnectedAccountRuntime.refresh;
+            if (oauth?.kind !== 'oauthAuthorizationCode' || !refresh) throw new Error('Missing Claude sign-in runtime');
+            const credentialStore = () => {
+                const values = new Map<string, string>();
+                return {
+                    values,
+                    store: {
+                        async get(key: string) { return values.get(key) ?? null; },
+                        async set(key: string, value: string) { values.set(key, value); },
+                        async delete(key: string) { values.delete(key); },
+                    },
+                };
+            };
+            const signal = new AbortController().signal;
+            for (const [accountId, credentialRevision] of [[accountA, revisionA], [accountB, revisionB]]) {
+                const ref = { service, accountId };
+                const request = async ({ url, body }: { url: string; body?: string | Uint8Array }) => {
+                    const { grant_type } = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body));
+                    const rotating = grant_type === 'refresh_token';
+                    return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                        access_token: (accountId === accountB && !rotating ? 'fixture-before-refresh-' : 'fixture-key-for-') + accountId,
+                        refresh_token: 'fixture-refresh-for-' + accountId,
+                        ...(!rotating ? { scope: CLAUDE_CODE_REQUIRED_OAUTH_SCOPES.join(' ') } : {}),
+                        organization: { uuid: 'fixture-organization' },
+                        account: { uuid: accountId, email_address: accountId + '@example.test' },
+                    })) };
+                };
+                const signedIn = credentialStore();
+                const rotated = credentialStore();
+                const initial = await oauth.complete({
+                    code: 'fixture-code', callbackUrl: 'https://example.test/callback', state: 'fixture-state', pkceVerifier: 'fixture-verifier',
+                }, {
+                    attempt: { kind: 'connect', attemptId: accountId },
+                    signal, attemptCredentials: signedIn.store, services: { http: { request } },
+                } as Parameters<typeof oauth.complete>[1]);
+                if (initial.status !== 'connected') throw new Error('Claude sign-in fixture was refused');
+                const result = accountId === accountA ? initial : await refresh({
+                    account: ref, signal, credentials: signedIn.store, stagedCredentials: rotated.store,
+                    operation: { operationId: 'fixture-refresh', configurationRevision: 'fixture-configuration' },
+                    configuration: { target: { kind: 'account', account: ref, modeId: authenticationModeId },
+                        revision: 'fixture-configuration', values: {}, async getSecret() { return null; } },
+                    services: { http: { request } },
+                } as Parameters<typeof refresh>[0]);
+                if (result.status !== 'connected') throw new Error('Claude refresh fixture was refused');
+                const metadata = { scopes: result.scopes, providerIdentity: result.providerIdentity };
+                const values = accountId === accountA ? signedIn.values : rotated.values;
+                signedInCredentials.set(accountId, QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                    ref, revisionSemantics: 'revisioned', credentialRevision, authenticationModeId,
+                    configurationRevision: null, metadata,
+                    content: { t: 'plain', v: projectQualifiedConnectedAccountCredentialPlaintextV1({
+                        ref, authenticationModeId, payload: { v: 1, values: Object.fromEntries(values) }, metadata, now: 1,
+                    }) },
+                }));
+            }
+        }
         const fixtureKey = (id: string) => id === accountA && revisionA === rotatedRevisionA
             ? 'fixture-renewed-key-for-' + id
             : 'fixture-key-for-' + id;
@@ -20324,6 +20388,8 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (request.pathname === '/v4/connect/qualified/credential') {
                 const ref = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
+                const signedIn = signedInCredentials.get(ref.accountId);
+                if (signedIn) return { status: 200, data: signedIn };
                 return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
                     ref, revisionSemantics: 'revisioned', credentialRevision: ref.accountId === accountB ? revisionB : revisionA,
                     authenticationModeId, configurationRevision: null, metadata: { scopes: [] },
@@ -20874,7 +20940,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
                 expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v2/changes?'), expect.anything());
                 await sendNativePrompt('after pool move', 2);
-                expect(vendor.mock.calls).toEqual([[accountA, 'before pool move'], [accountB, 'after pool move']]);
+                await sendNativePrompt('after pool move again', 3);
+                expect(vendor.mock.calls).toEqual([
+                    [accountA, 'before pool move'], [accountB, 'after pool move'], [accountB, 'after pool move again'],
+                ]);
                 if (blockedPeer) expect(peerPending).toEqual([{ message: 'blocked prompt', status: 'blocked' }]);
                 expect(spawn).not.toHaveBeenCalled();
                 return;

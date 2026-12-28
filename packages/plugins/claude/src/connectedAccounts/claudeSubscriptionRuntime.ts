@@ -24,6 +24,7 @@ import {
   CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES,
   CLAUDE_CODE_SETUP_TOKEN_SCOPES,
   findMissingClaudeCodeCredentialScopes,
+  parseClaudeCodeCredentialScopes,
 } from '../agent/auth/services/native/scopes.js';
 import type { readClaudeCodeNativeCredential } from '../agent/auth/services/native/readCredential.js';
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './claudeSubscriptionProfile.js';
@@ -400,13 +401,7 @@ async function readScopes(
   credentials: ConnectedAccountCredentialReader,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<readonly string[]> {
-  const raw = await readCredential(credentials, SCOPES_KEY, options);
-  if (!raw) return [];
-  try {
-    return parseScopes(JSON.parse(raw) as unknown);
-  } catch {
-    return [];
-  }
+  return parseClaudeCodeCredentialScopes(await readCredential(credentials, SCOPES_KEY, options));
 }
 
 function modeId(context: Pick<ConnectedAccountPortableReadContext, 'configuration'>): string {
