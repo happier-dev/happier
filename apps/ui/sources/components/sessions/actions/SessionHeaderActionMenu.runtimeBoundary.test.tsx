@@ -12,7 +12,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -167,7 +167,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
     let previousState: ReturnType<typeof storage.getState>;
     let readStateReply: (() => Response) | null;
     let resumeCatalog: ReturnType<typeof AcpCatalogRecordV1Schema.parse> | null;
-    let deleteReply: (() => Response) | null;
+    let sessionDeletion: {
+        snapshot: ReturnType<typeof createPlainSessionByIdResponseFixture>;
+        reply: () => Response;
+    } | null;
     let setAppearanceReply: ((body: unknown) => Response) | null;
     let sessionMetadataReply: ((method: string, body: unknown) => Response | undefined) | null;
     let externalAction: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null;
@@ -186,7 +189,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         } });
         previousState = storage.getState();
         readStateReply = null;
-        deleteReply = null;
+        sessionDeletion = null;
         resumeCatalog = null;
         setAppearanceReply = null;
         sessionMetadataReply = null;
@@ -222,11 +225,8 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 }
                 if (path === '/v2/sessions/sess_1' && sessionMetadataReply) return sessionMetadataReply(method, body);
                 if (path === '/v2/sessions/sess_1/read-state' && readStateReply) return readStateReply();
-                if (path === '/v1/sessions/sess_1' && method === 'DELETE' && deleteReply) return deleteReply();
-                if (path === '/v2/sessions/sess_1' && method === 'GET' && deleteReply) return Response.json({
-                    session: createPlainSessionCurrentProjectionRecordFixture({ id: 'sess_1', active: storage.getState().sessions.sess_1!.active,
-                        metadata: storage.getState().sessions.sess_1!.metadata! }),
-                });
+                if (path === '/v1/sessions/sess_1' && method === 'DELETE' && sessionDeletion) return sessionDeletion.reply();
+                if (path === '/v2/sessions/sess_1' && method === 'GET' && sessionDeletion) return Response.json(sessionDeletion.snapshot);
                 if (path === '/v2/session-organization/appearances/sess_1' && method === 'PUT' && setAppearanceReply) {
                     return setAppearanceReply(body);
                 }
@@ -651,7 +651,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const session = { ...storage.getState().sessions.sess_1!, active: false, metadata: { path: '/workspace', host: 'projection.local' } };
         storage.setState({ sessions: { [session.id]: session } });
         const deleteRequest = vi.fn(() => Response.json({ success: true }));
-        deleteReply = deleteRequest;
+        sessionDeletion = { snapshot: createPlainSessionByIdResponseFixture(session), reply: deleteRequest };
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
         vi.mocked(router.back).mockClear();
         vi.mocked(router.replace).mockClear();
@@ -695,7 +695,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const machine = { ...storage.getState().machines[MACHINE_ID]!, active: false };
         storage.getState().applyMachines([machine], true, { sourceServerId: homes.homes.projection!.id });
         vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
-        deleteReply = () => Response.json({ error: 'Forbidden' }, { status: 403 });
+        sessionDeletion = {
+            snapshot: createPlainSessionByIdResponseFixture(session),
+            reply: () => Response.json({ error: 'Forbidden' }, { status: 403 }),
+        };
         const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
         try {
             expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
