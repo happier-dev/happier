@@ -756,9 +756,9 @@ describe('session resume and fork routing through the Home and Account boundary'
             payload: expect.objectContaining({ parentSessionId: 'sess-parent', forkPoint: { type: 'seq', upToSeqInclusive: 12 }, replaySummaryRunner, replayMaxSeedChars: 55_000 }) })]);
     });
 
-    it('omits fork requestId for older daemons and preserves it for the first supporting daemon', async () => {
+    it.each(['0.2.10-dev.40', 'custom-build'])('omits fork requestId for %s and preserves it at the supported minimum', async version => {
         const options = { machineId: 'machine-1', parentSessionId: 'sess-parent', forkPoint: { type: 'latest' }, serverId: home.id, requestId: 'retryable-replay-attempt' } as const;
-        setMachine('machine-1', '0.2.0');
+        setMachine('machine-1', version);
         await expect(ops.forkSession(options)).resolves.toMatchObject({ ok: true });
         expect(forkRequests()[0].payload).not.toHaveProperty('requestId');
         setMachine('machine-1', '0.2.10-dev.41');

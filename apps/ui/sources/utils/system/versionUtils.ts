@@ -1,3 +1,4 @@
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import { compareVersions } from '@happier-dev/protocol/updates/versionComparison';
 export { compareVersions, parseVersion } from '@happier-dev/protocol/updates/versionComparison';
 
@@ -49,7 +50,6 @@ export function getVersionSupportState(
 }
 
 export function supportsSessionForkRequestId(daemonCliVersion?: string | null): boolean {
-    const normalizedVersion = typeof daemonCliVersion === 'string' ? daemonCliVersion.trim() : '';
-    return normalizedVersion.length > 0
-        && isVersionSupported(normalizedVersion, MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION);
+    const comparison = compareSemVer(daemonCliVersion ?? '', MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION);
+    return comparison !== null && comparison >= 0;
 }

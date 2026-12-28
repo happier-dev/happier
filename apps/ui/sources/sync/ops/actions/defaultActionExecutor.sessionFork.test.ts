@@ -120,15 +120,15 @@ const context = () => ({ surface: 'ui' as const, authority: 'present_user' as co
 function installSession(overrides: Partial<Session> = {}) {
   return installSessionActionFixture({ homes, storage, serverId, session: { id: 'sess_parent', ...overrides } });
 }
-async function installForkRequestIdentityMachine() {
+async function installForkRequestIdentityMachine(cliVersion = MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION) {
   const machine = machineCensus.find(row => row.id === 'machine_1');
   if (!machine) throw new Error('Expected installed machine');
-  const currentMachine = createMachineFixture({ ...machine, daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', cliVersion: MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION }),
+  const currentMachine = createMachineFixture({ ...machine, daemonState: MachinePublishedDaemonStateV1Schema.parse({ status: 'running', cliVersion }),
     daemonStateVersion: machine.daemonStateVersion + 1 });
   machineCensus = machineCensus.map(row => row.id === currentMachine.id ? currentMachine : row);
   await sync.refreshMachines({ serverId, machineId: currentMachine.id });
   expect(readMachineDaemonCliVersionForServerScope({ state: storage.getState(), machineId: currentMachine.id,
-    serverId, activeServerId: storage.getState().profileScope?.serverId })).toBe(MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION);
+    serverId, activeServerId: storage.getState().profileScope?.serverId })).toBe(cliVersion);
 }
 function setSettings(delta: SettingsWriteDelta) {
   storage.getState().applySettingsLocal(delta);
@@ -417,23 +417,29 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('keeps the daemon attempt identity stable for a safe retry and distinct for another route', async () => {
-    installSession();
-    await installForkRequestIdentityMachine();
-    daemonAnswer = () => ({ ok: false, errorCode: 'SPAWN_FAILED', errorMessage: 'not created' });
-    const { harness } = await mountForkFlow();
-    await act(async () => { await harness.getCurrent().submit('native'); });
-    await act(async () => { await harness.getCurrent().submit('native'); });
-    await act(async () => { await harness.getCurrent().submit('replay'); });
-    const attempts = rpcRequests(RPC_METHODS.SESSION_FORK).map(request => SessionForkRpcParamsSchema.parse(request.params));
-    expect(attempts).toHaveLength(3);
-    expect(attempts[0], JSON.stringify({ storedVersion: storage.getState().machines.machine_1?.daemonState?.cliVersion,
-      scopedVersion: storage.getState().machineListByServerId[serverId]?.find(machine => machine.id === 'machine_1')?.daemonState?.cliVersion,
-      profileScope: storage.getState().profileScope, serverId,
-    })).toHaveProperty('requestId', expect.any(String));
-    expect(attempts[1]).toHaveProperty('requestId', attempts[0]?.requestId);
-    expect(attempts[2]?.requestId).not.toBe(attempts[0]?.requestId);
-  });
+  it.each([MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION, '0.3.0-alpha.1'])(
+    'keeps the %s daemon attempt identity stable for a safe retry and distinct for another route', async cliVersion => {
+      installSession();
+      await installForkRequestIdentityMachine(cliVersion);
+      daemonAnswer = () => ({ ok: false, errorCode: 'SPAWN_FAILED', errorMessage: 'not created' });
+      const { harness } = await mountForkFlow();
+      await act(async () => { await harness.getCurrent().submit('native'); });
+      await act(async () => { await harness.getCurrent().submit('native'); });
+      await act(async () => { await harness.getCurrent().submit('replay'); });
+      await harness.unmount();
+      const next = await mountForkFlow();
+      await act(async () => { await next.harness.getCurrent().submit('replay'); });
+      const attempts = rpcRequests(RPC_METHODS.SESSION_FORK).map(request => SessionForkRpcParamsSchema.parse(request.params));
+      expect(attempts).toHaveLength(4);
+      expect(attempts[0], JSON.stringify({ storedVersion: storage.getState().machines.machine_1?.daemonState?.cliVersion,
+        scopedVersion: storage.getState().machineListByServerId[serverId]?.find(machine => machine.id === 'machine_1')?.daemonState?.cliVersion,
+        profileScope: storage.getState().profileScope, serverId,
+      })).toHaveProperty('requestId', expect.any(String));
+      expect(attempts[1]).toHaveProperty('requestId', attempts[0]?.requestId);
+      expect(attempts[2]).toHaveProperty('requestId', expect.any(String));
+      expect(attempts[3]).toHaveProperty('requestId', expect.any(String));
+      expect(new Set([attempts[0]?.requestId, attempts[2]?.requestId, attempts[3]?.requestId]).size).toBe(3);
+    });
 
   it('opens the exact listed replay fork when its acknowledgement is lost', async () => {
     installSession();
