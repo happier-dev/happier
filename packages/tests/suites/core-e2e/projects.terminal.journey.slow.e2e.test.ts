@@ -6,6 +6,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectOrganizationUpdateOutputV1Schema } from '@happier-dev/protocol/projects/projectOrganizationV1';
 import { TerminalStreamInputResponseSchema } from '@happier-dev/protocol/terminal/input';
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
@@ -13,6 +14,7 @@ import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projec
 import { connectUiPersonActionClient, mountUiRetainedProjectTerminal } from '@happier-tests/ui-action-client';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { fetchJson } from '../../src/testkit/http';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -80,12 +82,22 @@ it.skipIf(process.platform !== 'linux')('L12 row94: a bound Project terminal rec
     const selectedSecret = catalog.secrets.find(secret => secret.secretId === saved.secretId);
     if (!selectedSecret) throw new Error('Created terminal Secret is absent from its catalog');
     expect(selectedSecret.secretRef).toBe(saved.secretRef);
-    // Fresh Account; Open accepts the workspace row, leaving organization absent.
+    // Opening the Project lists it, which writes its organization row. Bind at that row's revision.
+    const projectRef = { serverId: fixture.serverId, projectKey: opened.facts.projectKey };
+    const organizationKey = { kind: 'project-organization', ...projectRef } as const;
+    const currentOrganization = await fetchJson<unknown>(new URL(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, fixture.server.baseUrl).href, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(ProjectAccountRowReadRequestV1Schema.parse({ key: organizationKey })),
+    });
+    expect(currentOrganization.status).toBe(200);
+    const organization = ProjectAccountRowReadResponseV1Schema.parse(currentOrganization.data);
+    if (organization.status !== 'present') throw new Error(`Opened Project organization is ${organization.status}`);
+    expect(organization.row.key).toEqual(organizationKey);
     const bound = ProjectOrganizationUpdateOutputV1Schema.parse(await action('projects.organization.update', {
-      projectRef: { serverId: fixture.serverId, projectKey: opened.facts.projectKey }, expectedRevision: 'absent',
+      projectRef, expectedRevision: organization.row.revision,
       environmentBinding: { name: 'L12_TERMINAL_SECRET', reference: { ref: saved.secretRef, revision: selectedSecret.updatedAt } },
     }));
-    expect(bound.ok).toBe(true);
     if (!bound.ok) throw new Error(`Project binding refused (${bound.errorCode})`);
 
     const request = { ...machine.target, workspace: opened.workspace, terminalKey: randomUUID() };
@@ -142,11 +154,11 @@ it.skipIf(process.platform !== 'linux')('L12 row94: a bound Project terminal rec
     const renamed = `A04 renamed ${randomUUID()}`;
     await action('machines.metadata.update', { ...machine.target, patch: { displayName: renamed } });
     await waitFor(() => retained!.machineName() === renamed, { context: 'Machine rename push reaches the hidden Project Account store' });
-    // The hidden label holds its last presented value. Reveal joins the real
-    // metadata push rather than preserving a permanently stale label.
+    // A person's own Machine has no name line in its terminal. The push therefore changes
+    // nothing there, neither hidden nor after reveal, and the terminal stays the same one.
     expect(retained.text()).toBe(originalText);
     await retained.setPresented(true);
-    await waitFor(() => retained!.text().includes(renamed), { context: 'revealed Project terminal shows the pushed Machine name' });
+    expect(retained.text()).not.toContain(renamed);
     expect(retained.read().surface?.terminalId).toBe(retainedTerminalId);
     expect(retained.read().surface?.output.includes(marker)).toBe(true);
     await retained.setPresented(false);
