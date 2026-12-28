@@ -5,6 +5,7 @@ import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { tabBarLabelPaint } from '@/components/ui/navigation/tabBarPaint';
 import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 import { HappierPressable, HAPPIER_FOCUS_RING_DELEGATED_STYLE, useHappierTabSelection } from '@happier-dev/plugin-ui/presentation';
 import { ScrollView } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
@@ -58,6 +59,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     label: {
         marginTop: theme.space.s4,
+        textAlign: 'center',
         ...Typography.variant('micro'),
     },
     labelActive: {
@@ -88,6 +90,25 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
     },
 }));
+
+/**
+ * A labelled tab is as wide as its name, at least `tabMinWidth`, and gives width up to the touch target before two tabs
+ * could cover each other: the name then ends in "…" on its one line. Icon tabs keep the width their bar gave them.
+ */
+function tabFloorWidth(metrics: TabBarMetrics): number {
+    return metrics.showLabels ? Math.min(metrics.tabMinWidth, resolveHappierMinimumInteractiveTargetSize(Platform.OS)) : metrics.tabMinWidth;
+}
+
+/** Holds a short name's tab at `tabMinWidth` while the bar has the room. */
+function labelFloorWidth(metrics: TabBarMetrics): number {
+    return metrics.tabMinWidth - metrics.tabPaddingHorizontal * 2;
+}
+
+/** A track tab keeps the bar's one tab width: its name may use the tab's own padding too, but `gap` on each side. */
+function trackLabelStyle(metrics: TabBarMetrics, gap: number) {
+    const width = metrics.tabMinWidth - gap * 2;
+    return { width, maxWidth: width, marginHorizontal: gap - metrics.tabPaddingHorizontal };
+}
 
 export type CockpitTabBadge =
     | Readonly<{ kind: 'count'; value: number }>
@@ -207,7 +228,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                 }  } : {})}
                 disabled={tab.disabled}
                 style={(state) => [styles.tab, fixedBesideTrack ? styles.tabFixed : null, {
-                    minWidth: metrics.tabMinWidth,
+                    minWidth: tabFloorWidth(metrics),
                     paddingVertical: metrics.tabPaddingVertical,
                     paddingHorizontal: metrics.tabPaddingHorizontal,
                     borderRadius: metrics.activePillRadius,
@@ -238,8 +259,9 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                 </View>
                 {/* Every bar reads the one tab-labels setting (owner 11-15, superseding 11-06's named selected detail tab). */}
                 {metrics.showLabels ? (
-                    <Text {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }}
-                        style={[styles.label, active ? styles.labelActive : styles.labelInactive, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'label', state: surfaceState } : undefined)]}>
+                    <Text {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }} numberOfLines={1}
+                        style={[styles.label, scrolls && !fixedBesideTrack
+                            ? trackLabelStyle(metrics, theme.space.s2) : { minWidth: labelFloorWidth(metrics) }, active ? styles.labelActive : styles.labelInactive, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'label', state: surfaceState } : undefined)]}>
                         {tab.label}
                     </Text>
                 ) : null}
@@ -437,7 +459,7 @@ export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActio
             testID={props.testID}
             onPress={props.onPress}
             style={(state) => [styles.tab, {
-                minWidth: metrics.tabMinWidth,
+                minWidth: tabFloorWidth(metrics),
                 paddingVertical: metrics.tabPaddingVertical,
                 paddingHorizontal: metrics.tabPaddingHorizontal,
                 borderRadius: metrics.activePillRadius,
@@ -456,7 +478,7 @@ export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActio
                 <ChromeGlyph name={props.icon} size={metrics.iconSize} active={props.selected === true} />
             </View>
             {metrics.showLabels ? (
-                <Text style={[styles.label, props.selected ? styles.labelActive : styles.labelInactive]}>{props.visibleLabel ?? props.label}</Text>
+                <Text numberOfLines={1} style={[styles.label, { minWidth: labelFloorWidth(metrics) }, props.selected ? styles.labelActive : styles.labelInactive]}>{props.visibleLabel ?? props.label}</Text>
             ) : null}
         </HappierPressable>
     );

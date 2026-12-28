@@ -19,6 +19,15 @@ export function useCockpitTabBarHeight(): number {
     return resolveCockpitTabBarHeight({ metrics, bottomInset: insets.bottom, platformOS: Platform.OS, theme });
 }
 
+/** A tab's height: its padding and glyph, and its one-line label when labels show. The "+" beside the bar is as wide. */
+export function resolveCockpitTabHeight(input: Readonly<{
+    metrics: Readonly<{ tabPaddingVertical: number; iconSize: number; showLabels: boolean }>;
+    theme: Readonly<{ space: Readonly<{ s4: number }> }>;
+}>): number {
+    const label = input.metrics.showLabels ? input.theme.space.s4 + (Typography.variant('micro').lineHeight ?? 0) : 0;
+    return input.metrics.tabPaddingVertical * 2 + input.metrics.iconSize + label;
+}
+
 /**
  * The bar's drawn height: its row (a tab's padding and glyph, and its label when labels show), the floating surface
  * around it, and the glass edge its capsule draws (`GlassPanel`: one line above and below on dark, none on light).
@@ -31,11 +40,10 @@ export function resolveCockpitTabBarHeight(input: Readonly<{
     platformOS: string;
     theme: Parameters<typeof resolveGlassRimStyle>[0] & Readonly<{ space: Readonly<{ s4: number }> }>;
 }>): number {
-    const label = input.metrics.showLabels ? input.theme.space.s4 + (Typography.variant('micro').lineHeight ?? 0) : 0;
     const rim = resolveGlassRimStyle(input.theme).borderWidth ?? 0;
     const edge = input.platformOS === 'web' && rim >= 1 ? Math.floor(rim) : rim;
     return resolveFloatingTabBarHeight({
-        rowHeight: input.metrics.tabPaddingVertical * 2 + input.metrics.iconSize + label + edge * 2,
+        rowHeight: resolveCockpitTabHeight(input) + edge * 2,
         bottomInset: input.bottomInset,
         isIos: input.platformOS === 'ios',
     });

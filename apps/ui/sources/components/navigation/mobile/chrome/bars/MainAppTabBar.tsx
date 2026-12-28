@@ -1,6 +1,7 @@
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
 import { resolveFloatingTabBarAccessorySlotWidth, resolveFloatingTabBarSlotCount } from '@/components/ui/navigation/FloatingTabBarSurface';
@@ -9,6 +10,7 @@ import { resolveTabBarMetrics, type TabBarMetrics } from '@/components/ui/naviga
 import { useSetting } from '@/sync/domains/state/storage';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { CockpitTabBar, type CockpitTabBarTabDefinition } from './CockpitTabBar';
+import { resolveCockpitTabHeight } from './cockpitTabBarHeight';
 import { useMainAppTabDefinitions } from './useMainAppTabDefinitions';
 import { appDestinationKeyboardCommandId } from '@/keyboard/appDestinationCommands';
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
@@ -75,7 +77,8 @@ export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
         [resolvedShowLabels, resolvedSize],
     );
     const destinations = props.destinations?.tabs ?? NO_DESTINATIONS;
-    const accessorySize = baseMetrics.iconSize + baseMetrics.tabPaddingVertical * 2;
+    const { theme } = useUnistyles();
+    const accessorySize = resolveCockpitTabHeight({ metrics: baseMetrics, theme });
     const hasMore = props.more !== undefined;
     const slots = definitions.length + destinations.length + (visitor ? 1 : 0) + (hasMore ? 1 : 0);
     // The "+" keeps its square and only its centring mirror gives way, so the items have the rest. Icons squeeze to
