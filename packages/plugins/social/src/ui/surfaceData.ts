@@ -401,18 +401,7 @@ export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
-  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
-  const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
-  const readProfiles = useMemo(() => {
-    if (!qualifiedAccounts?.length) return null;
-    return async (host: PluginUiHostApi, signal: AbortSignal) => ({
-      accounts: qualifiedAccounts,
-      profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
-    });
-  }, [qualifiedAccounts]);
-  const [profilesRead] = useSocialRead(host, readProfiles);
-  const [historyRead, reloadHistory, historyRows] = useSocialRead(host, readHistory, historyEnabled);
+export function useSocialHistoryChanges(reloadHistory: () => void, historyEnabled = true) {
   const { active } = usePluginSurfaceActivity();
   const dataClient = usePluginUiDataClientOrNull();
   useEffect(() => {
@@ -436,6 +425,21 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
       for (const watch of watches) watch.dispose();
     };
   }, [active, dataClient, historyEnabled, reloadHistory]);
+}
+
+export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
+  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
+  const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
+  const readProfiles = useMemo(() => {
+    if (!qualifiedAccounts?.length) return null;
+    return async (host: PluginUiHostApi, signal: AbortSignal) => ({
+      accounts: qualifiedAccounts,
+      profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
+    });
+  }, [qualifiedAccounts]);
+  const [profilesRead] = useSocialRead(host, readProfiles);
+  const [historyRead, reloadHistory, historyRows] = useSocialRead(host, readHistory, historyEnabled);
+  useSocialHistoryChanges(reloadHistory, historyEnabled);
   const namesNeeded = historyRead?.status === 'fulfilled' && historyRead.value.some(row => row.automation?.project?.machineId);
   const [machineNamesRead] = useSocialRead(host, readMachineNames, namesNeeded);
   const retryFailedReads = useCallback(() => {

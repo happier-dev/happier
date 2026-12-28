@@ -4,7 +4,7 @@ import { SOCIAL_POSTS_PAGE } from '../actionIds.js';
 import type { SocialAccountFacts } from './model.js';
 import { renderNetworkMark } from './posts/postWords.js';
 import { SOCIAL_DEVELOPER_PORTALS, SocialSettingsPage } from './settings/SocialSettingsPage.js';
-import { NATIVE_PROVIDERS, projectConnectedSocialAccounts, projectSocialReadRecovery, readConnectedAccounts, readProviders, readScheduledAttention, socialRef, useSocialRead } from './surfaceData.js';
+import { NATIVE_PROVIDERS, projectConnectedSocialAccounts, projectSocialReadRecovery, readConnectedAccounts, readProviders, readScheduledAttention, socialRef, useSocialHistoryChanges, useSocialRead } from './surfaceData.js';
 
 export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialSettingsSurface({ hostApi }) {
   const t = usePluginTranslation();
@@ -16,6 +16,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     : [], [accountsRead, providers]);
   const accountsFailed = accountsRead?.status === 'rejected';
   const [attentionRead, reloadAttention] = useSocialRead(hostApi, readScheduledAttention);
+  useSocialHistoryChanges(reloadAttention);
   const attentionRecovery = useMemo(() => projectSocialReadRecovery(attentionRead, t), [attentionRead, t]);
   const attentionFailed = attentionRead?.status === 'rejected' && attentionRecovery === null;
   const readFailed = accountsFailed || attentionFailed;

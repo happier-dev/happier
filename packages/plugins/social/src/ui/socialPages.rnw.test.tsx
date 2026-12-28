@@ -1107,6 +1107,30 @@ describe('Social native surfaces', () => {
     expect(document.body.textContent).not.toContain(failed);
   });
 
+  it('updates open Social Settings after scheduled attention changes', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const listeners = new Set<() => void>();
+    let needYou = 2;
+    const page = await mountNative(context => cloneElement(surface(context) as ReactElement<{ dataClient?: unknown }>, {
+      dataClient: { watchAccountData: async (_selection: unknown, notify: () => void) => {
+        listeners.add(notify);
+        return { dispose() { listeners.delete(notify); } };
+      } },
+    }), {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        return id === SOCIAL_ACTIONS.scheduledList ? { needYou } : [];
+      },
+    });
+    try {
+      expect(document.body.textContent).toContain('2 need you');
+      needYou = 0;
+      await act(async () => { for (const notify of listeners) notify(); });
+      expect(document.body.textContent).not.toContain('2 need you');
+    } finally { await page.dispose(); }
+  });
+
   it('opens the registered Posts page from Settings and reads the attention count', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     const calls: Called = [];

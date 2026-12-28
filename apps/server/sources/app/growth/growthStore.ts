@@ -205,6 +205,10 @@ async function signalGrowthHistoryChanged(tx: Tx, accountId: string, pluginId: s
         entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
 }
 
+export function signalSocialHistoryChanged(tx: Tx, accountId: string) {
+    return signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+}
+
 function isSocialPublicationInProgress(outcome: CloudScheduledSocialPost['outcome'] | undefined): boolean {
     return !!outcome && typeof outcome === 'object' && 'status' in outcome && 'code' in outcome
         && outcome.status === 'outcome_unknown' && outcome.code === 'publish_in_progress';
@@ -237,7 +241,7 @@ export async function projectActivatedScheduledSocialDraftInTx(
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } },
     });
     if (updated.count !== 1) return false;
-    await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+    await signalSocialHistoryChanged(tx, accountId);
     return true;
 }
 
@@ -262,7 +266,7 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } } });
     if (updated.count !== 1) return false;
-    await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+    await signalSocialHistoryChanged(tx, accountId);
     return true;
 }
 
@@ -332,6 +336,9 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return isDeepStrictEqual(content(a), content(b));
     };
 
+    // A proposed draft is private until its trigger revision becomes current.
+    const visibleAuthoring = ({ approvedDrafts: _drafts, outcome: _outcome, ...post }: CloudScheduledSocialPost) => post;
+
     const putScheduledSocial = (value: CloudScheduledSocialPost, expectedRevision: number, authoring: boolean) =>
         inTx(async tx => {
             const parsed = scheduledPosts.schema.parse(value);
@@ -376,10 +383,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const updated = await tx.userKVStore.updateMany({ where: { accountId, key: encoded.key,
                 version: expectedRevision }, data: { value: encoded.value, version: { increment: 1 } } });
             if (!updated.count) return { ok: false, error: 'plugin_collection_conflict' } as const;
-            if (didSocialPublicationSettle(parsed.outcome, current.value.outcome)
+            const historyChanged = authoring && !isDeepStrictEqual(visibleAuthoring(parsed), visibleAuthoring(current.value));
+            if (historyChanged || didSocialPublicationSettle(parsed.outcome, current.value.outcome)
                 || (!authoring && parsed.approvedDrafts?.some(draft => didSocialPublicationSettle(draft.outcome,
                     current.value.approvedDrafts?.find(prior => prior.triggerRevision === draft.triggerRevision)?.outcome)))) {
-                await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+                await signalSocialHistoryChanged(tx, accountId);
             }
             return { ok: true, revision: expectedRevision + 1 } as const;
         });

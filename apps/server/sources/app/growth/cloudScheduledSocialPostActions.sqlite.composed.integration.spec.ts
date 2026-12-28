@@ -47,6 +47,7 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedGrowthStore } from './growthStore';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { registerCloudScheduledSocialPostRoutes } from './cloudScheduledSocialPostRoutes';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
@@ -342,6 +343,12 @@ it.each([
                 } } : {}),
             } satisfies ActionExecutorContext;
             let declineCode: 'approval_required' | 'approval_rejected' = 'approval_required';
+            const historyNotice = () => db.accountChange.findFirst({
+                where: { accountId: owner.id, entityId: buildPluginDomainAccountChangeEntityId({
+                    pluginDomain: 'dataKv', pluginId: social.manifest.id, full: true,
+                }) }, select: { cursor: true },
+            });
+            const beforeEdit = operation === 'edit projection error' ? await historyNotice() : null;
             const result = await (async () => {
                 if (!heldAction) return executeContributedAction({
                     runtimeRegistry: runtime, actionId: `${social.manifest.id}/${localId}`, input,
@@ -457,6 +464,7 @@ it.each([
                 expect(rereadQueue).toEqual([]);
             } else if (operation === 'decline edit row' || operation === 'decline edit schedule' || operation === 'edit projection error') {
                 const activated = operation === 'edit projection error';
+                if (activated) expect.soft((await historyNotice())?.cursor ?? 0).toBeGreaterThan(beforeEdit?.cursor ?? 0);
                 expect.soft(result, evidence).toMatchObject({ matched: true, result: activated
                     ? { ok: false, errorCode: 'plugin_collection_conflict' }
                     : { ok: false, errorCode: declineCode } });

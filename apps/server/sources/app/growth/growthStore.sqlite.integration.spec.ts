@@ -139,6 +139,33 @@ it.each(['settle', 'settle staged', 'repair'] as const)('publishes the Social Ho
     expect(await changes()).toEqual(signaled);
 });
 
+it('signals the Social Account after a post is linked and after its campaign changes', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const post = { id: randomUUID(), siteId, automationId: null, outcome: null,
+        account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account' },
+        parts: [{ text: 'Queued copy' }], scheduledAt: Date.now(),
+        cloudCredential: { resourceId: randomUUID(), revision: 1 } };
+    expect(await store.createScheduledSocialPost(post)).toEqual({ ok: true, revision: 1 });
+    const entityId = buildPluginDomainAccountChangeEntityId({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
+    const notice = () => db.accountChange.findFirst({ where: { entityId, accountId: owner.id }, select: { cursor: true, hint: true } });
+    const before = await notice();
+    const linked = { ...post, automationId: randomUUID() };
+    expect(await store.putAuthoringScheduledSocialPost(linked, 1)).toEqual({ ok: true, revision: 2 });
+    const link = await notice();
+    expect.soft(link?.cursor ?? 0).toBeGreaterThan(before?.cursor ?? 0);
+    const tagged = { ...linked, campaign: 'Winter launch' };
+    expect(await store.putAuthoringScheduledSocialPost(tagged, 2)).toEqual({ ok: true, revision: 3 });
+    expect((await store.readScheduledSocialPost(post.id))?.value.campaign).toBe('Winter launch');
+    const campaign = await notice();
+    expect.soft(campaign?.cursor ?? 0).toBeGreaterThan(link?.cursor ?? 0);
+    expect.soft(campaign?.hint).toMatchObject({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
+    expect(await store.putAuthoringScheduledSocialPost(tagged, 3)).toEqual({ ok: true, revision: 4 });
+    expect(await notice()).toEqual(campaign);
+});
+
 it('writes and signals only changed GSC snapshots with bounded SQL statements', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);

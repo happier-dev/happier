@@ -116,7 +116,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
 import { prismaRuntime } from '@/storage/prisma';
-import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
+import { readGrowthPlacementForAdmissionInTx, signalSocialHistoryChanged } from '@/app/growth/growthStore';
 import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { readConfiguredGrowthMediaDeliveryLimits } from '@/app/growth/growthMediaDelivery';
@@ -6458,6 +6458,14 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             automationId: existing.id,
         });
         if (!result) throw new Error("Failed to load reconciled Automation");
+        if (existing.cloudJobKind === 'social_publish' || result.cloudJobKind === 'social_publish') {
+            const selectedRevision = (item: AutomationListItem) => item.cloudJobKind === 'social_publish'
+                ? item.triggers.find(trigger => !trigger.deletedAt && trigger.kind === 'schedule' && trigger.scheduleKind === 'once')?.revision
+                : undefined;
+            if (existing.enabled !== result.enabled || selectedRevision(existing) !== selectedRevision(result)) {
+                await signalSocialHistoryChanged(tx, params.accountId);
+            }
+        }
         const cursor = await markAutomationChangedTx(tx, {
             accountId: params.accountId,
             automationId: existing.id,
