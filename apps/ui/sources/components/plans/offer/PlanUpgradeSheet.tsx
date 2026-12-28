@@ -78,7 +78,7 @@ type PlanUpgradeInput = Readonly<{
     loadStorePrice?: (interval: PlanInterval, signal: AbortSignal) => Promise<string | null>;
     estimateScope?: ServerAccountScopeLifetime;
     /** Opens a new checkout or submits the confirmed change to an existing subscription. */
-    onConfirm: (interval: PlanInterval, expectedStorePrice?: string) => Promise<PlanUpgradeConfirmation>;
+    onConfirm: (interval: PlanInterval, expectedStorePrice?: string, renewalShown?: true) => Promise<PlanUpgradeConfirmation>;
     /** The confirmed purchase owner closes the sheet once the signed result settles or is refused. */
     checkout?: Readonly<{
       /** Asks whether it is done; resolves to what went wrong, or null while it is still open. */
@@ -220,11 +220,13 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const storeOfferFull = loadStorePrice !== undefined && target.full;
   const problem = error ?? (storeOfferFull ? t('planSurface.planFullRefusal')
     : estimateFailed || storeQuoteUnavailable ? t('planInterval.effectUnavailable') : null);
-  const changeNote = pending || !reviewingSwitch || loadStorePrice || !loadSwitchEstimate ? null : [
+  const showsChangeNote = !pending && reviewingSwitch && !loadStorePrice && Boolean(loadSwitchEstimate);
+  const renewalShown = showsChangeNote && props.ending === true;
+  const changeNote = showsChangeNote ? [
     // A discount or a missing billing fact leaves no amount to show; the charge itself is never a surprise.
     !estimatePending && !estimate && !needsEstimate ? t('planSurface.differenceToday') : null,
-    props.ending ? t('planSurface.renewsAgain') : null,
-  ].filter(Boolean).join(' ') || null;
+    renewalShown ? t('planSurface.renewsAgain') : null,
+  ].filter(Boolean).join(' ') || null : null;
   const purchaseNote = React.useMemo(() => (
     <View style={styles.footerNote} testID="plan-upgrade-purchase-note">
       {problem ? (
@@ -249,15 +251,19 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     if (loadStorePrice && !quotedStorePrice) return;
     setBusy(true);
     setError(null);
-    const result = await (quotedStorePrice ? onConfirm(interval, quotedStorePrice) : onConfirm(interval));
+    const result = await (renewalShown ? onConfirm(interval, undefined, true)
+      : quotedStorePrice ? onConfirm(interval, quotedStorePrice) : onConfirm(interval));
     setBusy(false);
     if (typeof result === 'object') setStoreQuote({ load: loadStorePrice, interval, price: result.price });
     else if (result === 'opened' || result === 'store_pending') {
       if (checkout) setPending(result === 'opened' ? 'browser' : 'store');
       else onClose();
     } else if (result === 'changed') onClose();
-    else setError(formatPlanCheckoutError(result));
-  }, [checkout, interval, loadStorePrice, onClose, onConfirm, quotedStorePrice]);
+    else if (result === 'plan_ending') {
+      onClose();
+      Modal.alert(formatPlanCheckoutError(result));
+    } else setError(formatPlanCheckoutError(result));
+  }, [checkout, interval, loadStorePrice, onClose, onConfirm, quotedStorePrice, renewalShown]);
   const checkAgain = React.useCallback(async () => {
     if (!checkout) return;
     setBusy(true);

@@ -27028,6 +27028,7 @@ const enPlanSurface = {
         planFullRefusal: "This plan is full for new subscriptions. Your current plan and billing stay as they are.",
         paymentFailed: "The payment didn’t go through, so your plan hasn’t changed. Check your card in “Manage billing”.",
         planChangeUnconfirmed: "We couldn’t confirm your change yet. If it went through, it shows here in a minute. Check before you try again.",
+        planEnding: "Your plan is now set to end. Choose again to renew it.",
         titlePlans: "Plans",
         titleSupport: 'Support Happier',
         rowSubtitlePlans: 'Your plan, add-ons and the Supporter pack',

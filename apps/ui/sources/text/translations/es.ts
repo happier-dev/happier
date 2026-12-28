@@ -1771,6 +1771,7 @@ export const es: TranslationStructure = {
         planFullRefusal: "Este plan está completo para nuevas suscripciones. Tu plan actual y tu facturación no cambian.",
         paymentFailed: "El pago no se completó, así que tu plan no ha cambiado. Revisa tu tarjeta en «Gestionar facturación».",
         planChangeUnconfirmed: "Aún no hemos podido confirmar tu cambio. Si se ha realizado, aparecerá aquí en un minuto. Compruébalo antes de volver a intentarlo.",
+        planEnding: "Tu plan ahora está configurado para terminar. Elige de nuevo para renovarlo.",
         titlePlans: "Planes",
         titleSupport: 'Apoya a Happier',
         rowSubtitlePlans: 'Tu plan, complementos y el pack de Colaborador',

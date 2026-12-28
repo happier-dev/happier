@@ -543,6 +543,7 @@ export async function reissueTeamInvitationForActorInTx(
         invitationId: input.invitationId,
         recipientEmailNormalized,
         actorDecidesSeats: authorized.value.teamCapabilities.manageOwners,
+        planActive: hasActiveTeamPlan(authorized.value.team, now),
         createdByAccountId: input.actorAccountId,
         tokenHash: digestTeamInvitationToken(token),
         now,

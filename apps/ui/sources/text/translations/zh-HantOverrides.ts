@@ -1659,6 +1659,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         planFullRefusal: "此方案的新訂閱名額已滿。你目前的方案和帳單維持不變。",
         paymentFailed: "付款未成功，因此你的方案沒有變更。請在「管理帳單」中檢查你的付款卡。",
         planChangeUnconfirmed: "我們還無法確認你的變更。如果已成功，一分鐘內會顯示在這裡。請先查看，再重試。",
+        planEnding: "你的方案現已設為到期結束。請重新選擇以繼續續訂。",
         titlePlans: '方案與支持者',
         titleSupport: '支持 Happier',
         rowSubtitlePlans: '你的方案、附加項和支持者禮包',

@@ -1718,6 +1718,7 @@ export const fr: TranslationStructure = {
         planFullRefusal: "Ce forfait est complet pour les nouveaux abonnements. Votre forfait actuel et votre facturation restent inchangés.",
         paymentFailed: "Le paiement n’a pas abouti, votre forfait n’a donc pas changé. Vérifiez votre carte dans « Gérer la facturation ».",
         planChangeUnconfirmed: "Nous n’avons pas encore pu confirmer votre modification. Si elle a abouti, elle s’affichera ici dans une minute. Vérifiez avant de réessayer.",
+        planEnding: "Votre forfait est maintenant prévu pour prendre fin. Choisissez à nouveau pour le renouveler.",
         titlePlans: "Forfaits",
         titleSupport: 'Soutenir Happier',
         rowSubtitlePlans: 'Ton forfait, les options et le pack Soutien',

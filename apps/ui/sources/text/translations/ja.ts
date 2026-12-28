@@ -1755,6 +1755,7 @@ export const ja: TranslationStructure = {
         planFullRefusal: "このプランは新規の登録を受け付けていません。現在のプランと請求はそのままです。",
         paymentFailed: "支払いが完了しなかったため、プランは変更されていません。「請求を管理」でカードを確認してください。",
         planChangeUnconfirmed: "変更をまだ確認できていません。完了していれば、1分ほどでここに表示されます。もう一度試す前に確認してください。",
+        planEnding: "プランは終了する設定になっています。更新するには、もう一度選択してください。",
         titlePlans: "プラン",
         titleSupport: 'Happier を応援する',
         rowSubtitlePlans: 'あなたのプラン、アドオン、サポーターパック',

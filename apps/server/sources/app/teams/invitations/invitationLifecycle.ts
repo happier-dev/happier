@@ -238,6 +238,8 @@ export type ReissueTeamInvitationInput = Readonly<{
     recipientEmailNormalized: string | null;
     /** Another person at the same price is the owner's choice; anyone else keeps the yes only for the same address, never for a link. */
     actorDecidesSeats?: boolean;
+    /** The prior approval can only carry while the Team has an active paid plan. */
+    planActive: boolean;
     createdByAccountId: string | null;
     tokenHash: Uint8Array;
     now: Date;
@@ -276,7 +278,7 @@ export async function reissueTeamInvitationInTx(
         // `owner`, so a persisted invitation can only carry an admissible role.
         role: previous.role as TeamInvitationAdmissibleRoleV1,
         historyAccess: previous.role === "guest" ? "from_membership" : previous.historyAccess,
-        seatApproved: previous.seatApproved
+        seatApproved: input.planActive && previous.seatApproved
             && (input.actorDecidesSeats === true || (input.recipientEmailNormalized !== null
                 && input.recipientEmailNormalized === previous.recipientEmailNormalized)),
         recipientEmailNormalized: input.recipientEmailNormalized,

@@ -1805,6 +1805,7 @@ export const pt: TranslationStructure = {
         planFullRefusal: "Este plano está lotado para novas assinaturas. Seu plano atual e a cobrança continuam iguais.",
         paymentFailed: "O pagamento não foi concluído, então seu plano não mudou. Verifique seu cartão em “Gerenciar cobrança”.",
         planChangeUnconfirmed: "Ainda não conseguimos confirmar sua alteração. Se ela foi concluída, aparecerá aqui em um minuto. Verifique antes de tentar de novo.",
+        planEnding: "Seu plano agora está definido para terminar. Escolha de novo para renová-lo.",
         titlePlans: "Planos",
         titleSupport: 'Apoie o Happier',
         rowSubtitlePlans: 'Seu plano, complementos e o pacote de Apoiador',

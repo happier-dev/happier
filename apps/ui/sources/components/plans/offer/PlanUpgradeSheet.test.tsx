@@ -6,6 +6,7 @@ import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { Modal } from '@/modal';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { t } from '@/text';
@@ -110,6 +111,16 @@ describe('PlanUpgradeSheet', () => {
         await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-confirm'); });
         expect(onClose).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
+    });
+
+    it('closes and says so when the plan was set to end meanwhile', async () => {
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const { screen, onClose } = await open('plus', vi.fn(async (): Promise<CheckoutOpenResult> => 'plan_ending'));
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(alert).toHaveBeenCalledWith(t('planSurface.planEnding'));
+        alert.mockRestore();
+        await screen.unmount();
     });
 
     it('announces when Plus fills after the applicant opens the checkout sheet', async () => {
@@ -393,12 +404,14 @@ describe('PlanUpgradeSheet billing period', () => {
     it('says a dearer plan is charged today when the amount is unknown, and that an ending plan renews again', async () => {
         let answer: (value: Estimate | null) => void = () => {};
         const loadSwitchEstimate = () => new Promise<Estimate | null>((resolve) => { answer = resolve; });
-        const { screen } = await openWith('plus', 'pro', { loadSwitchEstimate, ending: true });
+        const { screen, onConfirm } = await openWith('plus', 'pro', { loadSwitchEstimate, ending: true });
         expect(primary(screen).disabled).toBe(true);
         await act(async () => { answer(null); });
         expect(primary(screen).disabled).toBeFalsy();
         expect(screen.getTextContent()).toContain('charged today');
         expect(screen.getTextContent()).toContain('renews again');
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+        expect(onConfirm).toHaveBeenCalledWith('month', undefined, true);
         await screen.unmount();
     });
 

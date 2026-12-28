@@ -404,7 +404,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
     id: BILLING_PLAN_CHANGE_ACTION_ID_V1,
     title: 'Change billed plan',
-    description: 'Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge.',
+    description: 'Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge. A plan set to end renews again only with renewalShown: true; ask the person first.',
     safety: 'danger',
     sideEffectClass: 'external',
     approval: { result: 'required' },
@@ -417,7 +417,10 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'plan', 'change'], visibility: 'canonical' }] },
     inputSchema: BillingPlanChangeInputV1Schema,
     outputSchema: BillingPlanChangeResultV1Schema,
-    inputHints: { fields: [{ path: 'offerId', title: 'New plan or Vault offer', widget: 'text', required: true }] },
+    inputHints: { fields: [
+      { path: 'offerId', title: 'New plan or Vault offer', widget: 'text', required: true },
+      { path: 'renewalShown', title: 'Renew a plan that is set to end', widget: 'boolean' },
+    ] },
   },
   {
     id: BILLING_PLAN_CANCEL_ACTION_ID_V1,

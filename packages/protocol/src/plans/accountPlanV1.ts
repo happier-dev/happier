@@ -52,6 +52,8 @@ export const BILLING_PLAN_CHANGE_PATH_V1 = '/v1/billing/plan-switch';
 export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.trim(), z.minLength(1)),
   interval: z.optional(PlanIntervalV1Schema),
+  /** The confirmation explicitly said the ending plan would renew again. */
+  renewalShown: z.optional(z.boolean()),
 }));
 export type BillingPlanChangeInputV1 = z.infer<typeof BillingPlanChangeInputV1Schema>;
 

@@ -10,7 +10,7 @@ import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/h
 import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanCancel, postBillingPlanChange, postBillingRefresh, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal } from '@/sync/api/account/apiAccountPlan';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
-import { getAccountPlanEntry, loadAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, loadAccountPlan, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { getCachedReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import {
@@ -182,8 +182,11 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             try {
                 return await postBillingPlanChange(input, account.request, signal);
             } catch (error) {
-                if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
-                throw error;
+                if (!(error instanceof PlanSurfaceRequestError) || !error.code) throw error;
+                if (error.code === 'plan_ending' && !signal.aborted) {
+                    await refreshAccountPlan({ serverId: account.serverId });
+                }
+                return refusal(error.code);
             }
         }),
         [BILLING_PLAN_CANCEL_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {

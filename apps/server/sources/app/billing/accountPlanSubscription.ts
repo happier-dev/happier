@@ -168,10 +168,13 @@ export async function changePolarAccountPlanSubscription(
     config: PlansConfigV1,
     productId: string,
     env: NodeJS.ProcessEnv,
-    effectiveAt?: 'now' | 'renewal',
-    admitIntake?: (currentPlanId: string | undefined) => Promise<boolean>,
+    { effectiveAt, admitIntake, mayRenew }: Readonly<{
+        effectiveAt?: 'now' | 'renewal';
+        admitIntake?: (currentPlanId: string | undefined) => Promise<boolean>;
+        mayRenew: boolean;
+    }>,
 ): Promise<PolarPlanRefusal
-    | Readonly<{ status: 'capacity_reached' }>
+    | Readonly<{ status: 'capacity_reached' }> | Readonly<{ status: 'renewal_not_agreed' }>
     | Readonly<{ status: 'changed'; subscriptionId: string }> | Readonly<{ status: 'unchanged'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
     if (found.status === 'ambiguous' || found.status === 'unrecognized') return found;
@@ -180,6 +183,7 @@ export async function changePolarAccountPlanSubscription(
         return found;
     }
     const subscription = found.subscription;
+    if (subscription.cancel_at_period_end === true && !mayRenew) return { status: 'renewal_not_agreed' };
     const current = readPolarAccountPlanFacts(subscription, config.plans);
     if (!current) return { status: 'unrecognized' };
     const holdsProduct = subscription.product_id === productId;

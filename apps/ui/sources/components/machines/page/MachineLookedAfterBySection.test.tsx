@@ -219,7 +219,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.has('machine-detail.alwaysOn.lookedAfterBy.notice')).toBe(true);
   });
 
-  async function mountYearlyPayer() {
+  async function mountYearlyPayer(own: Partial<AccountPlanResponseV1> = {}) {
     const free = plan('free');
     const plus = {
       id: 'plus', name: 'Plus', limits: BASE_LIMITS,
@@ -230,6 +230,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
       ...free, plan: { id: plus.id, name: plus.name, via: 'account', source: 'polar', interval: 'year',
         endsAt: null, renews: true, graceEndsAt: null, overdue: false },
       offers: { ...free.offers!, plans: [plus, PRO] },
+      ...own,
     });
     homes.answer(view.serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
     let quoteAvailable = true;
@@ -263,6 +264,23 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
     await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{ offerId: 'always-on' }]));
     expect(open).not.toHaveBeenCalled();
+    expect(view.actionRequests()).toEqual([]);
+  });
+
+  it('says that the person’s own ending plan renews again while a Team pays, and closes when it ended meanwhile', async () => {
+    Platform.OS = 'web';
+    const view = await mountYearlyPayer({
+      plan: { id: 'plus', name: 'Plus', via: 'team', source: 'team', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+      personalSubscriptions: [{ id: 'plus', name: 'Plus', source: 'polar', endsAt: null, renews: false, overdue: false, subscriptionId: 'own' }],
+    });
+    homes.answer(view.serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { status: 409, body: { error: 'plan_ending' } });
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.text('plan-upgrade-purchase-note')).toContain(t('planSurface.renewsAgain')));
+    await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
+    await view.settle(() => expect(homes.requests.filter(({ path, serverUrl }) => path === BILLING_PLAN_CHANGE_PATH_V1 && serverUrl === view.serverUrl)
+      .map(({ input }) => input)).toEqual([{ offerId: 'always-on', renewalShown: true }]));
+    await view.settle(() => expect(view.has('plan-upgrade-confirm')).toBe(false));
     expect(view.actionRequests()).toEqual([]);
   });
 

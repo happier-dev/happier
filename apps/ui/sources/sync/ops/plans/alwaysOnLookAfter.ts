@@ -133,7 +133,8 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
                 target: { ...target, yearlyPrice: null },
                 interval: 'month',
                 billedInterval: currentPlan?.interval ?? 'month',
-                ending: currentPlan?.renews === false,
+                // Under a Team plan the person's own web subscription is the one that changes.
+                ending: (data.personalSubscriptions?.find(plan => plan.source === 'polar') ?? currentPlan)?.renews === false,
                 billedBy: hosted ? HOSTED_CHECKOUT_SELLER : billedByLabel(readNativePurchaseStore() === 'play_store' ? 'play' : 'app_store'),
                 ...(hosted ? {
                     requireSwitchEstimate: true,
@@ -142,12 +143,18 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
                 } : {
                     loadStorePrice: (period, signal) => readNativePlanPrice(definition.id, period, active, signal),
                 }),
-                onConfirm: async (_period, expectedStorePrice) => {
+                onConfirm: async (_period, expectedStorePrice, renewalShown) => {
                     if (!active.isCurrent()) return 'unavailable';
                     const result = hosted
-                        ? await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: definition.id }, context)
+                        ? await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
+                            offerId: definition.id, ...(renewalShown ? { renewalShown } : {}),
+                        }, context)
                         : await execute.confirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { ...checkoutInput, expectedStorePrice }, context);
-                    if (!result.ok) return planCheckoutReviewFailure(result.errorCode, result.details);
+                    if (!result.ok) {
+                        // The sheet closes and says that the plan is ending; nothing was enrolled.
+                        if (result.errorCode === 'plan_ending') cancel();
+                        return planCheckoutReviewFailure(result.errorCode, result.details);
+                    }
                     if (hosted) {
                         resolve({ kind: 'planChangePending' });
                     } else {

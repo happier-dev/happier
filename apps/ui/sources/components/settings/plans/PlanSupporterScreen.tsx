@@ -241,7 +241,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [data, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
 
     const startCheckout = React.useCallback(async (
-        chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false, expectedStorePrice?: string,
+        chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false, expectedStorePrice?: string, renewalShown?: true,
     ): Promise<PlanUpgradeConfirmation> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
@@ -250,7 +250,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
             const editionLabel = data?.offers?.plans.find(plan => plan.id === chosenId)?.name ?? chosenId;
             if (changeSubscription) {
-                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: chosenId, ...(interval === 'year' ? { interval } : {}) }, context);
+                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
+                    offerId: chosenId, ...(interval === 'year' ? { interval } : {}), ...(renewalShown ? { renewalShown } : {}),
+                }, context);
                 if (!scope.isCurrent()) return 'unavailable';
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
                 // Paying the same plan by the other period is a setting, not a purchase to celebrate.
@@ -620,7 +622,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             ...(storeCheckout && !hostedCheckout && checkoutScope ? {
                 loadStorePrice: (period: PlanInterval, signal: AbortSignal) => readNativePlanPrice(chosenId, period, checkoutScope, signal),
             } : {}),
-            onConfirm: (period, expectedStorePrice) => startCheckout(chosenId, period, checkoutScope, changeSubscription, expectedStorePrice),
+            onConfirm: (period, expectedStorePrice, renewalShown) => startCheckout(chosenId, period, checkoutScope, changeSubscription, expectedStorePrice, renewalShown),
             checkout: sheetCheckout,
         });
     };

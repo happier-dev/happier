@@ -1531,12 +1531,35 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
 
         // A yes given on the plan that ended doesn't buy a seat of the next one.
         const earlier = await invite(owner);
+        const reissuedBeforeSettlement = await invite(owner);
+        const reissuedAfterSettlement = await invite(owner);
+        const reissue = async (invitationId: string) => {
+            const response = await post("/v1/teams/invitations/reissue", owner, { v: 1, teamId,
+                invitationId, recipientEmail: null, requestKey: randomUUID() });
+            expect(response.statusCode).toBe(200);
+            return response.json().joinUrl as string;
+        };
         polar.reachPeriodEnd(teamId);
         await deliver(teamId, "subscription.revoked");
-        await buy(teamId, owner);
-        const { units } = polar.live(teamId);
+        const checkout = await post(`/v1/teams/${teamId}/billing/checkout`, owner);
+        expect(checkout.statusCode).toBe(200);
+        const nextPlan = polar.pay(checkout.json().checkoutId);
+        const beforeSettlement = await reissue(reissuedBeforeSettlement.invitation.id);
+        await deliver(teamId, "subscription.created");
+        const afterSettlement = await reissue(reissuedAfterSettlement.invitation.id);
+        const { units } = nextPlan;
         await waits(await accept(earlier.joinUrl));
-        expect(polar.live(teamId).units).toBe(units);
+        await waits(await accept(afterSettlement));
+        const chargesBeforeJoining = polar.charges(teamId).length;
+
+        const joining = await accept(beforeSettlement);
+        const seats = await readSeats(teamId, owner);
+        expect(seats.pendingRequests).toMatchObject([{ accountId: joining, status: "pending_approval" }]);
+        expect(polar.charges(teamId)).toHaveLength(chargesBeforeJoining);
+        expect(nextPlan.units).toBe(units);
+        expect((await approve(teamId, owner, seats.pendingRequests[0].id)).json()).toMatchObject({ status: "confirmed" });
+        expect(nextPlan.units).toBe(units + 1);
+        expect(polar.charges(teamId).slice(chargesBeforeJoining)).toMatchObject([{ reason: "subscription_update", paid: true }]);
     });
 
     it("lets a waiting request follow a corrected role", async () => {
