@@ -14,6 +14,7 @@ import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscrip
 import { projectRuntimeCompactionEvent } from './projectRuntimeCompactionEvent.js';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { resolveToolMutationClassification } from '@happier-dev/protocol/tools/toolMutationClassification';
 import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { UsageMcpBindingUsageSchema, type UsageMcpBindingIdentity } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
 import { buildSessionTranscriptMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -530,16 +531,21 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   reason: 'tool-call-boundary' | 'turn-end' | 'abort';
   eventKind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled';
   interruptedReason?: string;
-  turnId: string;
+  turnId: string | undefined;
   /** The Session whose main answer a person's Stop cuts off here. */
   stoppedSession?: RuntimeTranscriptProjectionSession;
   onTurnRowCommitted?: TurnRowReceipt;
 }>): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
   let summaries: readonly StreamedTranscriptFlushSummary[];
+  let turnId = params.turnId;
   try {
     summaries = await params.bridge.flushAll({
       reason: params.reason,
-      selectStream: (stream) => stream.foregroundTurnId === params.turnId,
+      selectStream: (stream) => {
+        if (stream.foregroundTurnId === undefined) return false;
+        turnId ??= stream.foregroundTurnId;
+        return stream.foregroundTurnId === turnId;
+      },
       ...(params.interruptedReason ? { interruptedReason: params.interruptedReason } : {}),
     });
   } catch (error) {
@@ -552,7 +558,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   }
   assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
   if (params.stoppedSession) keepStoppedAnswer(params.stoppedSession, summaries, null);
-  return readFlushedAssistantReceipt(summaries, params.turnId, params.onTurnRowCommitted);
+  return turnId === undefined ? {} : readFlushedAssistantReceipt(summaries, turnId, params.onTurnRowCommitted);
 }
 
 function keepStoppedAnswer(session: RuntimeTranscriptProjectionSession, summaries: readonly StreamedTranscriptFlushSummary[],
@@ -956,7 +962,13 @@ async function projectRuntimeTranscriptEventContent(
   }
   if (event.kind === 'tool-call') {
     let assistantReceipt: Readonly<{ finalAssistantMessageSeq?: number }> = {};
-    if (!params.historicalSource && isForegroundTurnRuntimeTranscriptEvent(event) && params.runtimeMessageDeltaBridge) {
+    // A native child launch is session scoped so it can report back after the turn.
+    // Its card still follows the foreground text already received by the writer.
+    const launchesChild = event.turnId === undefined && event.sidechainId === undefined
+      && isRecord(event.input) && readString(event.input.sidechainId) !== null
+      && resolveToolMutationClassification(event.toolName, event.input) === 'container';
+    if (!params.historicalSource && params.runtimeMessageDeltaBridge
+      && (isForegroundTurnRuntimeTranscriptEvent(event) || (!params.replayCloudTranscript && launchesChild))) {
       assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
         bridge: params.runtimeMessageDeltaBridge,
         reason: 'tool-call-boundary',

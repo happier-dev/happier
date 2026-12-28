@@ -648,3 +648,41 @@ it.each(['Session', 'kept Run', 'one-time Run'] as const)('retracts only the Ope
     expect(rows).not.toContain('half 2 of an answer');
   } finally { await conversation.dispose(); }
 }));
+
+it.each([
+  ['OpenCode 1', withOpenCodeEngine],
+  ['OpenCode 2', withOpenCodeV2Engine],
+] as const)('shows the introduction above the helper card in %s', (dialect, run) => run(async ({ vendor, ...engine }) => {
+  const conversation = await openSession({ ...engine, vendor }, 'Ask a helper.');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const text = 'I ask a helper.';
+    await vendor.say(text);
+    const input = { description: 'Look it up', prompt: 'CHILDTASK say the word' };
+    const data = { sessionID: '$conversation', assistantMessageID: '$assistant', id: 'toolu_helper' };
+    // oc1-order-helper.wire.jsonl:136–162 and oc2-order-helper.wire.jsonl:77–89.
+    await vendor.replay!(dialect === 'OpenCode 1' ? [
+      { type: 'message.part.updated', properties: { part: {
+        id: 'prt_intro', type: 'text', text, sessionID: '$conversation', messageID: '$assistant',
+        time: { start: Date.now(), end: Date.now() },
+      } } },
+      { type: 'message.part.updated', properties: { part: {
+        id: 'prt_helper', type: 'tool', tool: 'task', callID: 'toolu_helper', sessionID: '$conversation', messageID: '$assistant',
+        state: { status: 'running', input: { ...input, subagent_type: 'general' }, metadata: { sessionId: 'ses_helper' } },
+      } } },
+    ] : [
+      { type: 'session.text.ended', data: { sessionID: '$conversation', assistantMessageID: '$assistant', ordinal: 0, text } },
+      { type: 'session.tool.input.started', data: { ...data, name: 'subagent' } },
+      { type: 'session.tool.called', data: { ...data, input: { ...input, agent: 'general' }, executed: false } },
+      { type: 'session.tool.progress', data: { ...data, metadata: { sessionID: 'ses_helper', status: 'running' } } },
+    ]);
+    await vi.waitFor(() => {
+      const shown = conversation.shown();
+      expect(shown).toContain(text);
+      expect(shown).toContain('SubAgent');
+      expect(shown.indexOf(text)).toBeLessThan(shown.indexOf('SubAgent'));
+    });
+  } finally {
+    await conversation.dispose();
+  }
+}));
