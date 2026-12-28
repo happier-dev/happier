@@ -1368,11 +1368,13 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const frontier = await runContext.deps.store.readFrontier();
         let resolvedObservationFingerprint: WorkflowJsonValue | undefined;
         const observationFingerprintRef = seed?.kind === 'test_step' ? undefined : definition.observationFingerprint;
-        const observationEvaluatesBeforeBody = observationFingerprintRef !== undefined
-          && observationFingerprintRef.kind !== 'result';
-        const observationProducerIndex = observationFingerprintRef?.kind === 'result'
-          ? definition.blocks.findIndex((b) => b.id === observationFingerprintRef.producer.blockId)
-          : -1;
+        const observationProducer = observationFingerprintRef?.kind === 'result' || observationFingerprintRef?.kind === 'workspace'
+          ? observationFingerprintRef.producer
+          : undefined;
+        const observationEvaluatesBeforeBody = observationFingerprintRef !== undefined && observationProducer === undefined;
+        const observationProducerIndex = observationProducer === undefined
+          ? -1
+          : definition.blocks.findIndex((b) => b.id === observationProducer.blockId);
         const evaluateObservationFingerprint = async (): Promise<void> => {
           const reference = observationFingerprintRef;
           if (reference === undefined || resolvedObservationFingerprint !== undefined) return;

@@ -583,11 +583,11 @@ const source = trigger?.flakes ?? trigger?.testRuns ?? input ?? null;
 if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.flakes))) throw Object.assign(new Error("Flaky test runs payload is required"), { code: "source_unavailable" });
 const flakes = Array.isArray(source) ? source : source.flakes;
 if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };
-const names = flakes.map((f) => {
-  const identity = f?.name ?? f?.testId ?? f;
+const ids = flakes.map((f) => {
+  const identity = f?.testId ?? f?.name ?? f;
   return JSON.stringify(identity !== null && typeof identity === "object" ? identity : String(identity));
 }).sort();
-return { outcome: "continue", fingerprint: \`flakes:[\${names.join(",")}]\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
+return { outcome: "continue", fingerprint: \`flakes:[\${ids.join(",")}]\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
 `,
   dataField: 'flakes',
   agentId: 'collect-flake-evidence',
@@ -704,8 +704,8 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('check-first-ci-failure', 'checkFirstCiFailure', checkFirstCiFailure, checksCompleted),
   example('check-first-sentry-regression', 'checkFirstSentryRegression', checkFirstSentryRegression, sentryIssueTransition),
   example('check-first-deployment-health', 'checkFirstDeploymentHealth', checkFirstDeploymentHealth, offUntilConfigured('*/10 * * * *')),
-  example('check-first-dependency-advisory', 'checkFirstDependencyAdvisory', checkFirstDependencyAdvisory, offUntilConfigured('0 9 * * 1')),
-  example('check-first-flaky-test-evidence', 'checkFirstFlakyTestEvidence', checkFirstFlakyTestEvidence, offUntilConfigured('0 */6 * * *')),
+  example('check-first-dependency-advisory', 'checkFirstDependencyAdvisory', checkFirstDependencyAdvisory),
+  example('check-first-flaky-test-evidence', 'checkFirstFlakyTestEvidence', checkFirstFlakyTestEvidence),
   example('notify-when-session-blocked', 'notifyWhenSessionBlocked', notifyWhenSessionBlocked, {
     kind: 'sessionLifecycle',
     enabled: true,

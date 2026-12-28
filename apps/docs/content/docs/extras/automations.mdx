@@ -551,7 +551,8 @@ from the current findings and requires you to configure a real check first.
 Manual starts run the Workflow even when the value is unchanged. To choose
 another value, open **How and where it runs →
 More settings → Skip when unchanged**. You can replace or clear the selection;
-save the Workflow to apply your changes.
+save the Workflow to apply your changes. If a Workflow Definition references a
+step's workspace folder, Happier compares it after that step finishes.
 A **Check first** inside a Group never sets **Skip when unchanged**
 automatically, and a second check leaves any existing selection in place.
 
@@ -601,6 +602,10 @@ To check without waiting for the next change, open the saved trigger and choose
 **Run check now**. Happier reads the checks once on the computer that watches
 them and starts a run if they match, or tells you why nothing started. The same
 check status never starts a second run.
+
+In 0.3 development builds, start **Check-first dependency advisory** or
+**Check-first flaky test evidence** with a list of findings for that run.
+These starters open without a schedule.
 
 **Triage session questions** checks the question that triggered the Workflow. A
 question already answered settles as skipped. A Workflow you own can answer an

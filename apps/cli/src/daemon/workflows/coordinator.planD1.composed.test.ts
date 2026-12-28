@@ -115,27 +115,18 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     { starterKey: 'check-first-dependency-advisory', inputName: 'advisories', idField: 'id', agentId: 'assess-advisories',
       first: { cve: 'CVE-2025-1111', severity: 'high' }, changed: { cve: 'CVE-2025-2222', severity: 'high' } },
     { starterKey: 'check-first-flaky-test-evidence', inputName: 'flakes', idField: 'name', agentId: 'collect-flake-evidence',
-      first: { title: 'Cart', suite: 'Checkout' }, changed: { title: 'Settings', suite: 'Checkout' } },
-  ] as const)('does not skip changed scheduled subjects for $starterKey', async ({ starterKey, inputName, idField, agentId, first, changed }) => {
+      first: { name: 'renders cart', testId: 'shop/cart' }, changed: { name: 'renders cart', testId: 'admin/cart' } },
+  ] as const)('does not skip changed supplied subjects for $starterKey', async ({ starterKey, inputName, idField, agentId, first, changed }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === starterKey);
     if (!starter) throw new Error(`Missing starter ${starterKey}`);
     const definition = withoutWorkflowStepRole(
       { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, agentId,
     );
-    const triggerId = AutomationTriggerIdSchema.parse('7dc5735c-2924-4a63-ae9a-bd025ab40fdd');
     const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
     const handoffs: string[] = [];
     let lastFingerprint: JsonValue | undefined;
-    const runOccurrence = async (scheduledFor: number, subjects: JsonValue[]) => {
-      const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
-      const evidence = resolveAutomationWorkflowOccurrenceSeed({
-        automationId: 'starter-schedule', openedEvidence: null,
-        cause: { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurrenceKey,
-          occurredAt: scheduledFor, evidence: { scheduledFor } },
-      });
-      const inputs = bindAutomationWorkflowInputs({
-        definition, evidence, constants: { [inputName]: subjects },
-      });
+    const runOccurrence = async (runId: number, subjects: JsonValue[]) => {
+      const inputs = { [inputName]: subjects };
       const coordinator = createTestWorkflowCoordinator({
         store: createInMemoryWorkflowCoordinatorStore(),
         resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: process.cwd() } }),
@@ -146,9 +137,9 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         },
       });
       const outcome = await coordinator.run({
-        runId: occurrenceKey, definition, inputs, workflowRevision, executionTarget: { kind: 'session' },
+        runId: `${starterKey}-${runId}`, definition, inputs, workflowRevision, executionTarget: { kind: 'session' },
         authorization: { principal: { kind: 'host' } },
-        // Home holds the latest successful reservation for this trigger and Workflow revision.
+        // Simulate the latest successful reservation for this Workflow revision.
         reserveObservation: async fingerprint => fingerprint !== lastFingerprint,
       });
       if (outcome.state === 'succeeded') lastFingerprint = outcome.observationFingerprint;
@@ -162,7 +153,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     await expect(runOccurrence(4000, [first])).resolves.toMatchObject({ state: 'succeeded' });
     await expect(runOccurrence(5000, [first])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     await expect(runOccurrence(6000, [changed])).resolves.toMatchObject({ state: 'succeeded' });
-    await expect(runOccurrence(7000, [])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+    await expect(runOccurrence(7000, [changed])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    await expect(runOccurrence(8000, [])).resolves.toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
     expect(handoffs).toEqual([agentId, agentId, agentId, agentId]);
   });
 
@@ -1214,6 +1206,57 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       expect(await runOccurrence(3000)).toMatchObject({ result: { state: 'skipped', skippedReason: 'unchanged' } });
     },
   );
+
+  it.each(['fresh', 'reclaimed'] as const)('compares a workspace observation after its producer (%s)', async (mode) => {
+    const workspace = { machineId: 'machine-1', directory: '/worktrees/review/subdir', checkoutRootPath: '/worktrees/review' };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'workspace', producer: { blockId: 'prepare', scope: { kind: 'current' } }, field: 'directory' },
+      blocks: ['prepare', 'review'].map(id => ({
+        kind: 'step', id, document: { text: id, references: [], attachments: [] },
+        input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } },
+      })),
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const calls: string[] = [];
+    let interrupt = mode === 'reclaimed';
+    const coordinator = createTestWorkflowCoordinator({
+      store: { ...store, commitFrontier: async (frontier) => {
+        await store.commitFrontier(frontier);
+        if (interrupt && frontier.nextBlockOrdinal === 1) {
+          interrupt = false;
+          throw new WorkflowRuntimeInterruption();
+        }
+      } },
+      resolveWorkspace: async () => ({ ok: true, workspace, publishWithAdmission: true }),
+      executeStep: async ({ step, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        calls.push(step.id);
+        return { kind: 'completed', result: 'done' };
+      },
+    });
+    const run = () => coordinator.run({
+      runId: 'workspace-observation', definition, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+      reserveObservation: async fingerprint => {
+        expect(fingerprint).toBe(workspace.directory);
+        calls.push('compare');
+        return mode === 'fresh';
+      },
+    });
+
+    if (mode === 'reclaimed') {
+      await expect(run()).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      expect(calls).toEqual(['prepare']);
+      await expect(run()).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+      expect(calls).toEqual(['prepare', 'compare']);
+    } else {
+      await expect(run()).resolves.toMatchObject({ state: 'succeeded', observationFingerprint: workspace.directory });
+      expect(calls).toEqual(['prepare', 'compare', 'review']);
+    }
+  });
 
   it('D1-R1: consumes observationFingerprint via persistent checkpoint handoff (skip unchanged, bypass, revision change, uncommitted on failure)', async () => {
     const definition = {

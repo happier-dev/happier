@@ -181,6 +181,17 @@ describe('built-in workflow catalog', () => {
     }
   });
 
+  it.each([
+    ['check-first-dependency-advisory', 'advisories'],
+    ['check-first-flaky-test-evidence', 'flakes'],
+  ] as const)('offers %s as a supplied snapshot without a trigger', (key, inputName) => {
+    const starter = catalog.getWorkflowStarterExamplesV1().find(example => example.key === key);
+    if (!starter) throw new Error(`Missing starter ${key}`);
+    expect(starter.triggerSeed).toBeUndefined();
+    expect(starter.eventSeed).toBeUndefined();
+    expect(starter.definition.inputs).toEqual([{ name: inputName, valueType: 'json', required: true }]);
+  });
+
   it('ships Plan D.3 session-attention starters filtered by attentionKind with check-first fail-closed triage', () => {
     const blocked = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'notify-when-session-blocked');
     const triage = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'triage-session-questions');
