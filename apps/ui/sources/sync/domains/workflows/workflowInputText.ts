@@ -37,11 +37,6 @@ export function parseWorkflowInputTextDraft(definition: Pick<WorkflowInputDefini
     }
 }
 
-export function parseWorkflowInputText(definition: WorkflowInputDefinition, text: string): JsonValue | undefined {
-    const draft = parseWorkflowInputTextDraft(definition, text);
-    return draft.invalid ? text : draft.value;
-}
-
 export function formatWorkflowInputValue(value: JsonValue | undefined, valueType?: WorkflowInputDefinition['valueType']): string {
     if (value === undefined) return '';
     if (typeof value === 'string' && valueType !== 'json') return value;

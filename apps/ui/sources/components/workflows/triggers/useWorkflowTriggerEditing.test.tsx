@@ -80,9 +80,10 @@ const privateEvent = { kind: 'pluginEvent', enabled: true, eventRef: { pluginId:
 const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'set-1', revision: 1, enabled: true, health: 'available', project: projectTarget,
     target: { kind: 'workflow', ref: definitionId }, triggers: [{ ...trigger, id: 't1', revision: 1, createdAt: 1, updatedAt: 1,
         nextRunAt: null, triggerDefinitionEnvelope: null }] });
+const jsonInput = { name: 'payload', valueType: 'json', required: false, presentation: { title: 'Payload' } } as const;
 const definition = createWorkflowDefinitionFixture({
     defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-    inputs: [{ name: 'name', valueType: 'string', required: false }],
+    inputs: [{ name: 'name', valueType: 'string', required: false }, jsonInput],
 });
 let rows: AutomationDefinitionDetail[] = [];
 let serverId: string;
@@ -413,6 +414,48 @@ describe('workflow trigger editing lifetime', () => {
             expect(expressionField()?.props.value).toBe(expression);
         } finally { await screen.unmount(); }
     });
+    it('keeps a saved trigger input when malformed JSON is submitted and saves a quoted string', async () => {
+        const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
+        const savedInputs = { payload: { saved: true } };
+        seed(WorkflowTriggerSetV1Schema.parse({ ...set, context: {
+            workspace: { directory: projectTarget.directory }, executionTarget: { kind: 'session' }, inputs: savedInputs,
+        } }));
+        let editor!: ReturnType<typeof useWorkflowTriggerEditing>;
+        function Editor() {
+            editor = useWorkflowTriggerEditing({ definitionId, sourceKey: 'trigger-json-input', projectTarget });
+            return <WorkflowTriggerSection {...editor} testIDPrefix="json-set" onChangeDraft={editor.setDraft}
+                onRetry={editor.retry} whereTarget={projectTarget} whereSummary="/repo" inputs={definition.inputs}
+                definition={definition} incomplete={{ state: editor.incomplete, onChange: editor.updateIncomplete }} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const field = 'json-set-trigger-input-payload';
+        const reopen = async (value: string) => {
+            await screen.update(<></>);
+            await screen.update(<Editor />);
+            await waitForHomeGovernance(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(field)?.props.value).toBe(value);
+            });
+        };
+        try {
+            await waitForHomeGovernance(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(field)?.props.value).toBe(JSON.stringify(savedInputs.payload));
+            });
+            await act(async () => screen.changeTextByTestId(field, '{"unfinished":'));
+            await act(async () => {
+                expect(await editor.save(definitionId, () => true)).toMatchObject({ kind: 'failed' });
+            });
+            expect(writes).toEqual([]);
+            await reopen(JSON.stringify(savedInputs.payload));
+            await act(async () => screen.changeTextByTestId(field, '"intentional string"'));
+            await act(async () => { expect(await editor.save(definitionId, () => true)).toBe('saved'); });
+            expect(writes).toHaveLength(1);
+            await reopen('"intentional string"');
+            expect(editor.set?.context?.inputs).toEqual({ payload: 'intentional string' });
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps intended Event membership unknown until a saved workflow read settles', async () => {
         const held = createDeferred<void>();
         home.answer(serverId, 'POST /v3/automations/query', { select: async input => {

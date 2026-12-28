@@ -964,7 +964,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             ?? (catalogEventSeed === undefined ? undefined : { eventSeed: catalogEventSeed }));
     }, [authoringSourceKey, catalogEventSeed, definitionDraftSeed?.eventSeed, definitionDraftSeed?.eventEditSeed, definitionDraftSeed?.nativeEvent, definitionDraftSeed?.deploymentEvent,
         definitionDraftSeed?.deploymentEnvironmentName, definitionDraftSeed?.incompleteTriggers]);
-    const triggers = useWorkflowTriggerEditing({ definitionId: editableDefinitionId, sourceKey: authoringSourceKey, projectTarget,
+    const readInputsForTriggers = React.useCallback(() => readTriggerInputs(draftStore.get()), [draftStore]);
+    const triggers = useWorkflowTriggerEditing({ definitionId: editableDefinitionId, sourceKey: authoringSourceKey, projectTarget, readInputs: readInputsForTriggers,
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
         accountLifetime, initialIncomplete, initialIncompleteEdited: definitionDraftSeed?.draft !== undefined, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
@@ -1635,7 +1636,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         let { draft } = snapshot;
         const { pending, edits } = snapshot.incompleteTriggers;
         const observationRows = pending.filter(row => row.nativeEvent !== undefined || row.deploymentEvent !== undefined);
-        if (!copying && (triggers.hasExpiredOnceTime()
+        if (!copying && (triggers.hasInvalidInputText() || triggers.hasExpiredOnceTime()
             || !triggers.complete && (Object.keys(edits).length > 0 || observationRows.length !== pending.length))) {
             return { status: 'refused', reason: 'workflow_trigger_setup_required' };
         }
@@ -3166,6 +3167,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             set: triggers.set,
             draft: triggers.draft,
             scheduleModes: triggers.scheduleModes,
+            inputText: triggers.inputText,
             onEditSeedApplied: onTriggerEditSeedApplied,
             onChangeDraft: onChangeTriggerDraft,
             status: triggers.status,
@@ -3224,6 +3226,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         triggerInputs,
         triggers.draft,
         triggers.scheduleModes,
+        triggers.inputText,
         triggers.hasTriggerRow,
         triggers.retry,
         triggers.set,

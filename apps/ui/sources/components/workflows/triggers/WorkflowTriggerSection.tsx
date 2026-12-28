@@ -27,7 +27,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
-import { parseWorkflowInputText } from '@/sync/domains/workflows/workflowInputText';
+import { parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { t } from '@/text';
 import { resolvePluginEventSourceFailureCopy, resolvePluginExecutionOriginReasonDetail } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Modal } from '@/modal';
@@ -68,7 +68,7 @@ import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 import { ScheduledQueryEstimateRows } from './ScheduledQueryEstimateRows';
-import type { WorkflowTriggerScheduleModes } from './useWorkflowTriggerEditing';
+import type { WorkflowTriggerEditing, WorkflowTriggerScheduleModes } from './useWorkflowTriggerEditing';
 import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { formatWorkflowMachineEventTitle } from '../events/workflowEventFacts';
@@ -169,6 +169,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     onChangeDraft: (next: WorkflowTriggerDraft) => void;
     /** The editor owns mode choices across its card and sentence presentations; standalone hosts keep them here. */
     scheduleModes?: WorkflowTriggerScheduleModes;
+    inputText?: WorkflowTriggerEditing['inputText'];
     onEditSeedApplied?: React.ComponentProps<typeof TriggerPluginEventRows>['onEditSeedApplied'];
     retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
     onRemoveRow?: (row: WorkflowTriggerRowRef, rowKey: string, title: string) => void;
@@ -995,10 +996,16 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
 }>): React.ReactElement | null {
     const values: Readonly<Record<string, JsonValue>> = props.draft.context?.inputs ?? props.set?.context?.inputs ?? EMPTY_INPUTS;
     // Text as it was typed, so a value that can't be used yet stays in its field.
-    const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
+    const [localText] = React.useState(() => createWorkflowEditorReadable<ReturnType<WorkflowTriggerEditing['inputText']['get']>>({}));
+    const inputText = props.inputText ?? localText;
+    const textEntries = React.useSyncExternalStore(inputText.subscribe, inputText.get, inputText.get);
     const definition = useTriggerSetDefinition(props);
     const inputs = React.useMemo(() => props.bringsSession ? props.inputs.filter(input => input.name !== 'sourceSessionId') : props.inputs,
         [props.bringsSession, props.inputs]);
+    const rawTextValues = React.useMemo(() => Object.fromEntries(inputs.flatMap(input => {
+        const entry = textEntries[input.name];
+        return entry?.valueType === input.valueType ? [[input.name, entry.text] as const] : [];
+    })), [inputs, textEntries]);
     const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs, definition, values, rawTextValues }),
         [inputs, definition, values, rawTextValues]);
     if (!fields.some(field => isWorkflowPersonInput(field.definition))) return null;
@@ -1016,11 +1023,13 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
                     onChangeText={(name, text) => {
                         const input = props.inputs.find(candidate => candidate.name === name);
                         if (!input) return;
-                        setRawTextValues(current => ({ ...current, [name]: text }));
-                        changeValue(name, parseWorkflowInputText(input, text));
+                        const { value, invalid } = parseWorkflowInputTextDraft(input, text);
+                        inputText.set({ ...inputText.get(), [name]: { text, valueType: input.valueType, invalid } });
+                        if (!invalid) changeValue(name, value);
                     }}
                     onChangeValue={(name, value) => {
-                        setRawTextValues(({ [name]: _previous, ...rest }) => rest);
+                        const { [name]: _previous, ...rest } = inputText.get();
+                        inputText.set(rest);
                         changeValue(name, value);
                     }} />
             </React.Suspense>
