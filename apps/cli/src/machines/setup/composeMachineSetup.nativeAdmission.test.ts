@@ -22,7 +22,9 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
+import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher } from './composeMachineSetup';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const homeUrl = 'https://home.test';
@@ -103,6 +105,26 @@ describe('native Setup reviewed child admission', () => {
       expect(fixture.rootLaunches).toEqual([]);
       expect((await fixture.readInstalled()).effects).toEqual([]);
     } finally { await fixture.dispose(); }
+  });
+
+  it('runs a Workflow step’s Apply directly once the person answered that step’s own question', async () => {
+    const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: 'machine-a',
+      targets: [{ homeId: 'srv_home', machineId: 'machine-a', desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }], recipePlans: [] }] });
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const caller = { kind: 'workflowRun' as const, runId,
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } };
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+      executionRunWorkflowRunId: runId, actionRequestId: `${runId}/setup/0` };
+    // The Run's start didn't cover this step, so its own question decided it.
+    const deps: ActionExecutorDeps = { ...createUnavailableActionTransportDeps(), readApprovedOperation: async () => null };
+    const dispatch = createMachineSetupApplyDispatcher({ readDeps: () => deps,
+      native: async () => 'this computer', compose: async () => 'a Run of its own' });
+    const answered = (answeredRunId: string): ActionExecutorContext => ({ ...context, approvedActionReplay: { artifactId: 'answered-question',
+      origin: { surface: 'agent', caller: { ...caller, runId: answeredRunId } } } });
+    expect(await dispatch({ input, context: answered(runId) })).toBe('this computer');
+    // Without this step's own answer, Setup still reviews it in a Run of its own.
+    expect(await dispatch({ input, context })).toBe('a Run of its own');
+    expect(await dispatch({ input, context: answered('22222222-2222-4222-8222-222222222222') })).toBe('a Run of its own');
   });
 
   it.each(['plain', 'e2ee'] as const)('delivers a private reviewed leaf from a different Machine to the real native decider (%s)', async mode => {

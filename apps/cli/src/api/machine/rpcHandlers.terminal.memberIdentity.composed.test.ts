@@ -1043,6 +1043,30 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     } finally { await credentials.dispose(); }
   });
 
+  it('runs another person’s Setup step from their own computer’s Run with this computer’s ordinary tools', async () => {
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
+    onTestFinished(plugins.dispose);
+    expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
+    const f = await fixture({ finite: true });
+    const signal = new AbortController().signal;
+    const environment = { PATH: '/usr/bin' };
+    // Such a step brings no sign-in, so nothing of the person was prepared here.
+    const { binding } = f.account.authorization;
+    const step = { ...f.account.authorization, binding: { ...binding, actionId: 'machines.setup.apply' as const,
+      target: { kind: 'machine' as const, machineId: binding.machineId },
+      workflowActionOrigin: { runId: '11111111-1111-4111-8111-111111111111', requestId: binding.requestId } } };
+    const prepare = (authorization: typeof f.account.authorization) => f.machine.prepareConnectedAccountProcessEnvironment({
+      authorization, requesterAccountId: f.accountId, operationId: 'setup-step', actionId: 'machines.setup.apply', signal });
+    const credentials = await prepare(step);
+    try {
+      await expect(credentials.produce(environment, signal)).resolves.toEqual({ environment, secretValues: [] });
+    } finally { await credentials.dispose(); }
+    // Any other request of somebody else without their sign-in is still refused.
+    await expect(prepare({ ...step, binding: { ...step.binding, workflowActionOrigin: undefined } }))
+      .rejects.toMatchObject({ code: 'credential_unavailable' });
+  });
+
   it.each([
     { accountId: 'member-a' as const, isolationEnabled: true, label: 'mandatory member' },
     { accountId: 'requester' as const, isolationEnabled: true, label: 'explicit Linux template owner-Agent' },

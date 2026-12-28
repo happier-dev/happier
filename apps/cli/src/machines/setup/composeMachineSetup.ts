@@ -97,6 +97,9 @@ async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, contex
     && binding.workflowActionOrigin.reviewedChild?.inputDigest
       === computeActionInputApprovalDigestV1(MACHINE_SETUP_APPLY_ACTION_ID_V1, input)) return true;
   const runId = readMachineSetupAcceptedRunId(context);
+  // The person's yes to this step's own question covers exactly this Apply.
+  const answered = context.approvedActionReplay?.artifactId ? context.approvedActionReplay.origin?.caller : undefined;
+  if (!hasApps && runId && answered?.kind === 'workflowRun' && answered.runId === runId) return true;
   const read = readDeps().readApprovedOperation;
   if (!runId || !read) return false;
   // The step's row moves on as soon as this work is accepted, so a second read no longer finds the review.

@@ -428,7 +428,7 @@ import { authorizeMachineRpcRequest,
     readWorkspaceSyncTargetMethod, admitSameMachineWorkspaceSyncTargetPhase, type MachineRpcAdmissionBoundary } from './machine/machineRpcAuthorization';
 import type { MachineTerminalAccountReadRuntime, MachineTerminalOwnSessionReadRuntime } from './machine/rpcHandlers.terminal';
 import { resolvePrivateWorkspaceSyncTargetExecution } from './machine/rpcHandlers.workspaceSync';
-import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readWorkflowSetupRequesterRunId, resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterWorkspaceReaderResolver, inspectProjectSetupFromRuntime, readProjectEffectiveDefinitionFromRuntime } from '@/workspaces/projectSetup/projectSetupReadiness';
 import { withProjectMemberWorkspaceSource } from '@/workspaces/projectSetup/projectMemberWorkspaceSource';
 import type { ManagedActivityRpcOwner } from './machine/rpcHandlers.managedActivity';
@@ -1442,6 +1442,8 @@ export class ApiMachineClient {
         const requesterOperationContext = input.requesterMaterial?.operationContext ?? account?.savedSecretOperationContext;
         // A guest's own command can use the computer's tools without implicit Account sign-ins.
         if (account?.invocation?.authority === 'present_user' && requesterOperationContext?.accountMaterialWithheld) return noop();
+        // A Setup step from a Run on the person's own computer brings no sign-in, so it uses the computer's tools without one too.
+        if (!account && input.authorization && readWorkflowSetupRequesterRunId(input.authorization.binding) !== null) return noop();
         if (account && requesterOperationContext) {
             // Fast-path: when the requester's already-admitted purposes catalog has
             // 0 bound declared tool purposes (including team resource selections),
