@@ -16392,6 +16392,8 @@ const pl: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Krok ${n} · ${title}`,
         kindReview: 'Przejrzyj zmiany',
         kindVerify: 'Podwójne sprawdzenie',
+        shareFindings: 'Rozdziel uwagi',
+        eachChecksEverything: 'Każdy sprawdza wszystkie uwagi',
         checksFindingsOf: ({ n }) => `Sprawdza uwagi z kroku ${n}`,
         reviewsSameChanges: 'Przegląda te same zmiany',
         chooseOwnAgentSignIn: 'Aby rozpocząć tę recenzję, wybierz własne logowanie do agenta.',

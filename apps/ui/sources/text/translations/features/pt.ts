@@ -16353,6 +16353,8 @@ const pt: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Passo ${n} · ${title}`,
         kindReview: 'Rever as alterações',
         kindVerify: 'Verificação dupla',
+        shareFindings: 'Distribuir as constatações',
+        eachChecksEverything: 'Cada revisor verifica todas as constatações',
         checksFindingsOf: ({ n }) => `Verifica as constatações do passo ${n}`,
         reviewsSameChanges: 'Revê as mesmas alterações',
         chooseOwnAgentSignIn: 'Escolhe o teu próprio início de sessão do agente para começar esta revisão.',

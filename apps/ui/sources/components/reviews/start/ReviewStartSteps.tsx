@@ -248,6 +248,12 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     if (reviewer.kind === 'person' || !presentation?.canReadTranscript) return [];
     return [{ reviewerIndex, name: presentation.name, enabled: reviewer.includeSessionTranscript === true }];
   }) : [];
+  const canShareFindings = verifies && step.reviewers.filter(reviewer => reviewer.kind !== 'person').length > 1;
+  const sharesFindings = step.shareFindings === true;
+  const setSharesFindings = (share: boolean) => onUpdate(index, current => {
+    const { shareFindings: _previous, ...rest } = current;
+    return share ? { ...rest, shareFindings: true } : rest;
+  });
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuAnchor = React.useRef<View | null>(null);
   const menuItems = React.useMemo<readonly DropdownMenuItem[]>(
@@ -481,6 +487,20 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
           editable={!props.disabled}
         />}
       </View> : null}
+      {canShareFindings ? (
+        <Item
+          testID={`${testID}:share-findings`}
+          title={t('reviewWalkthrough.start.shareFindings')}
+          subtitle={sharesFindings ? undefined : t('reviewWalkthrough.start.eachChecksEverything')}
+          accessibilityLabel={t('reviewWalkthrough.start.shareFindings')}
+          accessibilityRole="switch"
+          accessibilityChecked={sharesFindings}
+          disabled={props.disabled}
+          onPress={() => setSharesFindings(!sharesFindings)}
+          showChevron={false}
+          rightElement={<Switch value={sharesFindings} disabled={props.disabled} onValueChange={setSharesFindings} />}
+        />
+      ) : null}
       {transcriptReaders.map(({ reviewerIndex, name, enabled }) => {
         const setIncluded = (value: boolean) => {
           void commands.invoke(`${commandPrefix}.reviewer.${reviewerIndex}.transcript`, { value });

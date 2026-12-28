@@ -1,7 +1,7 @@
 import { isActionFamilyId } from '../actionFamilies.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
 import { ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
-import { createReviewCommentListPredicate } from '../../../reviews/comments/queries.js';
+import { createReviewCommentListPredicate, matchesReviewCommentCheckerShareV1 } from '../../../reviews/comments/queries.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
 import { normalizeId } from '../inputReading.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
@@ -361,15 +361,19 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const asked = ReviewCommentListActionRequestV1Schema.parse(reviewCommentInput);
           // Which engine held a reviewer's place stands in the sealed rounds: the Home finds the comments, this reader the engine.
           const rounds = asked.reviewId && asked.engineId ? (await deps.reviewRecords?.(ctx).read(asked.reviewId))?.rounds : undefined;
-          if (rounds) {
-            const { engineId: _engineId, projectId: _projectId, workspace: _workspace, ...request } = asked;
-            const result = await readComments({ actionId: 'reviews.comments.list', input: request });
+          const { checkerShare, ...requested } = asked;
+          if (rounds || checkerShare) {
+            const { engineId: _engineId, projectId: _projectId, workspace: _workspace, ...scoped } = requested;
+            const result = await readComments({ actionId: 'reviews.comments.list', input: rounds ? scoped : requested });
             const failure = readActionFailureEnvelope(result);
             if (failure) return failure;
             const page = ReviewCommentListResponseV1Schema.parse(result);
-            return { ok: true, result: { ...page, items: page.items.filter(createReviewCommentListPredicate(asked, rounds)) } };
+            const matchesRound = rounds && createReviewCommentListPredicate(asked, rounds);
+            return { ok: true, result: { ...page, items: page.items.filter(comment =>
+              (!matchesRound || matchesRound(comment))
+              && (!checkerShare || matchesReviewCommentCheckerShareV1(comment, checkerShare))) } };
           }
-          reviewCommentInput = asked;
+          reviewCommentInput = requested;
         }
         const result = await readComments({ actionId: reviewCommentActionId, input: reviewCommentInput });
         const failure = readActionFailureEnvelope(result);

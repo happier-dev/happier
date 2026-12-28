@@ -16367,6 +16367,8 @@ const it: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Passo ${n} · ${title}`,
         kindReview: 'Rivedi le modifiche',
         kindVerify: 'Doppio controllo',
+        shareFindings: 'Distribuisci i rilievi',
+        eachChecksEverything: 'Ogni revisore controlla tutti i rilievi',
         checksFindingsOf: ({ n }) => `Controlla i rilievi del passo ${n}`,
         reviewsSameChanges: 'Rivede le stesse modifiche',
         chooseOwnAgentSignIn: 'Scegli il tuo accesso all’agente per avviare questa revisione.',

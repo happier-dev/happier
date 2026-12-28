@@ -16395,6 +16395,8 @@ const fr: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Étape ${n} · ${title}`,
         kindReview: 'Relire les modifications',
         kindVerify: 'Double vérification',
+        shareFindings: 'Répartir les constats',
+        eachChecksEverything: 'Chaque vérificateur examine tous les constats',
         checksFindingsOf: ({ n }) => `Vérifie les constats de l’étape ${n}`,
         reviewsSameChanges: 'Relit les mêmes modifications',
         chooseOwnAgentSignIn: 'Choisissez votre propre connexion à l’agent pour lancer cette revue.',

@@ -72,6 +72,8 @@ export type ReviewWalkthroughTranslations = {
         step: (params: Readonly<{ n: number; title: string }>) => string;
         kindReview: string;
         kindVerify: string;
+        shareFindings: string;
+        eachChecksEverything: string;
         checksFindingsOf: (params: Readonly<{ n: number }>) => string;
         reviewsSameChanges: string;
         chooseOwnAgentSignIn: string;
@@ -450,6 +452,8 @@ export const en: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Step ${n} · ${title}`,
         kindReview: 'Review the changes',
         kindVerify: 'Double-check',
+        shareFindings: 'Share the findings',
+        eachChecksEverything: 'Each checks everything',
         checksFindingsOf: ({ n }) => `Checks the findings from step ${n}`,
         reviewsSameChanges: 'Reviews the same changes',
         chooseOwnAgentSignIn: 'Choose your own Agent sign-in to start this Review.',

@@ -16273,6 +16273,8 @@ const zhHant: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `第 ${n} 步 · ${title}`,
         kindReview: '審閱變更',
         kindVerify: '複核',
+        shareFindings: '分攤發現項',
+        eachChecksEverything: '每位複核者檢查所有發現項',
         checksFindingsOf: ({ n }) => `複核第 ${n} 步的發現`,
         reviewsSameChanges: '審閱相同的變更',
         chooseOwnAgentSignIn: '請選擇你自己的代理程式登入方式，以開始這項審查。',

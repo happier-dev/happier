@@ -13,7 +13,7 @@ import { deriveReviewCommentStructuralMutationV1 } from '../reviews/comments/mut
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openStoredReviewCommentV1 } from '../reviews/comments/content.js';
 import { executeReviewCommentTransportV1, type ReviewCommentTransportContextV1 } from '../reviews/comments/transport.js';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1 } from '../reviews/comments/mutation.js';
-import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, ReviewCommentClaimPublicationDispatchResponseV1Schema } from '../reviews/comments/actions.js';
+import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, ReviewCommentClaimPublicationDispatchResponseV1Schema } from '../reviews/comments/actions.js';
 import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { ReviewFindingsApplyResultV1Schema } from '../reviews/reviewApplyV1.js';
@@ -100,6 +100,52 @@ describe('createActionExecutor (review comments)', () => {
       expect(await list(2, 'codex', allPages)).toEqual([]);
       expect(await list(2, 'claude', allPages)).toEqual(['repeated']);
     }
+  });
+
+  it('reads disjoint shares of the same paged Review and keeps an unshared read intact', async () => {
+    const reviewId = 'shared-review';
+    const saved = ['finding-a', 'finding-b', 'finding-c', 'finding-d', 'finding-e'].map(id =>
+      ReviewCommentV1Schema.parse({ v: 1, id, threadId: id, reviewId, accountId: 'account', body: id,
+        bodyVersion: 1, state: 'open', serverRevision: 1, createdAt: 1, updatedAt: 1,
+        anchor: { kind: 'finding', runId: 'run', findingId: id }, snapshot: { kind: 'none', capturedAt: 1 },
+        author: { kind: 'user', userId: 'person' }, edits: [], flags: {}, dispositions: {}, transitions: [],
+      }));
+    const reply = ReviewCommentV1Schema.parse({ ...saved[0], id: 'reply-a',
+      parentCommentId: saved[0]!.id, threadId: saved[0]!.id });
+    const nestedReply = ReviewCommentV1Schema.parse({ ...reply, id: 'nested-reply-a', parentCommentId: reply.id });
+    saved.push(reply, nestedReply);
+    const executor = createActionExecutor(createDeps({
+      reviewCommentAction: async ({ input }) => {
+        expect(input).not.toHaveProperty('checkerShare');
+        const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
+        const offset = Number(request.cursor ?? 0);
+        const items = saved.slice(offset, offset + 2);
+        return { items, cursor: offset + 2 < saved.length ? String(offset + 2) : null };
+      },
+    }));
+    async function read(checkerShare?: { index: number; count: number }) {
+      const ids: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const response = await executor.execute('reviews.comments.list', { reviewId,
+          ...(checkerShare ? { checkerShare } : {}), ...(cursor ? { cursor } : {}) }, { surface: 'ui' });
+        if (!response.ok) throw new Error(response.error);
+        const page = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(response.result);
+        ids.push(...page.items.map(comment => comment.id));
+        cursor = page.cursor;
+      } while (cursor);
+      return ids;
+    }
+    const all = await read();
+    expect(all).toEqual(saved.map(comment => comment.id));
+    const first = await read({ index: 0, count: 2 });
+    const second = await read({ index: 1, count: 2 });
+    expect(first.length).toBeGreaterThan(0);
+    expect(second.length).toBeGreaterThan(0);
+    expect([...first, ...second].sort()).toEqual([...all].sort());
+    expect(first.includes(reply.id)).toBe(first.includes(reply.threadId));
+    expect(first.includes(nestedReply.id)).toBe(first.includes(nestedReply.threadId));
+    expect(await read({ index: 0, count: 2 })).toEqual(first);
   });
 
   it('previews selected proposed findings on the captured PR head through the headless Action', async () => {

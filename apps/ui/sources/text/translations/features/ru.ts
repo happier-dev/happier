@@ -16402,6 +16402,8 @@ const ru: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Шаг ${n} · ${title}`,
         kindReview: 'Проверить изменения',
         kindVerify: 'Перепроверка',
+        shareFindings: 'Распределить замечания',
+        eachChecksEverything: 'Каждый проверяет все замечания',
         checksFindingsOf: ({ n }) => `Проверяет находки шага ${n}`,
         reviewsSameChanges: 'Проверяет те же изменения',
         chooseOwnAgentSignIn: 'Чтобы начать эту проверку, выберите собственную учётную запись для агента.',

@@ -16360,6 +16360,8 @@ const de: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Schritt ${n} · ${title}`,
         kindReview: 'Änderungen prüfen',
         kindVerify: 'Gegenprüfung',
+        shareFindings: 'Befunde aufteilen',
+        eachChecksEverything: 'Alle prüfen alle Befunde',
         checksFindingsOf: ({ n }) => `Prüft die Befunde aus Schritt ${n}`,
         reviewsSameChanges: 'Prüft dieselben Änderungen',
         chooseOwnAgentSignIn: 'Wähle deine eigene Agent-Anmeldung, um diese Überprüfung zu starten.',

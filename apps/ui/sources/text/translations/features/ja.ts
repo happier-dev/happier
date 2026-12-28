@@ -16312,6 +16312,8 @@ const ja: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `ステップ ${n} · ${title}`,
         kindReview: '変更をレビュー',
         kindVerify: 'ダブルチェック',
+        shareFindings: '指摘を分担する',
+        eachChecksEverything: '全員がすべての指摘を確認',
         checksFindingsOf: ({ n }) => `ステップ ${n} の指摘を確認します`,
         reviewsSameChanges: '同じ変更をレビューします',
         chooseOwnAgentSignIn: 'このレビューを開始するには、自分のエージェントのサインインを選択してください。',

@@ -166,6 +166,10 @@ const SCENES: Readonly<Record<string, readonly ReviewStepV1[]>> = {
       instructions: '',
     },
   ],
+  'shared-checkers': [
+    { kind: 'review', reviewers: pick('deepsec'), instructions: '' },
+    { kind: 'verify', reviewers: pick('claude', 'codex'), instructions: '', shareFindings: true },
+  ],
   rounds: [
     {
       kind: 'review',

@@ -139,6 +139,7 @@ export type ReviewReviewerSelectionInputV1 = z.input<typeof ReviewReviewerSelect
 
 export const ReviewStepV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['review', 'verify']),
+  shareFindings: z.optional(z.literal(true)),
   reviewers: z.array(ReviewReviewerSelectionV1Schema).check(z.minLength(1)),
   instructions: z.string().check(z.trim(), z.minLength(1)),
 }));

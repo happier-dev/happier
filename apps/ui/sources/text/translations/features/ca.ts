@@ -16359,6 +16359,8 @@ const ca: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `Pas ${n} · ${title}`,
         kindReview: 'Revisar els canvis',
         kindVerify: 'Doble comprovació',
+        shareFindings: 'Reparteix les troballes',
+        eachChecksEverything: 'Tothom comprova totes les troballes',
         checksFindingsOf: ({ n }) => `Comprova les troballes del pas ${n}`,
         reviewsSameChanges: 'Revisa els mateixos canvis',
         chooseOwnAgentSignIn: 'Tria el teu propi inici de sessió de l’agent per iniciar aquesta revisió.',

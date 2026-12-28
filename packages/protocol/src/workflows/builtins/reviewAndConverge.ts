@@ -97,11 +97,19 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
     const prepared = result('prepare', [], { kind: 'outer', levels: 1 });
     const round = result('prepare', ['reviewRound'], { kind: 'outer', levels: 1 });
     const previous = stepIndex > 0 ? [result(`step-${stepIndex}-result`, [], { kind: 'outer', levels: 1 })] : [];
-    const instructions = stage.kind === 'verify'
+    const baseInstructions = stage.kind === 'verify'
       ? `${REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1}\nRead this Review's canonical finding pages with reviews.comments.list and follow the cursor when more findings are needed.\n${stage.instructions}`
       : `${stage.instructions}\nReview read-only. Return structured findings, including a complete empty result when no defects are found. When the prepared Review lists files to review, review only those; its other files are supporting context, not an expansion of the selected change.`;
+    const checkers = stage.reviewers.filter(reviewer => reviewer.kind !== 'person').length;
+    const sharesFindings = stage.kind === 'verify' && 'shareFindings' in stage && stage.shareFindings === true && checkers > 1;
+    let checkerIndex = 0;
     const branches = stage.reviewers.flatMap<Extract<WorkflowBlock, { kind: 'parallel' }>['branches'][number]>((reviewer, reviewerIndex) => {
         if (reviewer.kind === 'person') return [];
+        const share = { index: checkerIndex++, count: checkers };
+        const instructions = sharesFindings
+          ? `${baseInstructions}
+Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list request. Check only findings from this share. Continue even when a page is empty if it has a cursor.`
+          : baseInstructions;
         const { includeSessionTranscript, ...participant } = reviewer;
         const transcript = includeSessionTranscript && transcriptInput ? [input('transcriptInput')] : [];
         const reviewerId = reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex);

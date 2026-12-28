@@ -16252,6 +16252,8 @@ const zhHans: ReviewWalkthroughTranslations = {
         step: ({ n, title }) => `第 ${n} 步 · ${title}`,
         kindReview: '审阅更改',
         kindVerify: '复核',
+        shareFindings: '分摊发现项',
+        eachChecksEverything: '每位复核者检查所有发现项',
         checksFindingsOf: ({ n }) => `复核第 ${n} 步的发现`,
         reviewsSameChanges: '审阅相同的更改',
         chooseOwnAgentSignIn: '请选择你自己的智能体登录方式，以开始此审查。',
