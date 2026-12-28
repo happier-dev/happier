@@ -17422,6 +17422,7 @@ const sessionBoardTranslations = { es: {
                 sitesConsequence: 'Solo puede contactar los sitios que indiques. El código y los recursos remotos pueden cambiar.',
                 openConsequence: 'Puede contactar cualquier sitio, enviarle su contenido y revelar la IP de quien lo ve. El código remoto puede cambiar.',
                 shareOffNote: 'Un enlace público se puede compartir igualmente sin acceso a la red.',
+                copyOffNote: 'Al copiar el widget HTML de otra persona, el acceso a la red está desactivado al principio.',
                 failed: 'No se pudo cambiar el acceso a la red. Inténtalo de nuevo.',
             },
             moved: {

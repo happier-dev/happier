@@ -17524,6 +17524,7 @@ const sessionBoardTranslations = { de: {
                 sitesConsequence: 'Sie erreicht nur die aufgelisteten Seiten. Entfernter Code und Inhalte dort können sich ändern.',
                 openConsequence: 'Sie erreicht jede Seite, kann ihre Inhalte dorthin senden und die IP-Adresse der Betrachtenden verraten. Entfernter Code kann sich ändern.',
                 shareOffNote: 'Ein öffentlicher Link lässt sich weiterhin ohne Netzwerkzugriff teilen.',
+                copyOffNote: 'Wenn du das HTML-Widget einer anderen Person kopierst, ist der Netzwerkzugriff zunächst deaktiviert.',
                 failed: 'Der Netzwerkzugriff ließ sich nicht ändern. Versuche es erneut.',
             },
             moved: {

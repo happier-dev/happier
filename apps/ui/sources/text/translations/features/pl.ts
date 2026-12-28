@@ -17554,6 +17554,7 @@ const sessionBoardTranslations = { pl: {
                 sitesConsequence: 'Może łączyć się tylko z wymienionymi witrynami. Zdalny kod i zasoby mogą się zmienić.',
                 openConsequence: 'Może łączyć się z dowolną witryną, wysyłać tam swoją zawartość i ujawniać adres IP oglądającego. Zdalny kod może się zmienić.',
                 shareOffNote: 'Link publiczny nadal można udostępnić bez dostępu do sieci.',
+                copyOffNote: 'Gdy kopiujesz widżet HTML innej osoby, dostęp do sieci jest początkowo wyłączony.',
                 failed: 'Nie udało się zmienić dostępu do sieci. Spróbuj ponownie.',
             },
             moved: {

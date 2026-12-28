@@ -34,7 +34,11 @@ export const WidgetDefinitionActionOutputSchemasV1 = {
     'widgets.definition.saveFromSession': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(result, { suggestedBindings: WidgetInputBindingsV1Schema })),
 } as const;
 /** Current sealed Session item plus admitted descriptor; this reader never removes or rewrites it. */
-export type SessionWidgetDefinitionSourceV1 = Readonly<{ definition: WidgetDefinitionDraftV1; bindings: z.infer<typeof WidgetInputBindingsV1Schema> }>;
+export type SessionWidgetDefinitionSourceV1 = Readonly<{
+    definition: WidgetDefinitionDraftV1;
+    bindings: z.infer<typeof WidgetInputBindingsV1Schema>;
+    fromAnotherPerson?: boolean;
+}>;
 export type WidgetDefinitionActionDepsV1 = Readonly<{
     widgetAccountScope?: () => import('./widgetActionScopeV1.js').WidgetActionAccountScopeV1 | null;
     widgetDefinitionArtifacts?: WidgetDefinitionArtifactPortV1;

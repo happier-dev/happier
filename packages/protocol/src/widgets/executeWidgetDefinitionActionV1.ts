@@ -74,6 +74,7 @@ export async function executeWidgetDefinitionActionV1(deps: WidgetDefinitionActi
                 // field is configurable rather than a hard-coded execution target.
                 const suggestedBindings = projectWidgetDefinitionPromotionBindingsV1(source.definition, source.bindings);
                 const definition = await port.create(WidgetDefinitionV1Schema.parse({ v: 1, id: args.artifactId, ...source.definition,
+                    ...(source.fromAnotherPerson && source.definition.body.kind === 'html' ? { networkOverride: { network: 'none' } } : {}),
                     ...(args.name ? { name: args.name } : {}), provenance: { author: resolveWidgetDefinitionAuthorV1(context), createdAt: Date.now(),
                         source: { kind: 'session', ...args.session, itemId: args.itemId } } }), context.signal);
                 return accept({ definition, suggestedBindings });

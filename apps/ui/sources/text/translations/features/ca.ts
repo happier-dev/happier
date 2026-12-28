@@ -17523,6 +17523,7 @@ const sessionBoardTranslations = { ca: {
                 sitesConsequence: 'Només pot contactar els llocs que indiquis. El codi i els recursos remots poden canviar.',
                 openConsequence: 'Pot contactar qualsevol lloc, enviar-hi el seu contingut i revelar l’adreça IP de qui el veu. El codi remot pot canviar.',
                 shareOffNote: 'Un enllaç públic es pot compartir igualment sense accés a la xarxa.',
+                copyOffNote: 'Quan copies el giny HTML d’una altra persona, l’accés a la xarxa està desactivat d’entrada.',
                 failed: 'No s’ha pogut canviar l’accés a la xarxa. Torna-ho a provar.',
             },
             moved: {

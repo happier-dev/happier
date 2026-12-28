@@ -17433,6 +17433,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 sitesConsequence: '只能存取你列出的網站。其上的遠端程式碼與資源可能會變動。',
                 openConsequence: '可存取任何網站、向其傳送內容，並洩露檢視者的 IP 位址。遠端程式碼可能會變動。',
                 shareOffNote: '公開連結仍可在關閉網路存取的情況下分享。',
+                copyOffNote: '複製他人的 HTML 小工具時，網路存取預設為關閉。',
                 failed: '無法變更網路存取。請再試一次。',
             },
             moved: {

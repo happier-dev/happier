@@ -148,6 +148,7 @@ export type SessionBoardTranslation = Readonly<{
             sitesConsequence: string;
             openConsequence: string;
             shareOffNote: string;
+            copyOffNote: string;
             failed: string;
         }>;
         moved: Readonly<{
@@ -430,6 +431,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 sitesConsequence: 'It can contact only the sites you list. Remote code and assets on them can change.',
                 openConsequence: 'It can contact any site, send its contents there and reveal the viewer’s IP address. Remote code can change.',
                 shareOffNote: 'A public link can still be shared with network access off.',
+                copyOffNote: 'Network access starts off when you copy someone else’s HTML widget.',
                 failed: 'Couldn’t change network access. Try again.',
             },
             moved: {

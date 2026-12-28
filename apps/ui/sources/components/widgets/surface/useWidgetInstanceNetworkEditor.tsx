@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { View } from 'react-native';
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
-import type { WidgetInstanceV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { readWidgetDefinitionNetworkOverrideV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
@@ -72,11 +72,16 @@ function WidgetInstanceNetworkFlow(props: NetworkEditorInput & Readonly<{
         <ItemLoadStateRows testID={`${props.testID}.network.loading`} state={{ kind: 'loading' }} rows={4} lines={2} shape="list" />
     </WidgetFlowShell>;
     if (!current) return null;
+    // A Session copy can hold network off while the HTML still declares access.
+    const declaredNetwork = current.mode === 'none' && definition?.provenance.source.kind === 'session'
+        && definition.networkOverride?.network === 'none' ? readWidgetDefinitionNetworkOverrideV1({ body: definition.body }) : undefined;
+    const networkOffNote = declaredNetwork && declaredNetwork.network !== 'none'
+        ? t('sessionBoard.item.network.copyOffNote') : undefined;
     const setNetwork = props.setNetwork;
     return (
         <WidgetFlowShell anchorRef={props.anchorRef} title={t('sessionBoard.item.network.title')}
             onRequestClose={onClose} testID={`${props.testID}.networkShell`}>
-            <SessionVisualNetworkPanel current={current} testID={`${props.testID}.network`} onClose={onClose}
+            <SessionVisualNetworkPanel current={current} networkOffNote={networkOffNote} testID={`${props.testID}.network`} onClose={onClose}
                 onSave={choice => setNetwork(sessionVisualNetworkRequest(choice))} />
         </WidgetFlowShell>
     );

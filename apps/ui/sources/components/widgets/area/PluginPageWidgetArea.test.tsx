@@ -1120,13 +1120,17 @@ describe('a plugin page widget area', () => {
         expect(menuOf(screen, 'saved').props.actions.some((action: { id: string }) => action.id === 'remove')).toBe(true);
     });
 
-    it('edits a saved HTML widget\u2019s network access from its \u22ef through the area\u2019s own write, and reads it back', async () => {
+    it.each([false, true])('edits a saved HTML widget\u2019s network access from its \u22ef through the area\u2019s own write, and reads it back (network off for a copy: %s)', async copied => {
         const area = createArea();
         const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'status-page', name: 'Status page',
-            provenance: { authorAccountId: scope.accountId, source: { kind: 'authored' } },
+            provenance: copied
+                ? { source: { kind: 'session', serverId: scope.serverId, sessionId: 'shared', itemId: 'source' } }
+                : { authorAccountId: scope.accountId, source: { kind: 'authored' } },
+            ...(copied ? { networkOverride: { network: 'none' } } : {}),
             sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
             inputs: { fields: [] }, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-            body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Status</main>') } });
+            body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Status</main>'),
+                ...(copied ? { requestedCapabilities: { network: 'open' } } : {}) } });
         const html: WidgetInstanceV1 = { v: 1, id: 'status', definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} };
         const definitionHttp = createLayoutArtifactHttpBoundary(scope.accountId, { artifactId: definition.id,
             kind: 'widget-definition.v1', defaultLayout: definition, parseLayout: value => WidgetDefinitionV1Schema.parse(value),
@@ -1148,7 +1152,9 @@ describe('a plugin page widget area', () => {
         expect(panel()?.props.current).toEqual({ mode: 'none', origins: [] });
         // The footer's reassurance about public links belongs to None only; it misreads beside chosen sites.
         const shareOffNote = 'sessionBoard.item.network.shareOffNote';
-        expect(screen.getTextContent()).toContain(shareOffNote);
+        const copyOffNote = 'sessionBoard.item.network.copyOffNote';
+        expect(screen.getTextContent()).toContain(copied ? copyOffNote : shareOffNote);
+        if (!copied) expect(screen.getTextContent()).not.toContain(copyOffNote);
         const choose = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'prs.pinned.widget.status.network.mode')!;
         await act(async () => choose.props.onChange('origins'));
         // Save is filled only when it can save: with no site yet it recedes and says why; a valid site enables it.
@@ -1158,6 +1164,7 @@ describe('a plugin page widget area', () => {
         await act(async () => sites.props.onChangeText('https://status.example.com'));
         expect(save()?.disabled).toBe(false);
         expect(screen.getTextContent()).not.toContain(shareOffNote);
+        expect(screen.getTextContent()).not.toContain(copyOffNote);
         await screen.pressByTestIdAsync('prs.pinned.widget.status.network.save');
         await flushHookEffects({ cycles: 6 });
         expect(widgetPlacements(await area.store.read()).find(entry => entry.instance.id === 'status')?.instance.networkOverride)
@@ -1166,6 +1173,7 @@ describe('a plugin page widget area', () => {
         // Reopened, it reads the instance's own choice, not the definition's.
         await runAction(screen, 'status', 'network');
         expect(panel()?.props.current).toEqual({ mode: 'origins', origins: ['https://status.example.com'] });
+        expect(screen.getTextContent()).not.toContain(copyOffNote);
     });
 
     it.each(['alias', 'pinned', 'untitled'] as const)('draws the correct source when the group header is %s', async mode => {

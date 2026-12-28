@@ -138,6 +138,8 @@ With no network declaration, a visual has no network access. A visual can reques
 
 Network approval is not permission to call host Actions or read Resources—every bridge request uses the current viewer's ordinary authority. HTML that someone else wrote or can change defaults to no host Actions or Resources (including agent HTML in sessions you do not own, or shared/co-edited widgets on dashboards, Work Boards, and page areas; copying someone else's HTML into your own new widget makes it yours). Static HTML still shows. In **Settings → Actions**, open the exact Action or Resource target and set **HTML others can change** deliberately: Actions can use **Ask first**, while Resources require **Allowed** (Ask refuses reads and subscriptions without opening a prompt). Installed plugins keep their manifest/grant admission; a widget override can narrow, never widen, that ceiling.
 
+When you copy another person's HTML widget from a Session to your Home, the copy's **Network access** starts at **None**. The copy keeps its Actions. Use **Network access** in the copy's menu to allow access for it.
+
 For a public session share, network off applies only to viewers of that share. For an Artifact public link, network off is saved on the Artifact copy before link creation and applies to its private previews while leaving the source session visual unchanged. See [Artifact sharing](/organize/artifacts#share-access) for recovery if link creation fails.
 
 ## Session modes

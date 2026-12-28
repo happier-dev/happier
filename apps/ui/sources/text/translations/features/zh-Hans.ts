@@ -17412,6 +17412,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 sitesConsequence: '只能访问你列出的网站。其上的远程代码和资源可能会变化。',
                 openConsequence: '可访问任意网站，向其发送内容，并暴露查看者的 IP 地址。远程代码可能会变化。',
                 shareOffNote: '公开链接仍可在关闭网络访问的情况下分享。',
+                copyOffNote: '复制他人的 HTML 小组件时，网络访问默认关闭。',
                 failed: '无法更改网络访问。请重试。',
             },
             moved: {

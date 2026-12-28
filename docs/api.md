@@ -3734,6 +3734,12 @@ or narrower capabilities keep the reversible default. Explicit per-Action
 choices still apply. Changing the Account preference does not rewrite an
 existing item's effective policy. The classifier uses admitted current
 capabilities and revision, without creator attribution or a setting snapshot.
+In 0.3 development source, `widgets.definition.saveFromSession` uses the Board
+read's `fromAnotherPerson` attribution when saving HTML. A copy of another
+person's HTML starts with a `none` network override on the new Account-owned
+definition and retains the HTML declaration, including its Actions. Placement captures that override. The copy's existing
+`widgets.item.network.set` Action can change the placement's network access.
+
 Installed-plugin widgets retain their manifest/grant admission when no instance
 override is declared; an explicit override can only narrow that ceiling. Switching
 an existing widget's network policy uses `widgets.item.network.set`: unchanged
