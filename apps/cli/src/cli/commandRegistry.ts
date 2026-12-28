@@ -187,7 +187,8 @@ export function listRegisteredCommandSurfaceEntries(): readonly CommandSurfaceDe
   ]);
 }
 
-type AgentCommandCatalog = Pick<ResolvedContributionRegistry, 'agentDefinitionsById' | 'catalogEntriesById' | 'pluginEnablementById'>;
+type AgentCommandCatalog = Pick<ResolvedContributionRegistry, 'agentDefinitionsById' | 'catalogEntriesById' | 'pluginEnablementById'
+  | 'unavailableAgentPluginsByBackendId'>;
 
 function syncAgentCommandRegistryFromCatalogSnapshot(registry: AgentCommandCatalog): void {
   for (const key of dynamicAgentCommandKeys) {
