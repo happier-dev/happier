@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { z } from 'zod/mini';
 
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
@@ -40,7 +41,7 @@ import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/ext
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
-import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, encodeAccountArtifactListCursor, type ArtifactRequestAuthorizationHeaders } from './accountArtifactStore';
+import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, encodeAccountArtifactListCursor, type ArtifactRequestAuthorizationHeaders } from './accountArtifactStore';
 import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from './accountArtifactStore.testkit';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -1946,6 +1947,19 @@ describe('createAccountArtifactStore', () => {
     const request = operation === 'read' ? store.read('required-doc') : store.readHeader('required-doc');
 
     await expect(request).rejects.toMatchObject({ code: 'artifact_read_unavailable', status: 500 });
+  });
+
+  it.each([
+    ['a key that has not arrived yet', { reason: 'key_not_held' }, 'key_not_held'],
+    ['content that is damaged', {}, undefined],
+  ])('tells a Source setup reader about %s', async (_name, body, reason) => {
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
+    mockGet.mockResolvedValue({ status: 409, data: { error: 'artifact_content_unavailable', ...body } });
+    const error = await store.read('published-document', { projectSourceId: 'source' }).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(ArtifactEncryptionMaterialUnavailableError);
+    const cause = projectActionFailureCauseV1(error);
+    expect(cause.errorCode).toBe('artifact_encryption_material_unavailable');
+    expect('nativeErrorReason' in cause ? cause.nativeErrorReason : undefined).toBe(reason);
   });
 
   it('preserves the stale Source setup refusal', async () => {

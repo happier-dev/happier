@@ -18,6 +18,10 @@ import { ArtifactOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/a
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { prepareOwedArtifactRecipientKeysV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { hasArtifactEnvelopeRepairCandidatesInTx } from '@/app/artifacts/artifactAccessService';
+import { inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
@@ -186,6 +190,88 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       await createWake(app, owner, { v: 1, kind: 'item_shares', itemKind: 'artifact', items: [
         { id: artifact.id, audience: { accountIds: [chosen.id], teamIds: [], groupIds: [] } }] }).run();
       expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id } })).map(row => row.recipientAccountId)).toEqual([chosen.id]);
+    });
+  });
+
+  it('gives a later Team member the key of a setup its publisher shared with the Project, never somebody else', async () => {
+    const publisher = await e2eeAccount();
+    const later = await currentRecipientAccount();
+    const guest = await currentRecipientAccount();
+    const outsider = await currentRecipientAccount();
+    const team = await db.team.create({ data: { name: 'Shared setup Team' } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: publisher.id, role: 'owner' } });
+    const createSource = async (name: string) => {
+      const created = await inTx(tx => createProjectSourceInTx(tx, publisher.id, { serverId, requestKey: crypto.randomUUID(), name,
+        repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: `acme/${name}`, cloneUrl: `https://github.com/acme/${name}.git`, visibility: 'private' }, protocol: 'https' },
+        owner: { kind: 'team', teamId: team.id }, audience: [] }));
+      assert(created.ok, JSON.stringify(created));
+      return created.source;
+    };
+    const source = await createSource('web');
+    const withdrawnSource = await createSource('api');
+
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+      const publish = async (target: typeof source | null) => {
+        const id = crypto.randomUUID();
+        const dataKey = tweetnacl.randomBytes(32);
+        const document = { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, id };
+        const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: { 'x-test-user-id': publisher.id, ...protocolHeaders },
+          payload: { id, kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1,
+            header: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ kind: PROJECT_SETUP_ARTIFACT_KIND_V1 }, dataKey)),
+            body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(document, dataKey)),
+            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+              recipientPublicKey: publisher.publicKey, randomBytes: tweetnacl.randomBytes })) } });
+        expect(created.statusCode, created.body).toBe(200);
+        if (!target) return { id, document, revision: 0 };
+        const { headerVersion, bodyVersion } = created.json();
+        const attached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: target.id, expectedRevision: target.revision,
+          patch: { attachment: { kind: 'attach', attachment: { purpose: 'setup', ref: { kind: 'doc', artifactId: id },
+            contentRevision: { headerVersion, bodyVersion } } } } }));
+        assert(attached.ok, JSON.stringify(attached));
+        return { id, document, revision: attached.source.revision };
+      };
+      const setup = await publish(source);
+      const withdrawn = await publish(withdrawnSource);
+      const detached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: withdrawnSource.id, expectedRevision: withdrawn.revision,
+        patch: { attachment: { kind: 'detach', purpose: 'setup', ref: { kind: 'doc', artifactId: withdrawn.id } } } }));
+      assert(detached.ok, JSON.stringify(detached));
+      const personal = await publish(null);
+      await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: later.id, role: 'member' }, { teamId: team.id, accountId: guest.id, role: 'guest' }] });
+
+      const read = (accountId: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${setup.id}?projectSourceId=${source.id}`,
+        headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      const waiting = await read(later.id);
+      expect(waiting.statusCode, waiting.body).toBe(409);
+      expect.soft(waiting.json()).toEqual({ error: 'artifact_content_unavailable', reason: 'key_not_held' });
+
+      // The publisher only opens the App: the Home says that keys are owed, and one pass hands them out.
+      expect.soft(await inTx(tx => hasArtifactEnvelopeRepairCandidatesInTx(tx, publisher.id))).toBe(true);
+      const wake = createWake(app, publisher);
+      await wake.run();
+      expect.soft(wake.requests).toEqual(['GET /v1/artifacts/access/recipients/owed', `POST /v1/artifacts/${setup.id}/access/key-envelopes`]);
+
+      const opened = await read(later.id);
+      expect(opened.statusCode, opened.body).toBe(200);
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(opened.json().dataEncryptionKey),
+        recipient: later.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11() });
+      assert(dataKey);
+      expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(opened.json().body), dataKey))
+        .toEqual({ status: 'authenticated', value: setup.document });
+      for (const other of [guest, outsider]) expect((await read(other.id)).statusCode).toBe(404);
+      expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: { in: [setup.id, withdrawn.id, personal.id] } } }))
+        .map(row => [row.artifactId, row.recipientAccountId])).toEqual([[setup.id, later.id]]);
+
+      const idle = createWake(app, publisher);
+      await idle.run();
+      expect(idle.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
+
+      // A key that is there doesn't make damaged content a missing key.
+      await db.artifact.update({ where: { id: setup.id }, data: { headerVersion: { increment: 1 } } });
+      const damaged = await read(later.id);
+      expect(damaged.statusCode, damaged.body).toBe(409);
+      expect(damaged.json()).toEqual({ error: 'project_setup_review_unavailable' });
     });
   });
 

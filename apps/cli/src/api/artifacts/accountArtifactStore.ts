@@ -46,7 +46,7 @@ import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/pr
 import { artifactReadWithoutCurrentCensusV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createResourceDataKey, hasResourceContentRoot, openResourceDataKey, withResourceContentRoot, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   requireSavedContentAuthorship, sealOwnResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsResponseV1Schema, ArtifactAccessErrorCodeV1Schema, canWriteArtifactRevisionProvenanceV1, ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsResponseV1Schema, ArtifactAccessErrorCodeV1Schema, canWriteArtifactRevisionProvenanceV1, ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactKeyNotHeldReadRefusalV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
   ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
   ArtifactSharedFolderFailureV1Schema,
@@ -128,7 +128,7 @@ import { requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeade
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createHttpStatusError, HttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
 import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAuthorizationHttpFailure';
-import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createBackoff } from '@/utils/time';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
@@ -315,7 +315,13 @@ export class ArtifactEncryptionMaterialUnavailableError extends Error {
   readonly ok = false;
   readonly errorCode = ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE;
   readonly error = ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE;
-  constructor() { super('Artifact encryption material is unavailable'); this.name = 'ArtifactEncryptionMaterialUnavailableError'; }
+  /** Present only when the Home says why, so that a reader can tell a key on its way from damaged content. */
+  declare readonly failureCause?: ActionFailureCauseV1;
+  constructor(failureCause?: ActionFailureCauseV1) {
+    super('Artifact encryption material is unavailable');
+    this.name = 'ArtifactEncryptionMaterialUnavailableError';
+    if (failureCause) this.failureCause = failureCause;
+  }
 }
 
 type ContentEncryption = Pick<StoredCredentials, 'encryption' | 'accountXWingPublicKey'> & Readonly<{
@@ -923,6 +929,9 @@ export function createAccountArtifactStore(params: Readonly<{
         const code = PROJECT_SETUP_REVIEW_UNAVAILABLE_V1;
         throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { status: response.status });
       }
+      const waiting = ArtifactKeyNotHeldReadRefusalV1Schema.safeParse(response.data);
+      if (waiting.success) throw new ArtifactEncryptionMaterialUnavailableError({ phase: 'artifacts.read', errorClass: 'Error',
+        errorCode: ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE, httpStatus: response.status, nativeErrorReason: waiting.data.reason });
     }
     if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
       throw new ArtifactEncryptionMaterialUnavailableError();

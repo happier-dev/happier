@@ -1803,6 +1803,46 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toEqual([]);
     });
 
+    it('says that a shared setup waits for its key and reads it once the key has arrived', async () => {
+        const h = await harness();
+        h.workspaceRefs[0] = { ...h.workspaceRefs[0]!, source: { sourceId: 'source', revision: 1 } };
+        const manifest = { version: 1 as const, scripts: { shared: { source: { kind: 'command' as const, command: 'echo shared' } } } };
+        const artifact = { id: 'setup', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+            header: encodePlainArtifactStoredContent({ kind: 'project_setup.v1' }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'project_setup.v1', manifest }) }),
+            publicAudience: 'none', headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
+        const source = { id: 'source', revision: 1, name: 'Shared setup', owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [],
+            attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup' }, contentRevision: { headerVersion: 1, bodyVersion: 2 } }] };
+        // Only Home HTTP is substituted; Source/Artifact opening and the review stay real.
+        vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, source, canManage: true } });
+        let setupResponse: unknown = { status: 409, data: { error: 'artifact_content_unavailable', reason: 'key_not_held' } };
+        const originalGet = h.get.getMockImplementation()!;
+        h.get.mockImplementation(async (url, ...args) => String(url).includes('/v1/artifacts/setup') ? setupResponse : originalGet(url, ...args));
+        const client: ApiMachineClient = Object.assign(Object.create(ApiMachineClient.prototype), {
+            machine: { id: 'machine' }, machineRpcWorkingDirectory: h.root,
+            filesystemAccessPolicy: { kind: 'restrictedRoots', roots: [h.root] },
+            lifecycleDependencies: { agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+            } satisfies HostAgentIsolationLaunchContext },
+            rpcLifecycleRegistrations: [{ resolveProjectFiniteRuntime: async (ingress: RpcHandlerContext) => ({
+                ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: 'home' }),
+            }) }],
+        });
+        const review = async () => ProjectDefinitionInspectOutputSchema.parse(await client.createProjectDefinitionAction('home', h.context)({
+            actionId: 'projects.inspect', input: { workspace: h.address, read: { kind: 'scripts' }, reviewSharedSetup: { sourceId: 'source' } },
+            context: { serverId: 'home' } })).sharedSetupChange;
+
+        expect(await review()).toMatchObject({ kind: 'upstreamUnavailable', code: 'artifact_encryption_material_unavailable',
+            failureCause: { nativeErrorReason: 'key_not_held' } });
+        setupResponse = { status: 409, data: { error: 'artifact_content_unavailable' } };
+        const damaged = await review();
+        expect(damaged).toMatchObject({ kind: 'upstreamUnavailable' });
+        expect(damaged).not.toMatchObject({ failureCause: { nativeErrorReason: 'key_not_held' } });
+        setupResponse = { status: 200, data: artifact };
+        expect(await review()).toMatchObject({ kind: 'changed' });
+    });
+
     it('uses the installed readiness owner for current bytes and withdraws readiness on requester retirement', async () => {
         const h = await harness();
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {

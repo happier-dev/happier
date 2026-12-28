@@ -2,6 +2,7 @@ import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resource
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
+import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -503,14 +504,47 @@ export async function readArtifactSourcePublicationReadersInTx(tx: Tx, input: Re
         ? await prepareProjectSourcePublicationInTx(tx, input.actorAccountId, admitted, input.projectSourcePatch, teamAuthentication) : admitted;
     if (!publication.ok) return null;
     const [audience = []] = await resolveProjectSourceAudiencesInTx(tx, [publication.source]);
-    const accounts: Array<{ id: string; status: AccountStatus }> = [];
-    for (const idChunk of portableQueryChunks({ values: [...new Set(audience)], bindingsPerValue: 1 })) {
-        accounts.push(...await tx.account.findMany({
-            where: { id: { in: [...idChunk] } },
-            select: { id: true, status: true },
-        }));
-    }
     return projectArtifactSourceReadersFromFacts({ artifact: input.artifact,
         reference: { projectSourceId: admitted.source.id, contentArtifactId: input.artifact.id, expectedStoredKind: storedKind },
-        admittedSource: publication, readers: accounts.map(account => ({ accountId: account.id, account: { status: account.status } })) });
+        admittedSource: publication, readers: [...(await readSourceReaderAccountsInTx(tx, audience)).values()] });
+}
+
+async function readSourceReaderAccountsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, ArtifactSourceReader>> {
+    const readers = new Map<string, ArtifactSourceReader>();
+    for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
+        for (const { id, status } of await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, status: true } })) {
+            readers.set(id, { accountId: id, account: { status } });
+        }
+    }
+    return readers;
+}
+
+/**
+ * Who may read the actor's own setups through the Sources that carry them now, as when they were published.
+ * The key repair names no Source, so it finds them here; an ordinary read is addressed by its Source.
+ */
+export async function readAttachedSetupReadersInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifacts: readonly ArtifactIdentity[]; authentication?: SessionAccessAuthentication;
+}>): Promise<ReadonlyMap<string, readonly ArtifactSourceReader[]>> {
+    const setups = new Map(input.artifacts.flatMap(artifact => artifact.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1
+        && mayPublishProjectSourceDirectArtifact(input.actorAccountId, artifact.accountId) ? [[artifact.id, artifact] as const] : []));
+    const readersByArtifact = new Map<string, readonly ArtifactSourceReader[]>();
+    if (setups.size === 0) return readersByArtifact;
+    const { readProjectSourceSetupIdsInTx } = await import('@/app/projects/sources/projectSourceQuery');
+    const { resolveProjectSourcesAccessInTx, resolveProjectSourceAudiencesInTx } = await import('@/app/projects/sources/projectSourceService');
+    const sources = await resolveProjectSourcesAccessInTx(tx, input.actorAccountId, await readProjectSourceSetupIdsInTx(tx, [...setups.keys()]),
+        teamOperationAuthenticationFromSessionAccess(input.authentication));
+    const attached = [...sources.values()].flatMap(admitted => {
+        const reference = admitted.ok ? projectSourceDirectContentReference(admitted.source, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1) : null;
+        const artifact = reference && setups.get(reference.contentArtifactId);
+        return admitted.ok && reference && artifact ? [{ admitted, reference, artifact }] : [];
+    });
+    const audiences = await resolveProjectSourceAudiencesInTx(tx, attached.map(({ admitted }) => admitted.source));
+    const accounts = await readSourceReaderAccountsInTx(tx, audiences.flat());
+    attached.forEach(({ admitted, reference, artifact }, index) => {
+        const readers = (audiences[index] ?? []).flatMap(accountId => accounts.get(accountId) ?? []);
+        readersByArtifact.set(artifact.id, [...(readersByArtifact.get(artifact.id) ?? []),
+            ...projectArtifactSourceReadersFromFacts({ artifact, reference, admittedSource: admitted, readers })]);
+    });
+    return readersByArtifact;
 }

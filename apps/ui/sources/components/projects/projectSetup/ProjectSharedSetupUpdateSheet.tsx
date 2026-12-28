@@ -10,6 +10,9 @@ import {
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 
+import type { ProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
+
+import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
 import { Modal } from '@/modal';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -219,6 +222,14 @@ function FirstUseEnvironmentBindings(props: Readonly<{
   return <ProjectEnvironmentBindings testID="project-shared-setup-update.environment" manifest={props.manifest} controller={controller} />;
 }
 
+/** A setup that waits for its key reads like every other shared item; a damaged one has no such words. */
+function presentLockedSharedSetup(change: Extract<ProjectSharedSetupChangeV1, { kind: 'upstreamUnavailable' }>): LockedArtifactPresentation | null {
+  const cause = change.failureCause;
+  const reason = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'key_not_held' ? 'key_not_held'
+    : change.code === 'recipient_key_unavailable' ? 'plain_account' : null;
+  return reason ? presentLockedArtifact({ availability: { kind: 'locked', reason }, access: 'view' }) : null;
+}
+
 /** What the update sheet shows for one review state; the specimen mounts it with fixture reviews. */
 export function ProjectSharedSetupUpdateView(props: Readonly<{
   snapshot: ProjectSharedSetupReviewSnapshot | null;
@@ -271,12 +282,13 @@ export function ProjectSharedSetupUpdateView(props: Readonly<{
     snapshot.kind === 'unavailable' ||
     change?.kind === 'upstreamUnavailable'
   ) {
+    const locked = change?.kind === 'upstreamUnavailable' ? presentLockedSharedSetup(change) : null;
     content = (
       <AttentionBanner
         testID="project-shared-setup-update.unreadable"
         tone="warning"
-        title={t('projects.scripts.sharedUpdate.unreadable')}
-        description={props.pending ? undefined : t('projects.scripts.sharedUpdate.keepsReviewed')}
+        title={locked?.title ?? t('projects.scripts.sharedUpdate.unreadable')}
+        description={[locked?.body, props.pending ? undefined : t('projects.scripts.sharedUpdate.keepsReviewed')].filter(Boolean).join(' ') || undefined}
         action={{
           label: t('common.retry'),
           onPress: props.onRetry,

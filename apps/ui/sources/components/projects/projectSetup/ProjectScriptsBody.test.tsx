@@ -3263,6 +3263,53 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
     },
   );
 
+  it('says that a shared setup waits for its key, in the words of every other shared item, and shows it after Retry', async () => {
+    isolateManifestDrafts();
+    const { Modal } = await import('@/modal');
+    const show = vi.mocked(Modal.show);
+    show.mockClear();
+    const inspection = { definition: presentDefinition(declared), detection, importCandidates: [],
+      effectiveDefinition: { effectiveManifest: declared, origins: [{ path: ['scripts', 'test'], layer: 'repository', overridden: false }] } };
+    const unavailable = (code: string, nativeErrorReason?: string) => ({ ...inspection, sharedSetupChange: { kind: 'upstreamUnavailable', code,
+      failureCause: { phase: 'artifacts.read', errorClass: 'Error', errorCode: code, httpStatus: 409, ...(nativeErrorReason ? { nativeErrorReason } : {}) } } });
+    const source = { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash };
+    shared.organizations = [{ key: { kind: 'project-organization', serverId: workspace.serverId, projectKey: 'w1' },
+      revision: 1, value: { hidden: false, setupSelection: source } }];
+    shared.inspection = { ...inspection, effectiveDefinition: { ...inspection.effectiveDefinition, sharedBasis: source } };
+    const screen = await render('page', 'scripts.more', { workspaceRefs: [{
+      id: workspace.workspaceId, serverId: workspace.serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1,
+    }] });
+    await act(async () => { await screen.pressByTestIdAsync('scripts.more'); });
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'scripts.more:menu')!;
+    shared.inspection = unavailable('artifact_encryption_material_unavailable', 'key_not_held');
+    await act(async () => { menu.props.onSelect('checkShared'); });
+    const [dialog] = show.mock.lastCall!;
+    const review = await renderScreen(<dialog.component {...dialog.props} onClose={() => {}} />);
+    const waitForText = (key: string) => vi.waitFor(() => expect(review.getTextContent()).toContain(key));
+    const retry = async () => {
+      const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+      const banner = review.findAllByType(AttentionBanner).find(node => node.props.testID === 'project-shared-setup-update.unreadable')!;
+      await act(async () => { banner.props.action.onPress(); });
+    };
+    await waitForText('artifacts.browser.locked.title');
+    expect(review.getTextContent()).toContain('artifacts.browser.locked.body');
+    expect(review.getTextContent()).not.toContain('projects.scripts.sharedUpdate.unreadable');
+
+    shared.inspection = unavailable('recipient_key_unavailable');
+    await retry();
+    await waitForText('artifacts.browser.locked.plainTitle');
+
+    shared.inspection = unavailable('project_setup_review_unavailable');
+    await retry();
+    await waitForText('projects.scripts.sharedUpdate.unreadable');
+    expect(review.getTextContent()).not.toContain('artifacts.browser.locked');
+
+    shared.inspection = { ...inspection, sharedSetupChange: { kind: 'current', selection: source } };
+    await retry();
+    await vi.waitFor(() => expect(review.findByTestId('project-shared-setup-update.current')).not.toBeNull());
+  });
+
   it('shows the admitted publication byline on first-use and update review', async () => {
     const { ProjectSharedSetupUpdateView } = await import('./ProjectSharedSetupUpdateSheet');
     const selection = { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 4 }, digest: hash };

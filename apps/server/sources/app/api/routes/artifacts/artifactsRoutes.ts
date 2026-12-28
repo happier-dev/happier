@@ -31,7 +31,7 @@ import {
     type ArtifactInventoryItemForCaller,
 } from "@/app/artifacts/artifactAccessService";
 import { parseArtifactListCursor } from "@/app/artifacts/artifactListCursor";
-import { artifactReadWithoutCurrentCensusV1, ArtifactBinaryBodyPresenceV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
+import { artifactReadWithoutCurrentCensusV1, ArtifactBinaryBodyPresenceV1Schema, ArtifactHttpReadV1Schema, ArtifactKeyNotHeldReadRefusalV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
     type ArtifactReadBatchResponseV1, type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { Fastify } from "../../types";
 import { z } from "zod/mini";
@@ -638,7 +638,7 @@ export function artifactsRoutes(app: Fastify) {
                 404: z.object({
                     error: z.literal('Artifact not found'), signInTeamId: z.optional(z.string())
                 }),
-                409: z.union([z.object({ error: z.enum(["artifact_content_unavailable", PROJECT_SETUP_REVIEW_UNAVAILABLE_V1]) }),
+                409: z.union([ArtifactKeyNotHeldReadRefusalV1Schema, z.object({ error: z.enum(["artifact_content_unavailable", PROJECT_SETUP_REVIEW_UNAVAILABLE_V1]) }),
                     ArtifactPlainRecipientReadRefusalV1Schema]),
                 500: z.object({
                     error: z.literal('Failed to get artifact')
@@ -657,6 +657,7 @@ export function artifactsRoutes(app: Fastify) {
                 ...(request.authAuthority ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
         if (!read.ok) {
             if (read.reason === 'plain_account') return reply.code(409).send({ error: 'recipient_key_unavailable', reason: read.reason });
+            if (read.reason === 'key_not_held') return reply.code(409).send({ error: 'artifact_content_unavailable', reason: read.reason });
             if (read.reason) return reply.code(409).send({ error: read.reason });
             const refusal = projectArtifactHttpReadFailure(read, userId);
             if (refusal.status === 500) {

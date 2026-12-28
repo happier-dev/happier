@@ -199,6 +199,12 @@ export const ArtifactPlainRecipientReadRefusalV1Schema = lazyZodSchema(() => z.s
   reason: z.literal('plain_account'),
 }));
 
+/** An authorized recipient has no key copy yet; someone who manages the Artifact still hands it out. */
+export const ArtifactKeyNotHeldReadRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('artifact_content_unavailable'),
+  reason: z.literal('key_not_held'),
+}));
+
 /** Exact authenticated HTTP read, shared by single and selected batch reads. Closed V1 objects;
  * header/body/provenance strings remain opaque content owned by their existing codecs. */
 export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
