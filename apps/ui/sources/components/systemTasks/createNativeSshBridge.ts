@@ -25,7 +25,7 @@ import {
 } from './remoteSshBootstrap/nativeTask';
 import { readNativeSshBootstrapDedupeKey, readNativeSshBridgeInterruptionKey } from './remoteSshBootstrap/nativeTaskIdentity';
 import { createDefaultNativeSshBridgeInterruptionStore } from './nativeSshBridgeInterruptionStore';
-import { resolveTrustedHostKeyDecision } from '@/sync/domains/remoteHosts/hostKeys/resolveTrustedHostKeyDecision';
+import { resolveNativeSshHostKeyPrompt } from '@/sync/domains/remoteHosts/hostKeys/resolveTrustedHostKeyDecision';
 import type { RemoteHostTrustedHostKeyStore } from '@/sync/domains/remoteHosts/hostKeys/model';
 import type {
     NativeSshSystemTaskCapability,
@@ -319,30 +319,13 @@ export function createNativeSshBridge(
                 if (!isHostKeyPromptInTaskScope(record.hostKeyScope, payload)) {
                     return;
                 }
-                const trustedRecord = trustedHostKeyStore?.get({
-                    host: payload.host,
-                    port: payload.port,
-                    algorithm: payload.algorithm,
-                }) ?? null;
-                const trustedDecision = trustedHostKeyStore
-                    ? resolveTrustedHostKeyDecision({ event: payload, trusted: trustedRecord })
-                    : null;
-                if (trustedDecision?.action === 'accept' && nativeModule?.respondToHostKeyPrompt) {
-                    trustedHostKeyStore?.markSeen({
-                        host: payload.host,
-                        port: payload.port,
-                        algorithm: payload.algorithm,
-                    });
-                    void nativeModule.respondToHostKeyPrompt(payload.promptId, trustedDecision.verification);
+                const decision = resolveNativeSshHostKeyPrompt(payload, trustedHostKeyStore);
+                if (decision.action === 'accept' && nativeModule?.respondToHostKeyPrompt) {
+                    trustedHostKeyStore?.markSeen(decision.lookup);
+                    void nativeModule.respondToHostKeyPrompt(payload.promptId, decision.verification);
                     return;
                 }
-                const promptPayload = trustedDecision?.action === 'prompt' && trustedDecision.promptKind === 'ssh.replaceHostKey'
-                    ? {
-                        ...payload,
-                        status: 'changed' as const,
-                        existingFingerprintSha256: trustedDecision.existingFingerprintSha256 ?? payload.existingFingerprintSha256,
-                    }
-                    : payload;
+                const promptPayload = decision.action === 'prompt' ? decision.event : payload;
                 if (promptPayload.status === 'unknown' || promptPayload.status === 'changed') {
                     record.pendingHostKeyPrompts.set(promptPayload.promptId, promptPayload);
                 }

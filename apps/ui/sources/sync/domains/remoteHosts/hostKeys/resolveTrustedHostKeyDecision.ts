@@ -1,7 +1,7 @@
 import { resolveSshHostTrust } from '@happier-dev/protocol/ssh/hostTrust';
-import type { NativeSshHostKeyVerification } from '@happier-dev/ssh-native';
+import type { NativeSshHostKeyPromptEvent, NativeSshHostKeyVerification } from '@happier-dev/ssh-native';
 
-import type { RemoteHostTrustedHostKeyRecord } from './model';
+import type { RemoteHostTrustedHostKeyLookup, RemoteHostTrustedHostKeyRecord, RemoteHostTrustedHostKeyStore } from './model';
 
 export type RemoteHostTrustedHostKeyDecision =
     | Readonly<{
@@ -54,5 +54,23 @@ export function resolveTrustedHostKeyDecision(params: Readonly<{
         ...(trust.existingFingerprintSha256
             ? { existingFingerprintSha256: trust.existingFingerprintSha256 }
             : {}),
+    };
+}
+
+export function resolveNativeSshHostKeyPrompt(
+    event: NativeSshHostKeyPromptEvent,
+    store: RemoteHostTrustedHostKeyStore | null,
+): Readonly<{ action: 'accept'; verification: NativeSshHostKeyVerification; lookup: RemoteHostTrustedHostKeyLookup }>
+    | Readonly<{ action: 'prompt'; event: NativeSshHostKeyPromptEvent }> {
+    if (!store) return { action: 'prompt', event };
+    const { host, port, algorithm } = event;
+    const lookup = { host, port, algorithm };
+    const decision = resolveTrustedHostKeyDecision({ event, trusted: store.get(lookup) });
+    if (decision.action === 'accept') return { ...decision, lookup };
+    return {
+        action: 'prompt',
+        event: decision.promptKind === 'ssh.replaceHostKey'
+            ? { ...event, status: 'changed', existingFingerprintSha256: decision.existingFingerprintSha256 ?? event.existingFingerprintSha256 }
+            : event,
     };
 }

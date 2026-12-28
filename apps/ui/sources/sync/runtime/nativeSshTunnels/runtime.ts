@@ -6,6 +6,8 @@ import {
 } from './adapter';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getRemoteHostTrustedHostKeyStore } from '@/sync/domains/remoteHosts/hostKeys/trustedHostKeyStore';
+import { resolveNativeSshHostKeyPrompt } from '@/sync/domains/remoteHosts/hostKeys/resolveTrustedHostKeyDecision';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { createNativeSshTunnelSupervisor } from './supervisor';
@@ -57,13 +59,24 @@ function createDefaultSupervisor(): NativeSshTunnelSupervisor {
     return createNativeSshTunnelSupervisor({
         adapter: createNativeSshTunnelAdapter({
             promptHostKey: async (event, request) => {
+                const store = getRemoteHostTrustedHostKeyStore();
+                const decision = resolveNativeSshHostKeyPrompt(event, store);
+                if (decision.action === 'accept') {
+                    store.markSeen(decision.lookup);
+                    return decision.verification;
+                }
                 if (!hostKeyPromptResolver) {
                     return {
                         decision: 'reject',
                         reason: 'Native SSH tunnel host-key prompt was not handled.',
                     };
                 }
-                return await hostKeyPromptResolver(event, request);
+                const answer = await hostKeyPromptResolver(decision.event, request);
+                if (decision.event.status === 'changed' && answer.decision === 'accept-once'
+                    && answer.fingerprintSha256 === event.fingerprintSha256) {
+                    store.trust({ ...event, remoteHostId: request.remoteHostId });
+                }
+                return answer;
             },
             promptAuth: async (event, request) => {
                 if (!authPromptResolver) {
