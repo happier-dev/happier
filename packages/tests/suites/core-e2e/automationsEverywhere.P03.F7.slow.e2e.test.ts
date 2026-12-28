@@ -51,8 +51,9 @@ describe('Shared approval profiles: contributed target admission', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
     expect(spawned.ok, JSON.stringify(spawned)).toBe(true);
     if (!spawned.ok) throw new Error(spawned.errorCode);
-    const session = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
-    if (session.type !== 'success') throw new Error('Contributed profile Session did not start');
+    const spawnResult = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
+    if (spawnResult.type !== 'success') throw new Error('Contributed profile Session did not start');
+    const session = spawnResult;
     const action = { pluginId: 'acme.approval-profile-deploy', localId: 'deploy' };
     const actionId = formatQualifiedPluginActionId(action);
     const pluginRoot = join(testDir, 'deploy-plugin');

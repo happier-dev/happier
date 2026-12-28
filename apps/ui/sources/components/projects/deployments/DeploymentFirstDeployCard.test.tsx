@@ -337,11 +337,14 @@ describe('Deploy an app hand-off card (R10)', () => {
     const homeDetail = { ...baseDetail, environment: { ...baseDetail.environment, controllerMachineId: null } };
     const header = createDeploymentReceiptHeaderV1({ id: 'home-deploy', state: 'running', contentArtifactId: 'home-content' });
     const base = createDeploymentReceiptDetailV1();
-    const content = { sourceIntent, machines: [], images: [], machineResults: [], steps: [] };
+    const content = { sourceIntent, sourceMethod: 'gitIntegration' as const,
+      machines: [], images: [], machineResults: [], steps: [] };
+    const observedPlatform = platform();
+    const pendingPlatform = { ...observedPlatform, observation: { v: 1 as const, state: 'running' as const, observedAtMs: 1 } };
     let reported = false;
     const receipt = () => createDeploymentReceiptDetailV1({ deployment: { ...base.deployment, ...header,
       contentArtifactId: 'home-content', revision: reported ? header.revision + 1 : header.revision },
-      content: reported ? { ...content, sourceMethod: 'gitIntegration', platform: platform() } : content });
+      content: { ...content, platform: reported ? observedPlatform : pendingPlatform } });
     const { controller, element } = mount({
       history: () => [reported ? { ...header, revision: header.revision + 1 } : header], receipt, phases: [], detail: homeDetail,
       builder: { name: 'Vercel', machine: false } });

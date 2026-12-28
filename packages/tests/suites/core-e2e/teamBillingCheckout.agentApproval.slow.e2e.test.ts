@@ -5,7 +5,6 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Platform } from 'react-native';
 import { expect, it, vi } from 'vitest';
 
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -23,6 +22,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { createDaemonSessionAccountActionExecutor } from '../../../../apps/cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { ensureCliActionPolicySettings } from '../../../../apps/cli/src/session/actions/ensureCliActionPolicySettings';
+import { Platform } from '../../../../apps/ui/sources/dev/reactNativeStub';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 
 it('opens a Team checkout once in the App that approves the Agent Session request', async () => {

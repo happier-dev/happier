@@ -116,9 +116,10 @@ const sessionId = 'cmwec73r300gamcvijq3b0p9z';
 const target = { kind: 'machine' as const, machineId: 'machine-target' };
 const installationId = 'target-installation';
 const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
 const start = {
   intent: 'voice_agent' as const,
-  backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' })!,
+  backendTarget: readBackendTargetRefV2(backendTarget),
   permissionMode: 'default' as const,
   retentionPolicy: 'resumable' as const,
   runClass: 'long_lived' as const,
@@ -268,7 +269,7 @@ it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Ques
         });
         vi.mocked(createExecutionRunBridgeRuntime).mockReturnValueOnce(runtime);
         ({ runId } = await manager.start({
-            ...start, sessionId, intent: 'side_question', instructions: 'Why?', permissionMode: 'read_only',
+            ...start, backendTarget, sessionId, intent: 'side_question', instructions: 'Why?', permissionMode: 'read_only',
             runClass: 'bounded', modelSelection: null, connectedServices: null, launchOrigin: { kind: 'session', sessionId },
             requesterWorkAttributionV1: { serverId, accountId: 'owner', machineId: target.machineId, installationId },
         }));
@@ -346,7 +347,8 @@ it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Ques
     const replies: unknown[] = [];
     deliver = async packet => {
         const execution = packet.externalActionExecution;
-        const verified = execution && await verifyExternalActionMachineRpcExecution(execution, packet);
+        if (!execution) return { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+        const verified = await verifyExternalActionMachineRpcExecution(execution, packet);
         if (!verified?.sessionRpcTarget) return { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN };
         const result = await rpc.handleRequest({ method: packet.method, params: packet.params, requestId: packet.requestId,
             authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },

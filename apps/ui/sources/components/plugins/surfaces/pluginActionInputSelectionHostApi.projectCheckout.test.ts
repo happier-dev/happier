@@ -89,7 +89,7 @@ it.each(['sessionPlacement', 'projectCheckout'] as const)('returns the explicitl
     choice?.onSelect?.();
     await expect(pending).resolves.toMatchObject(projection === 'projectCheckout'
         ? { kind: 'projectCheckout', checkout: { serverId: scope.serverId, workspaceId: 'accepted-b', machineId: 'machine-b', rootPath: '/other/root' } }
-        : { kind: 'sessionPlacement', candidate: { projectKey: { id: 'accepted-b' }, serverId: scope.serverId, machineId: 'machine-b', rootPath: '/other/root' } });
+        : { kind: 'sessionPlacement', candidate: { projectKey: { id: 'accepted-b' }, serverId: scope.serverId, machineId: 'machine-b', rootPath: '/other/root', worktrees: [] } });
 });
 
 

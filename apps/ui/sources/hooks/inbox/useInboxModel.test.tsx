@@ -2962,7 +2962,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
 
         await renderModel();
 
-        expect(model).toMatchObject({ openUsageNotices: [{ artifact: owned, header: owned.header }],
+        expect(model).toMatchObject({ openUsageNotices: [{ artifact: owned, header: readAccountNoticeArtifactHeader(owned, 'account-a') }],
             hasPrimaryAttention: true, showCaughtUp: false });
         expect(model?.workGroups).toEqual([]);
         expect(storage.getState().sessions).toEqual({});

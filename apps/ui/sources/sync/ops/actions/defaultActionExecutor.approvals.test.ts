@@ -129,6 +129,17 @@ function publishSessionResponseMachine(): void {
     homes.answer(homeId, `/v1/machines/${machine.id}`, { body: { machine } });
 }
 
+async function publishRefreshedSession(before: StoreState['sessions'][string]) {
+    const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+    const refreshed = createPlainSessionWithDisplayRecordFixture({
+        id: before.id, active: true, metadata: before.metadata, seq: before.seq + 1, updatedAt: before.updatedAt + 1,
+    });
+    const answer = { body: { session: refreshed } };
+    homes.answer(homeId, `/v2/sessions/${before.id}`, answer);
+    homes.answer(homeId, `/v2/sessions/${before.id}?accessProjectionVersion=1`, answer);
+    return { seq: refreshed.seq, updatedAt: refreshed.updatedAt };
+}
+
 async function invitationApproval(actionId: 'teams.invitations.create' | 'teams.invitations.reissue' | 'account.name.set' | 'ui.voice_global.get' | 'memory.remember', signed = true, publicProposal = false,
     carrierActionId?: ExternalActionExecutionAuthorizationV1['binding']['actionId'], reviewedInput?: ExternalActionRequestEnvelopeV1['input']) {
     const input: ExternalActionRequestEnvelopeV1['input'] = reviewedInput ?? (actionId === 'ui.voice_global.get' ? {} : actionId === 'account.name.set' ? { name: 'Captain' } : actionId === 'teams.invitations.create'
@@ -911,6 +922,7 @@ describe('createDefaultActionExecutor approvals', () => {
             expect(homes.requestsFor(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)).not.toHaveLength(0);
         });
         const before = getStorage().getState().sessions.s1;
+        const refreshed = await publishRefreshedSession(before);
         const nativeChoice = { requirementId: 'native-requirement', choiceId: 'vendor-choice', feedback: 'Use the offered option' };
         rpcResult = outcome === 'applied' ? { ok: true, requestId: 'req-1' }
             : { ok: false, errorCode: 'permission_request_not_found', requestId: 'req-1' };
@@ -924,7 +936,13 @@ describe('createDefaultActionExecutor approvals', () => {
                 params: expect.objectContaining({ id: 'req-1', turnId: 'turn-1', nativeChoice }) }),
         ]);
         expect(homes.requests.slice(requestsBefore).filter(request => request.path.startsWith('/v1/account/'))).toEqual([]);
-        expect(getStorage().getState().sessions.s1).toBe(before);
+        if (outcome === 'refused') {
+            expect(getStorage().getState().sessions.s1).toMatchObject({
+                id: before.id, agentState: before.agentState, ...refreshed,
+            });
+        } else {
+            expect(getStorage().getState().sessions.s1).toBe(before);
+        }
     });
     it.each([
         { decision: 'approve', remote: false, live: true }, { decision: 'reject', remote: false, live: false },
@@ -2990,6 +3008,7 @@ describe('createDefaultActionExecutor approvals', () => {
             s1: { ...state.sessions.s1, thinking: true },
         } }));
         const before = getStorage().getState().sessions.s1;
+        const refreshed = await publishRefreshedSession(before);
         rpcResult = { ok: false, errorCode, requestId: 'req-1' };
         await expect(executor.execute('session.permission.respond', {
             sessionId: 's1', requestId: 'req-1', turnId: 'turn-1', decision,
@@ -2999,7 +3018,13 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing.filter(request => typeof request.method === 'string')).toEqual([
             expect.objectContaining({ method: 's1:' + RPC_METHODS.SESSION_PERMISSION_RESPOND, params: expect.objectContaining({ id: 'req-1', turnId: 'turn-1', approved: decision === 'allow' }) }),
         ]);
-        expect(getStorage().getState().sessions.s1).toBe(before);
+        if (errorCode === 'permission_request_not_found') {
+            expect(getStorage().getState().sessions.s1).toMatchObject({
+                id: before.id, agentState: before.agentState, ...refreshed,
+            });
+        } else {
+            expect(getStorage().getState().sessions.s1).toBe(before);
+        }
     });
     it.each(['permission', 'user-action'] as const)('refuses an unapplied %s response before local recovery or composed abort', async family => {
         const { getStorage } = await import('@/sync/domains/state/storage');
@@ -3007,13 +3032,24 @@ describe('createDefaultActionExecutor approvals', () => {
         store.getState().applySessions([{ ...store.getState().sessions.s1, thinking: true }]);
         store.getState().markSessionOptimisticThinking('s1');
         const original = store.getState().sessions.s1;
+        expect(original.optimisticThinkingAt).toBeGreaterThan(0);
+        const refreshed = await publishRefreshedSession(original);
         rpcResult = { ok: false, errorCode: 'permission_request_not_found', requestId: 'missing-request' };
         const { sessionRespondToPermission, sessionAllowWithAnswers } = await import('../sessions');
         const pending = family === 'permission'
             ? sessionRespondToPermission('s1', { id: 'missing-request', approved: false, decision: 'abort' }, { serverId: homeId })
             : sessionAllowWithAnswers('s1', 'missing-request', { question: ['answer'] }, { serverId: homeId });
         await expect(pending).rejects.toMatchObject({ rpcErrorCode: 'permission_request_not_found' });
-        expect(store.getState().sessions.s1).toBe(original);
+        if (family === 'permission') {
+            expect(store.getState().sessions.s1).toMatchObject({
+                id: original.id,
+                agentState: original.agentState,
+                optimisticThinkingAt: original.optimisticThinkingAt,
+                ...refreshed,
+            });
+        } else {
+            expect(store.getState().sessions.s1).toBe(original);
+        }
         expect(outgoing.map(request => request.method)).toEqual(['s1:' + (family === 'permission'
             ? RPC_METHODS.SESSION_PERMISSION_RESPOND : RPC_METHODS.SESSION_USER_ACTION_ANSWER)]);
     });

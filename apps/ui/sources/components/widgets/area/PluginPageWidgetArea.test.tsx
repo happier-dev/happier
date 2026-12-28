@@ -955,8 +955,8 @@ describe('a plugin page widget area', () => {
         const drag = screen.root.findAllByType(SessionSurfaceEntityDragHandle)
             .find(handle => handle.props.testID === 'source-project.widget.follow.move')!.props.drag;
         fixture.readInventory.mockClear();
-        let carry: ReturnType<typeof drag.runtime.begin>;
-        await act(async () => { carry = drag.runtime.begin(drag.sourceId, 'keyboard'); });
+        const started: { carry: ReturnType<typeof drag.runtime.begin> } = { carry: null };
+        await act(async () => { started.carry = drag.runtime.begin(drag.sourceId, 'keyboard'); });
         await act(async () => { await Promise.all(fixture.readAdmission.mock.results.map(result => result.value)); });
         const into = (groupId: string) => drag.runtime.getDestinations(drag.sourceId).find(entry => {
             const value = entry.destination;
@@ -974,10 +974,11 @@ describe('a plugin page widget area', () => {
         const admissionContext = fixture.admissionContexts.get(buildWidgetSurfaceArtifactIdV1(fixture.second.surface));
         expect(fixture.readInventory.mock.calls.filter(([surface, context]) =>
             isDestination(surface) && context === admissionContext)).toHaveLength(1);
+        const { carry } = started;
         if (!configured || !carry) throw new Error('Expected the mounted group and carry');
         await act(async () => {
             carry.choose(configured.targetId, configured.destination);
-            expect((await carry.release()).status).toBe('applied');
+            expect((await carry.release())?.status).toBe('applied');
         });
         expect((await fixture.first.store.read()).items).toEqual([]);
         expect((await fixture.second.store.read()).items).toEqual(expect.arrayContaining([

@@ -106,7 +106,7 @@ describe('resolveSelectedPaneDestination', () => {
             targetKind: 'project',
             projection: null,
             projectionPhase: 'unavailable',
-            runtimeAdmission: { platform: 'web', formFactor: 'desktop' },
+            runtimeAdmission: { platform: 'web', formFactor: 'tablet' },
         } as const;
         const origin = { phase: 'current', machineId: 'live-app-machine', serverId: 'home',
             interactionEnabled: true, executionOrigin: null } as const;
@@ -127,6 +127,16 @@ describe('resolveSelectedPaneDestination', () => {
         expect(resolveSelectedPaneDestination({
             ...input, container: 'rightSidebarTab', appProjection: createAppSidebarTabProjection({ ...origin, phase: 'establishing' }), selectedDestination,
         })).toEqual({ kind: 'unresolved' });
+    });
+
+    it('keeps a scoped sidebar selection unavailable when there is no App or scope projection', () => {
+        expect(resolveSelectedPaneDestination({
+            container: 'rightSidebarTab',
+            targetKind: 'project',
+            projection: null,
+            projectionPhase: 'unavailable',
+            selectedDestination: { kind: 'plugin', destination: { pluginId: 'acme.inspector', localId: 'inspector-panel' } },
+        })).toEqual({ kind: 'unavailable', reason: 'pane_destination_projection_unavailable' });
     });
 
     it('uses the supplied scope target rather than recasting every pane as app', () => {

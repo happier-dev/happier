@@ -127,7 +127,7 @@ async function mount() {
 function readListObservation() {
     const state = storage.getState();
     return {
-        homes: Object.values(state.concurrentSessionListCacheByServerId).map(entry => entry.listObservation),
+        homes: Object.values(state.concurrentSessionListCacheByServerId).map(entry => entry?.listObservation),
         sessionRows: Object.values(state.sessionListRowsByServerId).map(rows => Object.keys(rows).length),
     };
 }

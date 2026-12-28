@@ -36,6 +36,7 @@ import type { DeploymentPreviewTemplateV1 } from '@happier-dev/protocol/deployme
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { runDeploymentAction } from './deploymentActionOutcome';
@@ -1281,7 +1282,7 @@ describe('deployment UI Action callbacks', () => {
                     ? { ...controllerReview, revision: { kind: 'repository', sha: 'c'.repeat(40) } } : controllerReview;
                 return { input: retained ? input : preparations === 1 ? prepared : { ...prepared,
                     requestKey: `controller-prepared-request-${preparations}`, contentArtifactId: `artifact-candidate-${preparations}` },
-                    preview: currentReview, ...(platform ? {
+                    preview: projectNativeJsonValueForTransport(currentReview), ...(platform ? {
                         hostReviewedChildren: { children: [{ action: providerAction, role: providerRole }] },
                     } : {}) };
             },

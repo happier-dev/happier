@@ -668,6 +668,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
                 where: { id: validEnv.targetLinkId },
                 select: { contentArtifactId: true },
             });
+            if (linkRow.contentArtifactId === null) throw new Error('Expected live Target Link content');
             await db.artifactGrant.create({
                 data: {
                     artifactId: linkRow.contentArtifactId,

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
@@ -113,7 +113,7 @@ it('recovers the background Home Project repository through the child Retry', as
             : undefined,
     });
     let targetProfileReads = 0;
-    const firstProfile = Promise.withResolvers<Response>();
+    const firstProfile = createDeferred<Response>();
     const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.origin === targetUrl && url.pathname === '/v1/account/profile' && ++targetProfileReads === 1) {

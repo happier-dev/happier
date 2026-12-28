@@ -219,6 +219,7 @@ async function renderDomains(
   homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
     ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink), secretScope: detail.secretScope,
   } });
+  if (environment.contentArtifactId === null) throw new Error('Expected an environment content artifact');
   await seedArtifact(environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, 'Staging', detail.content);
   for (const { targetLink, content } of detail.targetLinks) {
     if (content) {

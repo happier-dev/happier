@@ -6,6 +6,7 @@ import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invoca
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreatePreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
@@ -97,7 +98,8 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
         actionAutomations: createUiActionAutomationPortV1(account),
         resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: environment.id } }),
-        prepareDeploymentAction: async ({ input }) => ({ input: 'contentArtifactId' in input ? input : prepared, preview: review }),
+        prepareDeploymentAction: async ({ input }) => ({ input: 'contentArtifactId' in input ? input : prepared,
+          preview: projectNativeJsonValueForTransport(review) }),
         deploymentAction: async (_actionId, input) => {
           deployed.push(input);
           return { ok: true, environmentId: environment.id, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'running' };

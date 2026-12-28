@@ -4,7 +4,7 @@ import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import * as admission from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
-import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture, usageNoticeFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createStore } from 'zustand/vanilla';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
@@ -46,6 +46,19 @@ const signInNotice = (signInId: string, readAt?: number) => ({ type: 'update' as
     source: { kind: 'host' as const, topic: 'account_sign_in' as const }, ...(readAt ? { readAt } : {}) });
 
 describe('admitted Inbox Artifact projection', () => {
+    it('keeps recipient reminders on the allowance notices shown in Updates', () => {
+        const remindAt = 10_000;
+        const artifact = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'connected_service_usage' },
+            page: undefined, notice: usageNoticeFixture, remindAt,
+        } });
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        store.getState().applyArtifacts([artifact]);
+
+        expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a').openUsageNotices)
+            .toMatchObject([{ artifact: { id: artifact.id }, header: { notice: usageNoticeFixture, remindAt } }]);
+    });
+
     it('separates Needs-you notices from unread Updates and follows reminder and notice changes', () => {
         const now = 10_000;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);

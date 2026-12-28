@@ -1179,6 +1179,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const publishProgress = (viewedProgressToken: string) => {
             storage.setState({
                 sessionListRowsByServerId: { [serverId]: { [session.id]: { ...row, metadata: { ...row.metadata,
+                    path: '/workspace',
                     externalSessionV1: { v: 1, agentId: 'test-agent', machineId: MACHINE_ID,
                         remoteSessionId: 'linked-session', source: { kind: 'test-source' } },
                     externalSessionAttentionV1: { v: 1, observedProgressToken: '2:message', viewedProgressToken },

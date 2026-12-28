@@ -204,6 +204,7 @@ describe('SessionItem attention standing action', () => {
             attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
             session: { ...compact, seq: 0, lastViewedSessionSeq: 0, access: createSessionAccessFixture('owner'),
                 metadata: { ...compact.metadata,
+                    path: '/workspace',
                     externalSessionV1: { v: 1, agentId: 'test-agent', machineId: 'machine-1',
                         remoteSessionId: 'linked-session', source: { kind: 'test-source' } },
                     externalSessionAttentionV1: { v: 1, observedProgressToken: '2:message', viewedProgressToken: viewed },

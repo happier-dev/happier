@@ -563,7 +563,7 @@ describe('WorkBoard widgets', () => {
         onTestFinished(b.store.retainView(() => () => {}, 'board:b1'));
         await b.store.refresh();
         let lost = true;
-        const dispatch = (intent: WorkBoardIntentV1) => lost && 'ref' in intent && intent.ref.instanceId === 'agent-a'
+        const dispatch = (intent: WorkBoardIntentV1) => lost && intent.kind === 'widget_remove' && intent.ref.instanceId === 'agent-a'
             ? Promise.resolve(lostOutcome) : b.store.queue.dispatch(intent);
         const ownAdds = new Set<string>();
         const hook = await renderHook(() => {
