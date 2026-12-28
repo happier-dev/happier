@@ -5280,6 +5280,42 @@ describe('Studio editing commands', () => {
         expect(writeText).toHaveBeenLastCalledWith('Pricing, waiting\n\nCheckout, waiting');
     });
 
+    it('offers the deleted layer text after a second Retry saves another layer', async () => {
+        const f = await studio({ device: true, sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const type = (frame: string, text: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll(`[data-dce-placement^="${frame}:"]`)]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer.textContent = text;
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        f.conflict(offline());
+        await type(f.frameId, 'Text from the deleted layer');
+        await type('checkout', 'Text saved on Retry');
+        f.recover();
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }]);
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }], 'checkout');
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        const run = () => act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        const retry = { label: 'Retry', run: expect.any(Function) };
+        await f.reload();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), retry);
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        await run();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), retry);
+        f.recover();
+        await run();
+        const copy = [expect.stringContaining('Text from the deleted layer'), { label: 'Copy', run: expect.any(Function) }];
+        expect(f.status).toHaveBeenLastCalledWith(...copy);
+        await run();
+        expect(writeText).toHaveBeenCalledExactlyOnceWith('Text from the deleted layer');
+        f.status.mockClear();
+        await f.reload();
+        expect(f.status).not.toHaveBeenCalledWith(...copy);
+    });
+
     it('keeps the next change when the device cannot be read while the one before is confirmed', async () => {
         const first = Promise.withResolvers<void>();
         const f = await studio({ device: true, beforeEdit: () => first.promise });

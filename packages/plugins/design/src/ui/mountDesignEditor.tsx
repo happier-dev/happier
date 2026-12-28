@@ -420,6 +420,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let offlineRetry: SaveRetry | undefined;
   type RefuseSave = (cause: unknown) => void;
   let pending = Promise.resolve<SaveRefusal | undefined>(undefined);
+  let showUnplacedText: (() => void) | undefined;
   let backgroundRemoval: Promise<SaveRefusal | undefined> | undefined;
   const storeCopy = 'artifactId' in opened ? opened.storeCopy : undefined;
   async function readStoreSaved() {
@@ -3511,7 +3512,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     offlineRetry = undefined;
     pending = Promise.resolve(undefined);
     input.onStatus('');
-    await Promise.all(jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, { retrying: !retry.offline })));
+    const sends = jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, { retrying: !retry.offline }));
+    const replay = pending;
+    await Promise.all(sends);
+    if (!await replay && replay === pending && !stopped()) showUnplacedText?.();
   }
 
   function retryWhenReachable() {
@@ -3917,15 +3921,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (!homelessEdits.length) return;
     const text = [...homeless.values()].join('\n\n');
-    input.onStatus(say('plugins.design.ui.textWithoutLayer', 'The layer was deleted or locked, so this text wasn’t saved: “{text}”', { text }), {
+    const offerCopy = () => input.onStatus(say('plugins.design.ui.textWithoutLayer', 'The layer was deleted or locked, so this text wasn’t saved: “{text}”', { text }), {
       label: say('plugins.design.ui.copy', 'Copy'),
       run: async () => {
+        if (showUnplacedText !== offerCopy) return;
         // Where the clipboard is blocked the message stays, and the next visit offers the text again.
+        const current = pending;
         try { await navigator.clipboard.writeText(text); } catch { return; }
         homelessEdits.forEach(waitingEdits.drop);
-        input.onStatus('');
+        showUnplacedText = undefined;
+        if (current === pending && !stopped()) input.onStatus('');
       },
     });
+    showUnplacedText = offerCopy;
+    offerCopy();
   }
 
   function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry | RestoreStep) {
