@@ -43,6 +43,14 @@ export const bundledContentPl = {
                     name: "Przegląd wydania",
                     description: "Przejrzyj informacje o wydaniu i wskaż wszystko, co może opóźnić publikację.",
                 },
+                "bug-squad": {
+                    name: "Zespół naprawy błędów",
+                    description: "Odtwórz błąd, napraw go i sprawdź poprawkę za pomocą testu.",
+                },
+                research: {
+                    name: "Badanie",
+                    description: "Porównaj opcje i napisz krótkie opracowanie ze źródłami.",
+                },
             },
         },
         cloudflareAiGateway: {

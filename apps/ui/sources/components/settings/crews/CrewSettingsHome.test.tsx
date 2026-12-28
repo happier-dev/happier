@@ -245,7 +245,7 @@ it('groups crews by whose they are and starts one as an ordinary New Session dra
         .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId: 'release' } });
 });
 
-it('shows both bundled crew cards in the app language and keeps the original crew when copied', async () => {
+it('shows the four bundled crew cards in the app language and keeps the original crew when copied', async () => {
     await preloadTranslationsForSettings('de');
     const { screen, serverId } = await openCrews([], undefined, false, [], undefined, 'de');
     expect(getPreferredLanguage()).toBe('de');
@@ -256,6 +256,10 @@ it('shows both bundled crew cards in the app language and keeps the original cre
         expect(content).toContain('Setze eine Änderung um und lass sie unabhängig prüfen.');
         expect(content).toContain('Release-Prüfung');
         expect(content).toContain('Prüfe die Release-Hinweise und weise auf mögliche Hindernisse für die Veröffentlichung hin.');
+        expect(content).toContain('Fehlerteam');
+        expect(content).toContain('Reproduziere einen Fehler, behebe ihn und prüfe die Korrektur mit einem Test.');
+        expect(content).toContain('Recherche');
+        expect(content).toContain('Vergleiche Optionen und schreibe einen kurzen Bericht mit Quellen.');
     });
     const makeOwn = screen.findAll(node => typeof node.props.testID === 'string'
         && node.props.testID.startsWith('settings.crews.starter.') && node.props.testID.endsWith('/dev-crew.own'))[0]!;

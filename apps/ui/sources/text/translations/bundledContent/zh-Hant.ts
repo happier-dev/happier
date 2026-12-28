@@ -43,6 +43,14 @@ export const bundledContentZhHant = {
                     name: "發佈審查",
                     description: "檢查發行說明，並指出任何可能阻礙發佈的問題。",
                 },
+                "bug-squad": {
+                    name: "缺陷修正小組",
+                    description: "重現並修正缺陷，再用測試驗證修正結果。",
+                },
+                research: {
+                    name: "研究",
+                    description: "比較不同方案，並撰寫一份附有來源的簡短報告。",
+                },
             },
         },
         cloudflareAiGateway: {

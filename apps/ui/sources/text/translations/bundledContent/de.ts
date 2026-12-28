@@ -43,6 +43,14 @@ export const bundledContentDe = {
                     name: "Release-Prüfung",
                     description: "Prüfe die Release-Hinweise und weise auf mögliche Hindernisse für die Veröffentlichung hin.",
                 },
+                "bug-squad": {
+                    name: "Fehlerteam",
+                    description: "Reproduziere einen Fehler, behebe ihn und prüfe die Korrektur mit einem Test.",
+                },
+                research: {
+                    name: "Recherche",
+                    description: "Vergleiche Optionen und schreibe einen kurzen Bericht mit Quellen.",
+                },
             },
         },
         cloudflareAiGateway: {

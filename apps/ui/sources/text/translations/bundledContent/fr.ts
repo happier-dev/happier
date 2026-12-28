@@ -43,6 +43,14 @@ export const bundledContentFr = {
                     name: "Revue de la version",
                     description: "Relisez les notes de version et signalez tout ce qui pourrait retarder la publication.",
                 },
+                "bug-squad": {
+                    name: "Équipe de débogage",
+                    description: "Reproduis un bug, corrige-le et vérifie le correctif avec un test.",
+                },
+                research: {
+                    name: "Recherche",
+                    description: "Compare les options et rédige une courte synthèse avec les sources.",
+                },
             },
         },
         cloudflareAiGateway: {

@@ -43,6 +43,14 @@ export const bundledContentCa = {
                     name: "Revisió de la versió",
                     description: "Revisa les notes de la versió i assenyala tot allò que en pugui impedir la publicació.",
                 },
+                "bug-squad": {
+                    name: "Equip de correcció",
+                    description: "Reprodueix un error, corregeix-lo i verifica la correcció amb una prova.",
+                },
+                research: {
+                    name: "Recerca",
+                    description: "Compara opcions i redacta un informe breu amb fonts.",
+                },
             },
         },
         cloudflareAiGateway: {

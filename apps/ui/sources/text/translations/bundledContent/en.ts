@@ -47,6 +47,14 @@ export const bundledContentEn = {
                     name: "Release review",
                     description: "Review the release notes and flag anything that could hold up the release.",
                 },
+                "bug-squad": {
+                    name: "Bug squad",
+                    description: "Reproduce a bug, fix it, and verify the fix with a test.",
+                },
+                research: {
+                    name: "Research",
+                    description: "Compare options and write a short brief with sources.",
+                },
             },
         },
         cloudflareAiGateway: {

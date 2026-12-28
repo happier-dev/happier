@@ -43,6 +43,14 @@ export const bundledContentJa = {
                     name: "リリースレビュー",
                     description: "リリースノートを確認し、リリースを妨げる可能性がある点を指摘します。",
                 },
+                "bug-squad": {
+                    name: "バグ修正チーム",
+                    description: "バグを再現して修正し、テストで修正を確認します。",
+                },
+                research: {
+                    name: "調査",
+                    description: "選択肢を比較し、出典を添えた短いレポートを作成します。",
+                },
             },
         },
         cloudflareAiGateway: {

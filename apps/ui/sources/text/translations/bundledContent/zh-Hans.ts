@@ -43,6 +43,14 @@ export const bundledContentZhHans = {
                     name: "发布审核",
                     description: "检查发行说明，并指出任何可能阻碍发布的问题。",
                 },
+                "bug-squad": {
+                    name: "缺陷修复小组",
+                    description: "复现并修复缺陷，再用测试验证修复结果。",
+                },
+                research: {
+                    name: "调研",
+                    description: "比较不同方案，并撰写一份附有来源的简短报告。",
+                },
             },
         },
         cloudflareAiGateway: {
