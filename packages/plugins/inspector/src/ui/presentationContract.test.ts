@@ -189,6 +189,16 @@ describe('Inspector public presentation contract', () => {
   });
 
   it('renders the admitted inventory without a bulk reload path and dispatches only that row\'s reload action through the public host boundary', async () => {
+    const pluginId = 'com.acme.review-assistant';
+    const sourceRootPath = '/plugins/review-assistant';
+    const reloadResult = {
+      ok: true, kind: 'plugins_reload', pluginId,
+      status: {
+        roots: [{ kind: 'explicit', rootPath: sourceRootPath, trusted: true, persisted: false }],
+        plugins: [{ pluginId, sourceRootPath, phase: 'active' }],
+      },
+    };
+    const writeClipboard = vi.fn(async (_input: { value: string }) => {});
     const executeAction = vi.fn(async ({ action }: InspectorExecuteActionRequest) => {
       if (action === 'plugins.list') {
         return {
@@ -201,7 +211,7 @@ describe('Inspector public presentation contract', () => {
         };
       }
       if (action === 'plugins.reload') {
-        return { ok: true, generation: 2, changedPluginIds: [], affectedPluginIds: [] };
+        return reloadResult;
       }
       return { ok: true };
     });
@@ -211,7 +221,7 @@ describe('Inspector public presentation contract', () => {
       surface: renderSurface,
       surfaceContext: createInspectorSurfaceContext(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction },
+      handlers: { executeAction, writeClipboard },
     });
 
     try {
@@ -236,6 +246,11 @@ describe('Inspector public presentation contract', () => {
       expect(reloadRequests.map((request) => request.input)).toEqual([
         { pluginId: 'com.acme.review-assistant' },
       ]);
+      await fixture.press(await fixture.findByRole('button', { name: 'Copy reload details' }));
+      await vi.waitFor(() => {
+        expect(writeClipboard).toHaveBeenCalledWith(expect.objectContaining({ value: expect.any(String) }));
+        expect(JSON.parse(writeClipboard.mock.calls[0]![0].value)).toEqual(reloadResult);
+      });
     } finally {
       await fixture.dispose();
     }
@@ -372,15 +387,23 @@ describe('Inspector public presentation contract', () => {
       identity: { instanceId: 'fixture-instance-diag', mountNonce: 'fixture-mount-diag' },
       authorPlugin: { id: 'happier.inspector', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createInspectorSurfaceContext(),
+      surfaceContext: createSurfaceContextFixture({
+        mount: {
+          kind: 'destination',
+          destination: { pluginId: 'happier.inspector', localId: 'inspector-page' },
+          container: 'appPage',
+        },
+        target: { kind: 'app' },
+      }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction },
+      handlers: { executeAction, openSurface: async () => undefined },
     });
 
     try {
       await vi.waitFor(async () => {
         await expect(fixture.queryByText('Configured External Sessions source for Agent \'codex\' was refused')).resolves.toBeDefined();
       });
+      await expect(fixture.queryByText('Open diagnostics')).resolves.toBeUndefined();
       await expect(fixture.queryByText('diagnostic')).resolves.toBeUndefined();
       await expect(fixture.queryByText('An earlier refusal that has cleared', { exact: false })).resolves.toBeUndefined();
     } finally {

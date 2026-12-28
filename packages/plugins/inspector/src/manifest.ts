@@ -1,7 +1,5 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
-import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
-
 
 export const INSPECTOR_PLUGIN_ID = 'happier.inspector';
 export const INSPECTOR_NATIVE_BUNDLE_ID = 'inspector-app-native';
@@ -14,8 +12,6 @@ export const INSPECTOR_APP_SURFACE_ID = 'inspector-app';
 export const INSPECTOR_PAGE_SURFACE_ID = 'inspector-page';
 export const INSPECTOR_BROWSER_PANEL_SURFACE_ID = 'inspector-browser-panel';
 export const INSPECTOR_RENDERER_ID = 'inspector-renderer';
-export const INSPECTOR_SETTINGS_ID = 'settings';
-export const INSPECTOR_SHOW_DIAGNOSTICS_SETTING_ID = 'show-diagnostics';
 export const INSPECTOR_BRAND_RESOURCE_ID = 'brand-icon';
 export const INSPECTOR_INVENTORY_ILLUSTRATION_RESOURCE_ID = 'inventory-illustration';
 /**
@@ -30,29 +26,6 @@ export const INSPECTOR_SELF_CHECK_ACTION_ID = 'self-check';
  * prove the public declared-action path without creating another dispatcher.
  */
 export const runInspectorSelfCheck: ActionHandler = async () => ({ ok: true });
-
-export const INSPECTOR_SETTINGS = {
-  id: INSPECTOR_SETTINGS_ID,
-  title: { key: 'plugins.inspector.title', fallback: 'Plugin Inspector' },
-  description: { key: 'plugins.inspector.text.localPresentationPreferencesForThePluginInspector', fallback: 'Local presentation preferences for the Plugin Inspector.' },
-  target: { kind: 'plugin' },
-  scope: 'daemon',
-  fields: [
-    {
-      id: INSPECTOR_SHOW_DIAGNOSTICS_SETTING_ID,
-      title: {
-        key: 'plugins.inspector.settings.showDiagnostics',
-        fallback: 'Show diagnostics in Plugin Inspector',
-      },
-      description: {
-        key: 'plugins.inspector.settings.showDiagnostics.description',
-        fallback: 'Display per-plugin diagnostic details in the inspector surface.',
-      },
-      schema: { type: 'boolean' },
-      default: true,
-    },
-  ],
-} satisfies PluginSettingsContribution;
 
 export const INSPECTOR_UI = {
   views: [{
@@ -169,9 +142,6 @@ export const INSPECTOR_PLUGIN = definePlugin({
     "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
     "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
     "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
-  },
-  settings: {
-    [INSPECTOR_SETTINGS_ID]: INSPECTOR_SETTINGS,
   },
   ui: INSPECTOR_UI,
 });
