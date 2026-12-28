@@ -327,6 +327,7 @@ type PiRuntimeFailureEvent = Extract<PiRuntimeEvent, { kind: 'runtime-ended' }> 
 }>;
 
 type RuntimeOperationsWithRecordHandler = PiRuntimeTurnOperations & Readonly<{
+  recordToolRefusal(turnId: string | undefined): void;
   handleRuntimeRecord(record: Readonly<Record<string, unknown>>): void;
   handleProcessExit(result: Parameters<Parameters<PiJsonStreamRpcClient['onExit']>[0]>[0]): void;
   handleRuntimeFailure(event: PiRuntimeFailureEvent, failure?: Error): void;
@@ -626,6 +627,7 @@ function createRuntimeOperations(params: Readonly<{
   let activeTurnCheckpoint: PiTurnEntryCheckpoint | null = null;
   let activeTurnStartObserved = false;
   let activeTurnAssistantMessageObserved = false;
+  let activeTurnHadToolRefusal = false;
   const terminatingToolCallIds = new Set<string>();
   let turnStartedAtMs: number | undefined;
   let lastNonModelItemCompletedAtMs: number | undefined;
@@ -681,6 +683,7 @@ function createRuntimeOperations(params: Readonly<{
     activeTurnJoinedInProgress = false;
     activeTurnStartObserved = false;
     activeTurnAssistantMessageObserved = false;
+    activeTurnHadToolRefusal = false;
     turnStartedAtMs = startedAtMs;
     lastNonModelItemCompletedAtMs = undefined;
     activeTurnProviderFailure = null;
@@ -723,6 +726,7 @@ function createRuntimeOperations(params: Readonly<{
     activeTurnJoinedInProgress = false;
     activeTurnStartObserved = false;
     activeTurnAssistantMessageObserved = false;
+    activeTurnHadToolRefusal = false;
     terminatingToolCallIds.clear();
     turnStartedAtMs = undefined;
     lastNonModelItemCompletedAtMs = undefined;
@@ -785,7 +789,7 @@ function createRuntimeOperations(params: Readonly<{
     const providerFailure = activeTurnProviderFailure;
     // A joined turn's earlier answer went to the runner that started it.
     if (!providerFailure && (terminatedAfterTools || activeTurnAssistantMessageObserved || activeTurnJoinedInProgress
-      || admissionOutput.hasIncompleteOutput(turn.turnId))) return false;
+      || activeTurnHadToolRefusal || admissionOutput.hasIncompleteOutput(turn.turnId))) return false;
     const emittedAtMs = Date.now();
     settledTurnFailure = new Error(providerFailure?.diagnostic.sanitizedPreview
       ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.');
@@ -1133,6 +1137,9 @@ function createRuntimeOperations(params: Readonly<{
   const operations: RuntimeOperationsWithRecordHandler = {
     beginTurnLifecycle(turnId) {
       beginTurn(null, turnId);
+    },
+    recordToolRefusal(turnId) {
+      if (activeTurn && activeTurn.turnId === turnId) activeTurnHadToolRefusal = true;
     },
     async openSession(resume, lifecycle): Promise<string | null> {
       const requestedResumeSelector = readString(resume?.selector);
@@ -2023,6 +2030,9 @@ async function createPiConversationRuntimeOperations(
             } });
             response = { type: 'extension_ui_response', id: request.id,
               confirmed: approval.status === 'approved' && activeMcpCalls.get(call.toolCallId) === call };
+            if (approval.status === 'declined' && activeMcpCalls.get(call.toolCallId) === call) {
+              operations?.recordToolRefusal(call.turnId);
+            }
             // A Session's host ends its own turn on Stop; in a Run only this conversation can.
             if (approval.status === 'userCancelled' && !happierSessionId) stoppedTurnId = call.turnId;
           } else {

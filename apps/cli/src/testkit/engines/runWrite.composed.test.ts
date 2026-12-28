@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { EXECUTION_RUN_TOOL_REFUSED } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { expect, it, vi } from 'vitest';
 
 import { withAcpTestTargetWorkspace } from '@/agent/acp/testkit/subprocessHarness';
@@ -9,6 +11,7 @@ import { withAcpTestTargetWorkspace } from '@/agent/acp/testkit/subprocessHarnes
 import { withGrokEngine, withKimiEngine } from './acp';
 import { createRunParentSession, openSession, startRun } from './host';
 import type { EngineConversation } from './host';
+import { withPiEngine } from './pi';
 import type { SimulatedEngine } from './types';
 
 const options = [
@@ -90,4 +93,84 @@ it.each(scopes.flatMap(scope => modes.flatMap(mode =>
       await conversation.dispose();
     }
   })),
+);
+
+it.each(['attached Run', 'detached kept Run', 'one-time Run'] as const)(
+  'reports the Pi write refusal when a read-only %s ends without an answer', { timeout: 25_000 },
+  scope => withPiEngine(async engine => {
+    const run = await open(engine, scope, 'read_only');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const path = join(engine.cwd, 'notes.txt');
+      // Pi asks through its MCP extension; its built-in writes do not ask through this path.
+      await expect(engine.vendor.askForTool({ name: 'write_file', input: { path, content: 'Workspace note.' } }))
+        .resolves.toBe('refused');
+      expect(run.asked).toBe(0);
+      await engine.vendor.finishTurn();
+
+      expect(await run.outcome()).toMatchObject({ status: 'failed' });
+      expect(await run.readRunResponse()).toMatchObject({ run: { inputTurns: { last: { error: {
+        code: EXECUTION_RUN_TOOL_REFUSED,
+        refusedTool: { name: 'mcp__workspace__write_file', readOnly: true },
+      } } } } });
+    } finally {
+      await run.dispose();
+    }
+  }),
+);
+
+it('shows the declined Pi tool in a completed Session turn and fails a fresh empty turn', { timeout: 25_000 },
+  () => withPiEngine(async engine => {
+    const session = await open(engine, 'Session', 'read_only');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const path = join(engine.cwd, 'notes.txt');
+      await expect(engine.vendor.askForTool({ name: 'write_file', input: { path, content: 'Workspace note.' } }))
+        .resolves.toBe('refused');
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toEqual({ status: 'completed', reason: '' });
+
+      await vi.waitFor(() => {
+        const { rows, agentState } = session.readAppTranscriptSources();
+        const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+        expect(messages).toContainEqual(expect.objectContaining({
+          kind: 'tool-call',
+          tool: expect.objectContaining({
+            name: 'mcp__workspace__write_file',
+            state: 'error',
+            input: expect.objectContaining({ path }),
+          }),
+        }));
+      });
+
+      await session.send('Continue without using tools');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+      await engine.vendor.finishTurn();
+
+      expect(await session.outcome()).toMatchObject({
+        status: 'failed',
+        reason: expect.stringContaining('without returning an assistant message'),
+      });
+    } finally {
+      await session.dispose();
+    }
+  }),
+);
+
+it('keeps the Pi provider error after a declined write', { timeout: 25_000 },
+  () => withPiEngine(async engine => {
+    const run = await open(engine, 'detached kept Run', 'read_only');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      await expect(engine.vendor.askForTool({
+        name: 'write_file', input: { path: join(engine.cwd, 'notes.txt'), content: 'Workspace note.' },
+      })).resolves.toBe('refused');
+      const message = 'This model does not support images.';
+      await engine.vendor.failTurn(`400 {"type":"error","error":{"type":"invalid_request_error","message":"${message}"}}`);
+
+      expect(await run.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(message) });
+    } finally {
+      await run.dispose();
+    }
+  }),
 );
