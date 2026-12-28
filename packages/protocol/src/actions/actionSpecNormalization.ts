@@ -37,6 +37,8 @@ import {
   isPluginSurfaceExcludedActionId,
 } from './pluginActionSurface.js';
 import { completeActionInputHints } from './schemaInputHints.js';
+import { materializeCachedActionSpec } from './lazyActionSpecValue.js';
+export { readCachedActionSpec } from './lazyActionSpecValue.js';
 import { resolveActionPluginCallerPolicy } from './specs/callerPolicy.js';
 import { resolveBuiltInActionContextualDefaults } from './specs/context.js';
 import type {
@@ -346,7 +348,6 @@ export function completeActionSpec(spec: NormalizedActionSpec): ActionSpec {
 // entrypoints return the identical ActionSpec instance.
 const ACTION_SPEC_DECLARATIONS_BY_ID = new Map<string, PreNormalizedActionSpec>();
 const ACTION_SPECS_WITH_PUBLIC_EXPOSURE_BY_ID = new Map<ActionId, NormalizedActionSpec>();
-const ACTION_SPECS_BY_ID = new Map<ActionId, ActionSpec>();
 
 export function cacheActionSpecDeclarations(declarations: readonly PreNormalizedActionSpec[]): void {
   for (const declaration of declarations) {
@@ -369,15 +370,6 @@ export function readActionSpecWithPublicExposure(spec: PreNormalizedActionSpec):
   return normalized;
 }
 
-export function readCachedActionSpec(id: ActionId): ActionSpec | undefined {
-  return ACTION_SPECS_BY_ID.get(id);
-}
-
 export function materializeActionSpec(declaration: PreNormalizedActionSpec): ActionSpec {
-  let spec = ACTION_SPECS_BY_ID.get(declaration.id);
-  if (!spec) {
-    spec = completeActionSpec(readActionSpecWithPublicExposure(declaration));
-    ACTION_SPECS_BY_ID.set(declaration.id, spec);
-  }
-  return spec;
+  return materializeCachedActionSpec(declaration.id, () => completeActionSpec(readActionSpecWithPublicExposure(declaration)));
 }

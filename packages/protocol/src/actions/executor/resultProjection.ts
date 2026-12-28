@@ -2,8 +2,7 @@ import type { core } from '../../zodRuntimePolicy.js';
 import { readRecord, hasOwn, isRecord } from '../../inputs/inputRecords.js';
 import { ActionOperationAcceptedResultSchema, readActionAutomationNoticesV1, withActionAutomationNoticesV1,
   projectActionExecuteFailure } from '../actionExecutionResult.js';
-import { readCachedActionSpec } from '../actionSpecNormalization.js';
-import { loadActionSpecsModuleFromNodeSync } from '../lazyActionSpecValue.js';
+import { loadActionSpecsModuleFromNodeSync, readCachedActionSpec } from '../lazyActionSpecValue.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import type { ActionExecuteResult } from './types.js';
