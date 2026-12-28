@@ -162,11 +162,10 @@ type RebasedResult = TreeDropResult;
  */
 function resolveLatestResult(params: Readonly<{
     intent: SessionListDragIntent;
-    tree: SessionListTreeModel;
+    target: SessionListTreeRowMetadata | null | undefined;
     container: SessionListTreeContainerMetadata;
 }>): RebasedResult | SessionListDragCommitNoOpReason {
-    const { intent, tree, container } = params;
-    const target = intent.targetRowId ? tree.rowMetadataById.get(intent.targetRowId) : null;
+    const { intent, target, container } = params;
     const targetExists = target != null;
 
     if (intent.instructionKind === 'reorder-before' || intent.instructionKind === 'reorder-after') {
@@ -385,7 +384,10 @@ export function resolveSessionListDragIntent(params: Readonly<{
     if (!container) return noOp('container-missing');
 
     // Incompatible workspace / server / scope between source and destination.
-    const placement = resolveSessionListContainerMove(sourceMetadata, container);
+    const target = intent.targetRowId ? tree.rowMetadataById.get(intent.targetRowId) : null;
+    const anchor = (intent.instructionKind === 'reorder-before' || intent.instructionKind === 'reorder-after')
+        && target?.containerId === container.containerId ? target : null;
+    const placement = resolveSessionListContainerMove(sourceMetadata, container, anchor);
     if (placement !== 'allowed') return noOp(placement === 'workspace-scope-mismatch' ? 'scope-mismatch' : placement);
     // A heading or an unanchored root destination names containment, not "append to this order".
     // Pointer, staged moves and the same-pane chooser share this no-change verdict.
@@ -395,7 +397,7 @@ export function resolveSessionListDragIntent(params: Readonly<{
             || sourceMetadata.folderId === container.folderId)) return noOp('no-change');
 
     // Rebuild the result against the latest tree (with safe edge degrade).
-    const rebasedResult = resolveLatestResult({ intent, tree, container });
+    const rebasedResult = resolveLatestResult({ intent, target, container });
     if (typeof rebasedResult === 'string') return noOp(rebasedResult);
 
     const source = buildSessionListDragSource({ tree, sourceRowId: intent.sourceRowId });

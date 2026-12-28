@@ -89,6 +89,7 @@ export type SessionListContainerMoveRefusal =
 export function resolveSessionListContainerMove(
     source: SessionListTreeRowMetadata,
     container: SessionListTreeContainerMetadata,
+    anchor?: SessionListTreeRowMetadata | null,
 ): 'allowed' | SessionListContainerMoveRefusal {
     const mismatch = 'workspace-scope-mismatch';
     if (source.kind === 'workspace-root') {
@@ -106,7 +107,11 @@ export function resolveSessionListContainerMove(
         if (!serverId || !isFolder) return mismatch;
         return source.workspace ? 'folder_scope_mismatch' : 'allowed';
     }
-    if (container.destinationKind === 'pinned') return source.rootId === container.rootId ? 'allowed' : mismatch;
+    if (container.destinationKind === 'pinned') {
+        // The merged Pin heading has no Home of its own. Its rows keep their own addresses.
+        if (anchor && anchor.serverId !== source.serverId) return 'scope-mismatch';
+        return source.rootId === container.rootId ? 'allowed' : mismatch;
+    }
     if (container.destinationKind === 'project') {
         // A folder stays inside the Project it is listed in, whichever of that Project's checkouts it was made in.
         if (isFolder && source.rootId === container.rootId) return 'allowed';
