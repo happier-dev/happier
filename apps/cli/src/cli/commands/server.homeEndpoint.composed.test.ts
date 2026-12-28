@@ -160,12 +160,12 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         await new Promise(resolve => gateway.close(resolve));
         // As without a certificate: refused unless the person passes --yes.
         expect(await run(add('Off', offOrigin))).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
-        const added = await run([...add('Off', offOrigin), '--yes']);
+        const added = await run([...add('Off', offOrigin + '/home'), '--yes']);
         expect(added).toMatchObject({ ok: true, kind: 'server_add' });
-        expect(notices).toHaveBeenCalledOnce();
+        expect(notices).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`saved for ${offOrigin} without a check`));
         const offId: string = added.data.created.id;
         expect(await run(replace(offId))).toMatchObject({ ok: true, kind: 'server_set', data: { profile: { id: offId } } });
-        expect(notices).toHaveBeenCalledOnce();
+        expect(notices).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`saved for ${offOrigin} without a check`));
         expect((await getServerProfile(offId)).clientCertificate).toMatchObject({ certificatePath: replacement.leafCertificatePath });
 
         await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));

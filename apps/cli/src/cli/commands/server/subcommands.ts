@@ -181,11 +181,12 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
   interactive: boolean;
   assumeYes: boolean;
   fetchImpl?: typeof fetch;
+  certificateOrigin?: string;
 }>): Promise<void> {
   const result = await probeServerVersion(params.probeUrl, params.fetchImpl);
   if (result.ok) return;
   if (result.unavailable && params.assumeYes) {
-    noteUncheckedHomeCertificate();
+    if (params.certificateOrigin) noteUncheckedHomeCertificate(params.certificateOrigin);
     return;
   }
 
@@ -211,8 +212,8 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
 }
 
 /** On stderr, so a JSON result on stdout stays one document. */
-function noteUncheckedHomeCertificate(): void {
-  console.error(chalk.yellow("The Home couldn't be checked yet because it didn't answer. The certificate and key files are saved anyway."));
+function noteUncheckedHomeCertificate(origin: string): void {
+  console.error(chalk.yellow(`The certificate and key files are saved for ${origin} without a check because the Home didn't answer.`));
 }
 
 function relayUnreachableError(message: string): Error {
@@ -411,7 +412,9 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     const probeUrl = localServerUrl || serverUrl;
     if (trial || !assumeYes) {
       if (!verifiedCertificateTrial || probeUrl !== discoveryUrl) {
-        await assertRelayUrlAnswersBeforePersisting({ probeUrl, interactive: canPrompt, assumeYes, fetchImpl: trial?.fetch });
+        await assertRelayUrlAnswersBeforePersisting({
+          probeUrl, interactive: canPrompt, assumeYes, fetchImpl: trial?.fetch, certificateOrigin: clientCertificate?.origin,
+        });
       }
     } else if (interactiveOutput) {
       console.log(chalk.gray('Saving the Home without checking whether it answers (--yes).'));
@@ -599,7 +602,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
         certificatePath: argvValue(args, '--client-certificate'), keyPath: argvValue(args, '--client-key'),
       },
     });
-    if (homeUnavailable) noteUncheckedHomeCertificate();
+    if (homeUnavailable && chosen.clientCertificate) noteUncheckedHomeCertificate(chosen.clientCertificate.origin);
     reloadConfiguration();
     if (wantsJson(args)) {
       const active = await getActiveServerProfile({ required: false });

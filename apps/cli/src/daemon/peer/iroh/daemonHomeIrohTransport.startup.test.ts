@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { createIrohNodeNativeModule, IrohError } from '@happier-dev/iroh-native/node';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
+import { createServer as createHttpsServer, type ServerOptions } from 'node:https';
+import { readFile } from 'node:fs/promises';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { ServerProfile } from '@/server/serverProfiles';
@@ -19,6 +22,7 @@ import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client
 import { logger } from '@/ui/logger';
 import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 const axiosGet = vi.hoisted(() => vi.fn());
 // Axios is the HTTP boundary; its public defaults also back the credential wrapper.
@@ -77,11 +81,12 @@ async function prepareSavedHomeTransport(input: Parameters<typeof prepareDaemonH
   return await prepareDaemonHomeIrohTransport(input);
 }
 
-async function startHomeListener(upstreamAttempt: number) {
-  const server = createServer((_request, response) => {
+async function startHomeListener(upstreamAttempt: number, tls?: ServerOptions) {
+  const reply: RequestListener = (_request, response) => {
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } }, upstreamAttempt }));
-  });
+  };
+  const server = tls ? createHttpsServer(tls, reply) : createServer(reply);
   const websocket = new WebSocketServer({ server });
   websocket.on('connection', socket => {
     socket.send(String(upstreamAttempt));
@@ -89,7 +94,7 @@ async function startHomeListener(upstreamAttempt: number) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected loopback listener');
-  return { server, runtimeOrigin: `http://127.0.0.1:${address.port}` };
+  return { server, runtimeOrigin: `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}` };
 }
 
 afterEach(async () => {
@@ -562,7 +567,8 @@ describe('daemon Home startup verification', () => {
 
   it('reconsiders Iroh on the existing startup wake when the declared application origin stays unreachable', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => String(url).startsWith('http://qa.localhost:3039/')
+    const declaredAddress = 'https://ingress.example.test';
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => String(url).startsWith(declaredAddress + '/')
       ? new Response('', { status: 503 }) : features()));
     axiosGet.mockResolvedValue({ status: 200 });
     let dials = 0;
@@ -586,7 +592,7 @@ describe('daemon Home startup verification', () => {
     const startup = prepareDaemonHomeIrohTransport({ runtime, token: 'fixture-home-token', signal: shutdown.signal,
       applicationCarrierEligibility: 'automatic', publishRuntimeOrigin: publish, profile: { ...profile,
         homeConnectionDescriptor: { ...profile.homeConnectionDescriptor!, endpoints: [
-          { kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: 'http://qa.localhost:3039' },
+          { kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: declaredAddress },
         ] } } });
     // Observe completion without waiting forever if carrier selection gets stuck on HTTPS.
     let transport: Awaited<typeof startup> | undefined;
@@ -608,8 +614,33 @@ describe('daemon Home startup verification', () => {
   });
 
   it.each(['iroh', 'https'] as const)('keeps the process-captured Home origin serving after its upstream listener closes (%s replacement)', async replacement => {
-    const servers: ReturnType<typeof createServer>[] = [];
-    const fallback = replacement === 'https' ? await startHomeListener(2) : null;
+    const servers: Awaited<ReturnType<typeof startHomeListener>>['server'][] = [];
+    const fixture = replacement === 'https' ? await createEphemeralTlsServerFixture() : null;
+    const originalCAs = getCACertificates('default');
+    let cleanup = async () => {};
+    let fallback: Awaited<ReturnType<typeof startHomeListener>> | null = null;
+    onTestFinished(async () => {
+      await cleanup();
+      try {
+        const listener = fallback?.server;
+        if (listener) await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+      } finally {
+        if (fixture) {
+          setDefaultCACertificates(originalCAs);
+          await fixture.cleanup();
+        }
+      }
+    });
+    if (fixture) {
+      // The HTTPS descriptor must actually declare TLS when its canonical address is HTTPS.
+      const [key, cert, ca] = await Promise.all([
+        readFile(fixture.privateKeyPath),
+        readFile(fixture.leafCertificatePath),
+        readFile(fixture.caCertificatePath, 'utf8'),
+      ]);
+      setDefaultCACertificates([...originalCAs, ca]);
+      fallback = await startHomeListener(2, { key, cert });
+    }
     let dials = 0;
     const native = {
       createEndpoint: async () => ({ endpointHandle: 'bridge-owner', endpointId: 'b'.repeat(64) }),
@@ -639,9 +670,13 @@ describe('daemon Home startup verification', () => {
         ...(fallback ? [{ kind: 'https' as const, url: fallback.runtimeOrigin }] : []),
       ] } };
     const networkFetch = globalThis.fetch;
-    if (fallback) vi.stubGlobal('fetch', ((...args: Parameters<typeof fetch>) =>
-      String(args[0]).startsWith(fallback.runtimeOrigin) && servers.length === 0
-        ? Promise.resolve(new Response('', { status: 503 })) : networkFetch(...args)) satisfies typeof fetch);
+    if (fallback) {
+      const fallbackOrigin = fallback.runtimeOrigin;
+      vi.stubGlobal('fetch', ((...args: Parameters<typeof fetch>) =>
+        String(args[0]).startsWith(fallbackOrigin) && servers.length === 0
+          ? Promise.resolve(new Response('', { status: 503 })) : networkFetch(...args)) satisfies typeof fetch);
+    }
+    cleanup = async () => { await runtime.shutdown(); };
     const home = await prepareDaemonHomeIrohTransport({ runtime, token: 'fixture-token', profile: tunnelProfile,
       readProfile: async () => tunnelProfile });
     const retainedOrigin = resolveServerHttpBaseUrl();
@@ -680,8 +715,6 @@ describe('daemon Home startup verification', () => {
       }
     } finally {
       await home.release();
-      await runtime.shutdown();
-      if (fallback) await new Promise<void>((resolve, reject) => fallback.server.close(error => error ? reject(error) : resolve()));
     }
     await expect(fetch(`${retainedOrigin}/v1/features`)).rejects.toThrow();
   });

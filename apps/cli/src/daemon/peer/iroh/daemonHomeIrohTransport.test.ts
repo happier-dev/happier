@@ -1046,6 +1046,8 @@ describe('prepareDaemonHomeIrohTransport', () => {
 
   it('returns over the declared address as soon as a restarted Home answers there, not when the Iroh dial gives up', async () => {
     vi.useFakeTimers();
+    // Fix the retry jitter so this outage always reaches the same first successful probe.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
     try {
       const httpsUrl = 'https://public-home.example.test';
       const startedAt = Date.now();
@@ -1056,9 +1058,14 @@ describe('prepareDaemonHomeIrohTransport', () => {
         await new Promise(resolve => setTimeout(resolve, 30_000));
         return { runtimeOrigin: 'http://127.0.0.1:48123', observedPath: 'direct' as const, release: lateRelease };
       });
-      const probe = vi.fn(async () => Date.now() >= homeReadyAt
-        ? { status: 'ready' as const }
-        : { status: 'server_unreachable' as const, errorMessage: 'connect ECONNREFUSED' });
+      let firstAnswerAt: number | undefined;
+      const probe = vi.fn(async () => {
+        if (Date.now() < homeReadyAt) {
+          return { status: 'server_unreachable' as const, errorMessage: 'connect ECONNREFUSED' };
+        }
+        firstAnswerAt ??= Date.now();
+        return { status: 'ready' as const };
+      });
       const transport = await prepareDaemonHomeIrohTransport({
         runtime: { ensureHomeTunnel },
         profile: { serverUrl: httpsUrl, homeConnectionDescriptor: { ...descriptor, canonicalServerUrl: httpsUrl,
@@ -1070,6 +1077,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
 
       homeReadyAt = Date.now() + 6_000;
       probe.mockClear();
+      firstAnswerAt = undefined;
       let returnedAfterMs = Number.POSITIVE_INFINITY;
       const outageStartedAt = Date.now();
       const returned = transport.reacquire().then(readiness => {
@@ -1081,6 +1089,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
       await expect(returned).resolves.toEqual({ status: 'ready' });
       expect(transport.carrier).toBe('standard');
       expect(returnedAfterMs).toBeLessThan(12_000);
+      expect(firstAnswerAt).toBe(outageStartedAt + returnedAfterMs);
       // Growing pauses, not a tight loop against a Home that many computers are waiting for.
       expect(probe.mock.calls.length).toBeLessThanOrEqual(7);
       expect(lateRelease).toHaveBeenCalledOnce();
@@ -1098,6 +1107,7 @@ describe('prepareDaemonHomeIrohTransport', () => {
       await expect(secondTry).resolves.toMatchObject({ status: 'server_unreachable' });
       await transport.release();
     } finally {
+      random.mockRestore();
       vi.useRealTimers();
     }
   });
