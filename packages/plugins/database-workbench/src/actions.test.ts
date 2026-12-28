@@ -337,6 +337,42 @@ describe('producer-backed database Action declarations', () => {
         expect(pluginActionRequiresPresentUserIntent(run, 'agent', { mode: 'write' })).toBe(true);
     });
 
+    it('sends one authored SQL statement to the engine contract and shows its SQL for write approval', async () => {
+        const unavailable = { ok: false, status: 'unavailable', code: 'database_unavailable', reason: 'Engine boundary' } as const;
+        const received: Parameters<NonNullable<DatabaseActionProducers['executeOperation']>>[0][] = [];
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions({
+            executeOperation(input) {
+                received.push(input);
+                return unavailable;
+            },
+        }) });
+        const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+        const explainId = databaseActionLocalIdV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1);
+        const run = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions?.find(action => action.id === runId));
+        const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+        const sql = 'UPDATE users\nSET active = true';
+        const write = { target, operation: 'statement.run', mode: 'write', statement: { sql } };
+        try {
+            await expect(testkit.invokeAction(runId, write)).resolves.toEqual(unavailable);
+            await expect(testkit.invokeAction(runId, { ...write, mode: 'read', statement: { sql: 'SELECT 1' } }))
+                .resolves.toEqual(unavailable);
+            await expect(testkit.invokeAction(explainId, { target, operation: 'statement.explain', mode: 'plan',
+                accessMode: 'read', statement: { sql: 'SELECT 1' } })).resolves.toEqual(unavailable);
+            const batch = { target, operation: 'statement.run', mode: 'write', executionMode: 'transaction',
+                statements: [{ sql, parameters: [{ type: 'text', value: 'preserved' }] }] };
+            await expect(testkit.invokeAction(runId, batch)).resolves.toEqual(unavailable);
+            expect(received).toEqual([
+                { target, operation: 'statement.run', mode: 'write', executionMode: 'transaction', statements: [{ sql, parameters: [] }] },
+                { target, operation: 'statement.run', mode: 'read', statement: { sql: 'SELECT 1', parameters: [] } },
+                { target, operation: 'statement.explain', mode: 'plan', accessMode: 'read', statement: { sql: 'SELECT 1', parameters: [] } },
+                batch,
+            ]);
+            expect(pluginActionRequiresPresentUserIntent(run, 'agent', write)).toBe(true);
+            const confirmation = resolveTargetActionConfirmationPresentation(run.confirmation, projectTargetActionApprovalInput(write, run.secretInputPaths));
+            expect(confirmation?.inputFields).toEqual(expect.arrayContaining([{ path: 'statement.sql', title: 'SQL' }]));
+        } finally { await testkit.dispose(); }
+    });
+
     it('keeps SQL and mutation metadata visible while redacting only nested values', () => {
         const actions = declarations();
         const run = actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1))!;

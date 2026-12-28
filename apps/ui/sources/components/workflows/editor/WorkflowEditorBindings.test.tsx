@@ -11,12 +11,16 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProje
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_STOP_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { formatQualifiedPluginActionId, pluginActionDeclarationRequiresConfirmationForInput } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows';
+import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useWorkflowDeviceDraft } from '../screens/useWorkflowDeviceDraft';
@@ -28,8 +32,12 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useWorkflowEditorHistory } from './useWorkflowEditorHistory';
+import { completeWorkflowActionInputs } from './completeWorkflowActionInputs';
 import { createWorkflowEditorReadable, useControlledWorkflowEditorDraftStore } from './workflowEditorDraftStore';
 
 // Only native RPC, HTTP, credentials and platform rendering leave the process.
@@ -44,7 +52,8 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
     // The How-and-where sentence shows which Agent clause it was given; every other key reads as itself.
     translate: (key: string, params?: Record<string, unknown>) => key.startsWith('workflows.page.sections.howWhere')
-        ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}` : key }));
+        ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}`
+        : key === 'workflows.issue.fieldInvalid' ? `${key}|${params?.field}` : key }));
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // Native/web portals are a platform boundary; retain the real menu and selection logic.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -329,6 +338,128 @@ describe('workflow editor declared bindings', () => {
         expect(resting.findByTestId('editor-action-quiet-field-command')).not.toBeNull();
     });
 
+    it('admits SQL typed into a manually added step on demand and on a schedule, including a bound write', async () => {
+        const { addWorkflowEditorBlock } = await import('./WorkflowBlockListEditor');
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const { findTestInstanceByTypeContainingText, pressTestInstanceAsync } = await import('@/dev/testkit/render/renderScreen');
+        const actionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
+        const localId = databaseActionLocalIdV1(actionId);
+        const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/database-workbench.json', import.meta.url)));
+        const action = manifest.contributes.actions.find(candidate => candidate.id === localId);
+        if (!action?.inputSchema || !action.resultSchema) throw new Error('Expected the bundled SQL contract');
+        const { inputSchema, resultSchema } = action;
+        const derivedHints = normalizePluginActionInputHintsV2(action.inputHints, inputSchema);
+        if (!derivedHints) throw new Error('Expected SQL editor fields');
+        const inputHints = overlayPluginActionAuthoredInputHintsV2(derivedHints, action.inputHints);
+        machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            familiesById: {}, installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Database',
+                version: manifest.version, enabled: true, source: { kind: 'path', locator: '/plugins/database-workbench' } } },
+            actionsById: { [`${manifest.id}/${localId}`]: { id: localId, pluginId: manifest.id, occurrenceId: 'occurrence-a',
+                title: 'Run SQL', scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
+                dangerLevel: action.dangerLevel, confirmation: action.confirmation, confirmationWhen: action.confirmationWhen,
+                available: true, inputHints } } }) });
+        const complete = (next: ReturnType<typeof buildWorkflowEditorDraftFromDefinition>) =>
+            completeWorkflowActionInputs(next, id => id === actionId ? inputHints : undefined);
+        let draft: ReturnType<typeof createWorkflowEditorDraft> = {
+            ...createWorkflowEditorDraft({ draftId: 'sql', name: 'SQL', blocks: [] }),
+            inputs: [{ name: 'Mode', valueType: 'string', required: false }],
+        };
+        addWorkflowEditorBlock({ draft, list: { kind: 'root' }, request: { kind: 'action', actionId },
+            onChange: next => { draft = complete(next); }, onSelect: () => {} });
+        const added = draft.blocks[0];
+        if (added?.kind !== 'action') throw new Error('Expected Run SQL');
+        const target = { kind: 'connection', ownerAccountId: 'account-a', connectionId: 'fixture' };
+        const block: WorkflowActionLeafV1 = { ...added, input: { ...added.input, target: { kind: 'literal', value: target } } };
+        draft = { ...draft, blocks: [block] };
+        function Editor() {
+            const [current, update] = React.useState(block as WorkflowActionLeafV1);
+            return <harness.WorkflowActionBlockEditor block={current} draft={draft}
+                composerScope={{ kind: 'machine', machineId: 'machine-a' }} selected ordinal={1} total={1} actions={[]}
+                onSelect={() => {}} testIDPrefix="sql" onChangeBlock={next => {
+                    draft = complete({ ...draft, blocks: [next] });
+                    update(draft.blocks[0] as WorkflowActionLeafV1);
+                }} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const field = (name: string) => `sql-action-${block.id}-field-${name}`;
+        await vi.waitFor(() => expect(screen.findByTestId(`${field('mode')}-set`)).not.toBeNull());
+        const typeSql = async (sql: string) => {
+            const set = `${field('statement')}-set`;
+            if (screen.findByTestId(set)) await screen.pressByTestIdAsync(set);
+            await act(async () => screen.changeTextByTestId(`${field('statement')}-literal:statement.sql`, sql));
+        };
+        await screen.pressByTestIdAsync(`${field('mode')}-set`);
+        await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Read'), 'Read');
+        expect(screen.findByTestId(`sql-action-${block.id}-more-settings`)).toBeNull();
+        expect(draft.blocks[0]).toMatchObject({ input: { target: { kind: 'literal', value: target } } });
+        const project = { machineId: 'machine-a', directory: '/project', checkoutRootPath: '/project' };
+        const admit = async (scheduled: boolean, inputs: Record<string, string> = {}, sourceDraft = draft) => {
+            const saved = validateWorkflowEditorDraft(sourceDraft).normalizedDefinition;
+            if (saved === null) throw new Error('Expected a savable Workflow');
+            const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: saved });
+            const { definition } = WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored));
+            return materializeWorkflowAcceptedSnapshotV1({
+                definition, context: { source: scheduled ? { kind: 'automation', automationId: 'schedule' } : { kind: 'inline' },
+                    inputs, machineId: project.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+                admission: scheduled ? { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('SQL has no Agent start'); } } : { kind: 'user' },
+                effects: { resolveTargetAvailability: async () => true,
+                    readActionContract: async id => id === actionId ? { inputSchema, outputSchema: resultSchema } : null },
+            });
+        };
+        const missingTable = 'SELECT value FROM walk4_missing';
+        for (const sql of ['SELECT value FROM walk4_workflow', missingTable]) {
+            await typeSql(sql);
+            for (const scheduled of [false, true]) {
+                const admission = await admit(scheduled);
+                expect.soft(admission, JSON.stringify(admission.ok ? null : admission.error)).toMatchObject({
+                    ok: true, snapshot: { startedBy: scheduled ? 'trigger' : 'user', materializedLeaves: [{
+                        actionInput: { target, operation: 'statement.run', mode: 'read', statement: { sql } },
+                    }] },
+                });
+                if (admission.ok && sql === missingTable) {
+                    // This is the response from PostgreSQL through the bundled Action's result contract.
+                    const message = 'relation "walk4_missing" does not exist';
+                    const output = { ok: false, status: 'failed', code: 'database_engine_error',
+                        cause: { source: 'engine', code: '42P01', message } };
+                    expect(validateExecutionRunProfileResult(output, { kind: 'json', schema: resultSchema }).ok).toBe(true);
+                    expect(readWorkflowActionOutputRefusalV1(actionId, output, admission.snapshot.materializedLeaves[0]?.actionInput))
+                        .toEqual({ code: 'database_engine_error', message });
+                }
+            }
+        }
+        const sql = 'UPDATE walk4_workflow\nSET value = 43';
+        await typeSql(sql);
+        const sqlControl = screen.findByTestId(`${field('statement')}-literal:statement.sql`);
+        expect(sqlControl?.props.multiline).toBe(true);
+        await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Write'), 'Write');
+        expect(await admit(false)).toMatchObject({
+            ok: true, snapshot: { materializedLeaves: [{ actionInput: { target, mode: 'write', statement: { sql } } }] },
+        });
+        await chooseDropdownMenuItem(screen, `${field('mode')}-input-0-value-trigger`, JSON.stringify({ kind: 'input', name: 'Mode' }));
+        expect(draft.blocks[0]).toMatchObject({ input: { mode: { kind: 'input', name: 'Mode' } } });
+        for (const scheduled of [false, true]) {
+            const written = await admit(scheduled, { Mode: 'write' });
+            expect.soft(written, JSON.stringify(written.ok ? null : written.error)).toMatchObject({
+                ok: true, snapshot: { materializedLeaves: [{ actionInput: { target, mode: 'write', statement: { sql } } }] },
+            });
+            if (written.ok) expect(pluginActionDeclarationRequiresConfirmationForInput(
+                action, 'workflow', written.snapshot.materializedLeaves[0]?.actionInput)).toBe(true);
+        }
+
+        const current = draft.blocks[0] as WorkflowActionLeafV1;
+        const refused = await admit(false, { Mode: 'read' }, { ...draft, blocks: [{ ...current,
+            input: { ...current.input, target: { kind: 'literal', value: { ...target, connectionId: 123 } } } }] });
+        if (refused.ok) throw new Error('Expected to refuse a malformed connection');
+        const failure = WorkflowActionFailureV1Schema.parse({
+            ok: false, errorCode: refused.error.code, error: refused.error.code, details: refused.error,
+        });
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }), 'start').message).toContain('workflows.page.fields.target');
+        await screen.unmount();
+    });
     it.each([
         { actionId: 'paths.list_recent', initialValues: {}, fields: { limit: 25 }, expected: { limit: 25 } },
         { actionId: 'projects.list', initialValues: { includeHidden: true, includeUnlisted: false },

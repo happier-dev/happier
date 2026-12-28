@@ -2,11 +2,7 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import {
-  DatabaseOperationResultV1Schema, DatabaseStatementReadSavedQueryInputV1Schema, DatabaseStatementRunInputV1Schema,
-  DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-} from '@happier-dev/plugin-sdk/database';
-import { defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
@@ -43,6 +39,7 @@ import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { PLUGIN_MANIFEST as databaseWorkbench } from '../../../../../packages/plugins/database-workbench/src/manifest.js';
 import { PLUGIN_MANIFEST as machineServices } from '../../../../../packages/plugins/machine-services/src/manifest.js';
 import { httpRequestActions } from '../../../../../packages/plugins/machine-services/src/httpRequest.js';
 
@@ -61,18 +58,23 @@ const outputSchema = { type: 'object', properties: { kind: { const: 'accepted' }
   required: ['kind', 'custodyId'], additionalProperties: false };
 
 describe('workflow contributed Action leaves', () => {
-  it('supplies the SQL transaction operand after resolving a loop item', async () => {
+  it.each(['single', 'batch'] as const)('dispatches %s SQL after resolving a write mode loop item', async form => {
     const sqlActionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
-    const { jsonSchema: sqlInput } = defineProtocolUnion([DatabaseStatementRunInputV1Schema, DatabaseStatementReadSavedQueryInputV1Schema]);
-    const sqlOutput = DatabaseOperationResultV1Schema.jsonSchema;
+    const action = databaseWorkbench.contributes.actions.find(candidate => candidate.id === databaseActionLocalIdV1(sqlActionId));
+    if (!action?.inputSchema || !action.resultSchema) throw new Error('Expected the Workbench SQL Action contract');
+    const { inputSchema: sqlInput, resultSchema: sqlOutput } = action;
     const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'fixture' } as const;
-    const statements = [{ sql: 'DELETE FROM fixture', parameters: [] }];
+    const statement = { sql: 'DELETE FROM fixture' };
+    const statements = [{ ...statement, parameters: [] }];
+    const operands: Record<string, WorkflowActionFieldBindingV1> = form === 'single'
+      ? { statement: { kind: 'literal', value: statement } }
+      : { statements: { kind: 'literal', value: statements } };
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
       { kind: 'loop', id: 'modes', repetition: { kind: 'items', items: { kind: 'literal', value: ['write'] },
         execution: 'sequential', failurePolicy: 'fail_stop' }, body: [
         { kind: 'action', id: 'sql', actionId: sqlActionId, input: {
           operation: { kind: 'literal', value: 'statement.run' }, mode: { kind: 'item', field: 'value' },
-          target: { kind: 'literal', value: target }, statements: { kind: 'literal', value: statements },
+          target: { kind: 'literal', value: target }, ...operands,
         } },
       ] },
     ] };
@@ -108,7 +110,9 @@ describe('workflow contributed Action leaves', () => {
     const result = await coordinator.run({ ...accepted.snapshot, runId: 'sql-loop-run' });
     const row = store.list().find(row => row.blockId === 'sql');
     expect(result, JSON.stringify({ reason: row?.reason, issues: row?.validationIssues })).toMatchObject({ state: 'succeeded' });
-    expect(submitted).toEqual([{ operation: 'statement.run', mode: 'write', executionMode: 'transaction', target, statements }]);
+    expect(submitted).toEqual([{ operation: 'statement.run', mode: 'write', target,
+      ...(form === 'single' ? { statement } : { executionMode: 'transaction', statements }),
+    }]);
   });
 
   it.each([false, true])('retains the native result before a failing Usage delivery (review=%s)', async pauseForReview => {
