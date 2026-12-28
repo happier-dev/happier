@@ -49,6 +49,10 @@ describe('SettingsHistorySection Action composition', () => {
             token: createAccountTokenForTests('account-a'),
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
         };
+        const historyPath = '/v2/account/settings/history';
+        // A device looks once through each Account's earlier Settings for the tags 0.2 left there. This device has done so
+        // before the page opens: its look finds nothing, and the requests counted below are the page's own.
+        let lookedForEarlierTags = false;
         home = await serveAccountHomes({
             homes: [{ key: 'a', serverUrl: `https://settings-history-${crypto.randomUUID()}.test`, accountId: 'account-a', currentAccount: true,
                 ...(policy ? { settings: { actionsSettingsV1: policy } } : {}),
@@ -57,8 +61,9 @@ describe('SettingsHistorySection Action composition', () => {
                 } : {}),
             }],
             route: async request => {
-                if (request.path === '/v2/account/settings/history' && holdHistory) await holdHistory;
-                if (request.path === '/v2/account/settings/history') return Response.json({ snapshots: [
+                if (request.path === historyPath && !(lookedForEarlierTags && request.accountId === 'account-a')) return Response.json({ snapshots: [] });
+                if (request.path === historyPath && holdHistory) await holdHistory;
+                if (request.path === historyPath) return Response.json({ snapshots: [
                     { version: 3, createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: 50 },
                 ] });
                 if (request.path === '/v2/account/settings/history/3') return Response.json({ version: 3,
@@ -67,6 +72,11 @@ describe('SettingsHistorySection Action composition', () => {
                 return undefined;
             },
         });
+        // With the keys missing here, this device can't look yet.
+        if (!activeKeys) await vi.waitFor(() => expect(home.httpRequests.some(row => row.path === historyPath)).toBe(true));
+        lookedForEarlierTags = true;
+        home.httpRequests.length = 0;
+        home.requests.length = 0;
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl);
         screen = await renderScreen(<SettingsHistorySection credentials={credentials} />);
         if (expanded) await act(async () => {
