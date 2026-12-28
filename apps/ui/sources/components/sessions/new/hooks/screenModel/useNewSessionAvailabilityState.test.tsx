@@ -108,6 +108,46 @@ describe('machine launch readiness', () => {
             await hook.unmount();
         }
     });
+    it('offers the resume picker only for the selected Custom ACP definition that can load sessions', async () => {
+        const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+        const { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1 } =
+            await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+        const home = await network.addHome('https://custom-acp-availability.test', 'member');
+        const machine = createMachineFixture({ id: 'custom-acp-machine', active: true, activeAt: Date.now() });
+        const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['loadable', 'new-only'].map(id => ({
+            id, title: id, name: id, launch: { kind: 'npm', package: 'fixture', version: '1.0.0', args: [] },
+            capabilities: { supportsLoadSession: id === 'loadable' }, createdAt: 1, updatedAt: 1,
+        })) });
+        network.setHttpResponder(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: record } });
+            return null;
+        });
+        const { useAcpCatalogForServer } = await import('@/sync/store/useAcpCatalog');
+        const hook = await renderHook(({ selected }: { selected: string }) => {
+            const { snapshot } = useAcpCatalogForServer(home.id);
+            const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: [], acpCatalogSnapshot: snapshot?.catalog });
+            const entry = entries.find(candidate => candidate.backendTarget.kind === 'agent' && candidate.backendTarget.definitionId === selected) ?? null;
+            return {
+                entry,
+                picker: useNewSessionAvailabilityState({
+                    machineAgents, selectedMachine: machine, selectedMachineId: machine.id, capabilityServerId: home.id,
+                    machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
+                    runtimeCarrierAgentId: entry?.agentId, resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {},
+                    resolvedBackendEntries: entries, selectedBackendEntry: entry, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+                }).showResumePicker,
+            };
+        }, { initialProps: { selected: 'loadable' } });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().entry?.backendTarget).toMatchObject({ kind: 'agent', definitionId: 'loadable' }));
+            expect(hook.getCurrent().picker).toBe(true);
+            await hook.rerender({ selected: 'new-only' });
+            expect(hook.getCurrent().entry?.backendTarget).toMatchObject({ kind: 'agent', definitionId: 'new-only' });
+            expect(hook.getCurrent().picker).toBe(false);
+        } finally { await hook.unmount(); }
+    });
+
     it('uses inventory offline and recovery status for the Agent picker availability callbacks', async () => {
         const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
         const [entry] = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] });

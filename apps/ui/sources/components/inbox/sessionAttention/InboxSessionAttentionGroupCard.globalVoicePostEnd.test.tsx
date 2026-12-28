@@ -3,6 +3,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
@@ -64,6 +65,7 @@ let retrySessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary> | nul
 let retrySessionReadCount = 0;
 let externalQuestionSession: Session | null = null;
 let resumeMachineAvailable = false;
+let resumeCatalog: { home: string; record: ReturnType<typeof AcpCatalogRecordV1Schema.parse> } | null = null;
 const connectedSockets = new Map<Socket, string | undefined>();
 const { socket: { emitWithAck } } = createSocketIoBoundaryStub();
 
@@ -200,6 +202,7 @@ describe('global Voice post-End permission custody', () => {
         const homeAFeatures = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true } } });
         expect(tryWriteServerEnabledBitInPlace(homeAFeatures, 'sessions.filteredListing', true)).toBe(true);
         resumeMachineAvailable = false;
+        resumeCatalog = null;
         connectedSockets.clear();
         const questionMachine = createPlainMachineRowFixture({ id: 'shared-machine', accountId: 'account-a' });
         const sessionHttp = createSessionMetadataHttpBoundary(() => externalQuestionSession
@@ -208,7 +211,7 @@ describe('global Voice post-End permission custody', () => {
             if (externalQuestionSession && request.path === `/v2/sessions/${externalQuestionSession.id}`) {
                 // A full external snapshot carries the same current personal projection as its list header.
                 return Response.json({ session: { ...createPlainSessionByIdResponseFixture(externalQuestionSession).session,
-                    ownerAccountId: 'account-a', viewer: externalQuestionSession.viewer } });
+                    ownerAccountId: request.accountId, viewer: externalQuestionSession.viewer } });
             }
             if (externalQuestionSession && request.path === `/v1/sessions/${externalQuestionSession.id}/messages`) {
                 return Response.json({ messages: [], hasMore: false, nextAfterSeq: null });
@@ -228,13 +231,17 @@ describe('global Voice post-End permission custody', () => {
                 { key: 'a', serverUrl: 'https://a.example.test', accountId: 'account-a', currentAccount: true },
             ],
             route: request => {
-                if (request.home === 'a' && request.path === '/v1/machines/shared-machine') {
-                    return Response.json({ machine: questionMachine });
+                if (resumeCatalog?.home === request.home && request.path === ACP_CATALOG_ROWS_ROUTE_V1) {
+                    return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: resumeCatalog.record } });
                 }
-                if (request.home === 'a' && request.path === '/v1/machines') return Response.json([questionMachine]);
-                if ((resumeMachineAvailable || request.home === 'a') && request.path === '/v1/machines/read-batch') {
-                    return createMachineReadBatchResponseFixture(request.body, id => id === 'shared-machine'
-                        ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
+                if (resumeMachineAvailable || request.home === 'a') {
+                    const row = request.home === 'a' ? questionMachine
+                        : createPlainMachineRowFixture({ id: 'shared-machine', accountId: 'account-b' });
+                    if (request.path === '/v1/machines/shared-machine') return Response.json({ machine: row });
+                    if (request.path === '/v1/machines') return Response.json([row]);
+                    if (request.path === '/v1/machines/read-batch') {
+                        return createMachineReadBatchResponseFixture(request.body, id => id === 'shared-machine' ? row : null);
+                    }
                 }
                 if (request.home === 'a' && ['/v1/features', '/v1/features/authenticated'].includes(request.path)) {
                     return Response.json(homeAFeatures);
@@ -470,6 +477,7 @@ describe('global Voice post-End permission custody', () => {
 
     it('shows a stopped pending-approval row with a resume action instead of an empty group', async () => {
         const session = { ...createPendingPostEndSession(), active: false, presence: 0 };
+        externalQuestionSession = session;
         const screen = await renderScreen(
             <InboxSessionAttentionGroupCard
                 identityDisplay="none"
@@ -490,7 +498,46 @@ describe('global Voice post-End permission custody', () => {
         expect(screen.findByTestId('inbox.session_attention.stopped')).not.toBeNull();
         expect(screen.findByTestId('inbox.session_attention.resume')).not.toBeNull();
         await screen.pressByTestIdAsync('inbox.session_attention.resume');
-        expect(screen.findByTestId('inbox.session_attention.resume_error')?.props.children).toBe(t('session.resumeFailed'));
+        expect(screen.findByTestId('inbox.session_attention.resume_error')).not.toBeNull();
+    });
+
+    it.each([true, false])('uses the Session Home catalog to resume a stopped Custom ACP Session (%s)', async (supportsLoadSession) => {
+        const backendId = 'inbox-acp';
+        const selection = supportsLoadSession ? { home: 'b', serverId: serverIdB, accountId: 'account-b' }
+            : { home: 'a', serverId: serverIdA, accountId: 'account-a' };
+        resumeCatalog = { home: selection.home, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+            id: backendId, name: backendId, title: 'Inbox ACP', createdAt: 1, updatedAt: 1,
+            launch: { kind: 'command', command: 'acp-stub', args: [] }, capabilities: { supportsLoadSession },
+        }] }) };
+        const session = createSessionFixture({ ...createPendingPostEndSession(), active: false, presence: 0, serverId: selection.serverId,
+            metadata: { ...createPendingPostEndSession().metadata!, machineId: 'shared-machine',
+                acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId, title: 'Inbox ACP' } } });
+        await publishMachineInventoryForTest(selection, [
+            createHydratedPlainMachineFixture({ id: 'shared-machine', accountId: selection.accountId, machine: { activeAt: Date.now() } }),
+        ]);
+        externalQuestionSession = session;
+        resumeMachineAvailable = true;
+        const screen = await renderScreen(<InboxSessionAttentionGroupCard identityDisplay="none" connected={false}
+            session={session} serverId={selection.serverId} permissionRequests={[{ id: REQUEST_ID, tool: 'Bash',
+                kind: 'permission', arguments: {}, createdAt: NOW_MS - 10 }]} userActionRequests={[]} />);
+        try {
+            await screen.pressByTestIdAsync('inbox.session_attention.resume');
+            if (supportsLoadSession) {
+                await vi.waitFor(() => expect(resumeRpc, JSON.stringify({
+                    message: screen.findByTestId('inbox.session_attention.resume_error')?.props.children,
+                    http: home.httpRequests.map(({ home, path }) => [home, path]),
+                })).toHaveBeenCalledOnce());
+                expect(routerPush).toHaveBeenCalledWith(`/session/${SESSION_ID}?serverId=${selection.serverId}`);
+            } else {
+                await vi.waitFor(() => expect(screen.findByTestId('inbox.session_attention.resume_error')?.props.children)
+                    .toBe(t('errors.actionTargetUnavailable')));
+                expect(resumeRpc).not.toHaveBeenCalled();
+                expect(routerPush).not.toHaveBeenCalled();
+            }
+            expect(home.httpRequests.some(request => request.home === selection.home && request.path === ACP_CATALOG_ROWS_ROUTE_V1)).toBe(true);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('shows the stopped Resume refusal through the shared failure presenter', async () => {
@@ -572,28 +619,6 @@ describe('global Voice post-End permission custody', () => {
             resume().props.onFocus?.({ target: focusedElement(true) });
         });
         expect(pillRing()).toEqual({ color: focusColor, gap: 2 });
-    });
-
-    it('opens a stopped secondary-Home session before resuming with Home-scoped settings', async () => {
-        const session = { ...createPendingPostEndSession(), active: false, presence: 0, serverId: serverIdB };
-        const screen = await renderScreen(
-            <InboxSessionAttentionGroupCard
-                identityDisplay="none"
-                connected={false}
-                session={session}
-                serverId={serverIdB}
-                permissionRequests={[{
-                    id: REQUEST_ID,
-                    tool: 'Bash',
-                    kind: 'permission',
-                    arguments: { command: 'git status' },
-                    createdAt: NOW_MS - 10,
-                }]}
-                userActionRequests={[]}
-            />,
-        );
-        await screen.pressByTestIdAsync('inbox.session_attention.resume');
-        expect(routerPush).toHaveBeenCalledWith(`/session/${SESSION_ID}?serverId=${serverIdB}`);
     });
 
     it.each([

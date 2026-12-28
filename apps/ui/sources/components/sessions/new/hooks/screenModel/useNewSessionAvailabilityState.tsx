@@ -174,9 +174,10 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         load: machineProbesEnabled,
     });
 
-    const showResumePicker = React.useMemo(() => {
-        return resumeAgentId !== null && canAgentResume(resumeAgentId, resumeCapabilityOptionsResolved);
-    }, [resumeAgentId, resumeCapabilityOptionsResolved]);
+    const resumeBackendTarget = params.selectedBackendEntry?.backendTarget;
+    const showResumePicker = React.useMemo(() => (
+        resumeAgentId !== null && canAgentResume(resumeAgentId, { ...resumeCapabilityOptionsResolved, backendTarget: resumeBackendTarget })
+    ), [resumeAgentId, resumeBackendTarget, resumeCapabilityOptionsResolved]);
 
     const wizardInstallableDeps = React.useMemo(() => {
         const results = selectedMachineCapabilitiesSnapshot?.response.results;

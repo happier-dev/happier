@@ -3,6 +3,9 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageRowDividerWidth, useHappierPageSection, HAPPIER_WORK_PAGE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from 'expo-router';
+import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 
 import { readSessionPresentationControl, type SessionPresentationRecord,
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -23,15 +26,6 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { storage } from '@/sync/domains/state/storage';
-import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
-import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
-import { buildResumeCapabilityOptionsFromUiState } from '@/agents/registry/registryUiBehavior';
-import { readAgentScopedPluginSettingsSnapshot } from '@/agents/registry/agentScopedPluginSettings';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { resumeSession } from '@/sync/ops/sessions';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
@@ -67,7 +61,6 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
         baseSession: props.presentationSource?.baseSession });
     const router = useRouter();
     const resumeAbort = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => resumeAbort.current?.abort(), [props.serverId, session.id]);
     // On the Inbox page the card is one of the sheet's rows: it draws the sheet's own full-width hairline.
     const pageSection = useHappierPageSection();
     const isRecordingVisible = useSessionRecordingVisibility();
@@ -96,65 +89,35 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
             presence: session.presence,
         });
     }, [session.access, session.active, session.presence]);
+    const sessionServerId = props.serverId ?? props.presentationSource?.serverId;
     const openSession = React.useCallback(() => {
         props.onBeforeNavigate?.();
-        router.push(createActivitySurfaceSessionRoute(session.id, props.serverId));
-    }, [props.onBeforeNavigate, props.serverId, session.id, router]);
+        router.push(createActivitySurfaceSessionRoute(session.id, sessionServerId));
+    }, [props.onBeforeNavigate, sessionServerId, session.id, router]);
     const stoppedWithPendingRequests = !statusOnly && transcriptInteraction.permissionDisabledReason === 'inactive'
         && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0);
+    const activeServerId = useActiveServerSnapshot(stoppedWithPendingRequests && !sessionServerId).serverId;
+    const resumeServerId = sessionServerId ?? activeServerId;
+    React.useEffect(() => () => resumeAbort.current?.abort(), [resumeServerId, session.id]);
+    const { execute } = useMountedActionExecution(stoppedWithPendingRequests ? resumeServerId : null);
     const [resumeFailureMessage, setResumeFailureMessage] = React.useState<string | null>(null);
     // Returned to `RoundButton`'s `action`, whose shared pending lifecycle marks the
     // control busy and refuses a second press until this settles.
     const resumeStoppedSession = React.useCallback(async () => {
-        // A secondary Home's Account settings are not the focused Home's settings.
-        // Open its Session so the focused resume owner can use that Home's scope.
-        if (props.serverId && getActiveServerSnapshot().serverId !== props.serverId) {
-            openSession();
-            return;
-        }
         setResumeFailureMessage(null);
         resumeAbort.current?.abort();
         const abort = new AbortController();
         resumeAbort.current = abort;
         try {
-            const state = storage.getState();
-            const target = readMachineControlTargetForSession(
-                props.serverId ? { serverId: props.serverId, sessionId: session.id } : session.id,
-            );
-            if (!target) throw new Error('resume_target_unavailable');
-            const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
-            const lifetime = captureActiveServerAccountScopeLifetime();
-            const pluginSettings = await readAgentScopedPluginSettingsSnapshot({
-                agentId,
-                machineId: target?.machineId,
-                serverId: props.serverId ?? undefined,
-                accountLifetime: lifetime,
-                accountSettings: state.settings,
-                signal: abort.signal,
-            });
+            const result = await execute(SESSION_OPEN_ACTION_ID_V1, {
+                sessionId: session.id, serverId: resumeServerId, intent: 'resume',
+            }, { signal: abort.signal });
             if (abort.signal.aborted) return;
-            if (lifetime && !lifetime.isCurrent()) throw new Error('account_changed');
-            const options = getPendingQueueWakeResumeOptions({
-                sessionId: session.id,
-                session: session,
-                resumeCapabilityOptions: buildResumeCapabilityOptionsFromUiState({
-                    settings: state.settings,
-                    pluginSettings,
-                    results: undefined,
-                }),
-                resumeTargetOverride: { machineId: target.machineId, directory: target.basePath },
-            });
-            if (!options) throw new Error('resume_unavailable');
-            const result = await resumeSession({
-                ...options,
-                executionAuthority: 'present_user',
-                serverId: props.serverId ?? undefined,
-                ...(props.serverId ? { preferRequestedMachineTarget: true, preferScopedMachineRpc: true } : {}),
-            });
-            if (result.type === 'error') {
-                const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
-                if (!abort.signal.aborted) setResumeFailureMessage(resolveActionExecutionErrorMessage(result,
-                    'message' in presentation ? presentation.message : t('session.resumeFailed'), { closedCodesOnly: true }));
+            if (!result.ok) {
+                const fallback = t('session.resumeFailed');
+                const presentation = resolveResumeFailurePresentation(result, fallback);
+                setResumeFailureMessage(resolveActionExecutionErrorMessage(result,
+                    'message' in presentation ? presentation.message : fallback, { closedCodesOnly: true }));
                 return;
             }
             openSession();
@@ -162,7 +125,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
             if (!abort.signal.aborted) setResumeFailureMessage(resolveActionExecutionErrorMessage(error,
                 t('session.resumeFailed'), { closedCodesOnly: true }));
         }
-    }, [openSession, ownerMetadata, props.serverId, session]);
+    }, [execute, openSession, resumeServerId, session.id]);
 
     return (
         // Its requests are answered in Inbox → Needs you, which then moves on to the next item.

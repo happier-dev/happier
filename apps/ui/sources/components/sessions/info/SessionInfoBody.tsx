@@ -79,7 +79,7 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
-import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
+import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -305,11 +305,10 @@ function SessionInfoContent({
   const serverSnapshot = useServerFeaturesSnapshotForServerId(sessionServerId, {
     enabled: true,
   });
-  const { snapshot: acpCatalog } = useAcpCatalogForServer(sessionServerId);
-  const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
   const actionsSettingsV1 = useSetting('actionsSettingsV1');
   const sessionReplayEnabled = useSetting('sessionReplayEnabled') === true;
-  const settings = useSettingsValues(['experiments', 'featureToggles']);
+  const settings = useSettingsValues(['experiments', 'featureToggles', 'backendEnabledByTargetKey']);
+  const { backendEnabledByTargetKey } = settings;
   const workspaceDisplay = useSessionWorkspaceDisplayPresentation({ serverId: sessionServerId, metadata });
   const hideInactiveSessions = useSetting('hideInactiveSessions') === true;
   const collaborationAdmitted = useSessionCollaborationDestinationEntryAdmitted(sessionServerId);
@@ -337,6 +336,13 @@ function SessionInfoContent({
     const trimmed = String(raw ?? '').trim();
     return trimmed.length > 0 ? trimmed : null;
   }, [metadata]);
+  const { resumeCapabilityOptions } = useResumeCapabilityOptions({
+    agentId,
+    machineId: daemonProjectionMachineId,
+    serverId: sessionServerId,
+    settings,
+    load: false,
+  });
   const daemonMergedProjection = useDaemonMergedProjectionInputs({
     // Agent capabilities and backend entries read Agent declarations only.
     sections: DAEMON_AGENT_CATALOG_SECTIONS,
@@ -407,12 +413,12 @@ function SessionInfoContent({
       sessionActionDefaultBackend,
     );
     if (!target) return null;
-    if (acpCatalog?.catalog.status !== 'ready' || acpCatalog.stale) return null;
+    if (resumeCapabilityOptions.acpCatalogSnapshot?.status !== 'ready') return null;
     const selectedTargetKey = resolveBackendTargetKeyV2(target);
     return (
       getResolvedBackendCatalogEntries({
         enabledAgentIds,
-        acpCatalogSnapshot: acpCatalog.catalog,
+        acpCatalogSnapshot: resumeCapabilityOptions.acpCatalogSnapshot,
         backendEnabledByTargetKey: (backendEnabledByTargetKey as any) ?? null,
         mergedProviderProjectionById:
           daemonMergedProjectionInputs?.mergedProviderProjectionById ?? null,
@@ -423,7 +429,7 @@ function SessionInfoContent({
       }).find((entry) => entry.backendTargetKey === selectedTargetKey) ?? null
     );
   }, [
-    acpCatalog,
+    resumeCapabilityOptions.acpCatalogSnapshot,
     backendEnabledByTargetKey,
     daemonMergedProjectionInputs?.discoveredBackendIds,
     daemonMergedProjectionInputs?.mergedBackendProjectionById,
@@ -639,6 +645,7 @@ function SessionInfoContent({
           true,
         attentionStandingEnabled,
         followEnabled: followEditor.enabled,
+        resumeCapabilityOptions,
         attentionStanding: isAttentionStandingSession,
       }),
     [
@@ -649,6 +656,7 @@ function SessionInfoContent({
       isAttentionStandingSession,
       isPinnedSession,
       organizationProjection,
+      resumeCapabilityOptions,
       sessionServerId,
       session,
       sessionStatus.isConnected,

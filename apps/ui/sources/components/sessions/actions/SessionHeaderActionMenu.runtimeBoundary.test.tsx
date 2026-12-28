@@ -1,3 +1,4 @@
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { Session as InspectorSession } from 'node:inspector/promises';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
@@ -165,6 +166,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
     let boundary: ReturnType<typeof createSocketIoBoundaryStub>;
     let previousState: ReturnType<typeof storage.getState>;
     let readStateReply: (() => Response) | null;
+    let resumeCatalog: ReturnType<typeof AcpCatalogRecordV1Schema.parse> | null;
     let deleteReply: (() => Response) | null;
     let setAppearanceReply: ((body: unknown) => Response) | null;
     let sessionMetadataReply: ((method: string, body: unknown) => Response | undefined) | null;
@@ -185,6 +187,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         previousState = storage.getState();
         readStateReply = null;
         deleteReply = null;
+        resumeCatalog = null;
         setAppearanceReply = null;
         sessionMetadataReply = null;
         externalAction = null;
@@ -201,7 +204,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                     currentAccount: true, serverIdentityId: SERVER_IDENTITY_ID },
                 { key: 'focused', serverUrl: 'https://focused.home.test', accountId: 'header-account' },
             ],
-            route: async ({ path, body, url, method, headers }) => {
+            route: async ({ home, path, body, url, method, headers }) => {
+                if (home === 'projection' && path === ACP_CATALOG_ROWS_ROUTE_V1 && resumeCatalog) {
+                    return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: resumeCatalog } });
+                }
                 const actionResponse = await externalAction?.handle(url, { method, headers,
                     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
                 if (actionResponse) return actionResponse;
@@ -330,6 +336,48 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => { answers[1]!(null); await pending; });
         await screen.unmount();
         modalPrompt.mockImplementation(async () => null);
+    });
+
+    it.each([true, false])('dispatches Resume in Session Info according to Custom ACP load support (%s)', async (supportsLoadSession) => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+        const { useSessionResumeRequestListener } = await import('@/components/sessions/model/sessionResumeRequests');
+        const { getAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
+        const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+        const owner = homes.homes.projection!;
+        const backendId = 'info-acp';
+        const scope = { serverId: owner.id, accountId: 'header-account' };
+        resumeCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+            id: backendId, name: backendId, title: 'Info ACP', createdAt: 1, updatedAt: 1,
+            launch: { kind: 'command', command: 'acp-stub', args: [] }, capabilities: { supportsLoadSession },
+        }] });
+        await refreshAcpCatalog(scope);
+        expect(getAcpCatalogSnapshot(scope)?.catalog.status).toBe('ready');
+        const base = storage.getState().sessions.sess_1!;
+        const session = createSessionFixture({ ...base, active: false, presence: 0, metadata: { ...base.metadata!,
+            acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId, title: 'Info ACP' } } });
+        storage.setState({ sessions: { [session.id]: session } });
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(owner.serverUrl))!;
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <SessionInfoBody address={{ serverId: owner.id, sessionId: session.id }} presentation="route" onRequestClose={() => {}} />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        try {
+            expect(Boolean(screen.findByTestId('session-info-context-action:open-to-resume'))).toBe(supportsLoadSession);
+            const resume = vi.fn(async () => true);
+            const composer = await renderHook(() => useSessionResumeRequestListener(session.id, resume, owner.id));
+            try {
+                const action = 'session-info-context-action:resume';
+                await vi.waitFor(() => expect(Boolean(screen.findByTestId(action))).toBe(supportsLoadSession));
+                if (supportsLoadSession) await screen.pressByTestIdAsync(action);
+                expect(resume).toHaveBeenCalledTimes(supportsLoadSession ? 1 : 0);
+            } finally {
+                await composer.unmount();
+            }
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('reopens Sharing from the palette and shortcut while Session Info presents it', async () => {

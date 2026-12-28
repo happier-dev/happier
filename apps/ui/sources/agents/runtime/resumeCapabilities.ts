@@ -25,6 +25,7 @@ import {
     type CurrentProjectedAgentCapabilities,
 } from '@/agents/backendCatalog/currentAgentCapabilities';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
@@ -101,6 +102,9 @@ export function canAgentResume(agent: string | null | undefined, options?: Resum
     if (typeof agent !== 'string') return false;
 
     const target = options?.backendTarget;
+    if (target?.kind === 'agent' && isCustomAcpAgentContributionIdentityV1(target.identity)) {
+        return target.definitionId !== undefined && canConfiguredAcpBackendResume(target.definitionId, options);
+    }
     const configuredAcpBackendId = target?.kind === 'backend' && target.configuredBackendId
         ? target.configuredBackendId : resolveConfiguredAcpBackendId({ agent });
     if (configuredAcpBackendId !== null) {
