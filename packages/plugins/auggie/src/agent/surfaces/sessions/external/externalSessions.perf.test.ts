@@ -7,10 +7,16 @@ import { buildAuggieNativeSession } from './__fixtures__/nativeSession.test-supp
 import { createAuggieExternalSessionsContribution } from './contribution.js';
 
 const counters = vi.hoisted(() => ({
+  opens: 0,
+  bytes: 0,
+  directories: [] as string[],
   readFileCalls: 0,
   readFileBytes: 0,
   createHashCalls: 0,
   reset() {
+    this.opens = 0;
+    this.bytes = 0;
+    this.directories = [];
     this.readFileCalls = 0;
     this.readFileBytes = 0;
     this.createHashCalls = 0;
@@ -21,6 +27,21 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    open: (async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      counters.opens += 1;
+      const read = handle.read.bind(handle);
+      handle.read = (async (...readArgs: Parameters<typeof read>) => {
+        const result = await read(...readArgs);
+        counters.bytes += result.bytesRead;
+        return result;
+      }) as typeof handle.read;
+      return handle;
+    }) as typeof actual.open,
+    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      counters.directories.push(String(args[0]));
+      return actual.readdir(...args);
+    }) as typeof actual.readdir,
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       counters.readFileCalls += 1;
       const result = await actual.readFile(...args);
@@ -48,8 +69,9 @@ afterEach(async () => {
 });
 
 async function setupAuggiePerf(sessionCount: number, exchangesPerSession: number, payloadSize = 800) {
-  const home = await fsPromises.mkdtemp(join(tmpdir(), 'happier-auggie-perf-'));
-  roots.push(home);
+  const temporaryHome = await fsPromises.mkdtemp(join(tmpdir(), 'happier-auggie-perf-'));
+  roots.push(temporaryHome);
+  const home = await fsPromises.realpath(temporaryHome);
   const sessionsDir = join(home, '.augment', 'sessions');
   await fsPromises.mkdir(sessionsDir, { recursive: true });
   for (let s = 0; s < sessionCount; s += 1) {
@@ -69,7 +91,87 @@ async function setupAuggiePerf(sessionCount: number, exchangesPerSession: number
   return { contribution, baseReq, sessionsDir };
 }
 
+function nativeJournal(id: string, messageCount: number, malformed = false) {
+  const timestamp = '2026-12-09T10:00:00.000Z';
+  const texts = Array.from({ length: messageCount }, (_, index) => `Prompt ${index}: ${'x'.repeat(46)}`);
+  const rows = [
+    JSON.stringify({ type: 'session', version: 3, id, timestamp, cwd: '/fixture' }),
+    ...texts.map((text, index) => JSON.stringify({
+      type: 'message', id: `row-${index}`, parentId: index ? `row-${index - 1}` : null, timestamp,
+      message: { role: 'user', content: [{ type: 'text', text }], timestamp: Date.parse(timestamp) },
+    })),
+  ];
+  if (malformed) rows.splice(Math.floor(rows.length / 2), 0, '{malformed');
+  return { journal: rows.join('\n') + '\n', texts };
+}
+
+function journalMetrics(journalsDir: string) {
+  return {
+    opens: counters.opens,
+    bytes: counters.bytes,
+    projectEnumerations: counters.directories.filter(directory => directory.startsWith(join(journalsDir, 'project-'))).length,
+  };
+}
+
 describe('Auggie external sessions performance cost contracts', () => {
+  it.each([2, 20])('resolves %i listed journal identities without enumerating projects again', async journalCount => {
+    const { contribution, baseReq, sessionsDir } = await setupAuggiePerf(0, 0);
+    const journalsDir = join(sessionsDir, '..', 'sessions-v2');
+    const ids = [];
+    let totalBytes = 0;
+    for (let index = 0; index < journalCount; index += 1) {
+      const id = `11111111-2222-4333-8444-${String(index).padStart(12, '0')}`;
+      const projectDir = join(journalsDir, `project-${index}`);
+      const { journal } = nativeJournal(id, 2);
+      await fsPromises.mkdir(projectDir, { recursive: true });
+      await fsPromises.writeFile(join(projectDir, `${id}.jsonl`), journal);
+      ids.push(id);
+      totalBytes += Buffer.byteLength(journal);
+    }
+
+    counters.reset();
+    const listed = await contribution.listCandidates({ ...baseReq, includeTitles: false });
+    if (!listed.ok) throw new Error(listed.code);
+    expect(listed.value.candidates.map(candidate => candidate.remoteSessionId)).toEqual(ids);
+    const listMetrics = journalMetrics(journalsDir);
+    expect(listMetrics).toEqual({ opens: journalCount, bytes: totalBytes, projectEnumerations: journalCount });
+
+    counters.reset();
+    const identities = await Promise.all(listed.value.candidates.map(candidate => contribution.resolveLinkIdentity({
+      ...baseReq, remoteSessionId: candidate.remoteSessionId, linkData: candidate.linkData,
+    })));
+    expect(identities).toEqual(ids.map(remoteSessionId => ({
+      ok: true, value: { source: baseReq.source, remoteSessionId, linkData: {} },
+    })));
+    const identityMetrics = journalMetrics(journalsDir);
+    console.info(JSON.stringify({ journalCount, listMetrics, identityMetrics }));
+    expect(identityMetrics).toEqual({ opens: journalCount, bytes: totalBytes, projectEnumerations: 0 });
+  });
+
+  it.each([65, 2001])('folds a %i-row journal in one read while preserving records and diagnostics', async rowCount => {
+    const { contribution, baseReq, sessionsDir } = await setupAuggiePerf(0, 0);
+    const journalsDir = join(sessionsDir, '..', 'sessions-v2');
+    const projectDir = join(journalsDir, 'project-a');
+    const remoteSessionId = '11111111-2222-4333-8444-555555555555';
+    const { journal, texts } = nativeJournal(remoteSessionId, rowCount - 2, true);
+    await fsPromises.mkdir(projectDir, { recursive: true });
+    await fsPromises.writeFile(join(projectDir, `${remoteSessionId}.jsonl`), journal);
+
+    counters.reset();
+    const page = await contribution.pageTranscript({
+      ...baseReq, remoteSessionId, direction: 'older', maxItems: rowCount,
+    });
+    if (!page.ok) throw new Error(page.code);
+    expect(page.value.items.map(item => item.raw)).toEqual(texts.map(text => ({
+      role: 'user', content: { type: 'text', text },
+    })));
+    expect(page.value.diagnostics).toEqual([{ code: 'unsupported_record', severity: 'required', count: 1, positions: [] }]);
+    expect(page.value.hasMore).toBe(false);
+    const metrics = journalMetrics(journalsDir);
+    console.info(JSON.stringify({ rowCount, fixtureBytes: Buffer.byteLength(journal), ...metrics }));
+    expect(metrics).toEqual({ opens: 1, bytes: Buffer.byteLength(journal), projectEnumerations: 1 });
+  });
+
   it('listCandidates content search reads each session ONCE without 2x readFile or 2x full-session SHA-256', async () => {
     const { contribution, baseReq } = await setupAuggiePerf(20, 40, 600);
 

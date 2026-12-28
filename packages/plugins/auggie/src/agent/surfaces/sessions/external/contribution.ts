@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
@@ -63,7 +64,10 @@ function parseFrontier(raw: string, sourceHash: string, session: string): Fronti
 export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv = process.env): AgentExternalSessionsContribution {
   const identity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => guarded(request, async () => {
     const store = await resolveAuggieStore(request.source, env);
-    await readSessionWithStamp(store, request.remoteSessionId, request.signal, request.maxSerializedBytes ?? 0);
+    const journalPath = request.linkData?.journalPath;
+    const listedFile = typeof journalPath === 'string' && journalPath ? join(store.root, journalPath) : undefined;
+    const located = await readSessionStamp(store, request.remoteSessionId, request.signal, listedFile);
+    await readSessionWithStamp(store, request.remoteSessionId, request.signal, request.maxSerializedBytes ?? 0, located);
     return { source: store.source, remoteSessionId: request.remoteSessionId, linkData: {} };
   });
   return {

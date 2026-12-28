@@ -166,7 +166,7 @@ async function readAuggieJournal(
   let unsupportedRecord = false;
   const scanned = await scanJsonlTranscriptWindow({
     filePath: path, direction: 'newer', startOffsetBytes: 0, fileSize: stamp.size,
-    maxItems: 1, maxSerializedBytes, signal, needsMore: () => true,
+    maxItems: 1, maxSerializedBytes, signal, needsMore: () => true, requireCompleteDiagnostics: true,
     onLine(line) {
       if (isPiV3SessionFileRecord(line.value)) records.push(line.value);
       else unsupportedRecord = true;
