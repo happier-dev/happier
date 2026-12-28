@@ -19,8 +19,8 @@ export type HomeIdentityActionInputById = {
     readonly "home.identity.connections.settings.update": {
         v: 1;
         expectedRevision: number;
-        settings: ActionDtoShape_f835a7e6594ffebd;
         connectionId: string;
+        settings: ActionDtoShape_f835a7e6594ffebd;
     };
     readonly "home.identity.connections.enable": ActionDtoShape_490a42cb6769e6e4;
     readonly "home.identity.connections.disable": ActionDtoShape_490a42cb6769e6e4;
