@@ -1,11 +1,17 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { act, renderScreen } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storageStore';
 import { installCodeBlockCommonModuleMocks } from './codeBlockTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+let platform: 'web' | 'ios' = 'web';
 installCodeBlockCommonModuleMocks({
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        return createReactNativeWebMock({ Platform: { get OS() { return platform; } } });
+    },
     unistyles: async () => {
         const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
         return createUnistylesMock();
@@ -22,6 +28,24 @@ const flatten = (style: unknown): Record<string, unknown> => {
 };
 
 describe('CodeBlockViewFrame marked lines', () => {
+    it.each(['web', 'ios'] as const)('keeps the third band on the third code row at larger text size on %s', async (os) => {
+        const { CodeBlockViewFrame } = await import('./CodeBlockViewFrame');
+        const priorScale = storage.getState().localSettings.uiFontScale;
+        platform = os;
+        try {
+            await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
+            const screen = await renderScreen(<CodeBlockViewFrame code={'one\ntwo\nthree'} showHeaderRow={false} scrollTestID="scaled" markedLines={[3]}>
+                <React.Fragment>code</React.Fragment>
+            </CodeBlockViewFrame>);
+            expect(flatten(screen.findByTestId('scaled-marked-3')?.props.style)).toMatchObject({ top: 60, height: 30 });
+            await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1 }, { persist: false }));
+            expect(flatten(screen.findByTestId('scaled-marked-3')?.props.style)).toMatchObject({ top: 40, height: 20 });
+            await screen.unmount();
+        } finally {
+            platform = 'web';
+            await act(async () => storage.getState().applyLocalSettings({ uiFontScale: priorScale }, { persist: false }));
+        }
+    });
     it('draws a marked line on the failure band at that line, behind the code, and none when wrapped', async () => {
         const { CodeBlockViewFrame, CODE_BLOCK_LINE_HEIGHT } = await import('./CodeBlockViewFrame');
         const { useUnistyles } = await import('react-native-unistyles');
