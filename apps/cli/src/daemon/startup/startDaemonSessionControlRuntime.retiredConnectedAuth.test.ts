@@ -44,7 +44,7 @@ it.each(['settlement', 'replacement', 'unbind'] as const)('commits group hot app
         registry.unregisterPid(501);
         registry.registerTarget(targetInput);
     } else if (change === 'unbind') {
-        registry.updateTarget({ pid: 501, sessionId: 'unbound' });
+        registry.updateTarget({ pid: targetInput.pid, sessionId: targetInput.sessionId, connectedServicesBindingsRaw: null });
     }
     const beforeCommit = registry.getByPid(501);
     const commit = commitConnectedServiceHotApplyRuntimeTarget({

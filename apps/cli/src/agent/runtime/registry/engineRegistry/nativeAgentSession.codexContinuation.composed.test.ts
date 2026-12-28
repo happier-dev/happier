@@ -15,7 +15,7 @@ import { readSessionMetadataTupleWriterSnapshot } from '@/session/metadata/updat
 import { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createMutableApiSessionClientFixture, createSessionRuntimeManagedSubtreeRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -244,13 +244,16 @@ describe('native Codex continuation startup settlement', () => {
             const rawSession = {
                 id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, agentStateVersion: 0,
                 metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: null,
-                dataEncryptionKey: key.dataEncryptionKey,
+                dataEncryptionKey: key.dataEncryptionKey, share: null,
+            };
+            const protectedSession = { ...rawSession,
+                effectiveAccess: createSessionRuntimeManagedSubtreeRecordFixture({ id: sessionId }).effectiveAccess,
             };
             const accountEncryptionCurrentness = {
                 mode: 'e2ee' as const, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
                 updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' as const },
             };
-            await expect(openSessionDataEncryptionKeyForReseal({ credential: hostCredentials, session: rawSession }))
+            await expect(openSessionDataEncryptionKeyForReseal({ credential: hostCredentials, session: protectedSession }))
                 .resolves.toMatchObject({ sharedMetadata: { v: 1 } });
             await expect(readSessionMetadataTupleWriterSnapshot({ credentials: ownerCredentials, rawSession, accountEncryptionCurrentness }))
                 .resolves.toMatchObject({ value: { metadata: { path: fixture.directory } } });
@@ -294,7 +297,7 @@ describe('native Codex continuation startup settlement', () => {
                     readSessionTurnsProjection: async () => null,
                     updateMetadata: async () => {
                         rawOwnerWrite();
-                        await readSessionMetadataTupleWriterSnapshot({ credentials: hostCredentials, rawSession, accountEncryptionCurrentness });
+                        await readSessionMetadataTupleWriterSnapshot({ credentials: hostCredentials, rawSession: protectedSession, accountEncryptionCurrentness });
                     },
                 },
             });
