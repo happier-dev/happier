@@ -63,7 +63,7 @@ describe("an encrypted person's device in a Sync Action on another person's comp
     expect(device.read()).toEqual(before);
   });
 
-  it('stages Add Machine before Open and withdraws a rejected destination', async () => {
+  it.each([false, true])('stages Add Machine before Open and withdraws a rejected destination (effects attempted: %s)', async effectAttempted => {
     const before = { workspaceRefs: [source, elsewhere], relationships: [link('private', elsewhere.id)] };
     const device = account(before);
     const input = {
@@ -80,7 +80,7 @@ describe("an encrypted person's device in a Sync Action on another person's comp
       { id: 'new-folder', machineId: target.machineId, rootPath: target.rootPath }]);
     expect(prepared.rows.relationship).toBeUndefined();
     expect(device.read().relationships).toHaveLength(2);
-    const refusal = { ok: true, result: { kind: 'refused', code: 'permission_denied', effectAttempted: false } } as const;
+    const refusal = { ok: true, result: { kind: 'refused', code: 'permission_denied', effectAttempted } } as const;
     expect(await prepared.settle(refusal)).toEqual(refusal);
     expect(device.read()).toEqual(before);
 

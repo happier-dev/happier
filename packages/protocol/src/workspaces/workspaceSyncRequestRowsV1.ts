@@ -275,7 +275,7 @@ async function prepareCreation(action: WorkspaceSyncRelationshipWriteActionInput
       }));
     }
     // A refusal or a review the person still has to answer leaves no link behind. The answer itself stays the result.
-    const refused = projectResult?.kind === 'refused' && projectResult.effectAttempted !== true || projectResult?.kind === 'ambiguous';
+    const refused = projectResult?.kind === 'refused' || projectResult?.kind === 'ambiguous';
     if (staged && (refused || isDeferredReview(result) || isDefiniteRefusal(result))) await withdraw().catch(() => undefined);
     return result;
   } };
