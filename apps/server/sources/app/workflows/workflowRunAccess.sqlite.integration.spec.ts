@@ -349,6 +349,50 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }
     });
 
+    it("lists a queued plugin Event Run in Activity before it settles", async () => {
+        const { owner, machine, artifact, runId: directRunId } = await fixture();
+        const now = new Date();
+        const occurredAt = now.getTime();
+        const workflow = { t: "plain" as const, v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" } } };
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, workflow, triggerEvidence: null });
+        if (recipe.kind !== "available") throw new Error("Expected the plain Workflow recipe");
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: "Machine Workflow", targetType: null, templateVersion: 1, templateCiphertext: recipe.serialized,
+        } });
+        const eventRef = { pluginId: "happier.machine.services", localId: "machine-offline" };
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
+        const scheduleEvidence = { v: 1 as const, kind: "schedule" as const, scheduledFor: occurredAt };
+        const pluginEvidence = { v: 1 as const, kind: "pluginEvent" as const, eventRef, sourceSelectorId,
+            occurrenceId: "machine-went-offline", occurredAt, payload: { machineId: machine.id } };
+        const queue = async (evidence: typeof scheduleEvidence | typeof pluginEvidence) => {
+            const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+            const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+            const cause = AutomationRunCauseSchema.parse({
+                kind: "trigger", triggerKind: evidence.kind, triggerId, triggerRevision: 1, occurrenceKey, occurredAt,
+                evidence: evidence.kind === "pluginEvent" ? { eventRef, sourceSelectorId } : { scheduledFor: occurredAt },
+            });
+            return db.automationRun.create({ data: {
+                id: crypto.randomUUID(), accountId: owner.id, linkedAccountId: owner.id,
+                automationId: automation.id, originKind: "automation", ...encodeAutomationRunCause(cause), occurrenceKey,
+                sourceArtifactId: artifact.id, state: "queued", scheduledAt: now, dueAt: now, workflowCustodyState: "pending",
+                causePluginEventEvidenceJson: evidence.kind === "pluginEvent" ? JSON.stringify(evidence) : null,
+                executionInputEnvelope: JSON.stringify(workflow),
+                assignments: { create: { machineId: machine.id, priority: 0, admittedMachineInstallationId: machine.installationId } },
+            } });
+        };
+        const eventRun = await queue(pluginEvidence);
+        const scheduledRun = await queue(scheduleEvidence);
+        const query = { accountId: owner.id, pageByteLimit: 64_000 };
+        const membership = await listWorkflowRuns({ ...query, projection: "membership" });
+        expect(new Set(membership.runs.map(run => run.id))).toEqual(new Set([eventRun.id, scheduledRun.id, directRunId]));
+        const activity = await listWorkflowRuns({ ...query, projection: "activity" });
+        expect(activity.runs).toEqual([expect.objectContaining({ id: eventRun.id, state: "queued",
+            origin: expect.objectContaining({ kind: "automation", cause: expect.objectContaining({
+                kind: "trigger", triggerKind: "pluginEvent", evidence: { eventRef, sourceSelectorId },
+            }) }),
+        })]);
+    });
+
     it('lists only the shared same-subject Run for a Team viewer and retires it on suspension', async () => {
         const serverId = await getOrCreateServerIdentityId();
         const entry = { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },

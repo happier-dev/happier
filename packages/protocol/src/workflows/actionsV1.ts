@@ -475,7 +475,7 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
   }
 })));
 /** Canonical trigger kinds whose admitted Runs participate in retained Activity Events. */
-export const WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1 = ['runLifecycle', 'sessionLifecycle'] as const;
+export const WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1 = ['runLifecycle', 'sessionLifecycle', 'pluginEvent'] as const;
 
 /** Only retained Event subjects and their started Runs need names. */
 export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummaryV1[]): ReadonlySet<string> {
