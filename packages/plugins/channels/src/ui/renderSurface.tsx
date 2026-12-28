@@ -9208,6 +9208,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
         : undefined;
       return (
         <ConversationDetail
+          key={selectedPresentation.binding.bindingId}
           presentation={selectedPresentation}
           threadChildren={threadChildren}
           execution={execution}

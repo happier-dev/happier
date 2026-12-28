@@ -393,7 +393,10 @@ rather than at the first silent failure:
   its current value so a narrower capability becomes visible instead of
   silently promising messages Telegram will withhold.
   **Retest** checks that Telegram sends updates to this connection's exact webhook
-  address on its Home. A missing or different address leaves the connection unready.
+  address on its Home. **Create** and **Transfer** also verify the address when
+  reusing a saved webhook connection. A missing or different address leaves
+  the connection unready and preserves its conversation links. The correct
+  address is enough to confirm registration before the first message arrives.
 
   In 0.3 development source, **Receive messages** decides whether messages can
   wake a computer. **Telegram sends them** uses webhooks and can: the Home receives

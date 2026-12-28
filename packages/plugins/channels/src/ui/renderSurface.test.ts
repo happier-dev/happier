@@ -8050,6 +8050,71 @@ describe('Channels thread router conversation', () => {
     }
   });
 
+  it('clears the previous route details on selection and keeps current details during a revision refresh', async () => {
+    const ids = ['router-a', 'router-b', 'router-c'];
+    const resource = (revision: number, digest: string) => jsonResource({
+      bindings: ids.map(bindingId => ({
+        bindingId, revision: bindingId === 'router-c' ? revision : 1, connectionId: 'connection-1',
+        endpoint: { audience: 'direct', label: bindingId },
+        target: { kind: 'threadRouter', summary: 'threadRouter' },
+        inputMode: 'allAllowedMessages', deliveryMode: 'none',
+        approval: { kind: 'notApplicable' }, enabled: true, deletionState: 'none',
+      })),
+    }, digest);
+    const detail = (id: string, revision: number, group: string) => ConversationBindingReadResultV1Schema.parse({
+      kind: 'ready', revision, binding: { ...routerBinding, id, target: { ...routerBinding.target,
+        principalGroups: [{ id: group, principalIds: ['anna@batiplus.ch'] }],
+        routes: [{ ...routerBinding.target.routes[0], when: { group, forwarded: true } }],
+      } },
+    });
+    let summary = resource(1, 'b');
+    const pending = new Map<string, (result: JsonValue) => void>();
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-router-selection', mountNonce: 'fixture-router-selection' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(), subPath: 'router-a', adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        async executeAction({ action, input }) {
+          expect(action).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead);
+          const { bindingId } = input as Readonly<{ bindingId: string }>;
+          if (bindingId === 'router-a') return detail(bindingId, 1, 'first');
+          return new Promise<JsonValue>(resolve => { pending.set(bindingId, resolve); });
+        },
+        readResource: bindingResourceReader(() => summary),
+        watchResource: () => ({ digest: summary.digest }),
+      },
+    });
+
+    try {
+      await vi.waitFor(() => expect(document.body.textContent).toContain('People in first, forwarded mail'));
+      await fixture.updatePageLocation('router-b');
+      await vi.waitFor(() => expect(pending.has('router-b')).toBe(true));
+      const whileReadingB = document.body.textContent;
+      await fixture.updatePageLocation('router-c');
+      await vi.waitFor(() => expect(pending.has('router-c')).toBe(true));
+      const whileReadingC = document.body.textContent;
+      const settleC = pending.get('router-c')!;
+      await act(async () => { settleC(detail('router-c', 1, 'current')); });
+      await vi.waitFor(() => expect(document.body.textContent).toContain('People in current, forwarded mail'));
+      await act(async () => { pending.get('router-b')!(detail('router-b', 1, 'late')); });
+      expect(document.body.textContent).toContain('People in current, forwarded mail');
+      expect(document.body.textContent).not.toContain('People in late, forwarded mail');
+
+      summary = resource(2, 'd');
+      await act(async () => { fixture.invalidateResource(BINDINGS_RESOURCE, summary.digest); });
+      await vi.waitFor(() => expect(pending.get('router-c')).not.toBe(settleC));
+      expect(document.body.textContent).toContain('People in current, forwarded mail');
+      await act(async () => { pending.get('router-c')!(detail('router-c', 2, 'updated')); });
+      await vi.waitFor(() => expect(document.body.textContent).toContain('People in updated, forwarded mail'));
+
+      expect(whileReadingB).not.toContain('People in first, forwarded mail');
+      expect(whileReadingC).not.toContain('People in first, forwarded mail');
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('shows a split Team model and preserves it when editing a route recipe through the host selector', async () => {
     type ServerStartDraft = Extract<SelectActionInputResult, { kind: 'serverStartDraft' }>['draft'];
     const recipe = {

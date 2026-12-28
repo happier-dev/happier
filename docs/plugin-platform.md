@@ -7507,7 +7507,11 @@ contracts remain unchanged. On the targeted Action result, source-backed
 publishers can also carry `executionMaterialization`, obtained from the daemon's
 current publisher registry at Action admission. Channels uses that reference
 for endpoint ensure and correspondence. Home still checks the exact Machine
-publisher and its declared webhook contribution. Routing continuity does not automatically repair
+publisher and its declared webhook contribution. Retest and settled Create or
+Transfer retries for a registered push transport use that correspondence to
+give the provider's connection test the exact public URL. A successful
+registration during the retry supplies the same proof.
+Routing continuity does not automatically repair
 an endpoint's physical target; real placement/transport/credential/config changes
 retain Channels' transfer and endpoint-convergence owners.
 
