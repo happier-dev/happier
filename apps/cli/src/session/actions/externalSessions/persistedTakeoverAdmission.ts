@@ -32,6 +32,7 @@ import type {
 import {
   ExternalSessionPersistedTakeoverPreflightError,
   externalSessionTakeoverRefusalError,
+  ExternalSessionTakeoverHomeRefusal,
   ExternalSessionTakeoverLaunchRefusal,
   TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
 } from './persistedTakeoverPreflightError';
@@ -1089,6 +1090,9 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           );
         }
       }
+      if (response.kind === 'error') {
+        throw new ExternalSessionTakeoverHomeRefusal(response.errorCode, `external_linked_takeover_admission_${response.errorCode}`);
+      }
       if (
         response.kind !== 'takeover_admitted'
         || response.mode !== 'external_linked'
@@ -1099,11 +1103,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         || response.claim.operationClaimId
           !== authorityRecord.bindings.operationClaimId
       ) {
-        throw new Error(
-          response.kind === 'error'
-            ? `external_linked_takeover_admission_${response.errorCode}`
-            : 'external_linked_takeover_admission_response_mismatch',
-        );
+        throw new Error('external_linked_takeover_admission_response_mismatch');
       }
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const latest = await readExternalSessionOperationRecord(
@@ -1217,15 +1217,16 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
             attemptId: input.attemptId,
             publisherPrecondition: input.publisherPrecondition,
           });
+          if (response.kind === 'error') {
+            throw new ExternalSessionTakeoverHomeRefusal(response.errorCode, `external_linked_takeover_runtime_bound_${response.errorCode}`);
+          }
           if (response.kind !== 'takeover_bound'
             || response.revision !== initial.revision
             || response.attemptId !== input.attemptId
             || response.claim.sessionId !== claim.sessionId
             || response.claim.operationId !== claim.operationId
             || response.claim.operationClaimId !== claim.operationClaimId) {
-            throw new Error(response.kind === 'error'
-              ? `external_linked_takeover_runtime_bound_${response.errorCode}`
-              : 'external_linked_takeover_runtime_bound_response_mismatch');
+            throw new Error('external_linked_takeover_runtime_bound_response_mismatch');
           }
         }
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1608,6 +1609,9 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
             return await owner.admit(input);
           }
         }
+        if (response.kind === 'error') {
+          throw new ExternalSessionTakeoverHomeRefusal(response.errorCode, `persisted_takeover_admission_${response.errorCode}`);
+        }
         if (
           response.kind !== 'takeover_admitted'
           || response.mode !== 'persisted'
@@ -1618,11 +1622,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           || response.claim.operationClaimId
             !== authorityRecord.bindings.operationClaimId
         ) {
-          throw new Error(
-            response.kind === 'error'
-              ? `persisted_takeover_admission_${response.errorCode}`
-              : 'persisted_takeover_admission_response_mismatch',
-          );
+          throw new Error('persisted_takeover_admission_response_mismatch');
         }
 
         for (let attempt = 0; attempt < 3; attempt += 1) {

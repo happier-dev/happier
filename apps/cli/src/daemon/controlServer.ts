@@ -47,6 +47,13 @@ import {
   type ExtensionCdpControlTransport,
 } from '@/daemon/browser/extensionBridge/extensionCdpControlTransport';
 import { SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
+import { ExternalSessionOperationSocketResponseErrorCodeV1Schema } from '@happier-dev/protocol/sessions/external/operationActionsV1';
+import {
+  ExternalSessionPersistedTakeoverPreflightError,
+  ExternalSessionTakeoverHomeRefusal,
+  TakeoverPreflightRefusalCodeSchema,
+} from '@/session/actions/externalSessions/persistedTakeoverPreflightError';
+import { ExternalSessionTakeoverAdmissionInvariantError } from '@/session/actions/externalSessions/responseErrors';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { createDaemonControlRequestLifetime } from './controlRequestLifetime';
@@ -2356,12 +2363,16 @@ export function createDaemonControlApp({
         401: authSchema401,
         503: z.object({
           status: z.literal('error'),
-          errorCode: z.enum([
-            SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-            'session_startup_reconciliation_failed',
-            'session_startup_failure_unavailable',
-            'persisted_takeover_admission_failed',
-            'persisted_takeover_admission_upgrade_required',
+          errorCode: z.union([
+            z.enum([
+              SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+              'session_startup_reconciliation_failed',
+              'session_startup_failure_unavailable',
+              'persisted_takeover_admission_failed',
+              'persisted_takeover_admission_upgrade_required',
+            ]),
+            TakeoverPreflightRefusalCodeSchema,
+            ExternalSessionOperationSocketResponseErrorCodeV1Schema,
           ]),
         }),
       }
@@ -2433,12 +2444,18 @@ export function createDaemonControlApp({
         });
         return { status: 'ok' as const };
       } catch (error) {
-        logger.debug('[CONTROL SERVER] Persisted takeover admission failed');
+        const refusalCode = error instanceof ExternalSessionPersistedTakeoverPreflightError ? error.actionCode
+          : error instanceof ExternalSessionTakeoverHomeRefusal ? error.code : undefined;
+        const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+        const errorCode = refusalCode ?? 'persisted_takeover_admission_failed';
+        logger.debug('[CONTROL SERVER] Persisted takeover admission failed', {
+          ...diagnostic,
+          phase: persistedTakeoverAdmission.phase,
+          errorCode: error instanceof ExternalSessionTakeoverAdmissionInvariantError ? error.code
+            : refusalCode ?? diagnostic.errorCode ?? errorCode,
+        });
         reply.code(503);
-        return {
-          status: 'error' as const,
-          errorCode: 'persisted_takeover_admission_failed' as const,
-        };
+        return { status: 'error' as const, errorCode };
       } finally {
         request.raw.removeListener('aborted', abortRequestLifetime);
         reply.raw.removeListener('close', abortIfResponseDidNotFinish);

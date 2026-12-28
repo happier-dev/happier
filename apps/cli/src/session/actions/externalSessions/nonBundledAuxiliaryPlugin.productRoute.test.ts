@@ -1378,7 +1378,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       })).toEqual({ statusCode: 200, body: { status: 'ok' } });
       expect(admitResult).toEqual({
         statusCode: 503,
-        body: { status: 'error', errorCode: 'persisted_takeover_admission_failed' },
+        body: { status: 'error', errorCode: meanwhile === 'nothing' ? 'persisted_takeover_admission_failed' : 'external_process_active' },
       });
       if (meanwhile === 'nothing') {
         // Past the second look: what stops this fixture is the owner metadata it doesn't have.
