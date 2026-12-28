@@ -19,6 +19,7 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import type { CodexAppServerEvent } from './core.js';
 import { createCodexAppServerRpcError } from './compatibility.js';
+import { commitRuntimeTurnCancellationMarker } from '../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
 
 const clientState = vi.hoisted(() => {
   const handlers = new Map<string, (params: unknown) => void | Promise<void>>();
@@ -5891,7 +5892,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
-  it('cancels the exact provider-started successor through the native adapter', async () => {
+  it.each(['user', 'runtimeRecovery', 'hostShutdown', 'sessionDispose'] as const)('cancels the exact provider-started successor for %s through the native adapter', async reason => {
     const core = createRuntime();
     const runtime = createCodexNativeAppServerSessionRuntime(core, 'session-1');
     const events: AgentSessionRuntimeEvent[] = [];
@@ -5920,7 +5921,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       await expect(runtime.cancel?.({ turnId: 'session-turn-initial', reason: 'user' }))
         .resolves.toEqual({ status: 'notRunning' });
       expect(clientState.requests.filter(({ method }) => method === 'turn/interrupt')).toEqual([]);
-      const cancellation = runtime.cancel?.({ turnId: successor.turnId, reason: 'user' });
+      const cancellation = runtime.cancel?.({ turnId: successor.turnId, reason });
       await waitForRequestCount('turn/interrupt', 1);
       expect(clientState.requests).toContainEqual({
         method: 'turn/interrupt',
@@ -5931,6 +5932,20 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         turn: { id: 'turn-native-goal-successor', status: 'interrupted' },
       });
       await expect(cancellation).resolves.toEqual({ status: 'requested', turnId: successor.turnId });
+      const cancellations = events.filter(event => event.kind === 'turn-cancelled');
+      expect(cancellations).toHaveLength(1);
+      const [event] = cancellations;
+      if (!event) throw new Error('Missing turn cancellation');
+      expect(event.turnId).toBe(successor.turnId);
+      const retained: unknown[] = [];
+      await commitRuntimeTurnCancellationMarker({ event, provider: 'codex', session: {
+        sessionId: 'session-1',
+        async enqueueAgentMessageCommitted(_agentId, data) {
+          retained.push(data);
+          return { persisted: true, delivered: true };
+        },
+      } });
+      expect(retained).toEqual([expect.objectContaining({ type: 'turn_cancelled', cause: reason })]);
       await expect(runtime.cancel?.({ turnId: successor.turnId, reason: 'user' }))
         .resolves.toEqual({ status: 'notRunning' });
       expect(clientState.requests.filter(({ method }) => method === 'turn/interrupt')).toHaveLength(1);

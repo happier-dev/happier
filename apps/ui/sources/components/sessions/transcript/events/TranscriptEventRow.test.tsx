@@ -76,6 +76,25 @@ describe('TranscriptEventRow', () => {
         expect(JSON.stringify(screen.tree.toJSON())).toContain(t('machineGuard.session.stopped'));
     });
 
+    it('shows that the answer stopped when the retained prompt ends in provider cancellation', async () => {
+        const prompt = normalizeRawMessage('prompt', 'send-id', 1000, {
+            role: 'user', content: { type: 'text', text: 'Work before the computer restarts' },
+        }, { seq: 1 });
+        const cancellation = normalizeRawMessage('stop', null, 2000, {
+            role: 'agent', content: {
+                type: 'acp', agentId: 'opencode', data: { type: 'turn_cancelled', id: 'turn', cause: 'providerCancelled' },
+            },
+        }, { seq: 3 });
+        if (!prompt || !cancellation) throw new Error('Missing retained input or cancellation');
+        const result = reducer(createReducer(), [prompt, cancellation]);
+        const message = result.messages[1];
+        expect(message?.kind).toBe('agent-event');
+        if (message?.kind !== 'agent-event') throw new Error('Missing cancellation event');
+        const screen = await renderScreen(<TranscriptEventRow event={message.event} />);
+        expect(screen.findByTestId('transcript-event-turn-stopped')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t('machineGuard.session.stopped'));
+    });
+
     it('retains canonical MCP accounting evidence without displaying it as an unknown conversation event', async () => {
         // The host projector commits this canonical event; usageWorkEvidence consumes
         // it independently of the transcript presentation.

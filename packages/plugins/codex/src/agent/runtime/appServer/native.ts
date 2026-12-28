@@ -499,7 +499,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         kind: 'turn-cancelled',
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
-        cause: 'providerCancelled',
+        cause: event.reason ?? 'providerCancelled',
         ...(event.reason ? { diagnostic: diagnostic('codex_turn_cancelled', event.reason) } : {}),
       };
     case 'message-delta': {
@@ -848,7 +848,7 @@ function createCodexNativeAppServerConversationRuntime(
     },
     async cancel(request) {
       if (!appServer.cancel) return { status: 'unsupported' };
-      const result = await appServer.cancel(request.turnId);
+      const result = await appServer.cancel(request.turnId, request.reason);
       if (result.status === 'cancelled') return { status: 'requested', turnId: request.turnId };
       if (result.status === 'not_running') return { status: 'notRunning' };
       return {

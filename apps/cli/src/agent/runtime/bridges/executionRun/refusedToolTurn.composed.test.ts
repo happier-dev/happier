@@ -31,7 +31,7 @@ const lease = {
 const REFUSED_WRITE = { code: 'execution_run_tool_refused', refusedTool: { name: 'Write', readOnly: true } };
 
 /** What the external Agent does in one turn. Like Droid, it ends the turn itself after a refused tool. */
-type AgentStep = 'refused write' | 'text' | 'later tool';
+type AgentStep = 'refused write' | 'text' | 'later tool' | 'stop';
 
 function composeDetachedBridge(turns: readonly (readonly AgentStep[])[], permissionMode: 'default' | 'read_only' = 'read_only') {
   const decisions: string[] = [];
@@ -53,12 +53,13 @@ function composeDetachedBridge(turns: readonly (readonly AgentStep[])[], permiss
               decisions.push(result.status);
             } else if (step === 'text') {
               listener?.({ kind: 'message-delta', turnId, channel: 'assistant', text: 'I may not write here.' });
-            } else {
+            } else if (step === 'later tool') {
               listener?.({ kind: 'tool-call', turnId, toolCallId: 'later-read', toolName: 'Read', input: { path: '/repo/b.txt' } });
               listener?.({ kind: 'tool-result', turnId, toolCallId: 'later-read', output: 'content' });
             }
           }
-          listener?.({ kind: 'turn-complete', turnId });
+          listener?.(steps.includes('stop') ? { kind: 'turn-cancelled', turnId, cause: 'providerInterrupted' }
+            : { kind: 'turn-complete', turnId });
         })();
         return { status: 'admitted' };
       },
@@ -108,8 +109,11 @@ describe('a Run turn that ends on a refused tool', () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  it('fails a read-only one-time Run and names the refused tool, for the Workflow step too', async () => {
-    const { manager, start, decisions } = composeDetachedBridge([['refused write']]);
+  it.each([
+    ['ends its turn', []],
+    ['reports its turn as interrupted', ['stop']],
+  ] as const)('fails a read-only one-time Run and names the refused tool, for the Workflow step too, when the Agent %s', async (_ending, stop) => {
+    const { manager, start, decisions } = composeDetachedBridge([['refused write', ...stop]]);
     try {
       const started = await start('bounded');
       await manager.waitForTerminal(started.runId);

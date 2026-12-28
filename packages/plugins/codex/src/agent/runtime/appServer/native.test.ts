@@ -697,14 +697,14 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     await expect(runtime.cancel?.({ turnId: 'turn-stale', reason: 'user' })).resolves.toEqual({
       status: 'notRunning',
     });
-    expect(appServerCancel).toHaveBeenNthCalledWith(1, 'turn-stale');
+    expect(appServerCancel).toHaveBeenNthCalledWith(1, 'turn-stale', 'user');
 
     await expect(runtime.cancel?.({ turnId: 'turn-1', reason: 'user' })).resolves.toEqual({
       status: 'requested',
       turnId: 'turn-1',
     });
     expect(appServerCancel).toHaveBeenCalledTimes(2);
-    expect(appServerCancel).toHaveBeenNthCalledWith(2, 'turn-1');
+    expect(appServerCancel).toHaveBeenNthCalledWith(2, 'turn-1', 'user');
 
     await expect(runtime.cancel?.({ turnId: 'turn-1', reason: 'user' })).resolves.toEqual({
       status: 'notRunning',

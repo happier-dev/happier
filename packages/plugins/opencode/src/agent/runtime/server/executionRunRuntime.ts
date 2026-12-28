@@ -171,7 +171,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     async cancel(request) {
       if (!activeTurnId || activeTurnId !== request.turnId) return { status: 'notRunning' };
       try {
-        await params.operations.cancelTurn();
+        await params.operations.cancelTurn(request.reason);
         return { status: 'requested', turnId: request.turnId };
       } catch (error) {
         return {

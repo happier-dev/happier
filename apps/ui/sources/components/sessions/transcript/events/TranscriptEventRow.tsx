@@ -641,7 +641,6 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         text = readTerminalComposerDraftBlockedMessage(props.event)
             ?? t('session.pendingMessages.steerBlockedTerminalDraftNotice');
     } else if (props.event.type === 'task-lifecycle') {
-        // The reducer publishes only user-stopped lifecycle markers as visible rows.
         testID = 'transcript-event-turn-stopped';
         iconName = 'stop-circle';
         text = t('machineGuard.session.stopped');

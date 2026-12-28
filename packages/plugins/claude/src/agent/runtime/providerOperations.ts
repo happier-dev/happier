@@ -17,6 +17,8 @@ import type { ClaudeMcpStartupFailureCode } from '../mcp/managedPolicy.js';
  * These provider-local types are never registered or publicly exposed. Every event is translated
  * by nativeRuntime before crossing the plugin boundary.
  */
+export type ClaudeProviderTurnCancelReason = Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'];
+
 export type ClaudeProviderPermissionResponseOutcome =
   | Readonly<{ delivered: true }>
   | Readonly<{
@@ -119,7 +121,7 @@ export type ClaudeRuntimeTurnOperations = Readonly<{
     requestId: string,
     approved: boolean,
   ): Promise<ClaudeProviderPermissionResponseOutcome>;
-  cancelProviderTurn(expectedTurnId?: string): Promise<void | boolean>;
+  cancelProviderTurn(expectedTurnId?: string, reason?: ClaudeProviderTurnCancelReason): Promise<void | boolean>;
   readProviderIdentity(): Readonly<{ sessionId: string | null }>;
   updateProviderConfiguration(
     update: ClaudeProviderConfigurationUpdate,

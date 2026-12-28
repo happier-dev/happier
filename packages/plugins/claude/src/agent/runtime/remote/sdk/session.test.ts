@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
+import { commitRuntimeTurnCancellationMarker, projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
 import { normalizeRawMessage, type NormalizedMessage } from '../../../../../../../session-core/src/raw/normalize.js';
 import { createReducer, reducer } from '../../../../../../../session-core/src/reducer/reducer.js';
 import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
@@ -271,6 +271,52 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       } finally { subscription.dispose(); await operations.disposeProviderSession(); }
     });
   });
+
+  it.each(['user', 'runtimeRecovery', 'hostShutdown', 'sessionDispose'] as const)(
+    'retains the cause of an accepted Claude turn cancelled for %s',
+    async reason => {
+      const exec = createSdkExecFixture();
+      const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+      const sessionId = 'sdk-cancellation-cause';
+      const cwd = '/tmp/claude-project';
+      const operations = createClaudeAgentSdkProviderOperations({
+        ctx, directory: cwd, launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
+      });
+      const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd }, {
+        session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+      } as unknown as AgentSessionRuntimeContext);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = runtime.watch(event => events.push(event));
+      try {
+        await expect(runtime.send({
+          inputIds: ['input'], input: { text: 'Start working' }, delivery: { kind: 'newTurn', turnId: 'work' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+        await expect(runtime.cancel?.({ turnId: 'work', reason })).resolves.toMatchObject({ status: 'requested' });
+        const cancellations = events.filter(event => event.kind === 'turn-cancelled');
+        expect(cancellations).toHaveLength(1);
+        const [event] = cancellations;
+        if (!event) throw new Error('Missing turn cancellation');
+        const rows: NormalizedMessage[] = [];
+        await commitRuntimeTurnCancellationMarker({ event, provider: 'claude', session: {
+          sessionId,
+          async enqueueAgentMessageCommitted(agentId, data, opts) {
+            expect(data).toMatchObject({ type: 'turn_cancelled', cause: reason });
+            const row = normalizeRawMessage(opts.localId, opts.localId, event.emittedAtMs, {
+              role: 'agent', content: { type: 'acp', agentId, data },
+            }, { seq: 1 });
+            if (row) rows.push(row);
+            return { persisted: true, delivered: true };
+          },
+        } });
+        expect(rows).toHaveLength(1);
+        expect(reducer(createReducer(), rows).messages.filter(row => row.kind === 'agent-event'))
+          .toHaveLength(reason === 'user' ? 1 : 0);
+      } finally {
+        subscription.dispose();
+        await runtime.dispose();
+      }
+    },
+  );
 
   it('leaves a message that Stop cancelled before Claude read it for the person to send again', async () => {
     const exec = createSdkExecFixture({ acknowledgePrompts: false });

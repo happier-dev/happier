@@ -2640,18 +2640,24 @@ export function createClaudeUnifiedTerminalTurnOperations(
     });
   }
 
+  let terminalInterrupt: Readonly<{
+    turnId: string | null;
+    reason: Parameters<ClaudeRuntimeTurnOperations['cancelProviderTurn']>[1];
+  }> | null = null;
+
   function publishActiveTurnCancelled(nowMs: number, reason?: string): void {
     const turnId = state.activeTurnId;
     if (!turnId || publishedTerminalLifecycleTurnIds.has(turnId)) return;
     promptEchoSuppressor.clearAcceptedPromptEchoes();
     publishedTerminalLifecycleTurnIds.add(turnId);
+    const cause = terminalInterrupt?.turnId === turnId ? terminalInterrupt.reason : reason;
     publishClaudeUnifiedTurnCancelled({
       handlers,
       logger: params.ctx.logger,
       sessionId: params.happierSessionId,
       turnId,
       emittedAtMs: nowMs,
-      ...(reason ? { reason } : {}),
+      ...(cause ? { reason: cause } : {}),
     });
   }
 
@@ -4275,7 +4281,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         approved,
       });
     },
-    async cancelProviderTurn(expectedTurnId?: string) {
+    async cancelProviderTurn(expectedTurnId, reason = 'user') {
       if (expectedTurnId !== undefined && state.activeTurnId !== expectedTurnId) return false;
       nativeResumeTurnBarrier?.observeTerminal();
       clearTaskNotificationReaction();
@@ -4283,11 +4289,16 @@ export function createClaudeUnifiedTerminalTurnOperations(
       staleTurnDemandActive = false;
       stopStaleTurnWake();
       const handle = state.handle;
-      if (handle) {
-        await params.ctx.agentRuntime.terminalHost.interruptTurn(handle);
+      const interrupt = { turnId: state.activeTurnId, reason };
+      terminalInterrupt = interrupt;
+      try {
+        if (handle) await params.ctx.agentRuntime.terminalHost.interruptTurn(handle);
+        if (providerActivityLedger.clearScheduledWake()) await publishProviderTaskInventory('scheduled-wake-interrupted');
+        if (state.activeTurnId !== interrupt.turnId) return true;
+        publishActiveTurnCancelled(Date.now(), reason);
+      } finally {
+        if (terminalInterrupt === interrupt) terminalInterrupt = null;
       }
-      if (providerActivityLedger.clearScheduledWake()) await publishProviderTaskInventory('scheduled-wake-interrupted');
-      publishActiveTurnCancelled(Date.now(), 'user');
       turnTasks = null;
       acceptedPromptEvidence = null;
       state.turnInFlight = false;

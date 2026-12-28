@@ -40,6 +40,7 @@ import type {
 
 import type {
   CodexAppServerCancelResult,
+  CodexAppServerTurnCancelReason,
   CodexAppServerEvent,
   CodexAppServerEventInput,
   CodexAppServerInput,
@@ -317,7 +318,7 @@ type PendingTurn = {
   startUserMessageSeq: number | null;
   userMessageSeqs: number[];
   reportedSkillNames?: Set<string>;
-  interruptRequested: boolean;
+  interruptionReason: CodexAppServerTurnCancelReason | null;
   stoppedByPromptHookTurnId?: string;
   publishedGeneratedMedia?: true;
   providerOperationIdentity: CodexConnectedServiceRuntimeIdentity | null;
@@ -861,7 +862,7 @@ function createPendingTurn(
     providerPrompt,
     startUserMessageSeq,
     userMessageSeqs,
-    interruptRequested: false,
+    interruptionReason: null,
     providerOperationIdentity,
     providerAccountScope: undefined,
     promise,
@@ -2167,6 +2168,7 @@ export function createCodexAppServerRuntime(
       publishRuntimeEvent({
         kind: 'turn-cancelled',
         turnId: activeTurn.sessionTurnId,
+        ...(activeTurn.interruptionReason ? { reason: activeTurn.interruptionReason } : {}),
         ...(agentTurnId ? { agentTurnId } : {}),
       });
     } else {
@@ -2298,7 +2300,7 @@ export function createCodexAppServerRuntime(
     // turn's projected evidence before the terminal paths release it.
     if (status === 'completed' && !lengthStop && terminalTurn?.status === 'completed'
       && terminalTurn.error === null && Array.isArray(terminalTurn.items) && terminalTurn.items.length === 0
-      && activeTurn.providerPrompt && !activeTurn.compaction && !activeTurn.interruptRequested
+      && activeTurn.providerPrompt && !activeTurn.compaction && !activeTurn.interruptionReason
       && activeTurn.stoppedByPromptHookTurnId !== readTurnId(notificationParams)
       && !activeTurn.publishedGeneratedMedia
       && !assistantReasoningProjector.hasAssistantOutput(activeTurn.sessionTurnId)
@@ -3768,13 +3770,13 @@ export function createCodexAppServerRuntime(
     });
   };
 
-  const cancelTurn = async (): Promise<void> => {
+  const cancelTurn = async (reason: CodexAppServerTurnCancelReason): Promise<void> => {
     const activeTurn = pendingTurn;
     if (!activeTurn) {
       setActive(false);
       return;
     }
-    activeTurn.interruptRequested = true;
+    activeTurn.interruptionReason = reason;
     const agentTurnId = activeTurn.agentTurnId;
     if (!agentTurnId) {
       preAckCancelledTurns.add(activeTurn);
@@ -3788,7 +3790,7 @@ export function createCodexAppServerRuntime(
         new Error('Codex provider turn was cancelled before correlated user-message acceptance was observed'),
       );
       if (activeTurn.compaction) activeTurn.compaction.finish('cancelled');
-      else publishRuntimeEvent({ kind: 'turn-cancelled', turnId: activeTurn.sessionTurnId });
+      else publishRuntimeEvent({ kind: 'turn-cancelled', turnId: activeTurn.sessionTurnId, reason });
       activeTurn.resolve();
       setActive(false);
       return;
@@ -4379,12 +4381,12 @@ export function createCodexAppServerRuntime(
             message: 'Codex couldn’t compact the conversation.' } };
       }
     },
-    async cancel(expectedTurnId?: string) {
+    async cancel(expectedTurnId, reason = 'user') {
       if (expectedTurnId !== undefined && pendingTurn?.sessionTurnId !== expectedTurnId) {
         return cancelledResult('not_running');
       }
       const hadActiveTurn = pendingTurn !== null;
-      await cancelTurn();
+      await cancelTurn(reason);
       return cancelledResult(hadActiveTurn ? 'cancelled' : 'not_running');
     },
     rollbackNativeConversation,

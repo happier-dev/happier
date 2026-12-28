@@ -1,6 +1,6 @@
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import type { AgentPermissionIntent, AgentSessionCompactRequest, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentPermissionIntent, AgentSessionCompactRequest, AgentSessionModelsSnapshot, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { OpenCodePreflightModel } from '../../preflight/models.js';
 
 export type OpenCodeModelCatalogSnapshot = Readonly<{
@@ -41,6 +41,8 @@ export type OpenCodeSessionOpenRequest =
       }>;
     }>;
 
+export type OpenCodeTurnCancelReason = Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'];
+
 export type OpenCodeRuntimeTurnOperations = Readonly<{
   readPermissionIntentChangeRefusal(intent: AgentPermissionIntent | null): PluginDiagnosticData | undefined;
   beginTurnLifecycle(turnId: string): void;
@@ -59,7 +61,7 @@ export type OpenCodeRuntimeTurnOperations = Readonly<{
   }>>;
   waitForTurnCompletion(): Promise<void>;
   subscribeRuntimeEvents(handler: (message: OpenCodeRuntimeEvent) => void): () => void;
-  cancelTurn(): Promise<void>;
+  cancelTurn(reason?: OpenCodeTurnCancelReason): Promise<void>;
   compactContext(request: Readonly<AgentSessionCompactRequest>, signal?: AbortSignal): Promise<void>;
   listSkills(input?: Readonly<{ directory?: string | null }>): Promise<unknown>;
   readSessionIdentity(): Readonly<{ sessionId: string | null }>;

@@ -335,6 +335,25 @@ function committedMessage(
 
 const claudeRuntimeAuthAdapter = createClaudeConnectedServiceRuntimeAuthAdapter();
 
+function projectClaudeTurnCancellationCause(reason: string | undefined): Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>['cause'] {
+  switch (reason) {
+    case 'user':
+    case 'hostShutdown':
+    case 'sessionDispose':
+    case 'runtimeRecovery':
+      return reason;
+    case 'user_interrupt':
+      return 'user';
+    case 'runtime_disposed':
+      return 'sessionDispose';
+    case 'idle_native_resume':
+    case 'startup_blocked_native_resume':
+      return 'runtimeRecovery';
+    default:
+      return 'providerCancelled';
+  }
+}
+
 function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | null, issuedIdentity?: ClaudeIssuedRequestIdentity | null): AgentExecutionRunConversationEventV1 | null {
   switch (event.kind) {
     case 'available-commands':
@@ -402,7 +421,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         kind: event.kind,
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
-        cause: 'providerCancelled',
+        cause: projectClaudeTurnCancellationCause(event.reason),
         ...(event.reason ? { diagnostic: diagnostic('claude_turn_cancelled', event.reason) } : {}),
       };
     case 'message-delta': {
@@ -1143,7 +1162,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     },
     async cancel(cancelRequest) {
       try {
-        const cancelled = await operations.cancelProviderTurn(cancelRequest.turnId);
+        const cancelled = await operations.cancelProviderTurn(cancelRequest.turnId, cancelRequest.reason);
         return cancelled !== false ? { status: 'requested', turnId: cancelRequest.turnId } : { status: 'notRunning' };
       } catch (error) {
         return {
@@ -1472,7 +1491,7 @@ function createClaudeExecutionRunConversationFromOperations(
     },
     async cancel(request) {
       try {
-        const cancelled = await operations.cancelProviderTurn(request.turnId);
+        const cancelled = await operations.cancelProviderTurn(request.turnId, request.reason);
         return cancelled !== false
           ? { status: 'requested', turnId: request.turnId }
           : { status: 'notRunning' };

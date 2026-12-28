@@ -20,15 +20,16 @@ export type OpenCodeNativeEventInput = AgentSessionRuntimeEvent extends infer Ev
 export function projectOpenCodeTurnCancellationCause(
   reason: string | undefined,
 ): Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>['cause'] {
-  return reason === 'host_shutdown'
-    ? 'hostShutdown'
-    : reason === 'session_dispose'
-      ? 'sessionDispose'
-      : reason === 'runtime_recovery'
-        ? 'runtimeRecovery'
-        : reason === 'user'
-          ? 'user'
-          : 'providerCancelled';
+  switch (reason) {
+    case 'hostShutdown':
+    case 'sessionDispose':
+    case 'runtimeRecovery':
+    case 'user':
+    case 'providerInterrupted':
+      return reason;
+    default:
+      return 'providerCancelled';
+  }
 }
 
 export function projectOpenCodeRuntimeScope(scope: OpenCodeRuntimeScope) {

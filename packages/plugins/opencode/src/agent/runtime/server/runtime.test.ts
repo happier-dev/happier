@@ -1,5 +1,6 @@
 import { inspect } from 'node:util';
 import { openFiniteConversationFixture } from '../../../../../../plugin-sdk/src/testing/finiteConversationFixture.js';
+import { commitRuntimeTurnCancellationMarker } from '../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import {
@@ -20,6 +21,7 @@ import { buildOpenCodeRequestAuthMarker } from '../../auth/services/requestAuth/
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
+import { mapOpenCodeRuntimeEvent } from './openCodeRuntimeEvents.js';
 import { createOpenCodeExecutionRunConversation } from './executionRunRuntime.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
 import { createOpenCodeServerClient, type OpenCodeServerClient } from './openCodeServerClient.js';
@@ -46,6 +48,18 @@ import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/session
 import { readAssistantTurnFailure, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
 import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
+
+async function retainCancellation(event: Parameters<typeof commitRuntimeTurnCancellationMarker>[0]['event']) {
+  const retained: unknown[] = [];
+  await commitRuntimeTurnCancellationMarker({ event, provider: 'opencode', session: {
+    sessionId: 'session-1',
+    async enqueueAgentMessageCommitted(_agentId, data) {
+      retained.push(data);
+      return { persisted: true, delivered: true };
+    },
+  } });
+  return retained;
+}
 
 const readyMcpRegistration = Promise.resolve({
   requiredHappier: { status: 'ready' as const },
@@ -322,6 +336,7 @@ async function createStartedRuntime(params?: Readonly<{
   permissionMode?: 'safe-yolo' | 'read-only';
   dialect?: 'v1' | 'v2';
   toolPolicy?: Parameters<typeof createOpenCodeServerRuntime>[0]['toolPolicy'];
+  stopManagedProcess?: Parameters<typeof createOpenCodeServerRuntime>[0]['stopManagedProcess'];
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null;
   mcpRegistration?: Promise<Readonly<{
     requiredHappier: Readonly<
@@ -342,6 +357,7 @@ async function createStartedRuntime(params?: Readonly<{
     client: params?.client ?? createClientFixture(),
     env: params?.env,
     permissionMode: params?.permissionMode,
+    stopManagedProcess: params?.stopManagedProcess,
     readManagedServiceSnapshot: params?.readManagedServiceSnapshot,
     mcpRegistration: params?.mcpRegistration ?? readyMcpRegistration,
     mcpProjection: emptyMcpProjection,
@@ -3883,15 +3899,20 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('ends the turn as stopped when the approval was refused elsewhere and OpenCode stops', async () => {
+  it('retains the denial as an interruption when OpenCode ends the turn', async () => {
     const f = await startAnswerElsewhereFixture('v1');
     try {
       const { work } = await f.ask(askedCommand);
       await f.emit('permission.replied', { requestID: 'req-1', reply: 'reject' });
       await work;
       await f.emit('session.idle', {});
-      expect(f.runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' }));
       expect(readTurnEnds(f.runtimeEvents)).toEqual(['turn-cancelled']);
+      const cancellation = f.runtimeEvents.find(event => event.kind === 'turn-cancelled');
+      const event = cancellation && mapOpenCodeRuntimeEvent(cancellation);
+      if (event?.kind !== 'turn-cancelled' || !cancellation) throw new Error('Missing turn cancellation');
+      await expect(retainCancellation({ ...event, emittedAtMs: cancellation.emittedAtMs })).resolves.toEqual([
+        expect.objectContaining({ type: 'turn_cancelled', cause: 'providerInterrupted' }),
+      ]);
     } finally { await f.dispose(); }
   });
 
@@ -5814,7 +5835,7 @@ describe('createOpenCodeServerRuntime', () => {
         toolCallId: 'call-denied-tool',
         isError: true,
       }),
-      expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' }),
+      expect.objectContaining({ kind: 'turn-cancelled', reason: 'providerInterrupted' }),
     ]));
     expect(runtimeEvents.some((event) => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
   });
@@ -5870,7 +5891,7 @@ describe('createOpenCodeServerRuntime', () => {
 
     expect(runtimeEvents.filter((event) =>
       event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete',
-    )).toEqual([expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' })]);
+    )).toEqual([expect.objectContaining({ kind: 'turn-cancelled', reason: 'providerInterrupted' })]);
   });
 
   it('cancels after a tool denial when no assistant history is recorded', async () => {
@@ -5922,7 +5943,7 @@ describe('createOpenCodeServerRuntime', () => {
     });
     expect(runtimeEvents.filter((event) =>
       event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete',
-    )).toEqual([expect.objectContaining({ kind: 'turn-cancelled', reason: 'user' })]);
+    )).toEqual([expect.objectContaining({ kind: 'turn-cancelled', reason: 'providerInterrupted' })]);
   });
 
   it('keeps the turn open after a delayed permission reply resets the idle assistant grace', async () => {
@@ -7786,11 +7807,12 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   it.each([
-    { label: 'V2 interruption during Stop', error: { type: 'aborted', message: 'Step interrupted' }, stop: true, cancelled: true },
-    { label: 'V1 abort during Stop', error: { name: 'MessageAbortedError', data: { message: 'Aborted' } }, stop: true, cancelled: true },
-    { label: 'provider abort without Stop', error: { type: 'aborted', message: 'Provider connection aborted' }, stop: false, cancelled: false },
-    { label: 'provider failure during Stop', error: { name: 'ProviderAuthError', data: { message: 'Token refresh failed' } }, stop: true, cancelled: false },
-  ])('settles exact-parent terminal history once for $label', async ({ error, stop, cancelled }) => {
+    { label: 'V2 interruption during Stop', error: { type: 'aborted', message: 'Step interrupted' }, stop: true, cause: 'user' },
+    { label: 'V1 abort during planned restart', error: { name: 'MessageAbortedError', data: { message: 'Aborted' } }, stop: true, cause: 'hostShutdown' },
+    { label: 'V1 abort during account recovery', error: { name: 'MessageAbortedError', data: { message: 'Aborted' } }, stop: true, cause: 'runtimeRecovery' },
+    { label: 'provider abort without Stop', error: { type: 'aborted', message: 'Provider connection aborted' }, stop: false, cause: null },
+    { label: 'provider failure during Stop', error: { name: 'ProviderAuthError', data: { message: 'Token refresh failed' } }, stop: true, cause: null },
+  ] as const)('settles exact-parent terminal history once for $label', async ({ error, stop, cause }) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
     let providerUserMessageId = '';
@@ -7828,18 +7850,52 @@ describe('createOpenCodeServerRuntime', () => {
       if (stop) {
         // OpenCode can publish terminal history before the abort HTTP response resolves.
         vi.mocked(client.sessionAbort).mockImplementationOnce(observeTerminalHistory);
-        await expect(native.cancel!({ turnId: 'stop-turn', reason: 'user' })).resolves.toMatchObject({ status: 'requested' });
+        await expect(native.cancel!({ turnId: 'stop-turn', reason: cause ?? 'user' })).resolves.toMatchObject({ status: 'requested' });
       } else {
         await observeTerminalHistory();
       }
       const terminal = events.filter(event =>
         event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete');
-      expect(terminal).toEqual([expect.objectContaining(cancelled
-        ? { kind: 'turn-cancelled', turnId: 'stop-turn' }
+      expect(terminal).toEqual([expect.objectContaining(cause
+        ? { kind: 'turn-cancelled', turnId: 'stop-turn', cause }
         : { kind: 'turn-failed', turnId: 'stop-turn', diagnostic: expect.objectContaining({ code: 'opencode_provider_session_error' }) })]);
       expect(runtimeEvents.flatMap(event => event.kind === 'transcript-agent-message-committed'
         && (event.body.type === 'turn_failed' || event.body.type === 'turn_cancelled') ? [event.body.type] : []))
-        .toEqual([cancelled ? 'turn_cancelled' : 'turn_failed']);
+        .toEqual([cause ? 'turn_cancelled' : 'turn_failed']);
+      if (cause) {
+        const [event] = terminal;
+        if (event?.kind !== 'turn-cancelled') throw new Error('Missing turn cancellation');
+        await expect(retainCancellation(event)).resolves.toEqual([
+          expect.objectContaining({ type: 'turn_cancelled', cause }),
+        ]);
+      }
+    } finally {
+      subscription.dispose();
+      await native.dispose();
+    }
+  });
+
+  it('retains Session disposal when the owned process stops during an answer', async () => {
+    const runtime = await createStartedRuntime({
+      stopManagedProcess: async () => ({ status: 'stopped' }),
+    });
+    const native = createNativeSessionRuntimeForTest(runtime);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = native.watch(event => events.push(event));
+    try {
+      await expect(native.send({
+        inputIds: ['dispose-input'],
+        input: { text: 'Start working' },
+        delivery: { kind: 'newTurn', turnId: 'dispose-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      await native.dispose();
+      const cancellations = events.filter(event => event.kind === 'turn-cancelled');
+      expect(cancellations).toHaveLength(1);
+      const [event] = cancellations;
+      if (!event) throw new Error('Missing turn cancellation');
+      await expect(retainCancellation(event)).resolves.toEqual([
+        expect.objectContaining({ type: 'turn_cancelled', cause: 'sessionDispose' }),
+      ]);
     } finally {
       subscription.dispose();
       await native.dispose();

@@ -5173,40 +5173,39 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
-  it('publishes provider transcript user interrupts as turn cancellation instead of turn failure', async () => {
+  it.each([
+    { source: 'terminal', reason: undefined, expected: 'user_interrupt' },
+    { source: 'host shutdown', reason: 'hostShutdown', expected: 'hostShutdown' },
+  ] as const)('retains the cancellation cause when Claude observes an interrupt from $source', async ({ reason, expected }) => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const ctx = createPluginContextFixture(terminalHost.service, events.service);
-    const envelope = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+    const runtime = createClaudeUnifiedTerminalProviderOperations({
       ctx,
       directory: '/tmp/claude-project',
       happierSessionId: 'happy-session-abort',
       hostPreference: 'zellij',
       launchEnv: {},
       permissionMode: 'default',
-    }));
-    const runtime = envelope.operations;
-    const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
-      observeTerminalLifecycle(observation: unknown): Promise<void>;
-    }>;
-    const runtimeEvents: unknown[] = [];
-    runtime.subscribeRuntimeEvents((event) => {
+    });
+    const runtimeEvents: ClaudeProviderEvent[] = [];
+    runtime.subscribeProviderEvents((event) => {
       runtimeEvents.push(event);
     });
 
     try {
-      await runtime.sendTurnPrompt('first prompt');
-      await nativeRuntime.observeTerminalLifecycle({
+      await runtime.sendProviderTurnPrompt('first prompt');
+      await runtime.observeTerminalLifecycle({
         agentId: 'claude',
         type: 'prompt_submitted',
         promptText: 'first prompt',
         observedAtMs: 123,
         source: 'hook',
       });
-      const completion = runtime.waitForTurnCompletion();
+      const completion = runtime.waitForProviderTurnCompletion();
       completion.catch(() => undefined);
 
-      await nativeRuntime.observeTerminalLifecycle({
+      const observeAbort = () => runtime.observeTerminalLifecycle({
         agentId: 'claude',
         type: 'turn_aborted',
         turnId: null,
@@ -5215,11 +5214,20 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         source: 'transcript',
       });
 
+      if (reason) {
+        vi.mocked(terminalHost.service.interruptTurn).mockImplementationOnce(observeAbort);
+        await runtime.cancelProviderTurn(undefined, reason);
+      } else {
+        await observeAbort();
+      }
+
       await expect(completion).rejects.toThrow(/cancelled|interrupted/u);
-      expect(runtimeEvents.filter((event) => (event as { kind?: string }).kind === 'turn-cancelled')).toHaveLength(1);
-      expect(runtimeEvents.filter((event) => (event as { kind?: string }).kind === 'turn-failed')).toHaveLength(0);
+      expect(runtimeEvents.filter((event) => event.kind === 'turn-cancelled')).toEqual([
+        expect.objectContaining({ reason: expected }),
+      ]);
+      expect(runtimeEvents.filter((event) => event.kind === 'turn-failed')).toHaveLength(0);
     } finally {
-      await runtime.resetOrDisposeRuntime().catch(() => undefined);
+      await runtime.disposeProviderSession().catch(() => undefined);
     }
   });
 

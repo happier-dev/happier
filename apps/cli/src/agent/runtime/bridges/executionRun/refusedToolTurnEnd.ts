@@ -42,7 +42,8 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
                 const endedOnRefusal = refused && refused !== passedRefusal;
                 const stopped = endedOnRefusal && params.retained && refused.personRefused
                     && refused !== answeredAfterRefusal && (event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
-                const providerStoppedOnRefusal = event.kind === 'turn-cancelled' && event.cause === 'providerCancelled'
+                const providerStoppedOnRefusal = event.kind === 'turn-cancelled'
+                    && (event.cause === 'providerCancelled' || event.cause === 'providerInterrupted')
                     && !refused?.personRefused && refused !== answeredAfterRefusal;
                 const failed = endedOnRefusal && ((event.kind === 'turn-complete' && !answered) || providerStoppedOnRefusal);
                 answered = false;

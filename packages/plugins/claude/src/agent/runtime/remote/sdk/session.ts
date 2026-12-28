@@ -103,6 +103,7 @@ import { isClaudeUltracodeSupportedModelId } from '../../reasoningEffort.js';
 import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
 import type {
     ClaudeProviderPromptDeliveryOutcomeCallback,
+    ClaudeProviderTurnCancelReason,
     ClaudeRuntimePromptSubmissionOutcome,
     ClaudeRuntimeTurnOperations,
 } from '../../providerOperations.js';
@@ -1082,18 +1083,18 @@ export function createClaudeAgentSdkTurnOperations(
     let hasActiveGoal = false;
     /** Processes in which Claude created a team, whose members end with the process. */
     const queriesWithTeam = new WeakSet<ClaudeSdkQuery>();
-    const cancelledQueries = new WeakMap<ClaudeSdkQuery, string>();
+    const cancelledQueries = new WeakMap<ClaudeSdkQuery, ClaudeProviderTurnCancelReason | 'runtime_disposed'>();
     let activeCompletion: DeferredCompletion | null = null;
     let lastTurnCompletionFailure: Error | null = null;
     const backgroundQueries = new Set<ClaudeSdkQuery>();
     let turnInFlight = false;
-    let pendingSubmission: { cancelled: boolean } | null = null;
+    let pendingSubmission: { cancelled: ClaudeProviderTurnCancelReason | null } | null = null;
     /** The turn Claude opened itself, to answer background work. */
     let selfStartedTurn: Readonly<{ turnId: string; completion: DeferredCompletion }> | null = null;
     /** A person's message written to an attended process. Its turn begins when Claude reaches the message. */
     let waitingTurn: Readonly<{
         query: ClaudeSdkQuery; uuid: string; turnId: string | null; hostTurnId: string | null;
-        completion: DeferredCompletion; submission: { cancelled: boolean };
+        completion: DeferredCompletion; submission: { cancelled: ClaudeProviderTurnCancelReason | null };
         settle(begun: boolean): void;
     }> | null = null;
     let turnSequence = 0;
@@ -2338,14 +2339,14 @@ export function createClaudeAgentSdkTurnOperations(
     }
 
     /**
-     * A user cancellation is a local authority decision, not a provider observation: the turn ends
+     * A host-requested cancellation ends the turn
      * as soon as the interrupt is dispatched. Waiting for the provider's trailing interruption
      * result left `waitForProviderTurnCompletion` unsettled and `turnInFlight` latched whenever a
      * wedged CLI never answered, so the session could never accept another prompt. The interrupted
      * query keeps draining. A runner that adopted a held Agent must keep using that query,
      * including while the interruption result is still in flight.
      */
-    function settleUserCancelledTurn(turnQuery: ClaudeSdkQuery): void {
+    function settleRequestedCancellation(turnQuery: ClaudeSdkQuery, reason: ClaudeProviderTurnCancelReason): void {
         if (activeQuery !== turnQuery) return;
         const completion = activeCompletion;
         if (!completion) return;
@@ -2357,7 +2358,7 @@ export function createClaudeAgentSdkTurnOperations(
         if (sessionContext?.agentRuntime.adoptsHeldAgent === true) {
             retainIdleQueryForNextTurn(turnQuery, null, undefined, true);
         }
-        publishCancelledTurnTerminal(completion, 'user_request', cancelledTurnId);
+        publishCancelledTurnTerminal(completion, reason, cancelledTurnId);
         completion.resolve();
     }
 
@@ -2713,7 +2714,8 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 if (isClaudeSdkCompactionFailure(message) && !isReplayClaudeAgentSdkMessage(message)
                     && isClaudePrimaryNativeActivity(message)) {
-                    const cancelled = cancelledQueries.get(turnQuery) === 'user_request';
+                    const cancellationReason = cancelledQueries.get(turnQuery);
+                    const cancelled = cancellationReason !== undefined && cancellationReason !== 'runtime_disposed';
                     const phase = cancelled ? 'cancelled' : 'failed';
                     const reason = cancelled ? null
                         : readClaudeSdkCompactionFailureMessage(message.compact_error, sanitizeProviderErrorPreview);
@@ -3008,7 +3010,7 @@ export function createClaudeAgentSdkTurnOperations(
                     sawResult = true;
                     publishResultUsage(resultTurn, Date.now());
                     const cancellationReason = cancelledQueries.get(turnQuery);
-                    if (cancellationReason === 'user_request') {
+                    if (cancellationReason && cancellationReason !== 'runtime_disposed') {
                         cancelledQueries.delete(turnQuery);
                         if (activeQuery === turnQuery) activeQuery = null;
                         releaseActiveTurn(completion);
@@ -3539,7 +3541,7 @@ export function createClaudeAgentSdkTurnOperations(
             turnInFlight = true;
             const hostTurnId = currentTurnId;
             const submittedTurnId = publishTurnTerminal ? hostTurnId : null;
-            const submission = { cancelled: false };
+            const submission = { cancelled: null as ClaudeProviderTurnCancelReason | null };
             pendingSubmission = submission;
             try {
                 lastTurnCompletionFailure = null;
@@ -3670,9 +3672,9 @@ export function createClaudeAgentSdkTurnOperations(
                         publishTransportOutcome(outcome, nativeUserMessageId);
                         if (submission.cancelled) {
                             // Stop came after the message was written and before Claude reached it.
-                            cancelledQueries.set(retainedQuery, 'user_request');
+                            cancelledQueries.set(retainedQuery, submission.cancelled);
                             await retainedQuery.interrupt();
-                            settleUserCancelledTurn(retainedQuery);
+                            settleRequestedCancellation(retainedQuery, submission.cancelled);
                         }
                         return outcome;
                     }
@@ -3820,10 +3822,10 @@ export function createClaudeAgentSdkTurnOperations(
                 return { status: 'rejected' };
             }
         },
-        async cancelProviderTurn(expectedTurnId?: string) {
+        async cancelProviderTurn(expectedTurnId?: string, reason: ClaudeProviderTurnCancelReason = 'user') {
             if (expectedTurnId !== undefined && currentTurnId !== expectedTurnId) return false;
             if (pendingSubmission && !selfStartedTurn) {
-                pendingSubmission.cancelled = true;
+                pendingSubmission.cancelled = reason;
                 currentTurnId = null;
                 return true;
             }
@@ -3831,7 +3833,7 @@ export function createClaudeAgentSdkTurnOperations(
             if (!(turnQuery instanceof ClaudeSdkQuery)) return false;
             const cancelledProviderTask = activeProviderTask;
             const cancelledTurnId = currentTurnId;
-            cancelledQueries.set(turnQuery, 'user_request');
+            cancelledQueries.set(turnQuery, reason);
             const providerTaskId = !turnInFlight && activeProviderTask
                 && activeProviderTask.ownerScope === turnQuery
                 ? activeProviderTask.taskId : undefined;
@@ -3855,7 +3857,7 @@ export function createClaudeAgentSdkTurnOperations(
                 reconcileProviderTaskRuntimeActivityForCurrentQuery('scheduled-wake-interrupted');
             }
             backgroundQueries.delete(turnQuery);
-            settleUserCancelledTurn(turnQuery);
+            settleRequestedCancellation(turnQuery, reason);
             if (currentTurnId === cancelledTurnId) currentTurnId = null;
             return true;
         },

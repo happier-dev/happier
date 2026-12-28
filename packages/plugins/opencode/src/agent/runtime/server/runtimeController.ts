@@ -246,7 +246,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const forgetTurnIdle = (): void => {
     if (providerStatus?.type === 'idle') providerStatus = null;
   };
-  let pendingCancellation: Readonly<{ turnId: string; completion: Promise<void> }> | null = null;
+  let pendingCancellation: Readonly<{ turnId: string; reason: Parameters<OpenCodeRuntimeTurnOperations['cancelTurn']>[0]; completion: Promise<void> }> | null = null;
   let nativeCommandTurnId: string | null = null;
   let nativeCommandResponsePending = false;
   let deliveredNativePromptProjected = false;
@@ -1444,7 +1444,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         && (terminalWithoutText || currentTurnPermissionRejected || assistantGraceExpired)
       ) {
         if (currentTurnPermissionRejected) {
-          if (state.activeTurnId) await settleCancelledTurn(state.activeTurnId, 'user');
+          if (state.activeTurnId) await settleCancelledTurn(state.activeTurnId, 'providerInterrupted');
           return;
         }
         // Native abort can publish idle before its reply. The abort still owns settlement of this turn.
@@ -1634,7 +1634,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     return foregroundToolTracker.hasActiveToolCalls();
   };
 
-  const settleCancelledTurn = async (turnId: string, reason: 'cancelled' | 'user' = 'cancelled'): Promise<boolean> => {
+  const settleCancelledTurn = async (turnId: string, reason: Parameters<OpenCodeRuntimeTurnOperations['cancelTurn']>[0] | 'providerInterrupted' = undefined): Promise<boolean> => {
     if (!ownsActiveHostTurn(turnId)) return false;
     claimOpenCodeActiveTurnForTerminalEvent(state);
     foregroundToolTracker.reset();
@@ -1666,8 +1666,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // Terminal history may arrive before the interrupt request responds.
     // A transport exception alone does not identify a native turn abort.
     if (!(error instanceof Error) && isOpenCodeNativeAbortError(error)) {
-      if (currentTurnPermissionRejected) return await settleCancelledTurn(hostTurnId, 'user');
-      if (pendingCancellation?.turnId === hostTurnId) return await settleCancelledTurn(hostTurnId);
+      if (currentTurnPermissionRejected) return await settleCancelledTurn(hostTurnId, 'providerInterrupted');
+      if (pendingCancellation?.turnId === hostTurnId) return await settleCancelledTurn(hostTurnId, pendingCancellation.reason);
     }
     const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
     if (!turnId) return false;
@@ -3613,12 +3613,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         messageHandlers.delete(handler);
       };
     },
-    async cancelTurn() {
+    async cancelTurn(reason) {
       const turnId = state.turnInFlight ? state.activeTurnId : null;
       if (!turnId) return;
       if (pendingCancellation?.turnId === turnId) return await pendingCancellation.completion;
       const completion = createDeferred<void>();
-      const cancellation = { turnId, completion: completion.promise };
+      const cancellation = { turnId, reason, completion: completion.promise };
       pendingCancellation = cancellation;
       try {
         if (state.providerSessionId) {
@@ -3637,7 +3637,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             if (result.status !== 'stopped') throw error;
           }
         }
-        await settleCancelledTurn(turnId);
+        await settleCancelledTurn(turnId, reason);
         completion.resolve();
       } catch (error) {
         completion.reject(error);
@@ -3812,7 +3812,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           params.ctx.logger.debug('[OpenCodeServer] Failed to stop the managed process during runtime disposal', { error });
           return null;
         });
-        if (stopped?.status === 'stopped') await settleCancelledTurn(activeTurnId);
+        if (stopped?.status === 'stopped') {
+          const pendingReason = pendingCancellation?.turnId === activeTurnId ? pendingCancellation.reason : undefined;
+          await settleCancelledTurn(activeTurnId, pendingReason ?? 'sessionDispose');
+        }
       }
       state.providerSessionId = null;
       state.activeTurnId = null;

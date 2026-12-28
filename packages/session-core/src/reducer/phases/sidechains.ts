@@ -9,7 +9,7 @@ import { upsertStreamSegmentSnapshotMessage } from "../helpers/upsertStreamSegme
 import { restoreSubagentToolFromSyntheticInterruption } from "../helpers/subagentInterruption.js";
 import { isTranscriptRowStrictlyOlder, normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
-import { createEventRow, isUserStoppedAnswer } from "./modeSwitchEvents.js";
+import { createEventRow, isVisibleTurnCancellation } from "./modeSwitchEvents.js";
 import { toToolResultUpdate, markSidechainParentsChanged, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
 import { readTranscriptIndex } from "../helpers/transcriptIndex.js";
 import { readRuntimeFullToolSnapshotKind, updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
@@ -98,7 +98,7 @@ export function runSidechainsPhase(params: Readonly<{
             insertChild(userMsg);
             setSidechainThinkingMergeCursor(state, sidechainId, null, 'sidechain-root');
         } else if (msg.role === 'event') {
-            if (isUserStoppedAnswer(msg)) {
+            if (isVisibleTurnCancellation(msg)) {
                 const stopped = createEventRow(allocateId(), msg);
                 state.messages.set(stopped.id, stopped);
                 insertChild(stopped);

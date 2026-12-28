@@ -130,10 +130,11 @@ describe('projectOpenCodeTurnCancellationCause', () => {
   });
 
   it.each([
-    ['host_shutdown', 'hostShutdown'],
-    ['session_dispose', 'sessionDispose'],
-    ['runtime_recovery', 'runtimeRecovery'],
+    ['hostShutdown', 'hostShutdown'],
+    ['sessionDispose', 'sessionDispose'],
+    ['runtimeRecovery', 'runtimeRecovery'],
     ['user', 'user'],
+    ['providerInterrupted', 'providerInterrupted'],
     ['cancelled', 'providerCancelled'],
     [undefined, 'providerCancelled'],
   ] as const)('maps %s to the canonical Agent cancellation cause', (reason, expected) => {
