@@ -1115,6 +1115,14 @@ test('what Vitest translated stays on a worker for the next run in the same plac
   assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
 });
 
+test('programs that a run starts from source find on a worker what an earlier run in the same place translated', { skip }, t => {
+  const { run } = checkout(t);
+  const command = ['sh', '-c', 'cd "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR" && ls && echo made >module && echo "$PWD $HAPPIER_SOURCE_RUNTIME_ONE_SHOT"'];
+  const [first, second] = [1, 2].map(() => { const { stdout, stderr } = run('--worker', '--', ...command); assert.ok(stdout, stderr); return stdout; });
+  assert.match(first, /^\S*\/cache\/large-1\/sources 1\n$/);
+  assert.equal(second, `module\n${first}`);
+});
+
 test('a worker keeps memory free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
   const { base, start, run, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));

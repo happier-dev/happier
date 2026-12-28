@@ -75,7 +75,7 @@ Test computers and the other options: `apps/stack/AGENTS.md`, "QA".
 |---|---|
 | `test` | unit tests |
 | `test:integration` | several real parts of one app |
-| `test:e2e:core:fast`, `test:e2e:core:slow` | Home, CLI and daemon together |
+| `test:e2e:core:fast`, `test:e2e:core:slow` | Home, CLI and daemon together; the slow ones start them from source: build no packages first |
 | `test:e2e:ui` | the App in a browser with a real Home |
 | `test:db-contract:docker` | PostgreSQL and MySQL |
 | `test:agents` | Agents and Providers |

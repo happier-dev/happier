@@ -667,6 +667,9 @@ serve() { # checkout-id folder wait size places needs command...
   # each place has a cache of its own: the runs in it have the same folder. It names installed packages by
   # their path too, so each installation has its own: with the paths of two of them a run loads Vitest twice.
   export VITEST_FS_MODULE_CACHE_PATH="$base/cache/$place/${installed##*/}"; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
+  # The same for a Home, a daemon or a Session that a run starts from source: on 28 December 2026 two slow tests with one
+  # of each took 65 and 50 seconds with this, and 221 and 180 without. The loader takes the folder only from a one-shot run.
+  export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"; mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
   cd "$run/$folder" || exit 1
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
