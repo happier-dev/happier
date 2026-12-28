@@ -333,13 +333,14 @@ function useDesignFolders(
   const create = async (name: string, parentId: string | null) => {
     if (index.revision === undefined) throw new Error(foldersFailure());
     await createDesignFolder(hostApi, { name, parentId }, index.revision, () => read([]));
+    void read([]);
   };
   return {
     index,
     create: index.revision === undefined ? undefined : create,
     retry: () => {
       const ids = unasked();
-      if (ids.length > 0 || index.folders === undefined) void read(ids);
+      if (ids.length > 0 || index.folders === undefined || index.error) void read(ids);
     },
   };
 }

@@ -27,8 +27,7 @@ export async function designArtifactFolderName(host: DesignArtifactFolderHost, f
 }
 
 /**
- * Make a folder at the revision its list was read at and return its id. The effect returns only the new revision, and a
- * conflict means the folders changed, so either way `reread` asks the owner for the list again.
+ * Make a folder at the revision its list was read at and return its id. A conflict refreshes the caller's list.
  */
 export async function createDesignFolder(host: DesignArtifactFolderHost, folder: Readonly<{ name: string; parentId: string | null }>,
     revision: DesignFolderRead['revision'], reread: () => Promise<unknown>): Promise<string> {
@@ -38,8 +37,8 @@ export async function createDesignFolder(host: DesignArtifactFolderHost, folder:
         throw new Error(say('plugins.design.ui.approveTheRequestToFinishCreatingThe', 'Approve the request to finish creating the folder.'));
     }
     if (result.status === 'unavailable') throw new Error(result.reason);
-    await reread();
     if (result.status === 'conflict') {
+        await reread().catch(() => undefined);
         throw new Error(say('plugins.design.ui.yourFoldersChangedReviewThe', 'Your folders changed. Review the current folder and try again.'));
     }
     return id;

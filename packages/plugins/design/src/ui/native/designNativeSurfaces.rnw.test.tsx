@@ -1105,13 +1105,16 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Create a design');
   });
 
-  it('makes a new folder in the same sheet and files the new design there', async () => {
+  it('files the new design in its new folder even when the folder list fails', async () => {
     let created: { id: string; name: string } | undefined;
+    let listUnavailable = false;
     const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.folders.list' && listUnavailable) return { status: 'unavailable', reason: 'catalog_unavailable' };
       if (id === 'artifact.folders.list') return folderList(created ? [[created.id, created.name, null]] : [], [], created ? 6 : 5);
       if (id === 'artifact.folders.create') {
         expect(input).toMatchObject({ name: 'Launches', parentId: null, expectedRevision: 5 });
         created = { id: String(input.id), name: String(input.name) };
+        listUnavailable = true;
         return { status: 'updated', revision: 6 };
       }
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 7 };
@@ -1123,6 +1126,14 @@ describe('Design Home (native)', () => {
     await view.press('New folder');
     await view.type('design.create.folder.new.name', ' Launches ');
     await view.press('Create folder');
+    expect(view.text()).toContain('FolderLaunches');
+    await view.pressStarting('Folder');
+    expect(view.text()).toContain('Your folders could not be read.');
+    await view.press('Back');
+    listUnavailable = false;
+    await view.pressStarting('Folder');
+    await view.press('Done');
+    expect(view.calls.filter(call => call.id === 'artifact.folders.create')).toHaveLength(1);
     expect(view.text()).toContain('FolderLaunches');
     await view.press('Create design');
     expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual(
