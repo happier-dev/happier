@@ -92,6 +92,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readManagedMachineSelectionName, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { isForeignMachineRestricted, readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import { useSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { movesSessionByRecap } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
 import { isSessionHandoffExistingStateRefusal, SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
@@ -316,7 +317,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const sourceRole = readForeignMachineRole(sourceMachine, scope?.accountId);
     const foreignSource = sourceRole !== undefined;
     const movedSession = sessionRecord ?? sessionRenderable;
-    const movesByRecap = Boolean(movedSession && movesSessionByRecap({ session: movedSession, source: handoffSource, sourceRole,
+    const sourceAccessRemoved = useSessionMachineAccessRemoved(movedSession, serverId);
+    const movesByRecap = Boolean(movedSession && movesSessionByRecap({ session: movedSession, source: handoffSource, sourceRole, sourceAccessRemoved,
         targetRole: readForeignMachineRole(selectedMachine, scope?.accountId),
         restricted: isForeignMachineRestricted(sourceMachine, scope?.accountId) || isForeignMachineRestricted(selectedMachine, scope?.accountId) }));
     const canAttemptSelectedMachine = managedTarget !== null || canAttemptMachineSpawn({ machine: selectedMachine, selectedMachineId, scope });

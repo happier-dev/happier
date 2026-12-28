@@ -2121,6 +2121,28 @@ describe('SessionHandoffPickerModal', () => {
             await screen.unmount();
         });
 
+        it('offers the retained Session as a recap on the person’s own computer after access is withdrawn', async () => {
+            allMachinesState = allMachinesState.filter(machine => machine.id !== 'machine_source');
+            machineListByServerIdState[homeA.id] = allMachinesState;
+            const withdrawn = { ...sessionsByIdState.sess_1, active: false, lifecycleStateReason: 'machine_access_withdrawn' as const };
+            sessionsByIdState = { sess_1: withdrawn };
+            sessionsState = [withdrawn];
+            const { screen, onResolve, choose, start } = await open();
+            await act(async () => {
+                storage.setState(state => ({
+                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [homeA.id]: 'idle' },
+                }));
+            });
+
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
+            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+            await start();
+            expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', targetPath: '/home/there/happier',
+                stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));
+            await screen.unmount();
+        });
+
         it('keeps a move unavailable when the Session’s transcript links disagree', async () => {
             shareMachine('machine_target');
             const link = {

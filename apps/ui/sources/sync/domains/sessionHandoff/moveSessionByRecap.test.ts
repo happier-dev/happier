@@ -6,6 +6,8 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
 
 import { createSessionDataKeyFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
@@ -73,6 +75,33 @@ describe('moveSessionByRecap', () => {
         expect(await world.move(OWN, { targetPath: '/home/ada/app' })).toMatchObject({ ok: true });
         expect(world.resumed[0]?.[1]).toEqual({ machineId: OWN, basePath: '/home/ada/app' });
         expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+    });
+
+    it.each(['hosted', 'machine_only'] as const)('handles a %s Session after the source withdraws access', async currentStorageState => {
+        const storage = getStorage();
+        const previous = storage.getState();
+        try {
+            storage.setState({
+                machineListByServerId: { home: [createMachineFixture({ id: OWN })] },
+                machineListStatusByServerId: { home: 'idle' },
+            });
+            const world = sessionWorld({ machineId: BENS, flavor: 'opencode' }, {
+                active: false, currentStorageState, lifecycleStateReason: 'machine_access_withdrawn',
+            });
+            const result = await world.move(OWN, { readForeignMachineRole: () => undefined, targetPath: '/home/ada/other' });
+
+            if (currentStorageState === 'machine_only') {
+                expect(result).toBeNull();
+                expect(world.steps).toEqual([]);
+            } else {
+                expect(result).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+                expect(world.steps).toEqual(['write', 'resume']);
+                expect(world.resumed[0]?.[0]).toMatchObject({ id: 'session-1' });
+                expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/other' } });
+            }
+        } finally {
+            storage.setState(previous, true);
+        }
     });
 
     it.each([false, true])('places a managed directory on its destination (runner already published: %s)', async published => {

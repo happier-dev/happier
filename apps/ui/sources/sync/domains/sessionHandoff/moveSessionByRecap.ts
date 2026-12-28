@@ -15,6 +15,8 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { CopiedSessionStart, MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
 import { normalizeSessionHandoffMachineId } from './normalizeSessionHandoffMachineId';
@@ -41,8 +43,9 @@ function usesMachineTranscript(
 
 /** Recap uses the hosted transcript when the move cannot exchange the Agent's own conversation. */
 export function movesSessionByRecap(input: Readonly<{
-    session: Pick<Session, 'encryptionMode' | 'currentStorageState'>;
+    session: Pick<Session, 'encryptionMode' | 'currentStorageState' | 'access' | 'accessLevel'>;
     source: HandoffSource;
+    sourceAccessRemoved: boolean;
     sourceRole?: MachineAccessRoleV1;
     targetRole?: MachineAccessRoleV1;
     /** The source or the target is another person's Restricted computer. */
@@ -50,10 +53,11 @@ export function movesSessionByRecap(input: Readonly<{
     copy?: boolean;
 }>): boolean {
     if (!input.source.ok || !input.source.sourceMachineId || usesMachineTranscript(input.session, input.source)) return false;
+    const canKeepHostedConversation = input.sourceAccessRemoved && isSessionAccessOwner(input.session.access, input.session.accessLevel);
     return input.session.encryptionMode === 'plain'
         ? !input.copy && (input.restricted || input.sourceRole === 'use' || input.targetRole === 'use'
             || Boolean(input.sourceRole && input.targetRole))
-        : Boolean(input.copy || input.sourceRole || input.targetRole);
+        : Boolean(input.copy || input.sourceRole || input.targetRole || canKeepHostedConversation);
 }
 
 /** The Session as it runs now, for a start on another computer or a copy on the same one: its Agent, model, permissions, accounts and limits. */
@@ -134,7 +138,8 @@ export async function moveSessionByRecap(input: Readonly<{
         && usesMachineTranscript(session, source)) {
         return failure('handoff_guest_unsupported');
     }
-    if (!movesSessionByRecap({ session, source, sourceRole, targetRole, restricted, copy: copy !== undefined })) return null;
+    const sourceAccessRemoved = isSessionMachineAccessRemoved({ session, serverId });
+    if (!movesSessionByRecap({ session, source, sourceRole, targetRole, restricted, sourceAccessRemoved, copy: copy !== undefined })) return null;
     if (!copy && sourceMachineId === targetMachineId) return failure('invalid_parameters', 'The Session already runs on this computer.');
     if (input.workspaceAction && input.workspaceAction.kind !== 'none') {
         return failure('unsupported_action', 'Files are not copied to or from another person\u2019s computer. Choose to move the Session without files.');
