@@ -6,7 +6,7 @@ import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/deta
 import { getOwnDetailsWorkspaceRecordEntry } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { useDestinationParams } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationInstanceKey, useDestinationParams } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useIsFocused, useNavigation } from '@/components/appShell/workspace/destinationRoute';
 import { PROJECT_FILE_BACK_TO_ROUTE_PARAM, readProjectFileRouteTarget, readProjectRouteCompanion, readProjectRouteStringParam, readProjectSelectedRouteResource, readProjectTerminalRouteTarget, serializeProjectInitialResource } from './projectRouteState';
 import { createProjectCommitDetailsTab } from './projectDetailsTabBuilders';
@@ -34,6 +34,8 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
     const isFocused = useIsFocused();
     const deviceType = useDeviceType();
     const nativePhone = deviceType === 'phone' && Platform.OS !== 'web';
+    const destinationKey = useDestinationInstanceKey();
+    const hostedWebPhone = destinationKey !== null && deviceType === 'phone' && Platform.OS === 'web';
     const params = useDestinationParams<Record<string, string | string[] | undefined>>();
     const routeFile = readProjectFileRouteTarget(params);
     const fileRootPath = resolveFileDetailsRootPath(routeFile?.rootPath);
@@ -74,7 +76,7 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
         pane.selectRightDestination(typeof companion === 'string' ? { kind: 'builtin', id: companion } : companion);
     }, [canAdmit, companion, companionKey, deviceType, nativePhone, isFocused, navigation, pane.scopeId, pane.selectRightDestination, pane.openBottom, pane.setBottomTab, pane.openRight, pane.setRightTab]);
     const admissionKey = canAdmit && tab ? resourceAdmissionKey(pane.scopeId, resource) : null;
-    const lastAdmitted = React.useRef<string | null>(null);
+    const lastAdmitted = React.useRef<{ key: string; fileTabKey: string | null } | null>(null);
     const admittedWhileFocused = React.useRef<boolean | null>(null);
     React.useEffect(() => {
         // These native stack screens share Details, but each retains its own route.
@@ -93,23 +95,32 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
             const details = paneContext?.getSnapshot().state.scopes[pane.scopeId]?.details;
             // Coming back keeps what this page had opened itself (a stash has no address of its own);
             // a file, commit or terminal belongs to the screen that was covering it.
-            if (nativePhone && details?.isOpen && (lastAdmitted.current !== null || (enteringFocus
-                && (firstEntry || readProjectSelectedRouteResource(buildDetailsWorkspaceStateView(details)))))) {
-                pane.closeDetails();
+            if (details?.isOpen && (nativePhone || hostedWebPhone)) {
+                const workspace = buildDetailsWorkspaceStateView(details);
+                const returningToNativePage = nativePhone && (lastAdmitted.current !== null
+                    || (enteringFocus && (firstEntry || readProjectSelectedRouteResource(workspace))));
+                // Workspace Back restores the route in the same Project tab and keeps its pane store.
+                const leavingHostedFile = hostedWebPhone && lastAdmitted.current?.fileTabKey != null
+                    && lastAdmitted.current.fileTabKey === workspace.activeTabKey;
+                if (returningToNativePage || leavingHostedFile) pane.closeDetails();
             }
             lastAdmitted.current = null;
             return;
         }
-        if (lastAdmitted.current === admissionKey) {
+        if (lastAdmitted.current?.key === admissionKey) {
             const details = paneContext?.getSnapshot().state.scopes[pane.scopeId]?.details;
-            const selected = details ? readProjectSelectedRouteResource(buildDetailsWorkspaceStateView(details)) ?? null : null;
+            const workspace = details ? buildDetailsWorkspaceStateView(details) : null;
+            const selected = readProjectSelectedRouteResource(workspace) ?? null;
             // Project closed resources and deliberate viewer choices back into the address.
             // Otherwise a repeated explicit URL cannot be distinguished from its old launch hint.
             const viewerChanged = fileTarget && selected?.kind === 'file' && selected.viewer !== fileTarget.viewer;
             if (details && (!resourcePresence?.isOpen || !resourcePresence.hasResource || viewerChanged)) {
                 // This tab is already selected. Projecting it must not replay opening side effects
                 // such as promoting its preview or resetting the reading anchor.
-                lastAdmitted.current = resourceAdmissionKey(pane.scopeId, selected);
+                const key = resourceAdmissionKey(pane.scopeId, selected);
+                lastAdmitted.current = key === null ? null : {
+                    key, fileTabKey: selected?.kind === 'file' ? workspace?.activeTabKey ?? null : null,
+                };
                 const closingNativeFile = !details.isOpen && fileTarget && nativePhone;
                 if (closingNativeFile && navigation && 'getState' in navigation) {
                     const state = navigation.getState();
@@ -132,10 +143,10 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
         // Qualify this destination's Details tab for the current Account. Its addressed
         // source pane still owns the terminal membership and the original shell.
         if (isTerminalRoute && (!terminalRowsReady || !initializeSessionTerminalWorkspaceForScope(pane.scopeId, EMPTY_TERMINAL_WORKSPACE))) return;
-        lastAdmitted.current = admissionKey;
+        lastAdmitted.current = admissionKey === null ? null : { key: admissionKey, fileTabKey: tab.kind === 'file' ? tab.key : null };
         pane.openDetailsTab(tab, { intent: fileTarget?.openAs ?? 'pinned' });
         // Retain the qualified resource in the destination URL across phone/Workspace projection.
         // Admission is idempotent while that resource remains in this mounted destination.
-    }, [admissionKey, canAdmit, isTerminalRoute, terminalRowsReady, pane.openDetailsTab, pane.closeDetails, pane.scopeId, paneContext, resourcePresence?.isOpen, resourcePresence?.hasResource, resourcePresence?.viewer, routerRef, nativePhone, isFocused, navigation]);
-    return (!nativePhone || isFocused) && admissionKey !== null && lastAdmitted.current !== admissionKey;
+    }, [admissionKey, canAdmit, isTerminalRoute, terminalRowsReady, pane.openDetailsTab, pane.closeDetails, pane.scopeId, paneContext, resourcePresence?.isOpen, resourcePresence?.hasResource, resourcePresence?.viewer, routerRef, hostedWebPhone, nativePhone, isFocused, navigation]);
+    return (!nativePhone || isFocused) && admissionKey !== null && lastAdmitted.current?.key !== admissionKey;
 }

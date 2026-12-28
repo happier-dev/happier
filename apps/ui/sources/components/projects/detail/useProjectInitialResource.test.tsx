@@ -9,6 +9,7 @@ import { useProjectInitialResource } from './useProjectInitialResource';
 import { buildProjectRouteHref, readProjectFileRouteTarget } from './projectRouteState';
 import { useFullscreenDetailsRouteController } from '@/components/workspaceCockpit/useFullscreenDetailsRouteController';
 import { useProjectRouteActions } from './useProjectRouteActions';
+import { useProjectRouteHeaderOptions } from './useProjectRouteHeaderOptions';
 import { buildWorkspaceFileViewPatch, readWorkspaceFileView } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
@@ -135,7 +136,73 @@ function ReopenHarness(props: Readonly<{ raw?: boolean }> = {}) {
     </DestinationInstanceHost></AppPaneProvider>;
 }
 
+function ProjectPhoneHeader() {
+    const { headerLeft } = useProjectRouteHeaderOptions({ workspaceRef: acceptedRef, testIdPrefix: 'project',
+        showWorktreesButton: false, onOpenTerminal: () => {} });
+    return typeof headerLeft === 'function' ? headerLeft() : null;
+}
+
+function ProjectFileHistoryHarness({ pageId, pinned }: Readonly<{ pageId: 'overview' | 'code'; pinned: boolean }>) {
+    const [state, setState] = React.useState(() => createWorkspaceState({ id: 'a', pinned: false, preview: false,
+        target: { kind: 'project', params: { workspaceRefId: 'project-a', serverId: 'home-a', pageId } } }));
+    const current = React.useRef(state);
+    const navigation = React.useMemo(() => createWorkspaceNavigationAdapter({
+        getState: () => current.current,
+        getCatalog: () => resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: true, workflows: true, friends: false }, pages: [] }),
+        dispatch: action => { current.current = reduceWorkspaceState(current.current, action); setState(current.current); },
+        transport: { commit: href => window.history.replaceState(null, '', href) }, createId: () => 'another-tab', onChange: () => {},
+    }), []);
+    React.useLayoutEffect(() => {
+        navigation.initialize(window.location.pathname + window.location.search);
+    }, [navigation]);
+    const destinationNavigation = React.useMemo<DestinationNavigation>(() => ({
+        push: href => { navigation.openHref(resolveHref(href), { tabId: 'a' }); },
+        replace: href => { navigation.openHref(resolveHref(href), { tabId: 'a', replace: true }); },
+        setParams: params => { navigation.setParams('a', params); },
+        canGoBack: () => navigation.canGoBack,
+        back: () => { navigation.step(-1); },
+    }), [navigation]);
+    const file = buildProjectRouteHref({ workspaceRefId: acceptedRef.id, serverId: acceptedRef.serverId, segment: 'code',
+        activeRootPath: acceptedRef.rootPath, defaultRootPath: acceptedRef.rootPath,
+        initialResource: { kind: 'file', path: 'alpha.txt', openAs: pinned ? 'pinned' : 'preview' } });
+    return <AppPaneProvider><DestinationInstanceHost tabId="a" phone
+        ref={state.tabs.a.target} pathname={window.location.pathname} focused visible navigation={destinationNavigation}>
+        <ProjectPhoneHeader />
+        <Body />
+        {React.createElement('OpenProjectFile', { open: () => destinationNavigation.push(file) })}
+    </DestinationInstanceHost></AppPaneProvider>;
+}
+
 describe('project initial resource admission', () => {
+    it.each([
+        { pageId: 'overview', pinned: false },
+        { pageId: 'code', pinned: false },
+        { pageId: 'code', pinned: true },
+    ] as const)('dismisses the file when phone Project Back returns to $pageId (pinned: $pinned)', async entry => {
+        installAppPaneScopeHostCommonModuleMocks({ getDimensions: () => ({ width: 390, height: 844 }) });
+        onTestFinished(() => installAppPaneScopeHostCommonModuleMocks());
+        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const origin = `/projects/project-a/${entry.pageId}`;
+        const browser = await installBrowserRuntimeForTests({ url: `https://happier.test${origin}?serverId=home-a` });
+        onTestFinished(() => browser.restore());
+        const screen = await renderScreen(<ProjectFileHistoryHarness {...entry} />);
+        const probe = () => screen.root.findByType(ProjectResourceProbe).props;
+        const open = screen.root.findByType('OpenProjectFile').props.open;
+        expect(probe().detailsIsOpen).toBe(false);
+        await act(async () => { open(); });
+        expect(new URL(window.location.href).searchParams.get('initialFile')).toBe('alpha.txt');
+        expect(probe()).toMatchObject({ activeFile: 'file:alpha.txt', detailsIsOpen: true });
+
+        await screen.pressByTestIdAsync('project-back');
+        expect(window.location.pathname).toBe(origin);
+        expect(new URL(window.location.href).searchParams.has('initialFile')).toBe(false);
+        expect(probe().detailsIsOpen).toBe(false);
+        if (entry.pinned) expect(probe().tabs).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'file:alpha.txt' })]));
+
+        await act(async () => { open(); });
+        expect(probe()).toMatchObject({ activeFile: 'file:alpha.txt', detailsIsOpen: true });
+    });
+
     it.each(['close Details', 'native stack pop'] as const)('restores file A and then its folder after a %s from file B', async back => {
         installAppPaneScopeHostCommonModuleMocks({ getPlatformOS: () => 'android', getDimensions: () => ({ width: 393, height: 873 }) });
         onTestFinished(() => {
