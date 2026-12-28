@@ -160,9 +160,18 @@ describe('Document shared-folder Actions through the real folder route and SQLit
   it('moves as the addressed requester and refuses cross-person Undo after its admin grant is withdrawn', async () => {
     const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
     const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const first = await db.artifactSharedFolder.create({ data: { accountId: installed.id, name: 'First folder' } });
+    const origin = await db.artifactSharedFolder.create({ data: { accountId: installed.id, name: 'Actual origin' } });
+    await db.artifactSharedFolderGrant.createMany({ data: [
+      ...[first.id, origin.id].map(folderId => ({
+        folderId, principalKind: 'account', accountId: requester.id, accessLevel: 'edit', createdByAccountId: installed.id,
+      })),
+      { folderId: origin.id, principalKind: 'account', accountId: reader.id, accessLevel: 'view', createdByAccountId: installed.id },
+    ] });
     const plain = (value: unknown) => decodeBase64(encodePlainArtifactStoredContent(value));
     const artifact = await db.artifact.create({ data: {
-      id: randomUUID(), accountId: installed.id,
+      id: randomUUID(), accountId: installed.id, sharedFolderId: first.id,
       kind: deriveArtifactStoredKindV1({ kind: 'markdown' }),
       header: plain({ title: 'Shared document', kind: 'markdown' }), body: plain({ body: 'Document' }),
       dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
@@ -210,6 +219,11 @@ describe('Document shared-folder Actions through the real folder route and SQLit
       } });
     } });
     try {
+      const headers = (id: string) => ({
+        'x-test-user-id': id,
+        'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
+      });
+      const readAsOriginReader = () => app.inject({ url: `/v1/artifacts/${artifact.id}`, headers: headers(reader.id) });
       const screen = await renderScreen(<SharedFolderSection
         scope={{ serverId: home.homes.requester!.id, accountId: requester.id }} artifactId={artifact.id} editable />);
       try {
@@ -221,9 +235,15 @@ describe('Document shared-folder Actions through the real folder route and SQLit
             ?? screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull();
         });
         expect(placements).toHaveLength(0);
-        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBeNull();
+        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBe(first.id);
         expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull();
 
+        const movedByOwner = await app.inject({
+          method: 'PUT', url: `/v1/artifacts/${artifact.id}/folder`, headers: headers(installed.id),
+          payload: { folderId: origin.id },
+        });
+        expect(movedByOwner.statusCode, movedByOwner.body).toBe(200);
+        expect((await readAsOriginReader()).statusCode).toBe(200);
         previewUnavailable = false;
         await screen.pressByTestIdAsync(`document-shared-folder.option.${folder.id}`);
         await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull());
@@ -232,10 +252,12 @@ describe('Document shared-folder Actions through the real folder route and SQLit
         expect(ArtifactSharedFolderPlaceArtifactResponseV1Schema.parse(placements[0]!.body)).toMatchObject({ folder: { id: folder.id } });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBe(folder.id);
 
+        expect((await readAsOriginReader()).statusCode).toBe(404);
         await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
         await vi.waitFor(() => expect(placements).toHaveLength(2));
         expect(placements[1]).toMatchObject({ accountId: requester.id, status: 200 });
-        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBeNull();
+        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBe(origin.id);
+        expect((await readAsOriginReader()).statusCode).toBe(200);
 
         await vi.waitFor(() => {
             const option = screen.findByTestId(`document-shared-folder.option.${folder.id}`);

@@ -102,7 +102,8 @@ export function useDocumentSharedFolderSections(
       retirePresentationNotice(noticeKey);
       setBusy(true);
       setErrorMessage(null);
-      const previousFolderId = currentFolder?.id ?? null;
+      let previousFolderId: string | null = null;
+      let previousFolderName: string | undefined;
       let gained: readonly ArtifactSharedFolderPersonV1[] = [];
       let lost: readonly ArtifactSharedFolderPersonV1[] = [];
       try {
@@ -114,7 +115,11 @@ export function useDocumentSharedFolderSections(
           }
           gained = preview.value.accessGained ?? [];
           lost = preview.value.accessLost;
-          if (!await confirmSharedFolderAccessChange(currentFolder?.name, preview.value)) return;
+          previousFolderId = preview.value.currentFolderId;
+          previousFolderName = currentFolder?.id === previousFolderId
+            ? currentFolder.name
+            : folders?.items.find(folder => folder.id === previousFolderId)?.name;
+          if (!await confirmSharedFolderAccessChange(previousFolderName, preview.value)) return;
         }
         const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId,
           { shownAccountIds: undoing ? undoing.restores : gained.map((person) => person.accountId) });
@@ -125,9 +130,9 @@ export function useDocumentSharedFolderSections(
         const destination = placed.value.folder;
         setCurrentFolder(destination);
         showKeyPreparation(placed.value.keyPreparation, undefined, placed.value.accessWaiting);
-        const subject = destination ?? currentFolder;
-        if (!undoing && subject) showMoveNotice({
-          name: subject.name,
+        const name = destination?.name ?? previousFolderName;
+        if (!undoing && name) showMoveNotice({
+          name,
           movedInto: destination !== null,
           gained,
           undo: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }),
@@ -136,7 +141,7 @@ export function useDocumentSharedFolderSections(
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, noticeKey, scope, showKeyPreparation, showMoveNotice],
+    [artifactId, busy, currentFolder, folders, noticeKey, scope, showKeyPreparation, showMoveNotice],
   );
 
   const createFolder = React.useCallback(async (name: string) => {
