@@ -269,7 +269,14 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
         dataEncryptionKey: null, share: null, responsibleAccountId: null, responsibleAccount: null,
         effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities } });
     for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, { select: () => ({ body: { session: row } }) });
-    homes.answer(serverId, `PATCH /v2/sessions/${sessionId}`, { select: input => {
+    let refuseUndo: ReturnType<typeof createDeferred<void>> | null = null;
+    const undoReachedHome = createDeferred<void>();
+    homes.answer(serverId, `PATCH /v2/sessions/${sessionId}`, { select: async input => {
+        if (refuseUndo) {
+            undoReachedHome.resolve();
+            await refuseUndo.promise;
+            return { status: 500, body: { error: 'internal_error' } };
+        }
         const patch = SessionMetadataOwnerPatchV1Schema.parse(input);
         expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
         row = { ...row, ownerMetadata: patch.ownerMetadata, metadata: patch.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1,
@@ -387,7 +394,8 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
         }
         const screen = await renderScreen(React.createElement(Card));
         return { getCurrent: () => latest, text: screen.getTextContent, unmount: async () => { await act(async () => screen.tree.unmount()); },
-            chooseAlways: () => screen.pressByTestId('capability-enable-always') };
+            chooseAlways: () => screen.pressByTestId('capability-enable-always'),
+            hasSessionUndo: () => screen.findByTestId('capability-enable-undo-session') !== null };
     };
     let hook = await mount(approval);
     await vi.waitFor(() => {
@@ -485,11 +493,50 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
         expect(resolveReachV1(readRules(), context).enabled).toBe(false);
         if (!tray && choice !== 'remount') { await hook.unmount(); hook = await mount(settled); }
         await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+        const mirror = choice === 'remount' ? await mount(settled) : null;
+        const staleUndo = mirror?.getCurrent().undoSession;
+        if (mirror) {
+            expect(hook.hasSessionUndo()).toBe(true);
+            expect(mirror.hasSessionUndo()).toBe(true);
+            const refusal = createDeferred<void>();
+            refuseUndo = refusal;
+            const version = row.metadataVersion;
+            const undo = hook.getCurrent().undoSession();
+            try {
+                await undoReachedHome.promise;
+                await act(async () => { expect(await mirror.getCurrent().undoSession()).toMatchObject({ ok: false }); });
+            } finally {
+                refusal.resolve();
+                await act(async () => { await undo; });
+                refuseUndo = null;
+            }
+            expect(row.metadataVersion).toBe(version);
+            expect(mirror.hasSessionUndo()).toBe(true);
+        }
         await act(async () => { expect(await hook.getCurrent().undoSession()).toMatchObject({ ok: true, result: { ok: true, state: 'inherit' } }); });
         if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected Plain Session owner metadata after Undo');
         expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: row.ownerMetadata.v }))
             .toMatchObject(skillRevision ? { skillSelectionV1: { forceIncludeSkillIds: [] } }
                 : { mcpSelectionV1: { forceIncludeServerIds: [] } });
+        if (mirror && staleUndo) {
+            const reenable = await executor.execute('session.capabilities.set', {
+                ...requested, reason: undefined,
+            }, { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                defaultSessionId: sessionId, defaultSessionMachineId: 'machine', serverIdentityId });
+            expect(reenable).toMatchObject({ ok: true, result: { ok: true, state: 'on' } });
+            const version = row.metadataVersion;
+            expect(hook.hasSessionUndo()).toBe(false);
+            expect(mirror.hasSessionUndo()).toBe(false);
+            expect(mirror.text()).toContain('capabilities.session.ask.undone');
+            await hook.unmount();
+            await mirror.unmount();
+            hook = await mount(settled);
+            expect(hook.hasSessionUndo()).toBe(false);
+            expect(hook.text()).toContain('capabilities.session.ask.undone');
+            await act(async () => { expect(await staleUndo()).toMatchObject({ ok: false }); });
+            expect(row.metadataVersion).toBe(version);
+            expect(ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifact.id)!))).toEqual(settled);
+        }
     }
 });
 

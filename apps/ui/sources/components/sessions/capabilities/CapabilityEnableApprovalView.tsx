@@ -95,6 +95,13 @@ export function describeCapabilityEnableSettled(
           testID: 'capability-enable-retry-always',
         },
       };
+    case 'session_undone':
+      return {
+        tone: 'allowed',
+        text: allowed,
+        meta: t('capabilities.session.ask.undone'),
+        action: null,
+      };
     case 'session_allowed':
       return {
         tone: 'allowed',
