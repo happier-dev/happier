@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "ID ustawienia wstępnego (nie udało się wyświetlić listy ustawień wstępnych)",
   "plugins.triage.surface.actions.field.promptNone": "Bez promptu",
   "plugins.triage.surface.actions.field.promptMissing": "Promptu nie ma już w bibliotece",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Wymaga istniejącej sesji",
   "plugins.triage.surface.session.profileMissing": "Ustawienie wstępne tej akcji już nie istnieje, więc nic nie uruchomiono. Wybierz inne w „Skonfiguruj akcje”.",
   "plugins.triage.surface.session.profileUnavailable": "Happier nie mógł odczytać Twoich ustawień wstępnych, więc nic nie uruchomiono. Spróbuj ponownie za chwilę.",
   "plugins.triage.surface.session.promptMissing": "Prompt tej akcji już nie istnieje w bibliotece, więc nic nie uruchomiono. Wybierz inny w „Skonfiguruj akcje”.",

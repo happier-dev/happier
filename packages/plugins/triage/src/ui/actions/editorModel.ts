@@ -1,3 +1,4 @@
+import { isPromptInvocationAvailable } from '@happier-dev/plugin-sdk/actions';
 import {
   hasTriageActionInstructionSourceV1,
   isTriageActionTargetOfferableV1,
@@ -9,6 +10,7 @@ import { TRIAGE_WORKSPACE_MODES_V1 } from '../../sessions/entrySessionWorkspace.
 import { TRIAGE_ACTION_DELIVERIES_V1 } from '../../settings/actions.js';
 import { TRIAGE_ACTION_SUBJECTS_V1, TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageActionSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriagePromptInvocationOptionV1 } from '../../sessions/actionResolution.js';
 import type { TriageActionEditorDraftV1 } from './actionsCommand.js';
 
 /**
@@ -53,25 +55,27 @@ export type TriagePromptInvocationEditorOptionV1 = Readonly<{
  * The held reference is retained even when it is absent from the returned
  * rows. Only `complete` is authoritative enough to label that absence as
  * deleted; `truncated` and an unavailable read (`null`) show the stable id the
- * action still holds.
+ * action still holds. A shortcut that works only in a Session says so, because
+ * a configured action can start in a new Session or go to an existing one.
  */
 export function triagePromptInvocationEditorOptionsV1(input: Readonly<{
   heldInvocationId: string | null;
-  invocations: readonly Readonly<{
-    id: string;
-    token: string;
-    title: string;
-    allowArgs: boolean;
-  }>[];
+  invocations: readonly TriagePromptInvocationOptionV1[];
   coverage: 'complete' | 'truncated' | null;
   noPromptLabel: string;
   missingPromptLabel: string;
+  sessionOnlyPromptLabel: string;
 }>): readonly TriagePromptInvocationEditorOptionV1[] {
-  const rows = input.invocations.map((invocation) => ({
-    value: invocation.id,
-    label: `${invocation.token} — ${invocation.title}`,
-  }));
   const held = input.heldInvocationId;
+  const rows = input.invocations.map((invocation) => {
+    const label = `${invocation.token} — ${invocation.title}`;
+    return {
+      value: invocation.id,
+      label: isPromptInvocationAvailable(invocation, { sessionId: null })
+        ? label
+        : `${label} (${input.sessionOnlyPromptLabel})`,
+    };
+  });
   const missing = held !== null && !rows.some((row) => row.value === held)
     ? [{
       value: held,

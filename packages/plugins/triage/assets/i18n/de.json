@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "ID der Voreinstellung (deine Voreinstellungen konnten nicht aufgelistet werden)",
   "plugins.triage.surface.actions.field.promptNone": "Kein Prompt",
   "plugins.triage.surface.actions.field.promptMissing": "Prompt nicht mehr in deiner Bibliothek vorhanden",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Erfordert eine bestehende Session",
   "plugins.triage.surface.session.profileMissing": "Die Voreinstellung dieser Aktion existiert nicht mehr. Es wurde nichts gestartet. Wähle unter „Aktionen konfigurieren“ eine andere aus.",
   "plugins.triage.surface.session.profileUnavailable": "Happier konnte deine Voreinstellungen nicht lesen. Es wurde nichts gestartet. Versuche es gleich noch einmal.",
   "plugins.triage.surface.session.promptMissing": "Der Prompt dieser Aktion existiert nicht mehr in deiner Prompt Library. Es wurde nichts gestartet. Wähle unter „Aktionen konfigurieren“ einen anderen aus.",

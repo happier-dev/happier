@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "ID della preimpostazione (impossibile elencare le tue preimpostazioni)",
   "plugins.triage.surface.actions.field.promptNone": "Nessun prompt",
   "plugins.triage.surface.actions.field.promptMissing": "Il prompt non è più nella tua libreria",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Richiede una sessione esistente",
   "plugins.triage.surface.session.profileMissing": "La preimpostazione di questa azione non esiste più, quindi non è stato avviato nulla. Scegline un’altra in Configura azioni.",
   "plugins.triage.surface.session.profileUnavailable": "Happier non è riuscito a leggere le tue preimpostazioni, quindi non è stato avviato nulla. Riprova tra un momento.",
   "plugins.triage.surface.session.promptMissing": "Il prompt di questa azione non esiste più nella libreria, quindi non è stato avviato nulla. Scegline un altro in Configura azioni.",

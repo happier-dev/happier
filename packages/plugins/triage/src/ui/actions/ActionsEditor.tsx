@@ -203,6 +203,10 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
       'plugins.triage.surface.actions.field.promptMissing',
       'Prompt no longer in your library',
     ),
+    sessionOnlyPromptLabel: translate(
+      'plugins.triage.surface.actions.field.promptRequiresSession',
+      'Requires an existing Session',
+    ),
   }), [held, invocations, translate]);
   const promptAllowsArgs = held !== null && (
     invocations.invocations.find((invocation) => invocation.id === held)?.allowArgs === true

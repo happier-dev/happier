@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "预设 ID（无法列出你的预设）",
   "plugins.triage.surface.actions.field.promptNone": "不使用提示词",
   "plugins.triage.surface.actions.field.promptMissing": "该提示词已不在你的提示词库中",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "需要已有的会话",
   "plugins.triage.surface.session.profileMissing": "此操作的预设已不存在，因此未启动任何内容。请在“配置操作”中另选一个。",
   "plugins.triage.surface.session.profileUnavailable": "Happier 无法读取你的预设，因此未启动任何内容。请稍后重试。",
   "plugins.triage.surface.session.promptMissing": "此操作的提示词已不在提示词库中，因此未启动任何内容。请在“配置操作”中另选一个。",

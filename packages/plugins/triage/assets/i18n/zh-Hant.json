@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "預設 ID（無法列出你的預設）",
   "plugins.triage.surface.actions.field.promptNone": "不使用提示詞",
   "plugins.triage.surface.actions.field.promptMissing": "該提示詞已不在你的提示詞庫中",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "需要已有的工作階段",
   "plugins.triage.surface.session.profileMissing": "此動作的預設已不存在，因此未啟動任何內容。請在「設定動作」中另選一個。",
   "plugins.triage.surface.session.profileUnavailable": "Happier 無法讀取你的預設，因此未啟動任何內容。請稍後再試。",
   "plugins.triage.surface.session.promptMissing": "此動作的提示詞已不在提示詞庫中，因此未啟動任何內容。請在「設定動作」中另選一個。",

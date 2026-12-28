@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "Preset id (your presets could not be listed)",
   "plugins.triage.surface.actions.field.promptNone": "No prompt",
   "plugins.triage.surface.actions.field.promptMissing": "Prompt no longer in your library",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Requires an existing Session",
   "plugins.triage.surface.session.profileMissing": "This action’s preset no longer exists, so nothing was started. Pick another one in Configure actions.",
   "plugins.triage.surface.session.profileUnavailable": "Happier could not read your presets, so nothing was started. Try again in a moment.",
   "plugins.triage.surface.session.promptMissing": "This action’s prompt no longer exists in your Prompt Library, so nothing was started. Pick another one in Configure actions.",

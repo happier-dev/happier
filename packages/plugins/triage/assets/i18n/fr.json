@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "ID du préréglage (impossible de lister tes préréglages)",
   "plugins.triage.surface.actions.field.promptNone": "Aucun prompt",
   "plugins.triage.surface.actions.field.promptMissing": "Ce prompt n’est plus dans ta bibliothèque",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Nécessite une session existante",
   "plugins.triage.surface.session.profileMissing": "Le préréglage de cette action n’existe plus, rien n’a donc été démarré. Choisis-en un autre dans Configurer les actions.",
   "plugins.triage.surface.session.profileUnavailable": "Happier n’a pas pu lire tes préréglages, rien n’a donc été démarré. Réessaie dans un instant.",
   "plugins.triage.surface.session.promptMissing": "Le prompt de cette action n’existe plus dans ta bibliothèque, donc rien n’a été démarré. Choisis-en un autre dans Configurer les actions.",

@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "ID da predefinição (não foi possível listar as suas predefinições)",
   "plugins.triage.surface.actions.field.promptNone": "Sem prompt",
   "plugins.triage.surface.actions.field.promptMissing": "O prompt já não está na sua biblioteca",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Requer uma sessão existente",
   "plugins.triage.surface.session.profileMissing": "A predefinição desta ação já não existe, por isso nada foi iniciado. Escolha outra em Configurar ações.",
   "plugins.triage.surface.session.profileUnavailable": "O Happier não conseguiu ler as suas predefinições, por isso nada foi iniciado. Tente novamente dentro de momentos.",
   "plugins.triage.surface.session.promptMissing": "O prompt desta ação já não existe na sua biblioteca, por isso nada foi iniciado. Escolha outro em Configurar ações.",

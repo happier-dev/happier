@@ -1,4 +1,5 @@
 import { isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { PromptInvocationAvailabilityV1Schema, type PromptInvocationAvailabilityV1 } from '@happier-dev/plugin-sdk/actions';
 import { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSourceInstanceRefV1, TriageSourceWorkflowSubjectV1, TriageSessionHandoffInputV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
@@ -347,6 +348,7 @@ export type TriagePromptInvocationOptionV1 = Readonly<{
     token: string;
     title: string;
     allowArgs: boolean;
+    availableIn: PromptInvocationAvailabilityV1;
 }>;
 
 export type TriagePromptInvocationsReadV1 =
@@ -375,7 +377,8 @@ export async function readTriagePromptInvocationsV1(
         if (!isRecord(item)) continue;
         const id = readNonEmptyString(item.id);
         const token = readNonEmptyString(item.token);
-        if (id === null || token === null) continue;
+        const availability = PromptInvocationAvailabilityV1Schema.safeParse(item.availableIn);
+        if (id === null || token === null || !availability.success) continue;
         // A missing title is not a missing invocation: the token is what a
         // person types and it is enough to recognise one by.
         invocations.push({
@@ -383,6 +386,7 @@ export async function readTriagePromptInvocationsV1(
             token,
             title: readNonEmptyString(item.title) ?? token,
             allowArgs: item.allowArgs === true,
+            availableIn: availability.data,
         });
     }
     return {

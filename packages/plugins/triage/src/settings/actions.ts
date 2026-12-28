@@ -1161,21 +1161,6 @@ function parseStoredTriageActionsV1(
         // Two rows claiming one id would make every later edit ambiguous.
         if (actionId === null || ids.has(actionId)) return unreadable;
         ids.add(actionId);
-        // Earlier writers persisted every builtin on a catalog edit. Advance
-        // the old stock shape, including its seed reference, before parsing it
-        // as a user-authored composition.
-        const { target } = stored;
-        if (actionId === stockReview.actionId && stored.label === stockReview.label
-            && stored.enabled === stockReview.enabled && stored.profileId === stockReview.profileId
-            && stored.workspaceMode === stockReview.workspaceMode && stored.savedDefaults === undefined
-            && stored.appliesTo.length === 1 && stored.appliesTo[0] === stockReview.appliesTo[0]
-            && target.kind === 'agent' && target.delivery === 'compose'
-            && target.promptInvocationId === null && target.promptArgsText === undefined
-            && (target.seededFallbackInstruction === undefined
-                || target.seededFallbackInstruction === stockReview.target.seededFallbackInstruction)) {
-            actions.push(stockReview);
-            continue;
-        }
         const parsed = readAction(actionId, {
             label: stored.label,
             enabled: stored.enabled,

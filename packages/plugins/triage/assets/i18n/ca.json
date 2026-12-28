@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "ID del preajust (no s’han pogut llistar els teus preajustos)",
   "plugins.triage.surface.actions.field.promptNone": "Sense prompt",
   "plugins.triage.surface.actions.field.promptMissing": "El prompt ja no és a la teva biblioteca",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Requereix una sessió existent",
   "plugins.triage.surface.session.profileMissing": "El preajust d’aquesta acció ja no existeix, així que no s’ha iniciat res. Tria’n un altre a Configura accions.",
   "plugins.triage.surface.session.profileUnavailable": "Happier no ha pogut llegir els teus preajustos, així que no s’ha iniciat res. Torna-ho a provar d’aquí a un moment.",
   "plugins.triage.surface.session.promptMissing": "El prompt d’aquesta acció ja no existeix a la teva biblioteca, així que no s’ha iniciat res. Tria’n un altre a Configura accions.",

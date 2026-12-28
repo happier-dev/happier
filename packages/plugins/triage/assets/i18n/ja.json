@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "プリセット ID（プリセットを一覧できませんでした）",
   "plugins.triage.surface.actions.field.promptNone": "プロンプトなし",
   "plugins.triage.surface.actions.field.promptMissing": "このプロンプトはライブラリにありません",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "既存のセッションが必要です",
   "plugins.triage.surface.session.profileMissing": "このアクションのプリセットは存在しなくなったため、何も開始されませんでした。「アクションを設定」で別のものを選んでください。",
   "plugins.triage.surface.session.profileUnavailable": "Happier はプリセットを読み取れなかったため、何も開始されませんでした。しばらくしてからもう一度お試しください。",
   "plugins.triage.surface.session.promptMissing": "このアクションのプロンプトはライブラリに存在しなくなったため、何も開始されませんでした。「アクションを設定」で別のものを選んでください。",

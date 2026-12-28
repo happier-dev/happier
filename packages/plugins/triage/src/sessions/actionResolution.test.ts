@@ -14,6 +14,7 @@ import {
     resolveTriageActionReferencesV1,
     type TriageActionResolutionHostV1,
 } from './actionResolution.js';
+import { triagePromptInvocationEditorOptionsV1 } from '../ui/actions/editorModel.js';
 import type { TriageActionV1 } from '../settings/actions.js';
 
 /**
@@ -408,25 +409,36 @@ describe('a profile absent from a bounded answer', () => {
 });
 
 describe('readTriagePromptInvocationsV1', () => {
-    it('carries complete inventory coverage to the editor', async () => {
+    it('says which offered shortcut works only in a Session', async () => {
         const { host } = createHost({
             [TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1]: {
-                items: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: true }],
+                items: [
+                    { id: 'global', token: '/review', title: 'Review', allowArgs: true, availableIn: 'global' },
+                    { id: 'session', token: '/follow-up', title: 'Follow up', allowArgs: false, availableIn: 'session_only' },
+                ],
                 coverage: 'complete',
             },
         });
+        const read = await readTriagePromptInvocationsV1(host);
+        if (read.status !== 'read') throw new Error('Expected prompt inventory');
+        const options = {
+            ...read,
+            noPromptLabel: 'No prompt',
+            missingPromptLabel: 'Prompt no longer in your library',
+            sessionOnlyPromptLabel: 'Requires an existing Session',
+        };
 
-        expect(await readTriagePromptInvocationsV1(host)).toEqual({
-            status: 'read',
-            coverage: 'complete',
-            invocations: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: true }],
-        });
+        expect(triagePromptInvocationEditorOptionsV1({ ...options, heldInvocationId: null })).toEqual([
+            { value: '', label: 'No prompt' },
+            { value: 'global', label: '/review — Review' },
+            { value: 'session', label: '/follow-up — Follow up (Requires an existing Session)' },
+        ]);
     });
 
     it('keeps absence inconclusive when the inventory is truncated', async () => {
         const { host } = createHost({
             [TRIAGE_PROMPT_INVOCATIONS_LIST_ACTION_ID_V1]: {
-                items: [{ id: 'prompt-1', token: '/review', title: 'Review' }],
+                items: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: false, availableIn: 'global' }],
                 coverage: 'truncated',
             },
         });

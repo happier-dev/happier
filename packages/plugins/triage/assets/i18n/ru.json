@@ -157,6 +157,7 @@
   "plugins.triage.surface.actions.field.profileIdRaw": "ID набора настроек (не удалось получить список наборов)",
   "plugins.triage.surface.actions.field.promptNone": "Без промпта",
   "plugins.triage.surface.actions.field.promptMissing": "Промпта больше нет в библиотеке",
+  "plugins.triage.surface.actions.field.promptRequiresSession": "Требуется существующий сеанс",
   "plugins.triage.surface.session.profileMissing": "Набора настроек для этого действия больше нет, поэтому ничего не запущено. Выберите другой в «Настроить действия».",
   "plugins.triage.surface.session.profileUnavailable": "Happier не смог прочитать ваши наборы настроек, поэтому ничего не запущено. Попробуйте ещё раз.",
   "plugins.triage.surface.session.promptMissing": "Промпта этого действия больше нет в библиотеке, поэтому ничего не запущено. Выберите другой в «Настроить действия».",

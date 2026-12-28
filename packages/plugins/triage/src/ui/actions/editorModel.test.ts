@@ -112,9 +112,10 @@ describe('the draft a person is editing', () => {
     it('claims a configured prompt was deleted only from a complete inventory', () => {
         const base = {
             heldInvocationId: 'prompt-outside-window',
-            invocations: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: false }],
+            invocations: [{ id: 'prompt-1', token: '/review', title: 'Review', allowArgs: false, availableIn: 'global' }],
             noPromptLabel: 'No prompt',
             missingPromptLabel: 'Prompt no longer in your library',
+            sessionOnlyPromptLabel: 'Requires an existing Session',
         } as const;
 
         expect(triagePromptInvocationEditorOptionsV1({

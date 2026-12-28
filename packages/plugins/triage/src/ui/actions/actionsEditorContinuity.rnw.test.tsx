@@ -149,7 +149,7 @@ describe('action editor draft settlement', () => {
     let current = false;
     const result = (action: string, label: string) => action === 'sessions.spawn.profiles.list'
       ? { coverage: 'complete', items: [{ id: 'profile', name: label }] }
-      : { coverage: 'complete', items: [{ id: 'prompt', token: '/prompt', title: label, allowArgs: false }] };
+      : { coverage: 'complete', items: [{ id: 'prompt', token: '/prompt', title: label, allowArgs: false, availableIn: 'global' }] };
     const surface = defineUiSurface(() => {
       const profiles = useTriageLaunchProfiles();
       const invocations = useTriagePromptInvocations();
