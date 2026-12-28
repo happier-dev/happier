@@ -371,9 +371,12 @@ describe('hosted deployment admission', () => {
         vi.unstubAllGlobals();
     });
 
-    it.each(apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({ target, mode }))))(
-        'deploys the checked $target.kind target with Home custody on a $mode Account', async ({ target, mode }) => {
-            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+    it.each([
+        ...apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({ target, mode, brokerAddress: 'present' as const }))),
+        { target: apiTargets.find(target => target.kind === 'vercel')!, mode: 'plain', brokerAddress: 'absent' },
+    ] as const)(
+        'deploys the checked $target.kind target with Home custody on a $mode Account (Broker address $brokerAddress)', async ({ target, mode, brokerAddress }) => {
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerAddress === 'present' ? 'https://private-broker.invalid' : undefined);
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture-submit-token');
             vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', undefined);
             await withHostedDeploymentFixture(async ({ account, source, createEnvironment, post, other }) => {
