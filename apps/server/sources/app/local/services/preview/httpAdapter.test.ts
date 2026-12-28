@@ -424,6 +424,38 @@ describe("local service preview HTTP adapter", () => {
         expect(JSON.stringify(sink.writeHead.mock.calls[0]?.[2])).not.toContain("Domain=");
     });
 
+    it.each(["rewrite", "omitted", "drop"] as const)("preserves browser default cookie paths with %s policy", async (cookiePolicy) => {
+        const cookiePreview: LocalServicePreviewResourceV1 = {
+            ...preview,
+            policy: cookiePolicy === "omitted" ? undefined : { ...preview.policy!, cookiePolicy },
+        };
+
+        for (const [path, upstreamCookie, expectedCookie] of [
+            ["/", "sid=root; HttpOnly", "sid=root; SameSite=Lax; HttpOnly"],
+            ["/admin/login", "sid=admin; HttpOnly", "sid=admin; SameSite=Lax; HttpOnly"],
+            ["/admin/login", "sid=admin; Path=relative; HttpOnly", "sid=admin; SameSite=Lax; HttpOnly"],
+        ]) {
+            const sink = createSink();
+            const writes: string[] = [];
+            await httpAdapterModule.proxyLocalServicePreviewHttpRequest({
+                preview: cookiePreview,
+                request: { method: "GET", path, search: "", headers: { host: "preview.example.test" }, body: chunks([]) },
+                response: sink,
+                openTunnel: async () => ({
+                    ...previewTunnelIdentity(),
+                    write: async (bytes) => { writes.push(new TextDecoder().decode(bytes)); },
+                    endWrite: vi.fn(),
+                    read: () => chunks(["HTTP/1.1 200 OK\r\n", `Set-Cookie: ${upstreamCookie}\r\n\r\n`]),
+                    close: vi.fn(),
+                    abort: vi.fn(),
+                }),
+            });
+
+            expect(writes.join("")).toContain(`GET ${path} HTTP/1.1\r\n`);
+            expect.soft(sink.writeHead.mock.calls[0]?.[2]?.["set-cookie"]).toBe(cookiePolicy === "drop" ? undefined : expectedCookie);
+        }
+    });
+
     it("rewrites multiple upstream set-cookie headers without comma-collapsing cookies", async () => {
         const mod = await loadHttpAdapterModule();
         expect(mod?.proxyLocalServicePreviewHttpRequest).toBeTypeOf("function");

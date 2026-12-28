@@ -46,9 +46,10 @@ function rewriteSetCookieHeader(input: Readonly<{
         retainedAttributes.push(attribute);
     }
 
+    const path = input.policy === "isolate" ? "/" : upstreamPath;
     return [
         nameValue,
-        `Path=${input.policy === "rewrite" ? normalizedPath(upstreamPath) : "/"}`,
+        ...(path?.startsWith("/") ? [`Path=${path}`] : []),
         "SameSite=Lax",
         ...retainedAttributes,
     ].join("; ");
