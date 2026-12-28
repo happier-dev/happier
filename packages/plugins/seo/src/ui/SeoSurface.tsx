@@ -14,6 +14,7 @@ import {
   useExecutePluginAction,
   usePluginHostApi,
   usePluginHostReadiness,
+  usePluginSurfaceActivity,
   useSurfaceContext,
   LoadingState,
   Action,
@@ -152,7 +153,8 @@ export function SeoSiteSurface(
   const words = useSeoWords();
   const { text } = words;
   const hostApi = usePluginHostApi();
-  const { revision: machineReadmission } = usePluginHostReadiness();
+  const { revision: machineReadmission, pending: machinePending } = usePluginHostReadiness();
+  const { active } = usePluginSurfaceActivity();
   const { accountEncryptionMode } = useSurfaceContext();
   const { siteId, initialSite } = props;
   const now = props.now ?? Date.now();
@@ -265,16 +267,33 @@ export function SeoSiteSurface(
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
     syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
+  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
+    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
+    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
+    const laterHistory = historyBaseline.siteId === siteId && historyBaseline.seen;
+    const crawlOrSyncChanged = laterHistory &&
+      (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
+    const deploymentsChanged = laterHistory && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds;
+    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
+      auditRevision: historyBaseline.auditRevision + Number(crawlOrSyncChanged),
+      reportRevision: historyBaseline.reportRevision + Number(crawlOrSyncChanged || deploymentsChanged) });
+  }
   const needsChecks = tab === 'growth';
   const [checks] = useSeoRead(
     needsChecks ? signal => exec<{ keywordMetric: boolean }>(SEO_ACTION_IDS.checksAvailability, {}, signal) : null,
     [exec, needsChecks],
   );
+  // Establish the opening history baseline before reading its projections. Later pushes
+  // invalidate only the projections whose inputs changed.
+  const historyReady = readsFromHome ? homeCrawls.kind !== 'loading' : !machinePending &&
+    (historyResource.value !== undefined || historyResource.error !== undefined);
+  const canReadPlaced = active && placement.read.kind !== 'loading';
+  const readReport = canReadPlaced && historyReady;
   // A Machine can come back with the same crawl and Search data. Reread its
   // placed Actions even when the history snapshot has nothing new to publish.
   const historyReadmission = cloud ? 0 : machineReadmission;
   const [reportRead, retryReport] = useSeoRead(
-    site
+    site && readReport
       ? (signal) =>
           exec<SeoReport>(
             SEO_ACTION_IDS.gscReport,
@@ -283,17 +302,19 @@ export function SeoSiteSurface(
           )
       : null,
     [exec, site?.id, historyBaseline.reportRevision, historyReadmission],
+    false,
+    site && JSON.stringify([SEO_ACTION_IDS.gscReport, site.serverId, siteId]),
   );
-  const finalSearchDay = reportRead.kind === 'ready' ? reportRead.value.latestFinalDate : null;
+  const hasSearchData = reportRead.kind === 'ready' && !!reportRead.value.latestFinalDate;
   const [countryChoices] = useSeoRead(
-    tab === 'overview' && site?.gscProperty && connectedAccount && finalSearchDay
+    readReport && tab === 'overview' && site?.gscProperty && connectedAccount && hasSearchData
       ? signal => exec<SeoCountryChoices>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount, countriesOnly: true }, signal)
       : null,
-    [exec, site?.id, site?.gscProperty, searchAccountId, finalSearchDay],
+    [exec, site?.id, site?.gscProperty, searchAccountId, historyBaseline.syncedAt],
     true,
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
-    site && connectedAccount && (device !== 'all' || country)
+    site && readReport && connectedAccount && (device !== 'all' || country)
       ? async signal => ({
         country, device, report: await exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
           ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
@@ -304,30 +325,14 @@ export function SeoSiteSurface(
     true,
   );
   const [auditRead, retryAudit] = useSeoRead(
-    site
+    site && canReadPlaced && (cloud || !machinePending)
       ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
       : null,
     [exec, site?.id, historyBaseline.auditRevision, historyReadmission],
+    false,
+    site && JSON.stringify([SEO_ACTION_IDS.audit, site.serverId, siteId]),
   );
 
-  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
-    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
-    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
-    const sameSite = historyBaseline.siteId === siteId;
-    const laterHistory = sameSite && historyBaseline.seen;
-    const firstHistory = sameSite && !historyBaseline.seen && site ? crawls : null;
-    const auditedCrawlId = auditRead.kind === 'ready' ? auditRead.value.crawl?.crawlId ?? null : null;
-    const firstAuditNeedsRefresh = firstHistory !== null && (syncedAt !== null || auditedCrawlId !== latestCrawlId);
-    // The full Report does not expose a Search sync or the successful crawl behind its opportunities.
-    const firstReportNeedsRefresh = firstHistory !== null && (syncedAt !== null || latestCrawlId !== null ||
-      firstHistory.items.some(item => item.deploymentId !== null));
-    const crawlOrSyncChanged = laterHistory &&
-      (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
-    const deploymentsChanged = laterHistory && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds;
-    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
-      auditRevision: historyBaseline.auditRevision + Number(firstAuditNeedsRefresh || crawlOrSyncChanged),
-      reportRevision: historyBaseline.reportRevision + Number(firstReportNeedsRefresh || crawlOrSyncChanged || deploymentsChanged) });
-  }
   const diffPaging = useSeoPagedRead<SeoDiff, string>(
     site && tab === 'audit' && auditMode === 'diff' && activeDiffCrawlId
       ? (after, signal) => exec(SEO_ACTION_IDS.crawlDiff, { siteId, crawlId: activeDiffCrawlId, ...(after ? { after } : {}) }, signal) : null,
@@ -674,7 +679,7 @@ export function SeoSiteSurface(
           searchFiltersEnabled={connectedAccount !== null && !!site.gscProperty}
           onConnectSearch={connectedAccount !== null && site.gscProperty ? undefined : () => void connectSource('gsc')}
           {...(comparedWith ? { comparedWith } : {})}
-          {...(country || (finalSearchDay && countryChoices.kind === 'ready') ? { countryFilter: {
+          {...(country || (hasSearchData && countryChoices.kind === 'ready') ? { countryFilter: {
             value: country, choices: countryChoices.kind === 'ready' ? countryChoices.value.countries ?? [] : [], onChange: setCountry,
           } } : {})}
           history={history}

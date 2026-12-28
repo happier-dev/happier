@@ -16,7 +16,7 @@ import type { projectCrawl } from '../crawlRepository.js';
 import type { AuditResult } from '../manifest.js';
 import type { SeoReport } from '../gsc.js';
 import { formatPercent } from './sources.js';
-import { formatSeoDay, formatSeoNumber, formatSeoSearchDay, formatSeoTimeUtc, formatSeoWeekdayDayUtc } from './seoIntlCache.js';
+import { formatSeoDay, formatSeoNumber, formatSeoSearchDay, formatSeoTime, formatSeoWeekdayDay } from './seoIntlCache.js';
 
 export type SeoCrawl = ReturnType<typeof projectCrawl>;
 export type SeoCrawlList = Readonly<{
@@ -74,9 +74,9 @@ export function formatMoment(
   words: SeoWords = ENGLISH_WORDS,
 ): string {
   const { text, locale } = words;
-  const time = formatSeoTimeUtc(at, locale);
-  if (searchDay(at) === searchDay(now)) return text('plugins.seo.ui.today2', 'Today, {time}', { time });
-  const day = formatSeoWeekdayDayUtc(at, locale);
+  const time = formatSeoTime(at, locale);
+  if (new Date(at).toDateString() === new Date(now).toDateString()) return text('plugins.seo.ui.today2', 'Today, {time}', { time });
+  const day = formatSeoWeekdayDay(at, locale);
   return `${day} · ${time}`;
 }
 

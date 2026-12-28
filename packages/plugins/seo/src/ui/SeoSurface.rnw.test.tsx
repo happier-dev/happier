@@ -16,6 +16,7 @@ import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } fr
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
 import { useSeoPrivateDeployLabels } from './historyReads.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
+import { createTriageEphemeralSharedScopeOriginFixture } from '../../../triage/src/ui/window/ephemeralSharedScope.test-support.js';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { saveSiteInput, sites } from '../sites.js';
@@ -1560,7 +1561,7 @@ describe('the site surface', () => {
     expect(readResource).toHaveBeenCalledTimes(1);
     const count = (localId: string) => executeAction.mock.calls.filter(([call]) =>
       (call.action as { localId: string }).localId === localId).length;
-    expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(1);
+    expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(0);
     expect.soft(count(SEO_ACTION_IDS.audit)).toBe(1);
     await act(async () => {
       const bytes = new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt: null }));
@@ -1571,11 +1572,11 @@ describe('the site surface', () => {
     }
   });
 
-  it('reconciles early Report, filtered Report and Audit with a newer first History snapshot', async () => {
+  it('reads the baseline and selected filter once after the first History snapshot', async () => {
     const boundary = handlers(false, []);
     const readHistory = Promise.withResolvers<typeof history>();
     let committed = false;
-    const audit = vi.fn(() => committed ? json(AUDIT) : json({ crawl: null, findings: [], extensions: [], sourceErrors: [] }));
+    const audit = vi.fn(() => json(AUDIT));
     const report = vi.fn((_device?: string) => committed ? json(REPORT)
       : json({ ...REPORT, daily: [], latestFinalDate: null, deploys: [] }));
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
@@ -1590,7 +1591,7 @@ describe('the site surface', () => {
       { siteId: 'site-fathom' });
     await settle(mounted, 'fathom.dev');
     await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Mobile' })));
-    expect(report.mock.calls).toEqual([[undefined], ['mobile']]);
+    expect(report).not.toHaveBeenCalled();
     expect(audit).toHaveBeenCalledOnce();
     expect(mounted.text()).not.toContain('11.7k');
 
@@ -1601,8 +1602,8 @@ describe('the site surface', () => {
     await settle(mounted, '11.7k');
     expect.soft(mounted.text()).toContain('11.7k');
     expect.soft(mounted.text()).toContain('Fix 3 critical with agent');
-    expect.soft(report.mock.calls).toEqual([[undefined], ['mobile'], [undefined], ['mobile']]);
-    expect(audit).toHaveBeenCalledTimes(2);
+    expect.soft(report.mock.calls).toEqual([[undefined], ['mobile']]);
+    expect(audit).toHaveBeenCalledOnce();
   }, 30000);
 
   it('reads the site, its history and audit, and asks the agent for the critical fix', async () => {
@@ -1625,6 +1626,87 @@ describe('the site surface', () => {
     await mounted.pressByName('Fix 3 critical with agent');
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).toMatchObject({ prompt: expect.stringContaining('seo-regressions'), skills: ['seo-regressions'] });
+  });
+
+  it('shows the Search numbers when only the crawl history could not be read', async () => {
+    mounted = await mountSeoSurface(
+      defineUiSurface(() => <SeoSiteSurface siteId={SITES[0]!.id} initialSite={SITES[0]!} now={NOW} />),
+      { ...handlers(false, []), readResource: () => { throw new PluginError({ code: 'history_read_failed' }); } },
+    );
+    await settle(mounted, '11.7k');
+  });
+
+  it('keeps the Overview on return and reads each distinct Site input once', async () => {
+    const account = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('machine');
+    const otherAccount = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('machine');
+    const boundary = handlers(false, []);
+    const site = SITES[0]!;
+    const otherSite = { ...site, id: 'other-site', displayName: 'Other site' };
+    let historyAnswer = Promise.withResolvers<typeof history>();
+    const refreshed = Promise.withResolvers<void>();
+    let holdRefresh = false;
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+        placement: { placement: { kind: 'machine', machineId: site.homeMachineId }, revision: 1 },
+        rebindPending: false,
+      });
+      if (holdRefresh && (localId === SEO_ACTION_IDS.audit || localId === SEO_ACTION_IDS.gscReport)) {
+        await refreshed.promise;
+        if (localId === SEO_ACTION_IDS.audit) return json({ crawl: null, findings: [], extensions: [], sourceErrors: [] });
+        return json(isCountryChoices(call.input) ? { countries: [] } : { ...REPORT, daily: [], latestFinalDate: null });
+      }
+      return boundary.executeAction(call);
+    });
+    const mount = (chosen = site, scope = account) => mountSeoSurface(
+      defineUiSurface(() => <SeoSiteSurface siteId={chosen.id} initialSite={chosen} now={NOW} />),
+      { ...boundary, executeAction, readResource: () => historyAnswer.promise,
+        watchResource: () => ({ digest: history.digest }) },
+      undefined, 'e2ee', true, undefined, scope,
+    );
+    const inputs = (id: string) => executeAction.mock.calls
+      .filter(([{ action }]) => (action as { localId?: string }).localId === id)
+      .map(([call]) => call.input);
+
+    mounted = await mount();
+    await settle(mounted, 'History on dev-box-2');
+    await act(async () => historyAnswer.resolve(history));
+    await settle(mounted, '11.7k');
+    expect(mounted.text()).toContain('Fix 3 critical with agent');
+    expect.soft(inputs(SEO_ACTION_IDS.gscReport)).toEqual([
+      { siteId: site.id },
+      { siteId: site.id, connectedAccount: { accountId: site.gscConnectedAccountId, service: gscServiceRef }, countriesOnly: true },
+    ]);
+    expect.soft(inputs(SEO_ACTION_IDS.audit)).toEqual([{ siteId: site.id }]);
+    await mounted.dispose();
+    mounted = undefined;
+
+    holdRefresh = true;
+    for (const [chosen, scope] of [[otherSite, account], [site, otherAccount]] as const) {
+      mounted = await mount(chosen, scope);
+      expect(mounted.text()).not.toContain('11.7k');
+      expect(mounted.text()).not.toContain('Fix 3 critical with agent');
+      await mounted.dispose();
+      mounted = undefined;
+    }
+
+    executeAction.mockClear();
+    historyAnswer = Promise.withResolvers<typeof history>();
+    mounted = await mount();
+    await settle(mounted, 'History on dev-box-2');
+    expect.soft(mounted.text()).toContain('11.7k');
+    expect.soft(mounted.text()).toContain('Fix 3 critical with agent');
+    await act(async () => historyAnswer.resolve(history));
+    await vi.waitFor(() => expect(inputs(SEO_ACTION_IDS.audit)).toEqual([{ siteId: site.id }]));
+    expect(inputs(SEO_ACTION_IDS.gscReport)).toEqual([
+      { siteId: site.id },
+      { siteId: site.id, connectedAccount: { accountId: site.gscConnectedAccountId, service: gscServiceRef }, countriesOnly: true },
+    ]);
+    expect.soft(mounted.text()).toContain('11.7k');
+    await act(async () => refreshed.resolve());
+    expect(mounted.text()).not.toContain('11.7k');
+    await mounted.dispose();
+    mounted = undefined;
   });
 
   it('uses the rail site result without listing sites again', async () => {
@@ -1883,12 +1965,10 @@ describe('the site surface', () => {
     const { id: siteId, serverId, homeMachineId: machineId } = SITES[0]!;
     const label = Promise.withResolvers<Awaited<ReturnType<typeof boundary.readMachineDisplayName>>>();
     const readMachineDisplayName = vi.fn(() => label.promise);
-    // Hold History separately so its initial reconciliation cannot affect the Machine label check.
-    const readHistory = Promise.withResolvers<typeof history>();
     const executeAction = vi.fn((call: PluginUiTestkitExecuteActionInput) => boundary.executeAction(call));
     mounted = await mountSeo(() => <SeoSiteSurface siteId={siteId} now={NOW} />,
-      { ...boundary, readMachineDisplayName, executeAction, readResource: () => readHistory.promise });
-    await settle(mounted, 'Fix 3 critical with agent');
+      { ...boundary, readMachineDisplayName, executeAction });
+    await settle(mounted, '11.7k');
     expect(mounted.text()).toContain('11.7k');
     expect(mounted.text()).toContain('Fix 3 critical with agent');
     expect(mounted.text()).toContain('History on its home Machine');
@@ -3937,7 +4017,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         if (inspectionRequests === 1) throw new PluginError({ code: 'gsc_invalid_response' });
         return json({ inspectionResult: { indexStatusResult: { verdict: 'PASS',
           userCanonical: 'https://fathom.dev/pricing', googleCanonical: 'https://fathom.dev/plans',
-          lastCrawlTime: '2026-12-02T06:14:00Z', sitemap: [] } } });
+          lastCrawlTime: '2026-12-02T06:14:00Z', sitemap: [], crawledAs: 'MOBILE',
+          pageFetchState: 'SUCCESSFUL', indexingState: 'INDEXING_ALLOWED', robotsTxtState: 'FUTURE_ROBOTS_STATE' } } });
       }
       return boundary.executeAction(call);
     });
@@ -3971,5 +4052,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         connectedAccount: expect.objectContaining({ accountId: 'gsc-fathom' }) }),
     }));
     expect(await mounted.queryByRole('button', { name: 'Request indexing' })).toBeUndefined();
+    for (const fact of ['Mobile crawler', 'Fetched successfully', 'Indexing allowed', 'FUTURE_ROBOTS_STATE']) {
+      expect.soft(mounted.text()).toContain(fact);
+    }
   });
 });

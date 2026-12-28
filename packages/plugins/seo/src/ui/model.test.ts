@@ -10,6 +10,9 @@ import {
   fixCriticalIntent,
   fixIssueIntent,
   formatCompact,
+  formatDay,
+  formatMoment,
+  searchDay,
   growthView,
   overviewKpis,
   queryRow,
@@ -33,6 +36,16 @@ import {
   REPORT,
   SITES,
 } from './fixtures.testSupport.js';
+
+it('uses the local date and clock for moments, and preserves Search Console dates', () => {
+  const localMidnight = new Date(2026, 11, 28, 0, 0);
+  const localMorning = new Date(2026, 11, 28, 0, 24);
+  const localYesterday = new Date(2026, 11, 27, 23, 24);
+  expect(formatMoment(+localMorning, +localMidnight, { ...ENGLISH_WORDS, locale: 'en-GB' })).toBe('Today, 00:24');
+  expect(formatMoment(+localYesterday, +localMidnight, { ...ENGLISH_WORDS, locale: 'en-GB' })).not.toContain('Today');
+  expect(formatDay('2026-12-28', 'en-GB')).toBe('28 Dec');
+  expect(searchDay(Date.parse('2026-12-28T02:00:00Z'))).toBe('2026-12-27');
+});
 
 describe('the Overview numbers', () => {
   it('writes every number in the language of the App', () => {
@@ -270,7 +283,7 @@ describe('sites, crawls and banners', () => {
     );
     expect(rows[0]).toMatchObject({
       title: 'After v1.42 deploy',
-      subtitle: 'Today, 11:40 · 412 pages · 4f2a91c',
+      subtitle: expect.stringContaining(' · 412 pages · 4f2a91c'),
       state: { text: '3 critical' },
     });
     expect(rows[1]!.title).toBe('Scheduled crawl');

@@ -5,7 +5,7 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { defineUiSurface, type PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type { PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { RenderSurface, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
@@ -48,6 +48,7 @@ export async function mountSeoSurface(
   accountEncryptionMode?: 'plain' | 'e2ee',
   machineExecutionReady?: boolean,
   target?: SurfaceContext['target'],
+  ephemeralSharedScope?: PluginUiEphemeralSharedScope,
 ): Promise<MountedSeo> {
   let fixture: PluginUiTestkit | undefined;
   await act(async () => {
@@ -61,7 +62,7 @@ export async function mountSeoSurface(
         ...(accountEncryptionMode ? { accountEncryptionMode } : {}),
         ...(machineExecutionReady === undefined ? {} : { machineExecutionReady }),
       }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ...(ephemeralSharedScope ? { ephemeralSharedScope } : {}) }),
       handlers: {
         // The App says a plugin's own code from the plugin's language file.
         presentActionFailure: async ({ failure }) => {

@@ -5,7 +5,7 @@
 import { crawlerPurposes } from '../robots.js';
 import { seoCrawlGroup, type SeoFindingGroup } from '../checkRegistry.js';
 import type { SeoIssue } from './model.js';
-import { formatSeoTimeUtc, formatSeoDateUtc } from './seoIntlCache.js';
+import { formatSeoTime, formatSeoDate } from './seoIntlCache.js';
 import { ENGLISH_WORDS, type SeoWords } from './words.js';
 
 type Text = SeoWords['text'];
@@ -132,12 +132,39 @@ export type SeoInspection = Readonly<{
 
 const stringOf = (value: unknown) =>
   typeof value === 'string' && value.trim() ? value : null;
-const verdicts = (text: Text): Readonly<Record<string, string>> => ({
-  PASS: text('plugins.seo.ui.onGoogle', 'On Google'),
-  PARTIAL: text('plugins.seo.ui.onGoogleWithProblems', 'On Google, with problems'),
-  FAIL: text('plugins.seo.ui.notOnGoogle', 'Not on Google'),
-  NEUTRAL: text('plugins.seo.ui.excluded', 'Excluded'),
-});
+function inspectionState(code: string, text: Text): string {
+  switch (code) {
+    case 'MOBILE': return text('plugins.seo.ui.mobileCrawler', 'Mobile crawler');
+    case 'DESKTOP': return text('plugins.seo.ui.desktopCrawler', 'Desktop crawler');
+    case 'SUCCESSFUL': return text('plugins.seo.ui.fetchedSuccessfully', 'Fetched successfully');
+    case 'SOFT_404': return text('plugins.seo.ui.soft404', 'Page treated as missing (soft 404)');
+    case 'NOT_FOUND': return text('plugins.seo.ui.pageNotFound', 'Page not found (404)');
+    case 'ACCESS_DENIED': return text('plugins.seo.ui.fetchNeedsAuthentication', 'Authentication required (401)');
+    case 'ACCESS_FORBIDDEN': return text('plugins.seo.ui.fetchForbidden', 'Access forbidden (403)');
+    case 'BLOCKED_4XX': return text('plugins.seo.ui.fetchClientError', 'Client error (4xx)');
+    case 'SERVER_ERROR': return text('plugins.seo.ui.fetchServerError', 'Server error (5xx)');
+    case 'REDIRECT_ERROR': return text('plugins.seo.ui.fetchRedirectError', 'Redirect error');
+    case 'INTERNAL_CRAWL_ERROR': return text('plugins.seo.ui.fetchInternalCrawlError', 'Internal crawl error');
+    case 'INVALID_URL': return text('plugins.seo.ui.invalidInspectionUrl', 'Invalid URL');
+    case 'INDEXING_ALLOWED': return text('plugins.seo.ui.indexingAllowed', 'Indexing allowed');
+    case 'BLOCKED_BY_META_TAG': return text('plugins.seo.ui.indexingBlockedByMetaTag', 'Blocked by a meta tag');
+    case 'BLOCKED_BY_HTTP_HEADER': return text('plugins.seo.ui.indexingBlockedByHttpHeader', 'Blocked by an HTTP header');
+    case 'ALLOWED': return text('plugins.seo.ui.crawlAllowed', 'Crawling allowed');
+    case 'PASS': return text('plugins.seo.ui.onGoogle', 'On Google');
+    case 'PARTIAL': return text('plugins.seo.ui.onGoogleWithProblems', 'On Google, with problems');
+    case 'FAIL': return text('plugins.seo.ui.notOnGoogle', 'Not on Google');
+    case 'NEUTRAL': return text('plugins.seo.ui.excluded', 'Excluded');
+    case 'VERDICT_UNSPECIFIED':
+    case 'ROBOTS_TXT_STATE_UNSPECIFIED':
+    case 'INDEXING_STATE_UNSPECIFIED':
+    case 'PAGE_FETCH_STATE_UNSPECIFIED':
+    case 'CRAWLING_USER_AGENT_UNSPECIFIED': return text('plugins.seo.ui.unknown', 'Unknown');
+    case 'DISALLOWED':
+    case 'BLOCKED_BY_ROBOTS_TXT':
+    case 'BLOCKED_ROBOTS_TXT': return text('plugins.seo.ui.blockedByRobotsTxt', 'Blocked by robots.txt');
+    default: return code;
+  }
+}
 
 export function inspectionView(result: unknown, { text, locale }: SeoWords = ENGLISH_WORDS): SeoInspection {
   const root =
@@ -158,11 +185,10 @@ export function inspectionView(result: unknown, { text, locale }: SeoWords = ENG
     : [];
   const fact = (label: string, value: unknown) => {
     const shown = stringOf(value);
-    return shown ? [{ label, value: shown }] : [];
+    return shown ? [{ label, value: inspectionState(shown, text) }] : [];
   };
   return {
-    verdict:
-      verdicts(text)[stringOf(index.verdict) ?? ''] ?? text('plugins.seo.ui.unknown', 'Unknown'),
+    verdict: inspectionState(stringOf(index.verdict) ?? 'VERDICT_UNSPECIFIED', text),
     coverage: stringOf(index.coverageState),
     declaredCanonical: declared,
     googleCanonical: google,
@@ -173,7 +199,7 @@ export function inspectionView(result: unknown, { text, locale }: SeoWords = ENG
         ? [
             {
               label: text('plugins.seo.ui.lastCrawl', 'Last crawl'),
-              value: `${formatSeoDateUtc(Date.parse(lastCrawl), locale)} ${formatSeoTimeUtc(Date.parse(lastCrawl), locale)}`,
+              value: `${formatSeoDate(Date.parse(lastCrawl), locale)} ${formatSeoTime(Date.parse(lastCrawl), locale)}`,
             },
           ]
         : []),

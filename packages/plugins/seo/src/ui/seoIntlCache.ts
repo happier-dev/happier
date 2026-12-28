@@ -84,29 +84,27 @@ export function formatSeoSearchDay(at: number): string {
   return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
 }
 
-export function formatSeoTimeUtc(at: number, locale = 'en-US'): string {
+export function formatSeoTime(at: number, locale = 'en-US'): string {
   const formatter = getDateTimeFormatter(`time:${locale}`, locale, {
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
-    timeZone: 'UTC',
+    hourCycle: 'h23',
   });
-  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(11, 16);
+  return formatter ? formatter.format(at) : new Date(at).toTimeString().slice(0, 5);
 }
 
-export function formatSeoWeekdayDayUtc(at: number, locale = 'en-US'): string {
+export function formatSeoWeekdayDay(at: number, locale = 'en-US'): string {
   const formatter = getDateTimeFormatter(`weekdayDay:${locale}`, locale, {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
-    timeZone: 'UTC',
   });
-  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
+  return formatter ? formatter.format(at) : new Date(at).toDateString();
 }
 
-export function formatSeoDateUtc(at: number, locale = 'en-US'): string {
-  const formatter = getDateTimeFormatter(`date:${locale}`, locale, { dateStyle: 'medium', timeZone: 'UTC' });
-  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
+export function formatSeoDate(at: number, locale = 'en-US'): string {
+  const formatter = getDateTimeFormatter(`date:${locale}`, locale, { dateStyle: 'medium' });
+  return formatter ? formatter.format(at) : new Date(at).toDateString();
 }
 
 export function formatSeoNumber(value: number, locale = 'en-US', shape?: SeoNumberShape): string {

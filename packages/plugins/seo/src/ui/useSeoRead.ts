@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { projectPluginActionRejectionV1, usePluginTranslation, type PluginActionExecution } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1, usePluginTranslation, usePluginUiEphemeralSharedScope, type PluginActionExecution } from '@happier-dev/plugin-ui';
 import type { SeoWords } from './words.js';
 
 /** What a screen hands to `ActionFailure`: the App says the code in the person's language. */
@@ -32,28 +32,44 @@ export function useSeoRead<T>(
   read: ((signal: AbortSignal) => Promise<T>) | null,
   deps: readonly unknown[],
   resetOnRead = false,
+  retainKey?: string,
 ): [Read<T>, () => void, (value: T) => void] {
   const text = usePluginTranslation();
-  const [state, setState] = useState<Read<T>>({ kind: 'loading' });
+  const hostScope = usePluginUiEphemeralSharedScope();
+  const scope = retainKey === undefined ? null : hostScope;
+  const [state, setState] = useState<{ scope: typeof scope; key: typeof retainKey; read: Read<T> }>();
   const [attempt, setAttempt] = useState(0);
+  const receive = useCallback((value: T) => setState({ scope, key: retainKey, read: { kind: 'ready', value } }),
+    [scope, retainKey]);
   useEffect(() => {
-    if (!read) return;
-    if (resetOnRead) setState({ kind: 'loading' });
+    const lease = retainKey === undefined ? null : scope?.acquire(retainKey, () => {
+      const value: { latest?: T } = {};
+      return { value, retainWhenIdle: true, dispose: () => { delete value.latest; } };
+    });
+    if (lease?.value.latest !== undefined) receive(lease.value.latest);
+    else if (read && resetOnRead) setState({ scope, key: retainKey, read: { kind: 'loading' } });
+
+    if (!read) return () => lease?.release();
     const controller = new AbortController();
     read(controller.signal).then(
       (value) => {
-        if (!controller.signal.aborted) setState({ kind: 'ready', value });
+        if (controller.signal.aborted) return;
+        if (lease) lease.value.latest = value;
+        receive(value);
       },
       (error) => {
-        if (!controller.signal.aborted)
-          setState({ kind: 'failed', code: errorCode(error), failure: seoFailure(error, text) });
+        if (!controller.signal.aborted) setState({ scope, key: retainKey,
+          read: { kind: 'failed', code: errorCode(error), failure: seoFailure(error, text) } });
       },
     );
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      lease?.release();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller names the read's inputs.
-  }, [...deps, attempt, read === null, resetOnRead]);
-  return [state, useCallback(() => setAttempt((value) => value + 1), []),
-    useCallback((value: T) => setState({ kind: 'ready', value }), [])];
+  }, [...deps, attempt, read === null, resetOnRead, scope, retainKey]);
+  const current = state && state.scope === scope && state.key === retainKey ? state.read : { kind: 'loading' as const };
+  return [current, useCallback(() => setAttempt((value) => value + 1), []), receive];
 }
 
 /** A continuation belongs to the first page that supplied it. Keep prior rows visible during retries. */
