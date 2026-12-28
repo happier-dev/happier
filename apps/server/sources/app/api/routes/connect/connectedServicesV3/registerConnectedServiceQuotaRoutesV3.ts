@@ -2,8 +2,6 @@ import { z } from "zod/mini";
 
 import type { Fastify } from "../../../types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { db } from "@/storage/db";
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { parseBuiltInLegacyConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -22,25 +20,6 @@ import {
     ConnectedServiceUsageSourceOwnershipError,
     ProviderAccountUsagePayloadInvariantError,
 } from "../providerAccountUsage/types";
-
-async function readPlainAccount(accountId: string) {
-    const account = await db.account.findUnique({
-        where: { id: accountId },
-        select: {
-            publicKey: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-        },
-    });
-    const currentness = account
-        ? deriveAccountEncryptionCurrentnessFromRow(account)
-        : null;
-    return currentness?.status === "ready"
-        && currentness.currentness.encryptionMode === "plain"
-        ? account
-        : null;
-}
 
 export function registerConnectedServiceQuotaRoutesV3(app: Fastify): void {
     app.post("/v3/connect/:serviceId/profiles/:profileId/quotas", {
@@ -65,8 +44,6 @@ export function registerConnectedServiceQuotaRoutesV3(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const account = await readPlainAccount(request.userId);
-        if (!account) return reply.code(400).send({ error: "invalid-params" });
         if (request.body.content.t !== "plain") {
             return reply.code(400).send({ error: "invalid-params" });
         }

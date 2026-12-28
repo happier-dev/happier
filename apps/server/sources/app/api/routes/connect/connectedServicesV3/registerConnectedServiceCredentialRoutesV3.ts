@@ -115,7 +115,6 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
             metadata: prepared.metadata,
             expiresAt: prepared.expiresAt,
             storageMode: "plain",
-            incomingIdentity: prepared.incomingIdentity,
             allowProviderIdentityChange: request.body.reconnect?.allowProviderIdentityChange === true,
             ...(request.body.expectedCredentialRevision !== undefined
                 ? { expectedCredentialRevision: request.body.expectedCredentialRevision }

@@ -9,11 +9,9 @@ import {
     resolveLegacyServiceAccountTokenIdentityFields,
 } from "../qualifiedConnectedAccounts/identity";
 import {
-    deleteQualifiedConnectedServiceLegacyVendorToken,
     migrateQualifiedConnectedServiceCredentialInTx,
     mutateQualifiedConnectedServiceCredentialHealth,
     mutateQualifiedConnectedServiceCredentialInTx,
-    mutateQualifiedConnectedServiceLegacyVendorToken,
     readQualifiedConnectedServiceCredentialMutationBasisInTx,
     readQualifiedConnectedServiceCredential,
     type QualifiedCredentialMutationParams,
@@ -51,7 +49,6 @@ export type ConnectedServiceCredentialMutationParams = Readonly<{
     metadata: CredentialMetadata;
     expiresAt: Date | null;
     storageMode: "plain" | "sealed";
-    incomingIdentity: Readonly<{ providerEmail?: string | null; providerAccountId?: string | null }>;
     allowProviderIdentityChange: boolean;
     expectedCredentialRevision?: string | null;
     refreshLeaseOwnerId?: string;
@@ -308,24 +305,4 @@ export async function mutateConnectedServiceCredentialHealth(params: Readonly<{
         };
     }
     return result;
-}
-
-export async function mutateLegacyConnectedServiceVendorToken(params: Readonly<{
-    accountId: string;
-    vendor: string;
-}>): Promise<Readonly<{ status: "revision_required" }>> {
-    return await mutateQualifiedConnectedServiceLegacyVendorToken({
-        accountId: params.accountId,
-        vendor: params.vendor,
-    });
-}
-
-export async function deleteLegacyConnectedServiceVendorToken(params: Readonly<{
-    accountId: string;
-    vendor: string;
-}>): Promise<Readonly<{ status: "revision_required" }>> {
-    return await deleteQualifiedConnectedServiceLegacyVendorToken({
-        accountId: params.accountId,
-        vendor: params.vendor,
-    });
 }

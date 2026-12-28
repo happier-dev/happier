@@ -54,7 +54,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { connectRoutes } from "./connectRoutes";
 import { auth } from "@/app/auth/auth";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
-import { mutateConnectedServiceCredential, mutateLegacyConnectedServiceVendorToken } from "./credentials/mutation";
+import { mutateConnectedServiceCredential } from "./credentials/mutation";
 import {
     deleteQualifiedConnectedServiceCredentialForStorageMode,
 } from "./qualifiedConnectedAccounts/credentialRepository";
@@ -496,12 +496,11 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
         const base = {
             serviceId: "openai-codex", profileId: "work", token: new Uint8Array([1]),
             metadata: { v: 2, format: "account_scoped_v1", kind: "oauth", providerEmail: null, providerAccountId: null },
-            expiresAt: null, incomingIdentity: { providerEmail: null, providerAccountId: null }, allowProviderIdentityChange: false,
+            expiresAt: null, allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         } as const;
         await expect(mutateConnectedServiceCredential({ ...base, accountId: plain.id, storageMode: "sealed" })).resolves.toEqual({ status: "storage_mode_mismatch" });
         await expect(mutateConnectedServiceCredential({ ...base, accountId: e2ee.id, storageMode: "plain" })).resolves.toEqual({ status: "storage_mode_mismatch" });
-        await expect(mutateLegacyConnectedServiceVendorToken({ accountId: e2ee.id, vendor: "anthropic" })).resolves.toEqual({ status: "revision_required" });
         expect(await db.serviceAccountToken.count()).toBe(0);
     });
 
@@ -1109,10 +1108,6 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerEmail: null,
-                providerAccountId: null,
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         } as const;

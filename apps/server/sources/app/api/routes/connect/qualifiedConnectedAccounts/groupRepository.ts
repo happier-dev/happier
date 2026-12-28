@@ -1001,7 +1001,6 @@ export async function patchQualifiedConnectedAccountGroup(
         accountId: string;
         patch: unknown;
         expectedIncarnation?: string | null;
-        activeConnectedAccountId?: string | null;
     }>,
 ): Promise<QualifiedConnectedAccountGroupMutationResult> {
     const patch = QualifiedConnectedAccountGroupPatchV4Schema.parse(
@@ -1046,54 +1045,14 @@ export async function patchQualifiedConnectedAccountGroup(
             });
         }
         const active = readGroupActiveSelection(current);
-        const nextActive = params.activeConnectedAccountId === undefined ? active
-            : params.activeConnectedAccountId === null ? null : { connectedAccountId: params.activeConnectedAccountId };
-        const activeAccountChanged = params.activeConnectedAccountId !== undefined
-            && (params.activeConnectedAccountId !== current.activeConnectedAccountId
-                || current.activeTeamCredentialMemberKey !== null);
-        const nextStateJson = patch.state === undefined && !activeAccountChanged ? null
+        const nextStateJson = patch.state === undefined ? null
             : encodeQualifiedGroupStateForSelection({
                 currentStateJson: current.stateJson,
                 nextState: patch.state,
                 previous: active,
-                next: nextActive,
+                next: active,
             });
         const runtimeStateChanged = nextStateJson !== null && nextStateJson !== current.stateJson;
-        if (
-            params.activeConnectedAccountId !== undefined
-            && params.activeConnectedAccountId !== null
-        ) {
-            const activeMember = current.members.find((member) =>
-                member.credential?.connectedAccountId === params.activeConnectedAccountId);
-            if (!activeMember) return { status: "member_not_found" };
-            if (!activeMember.enabled) return { status: "member_disabled" };
-            if (
-                !activeMember.credential
-                || resolveQualifiedConnectedAccountStoredMetadata({
-                    rowId: activeMember.credential.id,
-                    metadata: activeMember.credential.metadata,
-                }).revisionSemantics === "legacy_unfenced"
-            ) {
-                return { status: "source_superseded" };
-            }
-            const runtimeBlocker =
-                readConnectedServiceManualActiveProfileRuntimeBlocker(
-                    parseStoredJson(
-                        ConnectedServiceAuthGroupMemberStateV1Schema,
-                        activeMember.stateJson,
-                    ),
-                    Date.now(),
-                );
-            if (
-                runtimeBlocker !== null
-                && patch.overrideRuntimeCooldown !== true
-            ) {
-                return {
-                    status: "runtime_cooldown",
-                    ...runtimeBlocker,
-                };
-            }
-        }
         const structuralChanged =
             patch.displayName !== undefined || patch.policy !== undefined;
         const updated = await tx.connectedServiceAuthGroup.updateMany({
@@ -1114,16 +1073,6 @@ export async function patchQualifiedConnectedAccountGroup(
                 ...(nextStateJson !== null
                     ? {
                         stateJson: nextStateJson,
-                    }
-                    : {}),
-                ...(activeAccountChanged
-                    ? {
-                        activeConnectedAccountId:
-                            params.activeConnectedAccountId,
-                        activeTeamCredentialMemberKey: null,
-                        activeProfileId: current.vendor === null
-                            ? null
-                            : params.activeConnectedAccountId,
                     }
                     : {}),
                 ...(structuralChanged

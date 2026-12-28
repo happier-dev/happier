@@ -103,10 +103,6 @@ async function createSealedLegacyCredential(params: Readonly<{
         },
         expiresAt: null,
         storageMode: "sealed",
-        incomingIdentity: {
-            providerAccountId: null,
-            providerEmail: null,
-        },
         allowProviderIdentityChange: false,
         expectedCredentialRevision: null,
     });

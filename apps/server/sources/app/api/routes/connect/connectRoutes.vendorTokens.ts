@@ -3,10 +3,6 @@ import { z } from "zod/mini";
 import { type Fastify } from "../../types";
 import { db } from "@/storage/db";
 import { parseIntEnv } from "@/config/env";
-import {
-    deleteLegacyConnectedServiceVendorToken,
-    mutateLegacyConnectedServiceVendorToken,
-} from "./credentials/mutation";
 import { ConnectedServiceCloudVendorKeySchema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { collectLegacyConnectedServiceVendorKeysFromRows } from "./legacyConnectedServiceVendors";
 import {
@@ -38,13 +34,7 @@ export function connectVendorTokenRoutes(app: Fastify) {
                 400: z.object({ error: z.literal("connect_credential_invalid") }),
             },
         },
-    }, async (request, reply) => {
-        const userId = request.userId;
-
-        await mutateLegacyConnectedServiceVendorToken({
-            accountId: userId,
-            vendor: request.params.vendor,
-        });
+    }, async (_request, reply) => {
         return reply.code(400).send({ error: "connect_credential_invalid" });
     });
 
@@ -77,13 +67,7 @@ export function connectVendorTokenRoutes(app: Fastify) {
                 400: z.object({ error: z.literal("connect_credential_invalid") }),
             },
         },
-    }, async (request, reply) => {
-        const userId = request.userId;
-
-        await deleteLegacyConnectedServiceVendorToken({
-            accountId: userId,
-            vendor: request.params.vendor,
-        });
+    }, async (_request, reply) => {
         return reply.code(400).send({ error: "connect_credential_invalid" });
     });
 

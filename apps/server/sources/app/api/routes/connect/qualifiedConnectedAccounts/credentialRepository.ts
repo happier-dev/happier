@@ -3337,28 +3337,6 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
         };
 }
 
-export async function mutateQualifiedConnectedServiceLegacyVendorToken(
-    _params: Readonly<{
-        accountId: string;
-        vendor: string;
-    }>,
-): Promise<Readonly<{
-    status: "revision_required";
-}>> {
-    return { status: "revision_required" };
-}
-
-export async function deleteQualifiedConnectedServiceLegacyVendorToken(
-    _params: Readonly<{
-        accountId: string;
-        vendor: string;
-    }>,
-): Promise<Readonly<{
-    status: "revision_required";
-}>> {
-    return { status: "revision_required" };
-}
-
 export function deleteQualifiedConnectedServiceCredential(
     params: Readonly<{
         accountId: string;

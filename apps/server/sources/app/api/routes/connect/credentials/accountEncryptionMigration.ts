@@ -114,10 +114,6 @@ function prepareSealedLegacyMigration(
                     ? new Date(item.metadata.expiresAt)
                     : null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerEmail: metadata.providerEmail,
-                providerAccountId: metadata.providerAccountId,
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision:
                 item.expectedCredentialRevision,

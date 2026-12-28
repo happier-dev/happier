@@ -78,8 +78,6 @@ export function connectConnectedServicesQuotasV2Routes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const account = await readE2eeAccount(request.userId);
-        if (!account) return reply.code(400).send({ error: "invalid-params" });
         try {
             await writeLegacyConnectedServiceQuotaCompatibilityRecord({
                 accountId: request.userId,

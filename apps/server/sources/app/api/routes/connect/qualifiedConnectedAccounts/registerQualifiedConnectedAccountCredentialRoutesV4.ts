@@ -14,7 +14,7 @@ import { QualifiedConnectedAccountCredentialDeleteResponseV4Schema, QualifiedCon
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupIncarnationV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue, parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { QualifiedConnectedAccountServiceListV4Schema, QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { formatBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
@@ -144,20 +144,6 @@ const GroupConflictResponseSchema = z.strictObject({
     generation: z.optional(z.number().check(z.int(), z.nonnegative())),
     resetAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
 });
-
-function parseOptionalCanonicalInteger(
-    value: string | undefined,
-): number | undefined {
-    if (value === undefined) return undefined;
-    if (!/^(0|[1-9]\d*)$/.test(value)) {
-        throw new Error("Expected canonical non-negative integer");
-    }
-    const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed)) {
-        throw new Error("Expected safe integer");
-    }
-    return parsed;
-}
 
 function parseOptionalQualifiedGroupIncarnation(
     value: string | undefined,
@@ -812,7 +798,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 QualifiedConnectedAccountGroupRefSchema,
                 request.query.group,
             );
-            expectedRuntimeStateRevision = parseOptionalCanonicalInteger(
+            expectedRuntimeStateRevision = parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue(
                 request.query.expectedRuntimeStateRevision,
             );
         } catch {
@@ -932,10 +918,10 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 QualifiedConnectedAccountGroupRefSchema,
                 request.query.group,
             );
-            expectedRuntimeStateRevision = parseOptionalCanonicalInteger(
+            expectedRuntimeStateRevision = parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue(
                 request.query.expectedRuntimeStateRevision,
             );
-            expectedGeneration = parseOptionalCanonicalInteger(
+            expectedGeneration = parseQualifiedConnectedAccountV4NonnegativeIntegerQueryValue(
                 request.query.expectedGeneration,
             );
             if (expectedGeneration === undefined) {

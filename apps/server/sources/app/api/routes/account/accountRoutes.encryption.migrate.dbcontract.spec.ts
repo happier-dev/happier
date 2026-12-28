@@ -527,11 +527,6 @@ async function createMigrationFixture() {
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerAccountId:
-                    "native-db-provider-account",
-                providerEmail: "native-db@example.com",
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         });

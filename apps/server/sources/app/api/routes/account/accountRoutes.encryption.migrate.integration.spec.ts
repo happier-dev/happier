@@ -2416,9 +2416,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerAccountId: "account-after-refresh",
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         });
@@ -3317,7 +3314,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             metadata: { v: 2, format: "account_scoped_v1", kind: "token", providerAccountId: "acct-old" },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: { providerAccountId: "acct-old" },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         })).resolves.toMatchObject({ status: "written" });
@@ -7225,9 +7221,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerAccountId: "acct-commit-last",
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         });

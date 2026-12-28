@@ -100,7 +100,6 @@ export function registerConnectedServiceCredentialRoutesV2(
       metadata,
       expiresAt: meta?.expiresAt ? new Date(meta.expiresAt) : null,
       storageMode: "sealed",
-      incomingIdentity: metadata,
       allowProviderIdentityChange: request.body.reconnect?.allowProviderIdentityChange === true,
       ...(request.body.expectedCredentialRevision !== undefined
         ? { expectedCredentialRevision: request.body.expectedCredentialRevision }
