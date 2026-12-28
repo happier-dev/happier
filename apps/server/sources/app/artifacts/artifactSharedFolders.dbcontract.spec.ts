@@ -26,6 +26,7 @@ import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { listDiscussions } from '@/app/discussions/queries';
 import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { listReviewsInTx } from '@/app/reviews/reviewListService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -34,6 +35,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { updateArtifact } from './artifactWriteService';
@@ -46,7 +48,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
 
     beforeAll(async () => {
         database = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-shared-folders-',
-            initEncrypt: true, env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' } });
+            initEncrypt: true, env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_SQL_TELEMETRY: '1' } });
     }, 180_000);
 
     afterAll(async () => { if (database) await database.close(); });
@@ -397,6 +399,69 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 accessLevel: 'view', createdByAccountId: owner!.id } });
             expect(await preview(admin!)).toMatchObject({ currentFolderId: folder.id, ...named });
         });
+    });
+
+    it('previews the same protected descendant refusal as reparenting, with batched reads', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain', firstName: 'Private reader' } });
+        const team = await db.team.create({ data: { name: 'Source Team', externalSharingPolicy: 'disabled',
+            memberships: { create: { accountId: owner.id, role: 'owner' } },
+        } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId: 'home', requestKey: randomUUID(), name: 'Protected source',
+            owner: { kind: 'team', teamId: team.id }, audience: [],
+        }));
+        if (!created.ok) throw new Error(created.error);
+        const destination = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Shared drafts' } });
+        await db.artifactSharedFolderGrant.create({ data: { folderId: destination.id, principalKind: 'account',
+            accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        await getOrCreateServerIdentityId();
+        const results = [];
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            for (const size of [2, 40]) {
+                const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Move me' } });
+                const nested = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Nested', parentId: folder.id } });
+                const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+                const kind = REVIEW_ARTIFACT_KIND_V1;
+                const items = Array.from({ length: size }, () => ({
+                    id: randomUUID(), accountId: owner.id, sharedFolderId: nested.id,
+                    kind: deriveArtifactStoredKindV1({ kind }), header: plain({ kind, title: 'Private review' }),
+                    body: plain({}), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                    headerVersion: 1, bodyVersion: 1,
+                }));
+                await db.artifact.createMany({ data: items });
+                await db.reviewMetadata.createMany({ data: items.map(item => ({
+                    artifactId: item.id, projectSourceId: created.source.id, subjectKind: 'comparison', sourceKind: 'direct',
+                    state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1000),
+                })) });
+                const request = async (method: 'POST' | 'PUT') => {
+                    let orm = 0;
+                    let descendantReads = 0;
+                    const stop = observePrismaRequests(db, { before({ model }) {
+                        orm++;
+                        if (model === 'Artifact' || model === 'ReviewMetadata') descendantReads++;
+                    } });
+                    try {
+                        const { result: response, summary } = await captureSqlTelemetry(() =>
+                            app.inject({ method, url: `/v1/artifact-folders/${folder.id}/parent`,
+                                headers: { 'x-test-user-id': owner.id,
+                                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                                payload: { parentId: destination.id },
+                            }));
+                        expect.soft(response.statusCode).toBe(403);
+                        expect.soft(response.json()).toEqual({ error: 'artifact_folder_access_forbidden' });
+                        return { orm, sql: summary?.sqlCount, descendantReads };
+                    } finally { stop(); }
+                };
+                results.push({ preview: await request('POST'), move: await request('PUT') });
+                expect((await db.artifactSharedFolder.findUniqueOrThrow({ where: { id: folder.id } })).parentId).toBeNull();
+            }
+        });
+        console.info('Folder reparent database counts', results);
+        expect(results.map(({ preview, move }) => ({
+            preview: preview.descendantReads, move: move.descendantReads,
+        }))).toEqual([{ preview: 2, move: 2 }, { preview: 2, move: 2 }]);
     });
 
     it('reports the same visible people in the preview and success of each move', async () => {

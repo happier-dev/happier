@@ -242,7 +242,7 @@ async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActo
     return preparation;
 }
 
-async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<FolderItemFacts[]> {
+async function readFolderItemsInTx(tx: Tx, folderId: string) {
     const { sql, identifier: name } = storageSql();
     const descendants = artifactFolderDescendantIdsSql(sql.sql`SELECT ${name('id')} FROM ${name('ArtifactSharedFolder')}
         WHERE ${name('id')} = ${folderId}`);
@@ -253,9 +253,12 @@ async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<Folde
     for (const ids of portableQueryChunks({ values: identities.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
         rows.push(...await tx.artifact.findMany({ where: { ...artifactVisibleWhere, id: { in: [...ids] } }, select: { ...artifactAccessFactsSelect(), writtenByOthers: true } }));
     }
-    const folderItems = rows.filter((row): row is typeof row & { accountId: string } =>
+    return rows.filter((row): row is typeof row & { accountId: string } =>
         row.accountId !== null && artifactKindAllowsFolderInheritance(row.kind));
-    return withArtifactAccessFactsInTx(tx, folderItems);
+}
+
+async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<FolderItemFacts[]> {
+    return withArtifactAccessFactsInTx(tx, await readFolderItemsInTx(tx, folderId));
 }
 
 function grantPrincipals(grants: readonly (Parameters<typeof projectResourceGrantRows>[0][number] & Readonly<{ teamGroup: Readonly<{ teamId: string }> | null }>)[]): PrincipalRefV1[] {
@@ -315,6 +318,7 @@ type AdmittedFolderMove = Readonly<{
     next: ArtifactSharedFolderPath;
     access: ResourceGrantAccess;
     destination?: ArtifactSharedFolderPath;
+    items?: Awaited<ReturnType<typeof readFolderItemsInTx>>;
 }>;
 
 async function admitArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove): Promise<FolderResult<AdmittedFolderMove>> {
@@ -335,7 +339,13 @@ async function admitArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove): Pro
     }
     if (source[0].parentId === input.parentId) return { ok: true, value: { source: openSource, next: openSource, access, destination, fullSource: source } };
     const next: ArtifactSharedFolderPath = [{ ...openSource[0], parentId: input.parentId }, ...(openDestination ?? [])];
-    return { ok: true, value: { source: openSource, next, access, destination, fullSource: source } };
+    const oldParents = pathPrincipals(source.slice(1));
+    const principals = pathPrincipals(destination ?? []).filter(principal => !oldParents.some(old => isDeepStrictEqual(old, principal)));
+    const items = principals.length > 0 ? await readFolderItemsInTx(tx, input.folderId) : undefined;
+    if (items && !await mayChangeFolderItemGrantsInTx(tx, { ...input, items, principals })) {
+        return { ok: false, error: 'artifact_folder_access_forbidden' };
+    }
+    return { ok: true, value: { source: openSource, next, access, destination, fullSource: source, items } };
 }
 
 /**
@@ -382,14 +392,11 @@ export async function moveArtifactSharedFolderInTx(tx: Tx, input: FolderMove): P
 }>> {
     const admitted = await admitArtifactSharedFolderMoveInTx(tx, input);
     if (!admitted.ok) return admitted;
-    const { source, next: path, access, destination, fullSource } = admitted.value;
+    const { source, next: path, access, destination, items } = admitted.value;
     if (source === path) return { ok: true, value: {
         folder: projectFolder(path, access, input.actorAccountId), prepare: [], accessGained: [],
     } };
-    const before = await readFolderItemAccessInTx(tx, input.folderId);
-    const oldParents = pathPrincipals(fullSource.slice(1));
-    const principals = pathPrincipals(destination ?? []).filter(principal => !oldParents.some(old => isDeepStrictEqual(old, principal)));
-    if (!await mayChangeFolderItemGrantsInTx(tx, { ...input, items: before, principals })) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    const before = await withArtifactAccessFactsInTx(tx, items ?? await readFolderItemsInTx(tx, input.folderId));
     await tx.artifactSharedFolder.update({ where: { id: input.folderId }, data: { parentId: input.parentId } });
     const after = await readFolderItemAccessInTx(tx, input.folderId);
     const prepare = await publishArtifactFolderAudienceChangeInTx(tx, { ...input, before, after });
