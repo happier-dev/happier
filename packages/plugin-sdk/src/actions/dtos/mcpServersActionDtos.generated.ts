@@ -230,6 +230,7 @@ export type McpServersActionResultById = {
         protocolVersion?: string | undefined;
         serverInfo?: ActionDtoShape_4840ba61c8b9e339;
         instructions?: string | undefined;
+        eventListFailure?: 'no_answer' | 'refused' | 'wrong_answer' | undefined;
         stderrTail?: string | undefined;
     };
     readonly "mcp.found.list": {
