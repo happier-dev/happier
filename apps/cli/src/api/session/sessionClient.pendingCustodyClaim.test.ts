@@ -372,4 +372,78 @@ describe('ApiSessionClient kept answers to an Agent request', () => {
     it('keeps the answers while the content of the Session is not ready', async () => {
         expect(await drain(() => {}, false)).toMatchObject({ applied: [], settled: [], left: 2 });
     });
+
+    it('fetches a kept answer once per pushed version, whichever feed is first', async () => {
+        vi.resetModules();
+        let reads = 0;
+        let hold: Promise<void> | null = null;
+        const emitWithAck = async (event: string) => {
+            if (event !== SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) return { ok: true };
+            reads += 1;
+            await hold;
+            return { ok: true, answer: null };
+        };
+        const sessionSocket = sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck });
+        const userSocket = userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'session-1' }));
+        const fixture = client as unknown as {
+            sessionSyncPendingInputServerContractResult: { pendingInputProtocolVersion: number };
+            materializationRuntime: { applyPendingQueueState(state: object): void };
+            updateRuntime: { handleUpdate(update: unknown, options: { source: 'session-scoped' | 'user-scoped' }): void };
+            pendingNativeAnswerDrain: Promise<void> | null;
+        };
+        const push = (pendingVersion: number, source: 'session-scoped' | 'user-scoped') => {
+            // The stubbed connection finishes its own start in between and offers no contract.
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            fixture.updateRuntime.handleUpdate({
+                id: `${source}-${pendingVersion}`, seq: pendingVersion, createdAt: 1,
+                body: { t: 'pending-changed', sid: 'session-1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion },
+            }, { source });
+        };
+        const idle = () => vi.waitFor(() => expect(fixture.pendingNativeAnswerDrain).toBeNull());
+        try {
+            expect([sessionSocket.connected, userSocket.connected]).toEqual([true, true]);
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            client.bindPendingNativeAnswerHandler(async () => 'applied');
+            await idle();
+            reads = 0;
+
+            push(7, 'session-scoped');
+            await idle();
+            push(7, 'user-scoped');
+            await idle();
+            expect(reads).toBe(1);
+
+            push(8, 'user-scoped');
+            await idle();
+            push(8, 'session-scoped');
+            await idle();
+            expect(reads).toBe(2);
+
+            // A claim answer carried version 9 first: its push still fetches the kept answer.
+            fixture.materializationRuntime.applyPendingQueueState({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 9 });
+            push(9, 'session-scoped');
+            await idle();
+            push(9, 'user-scoped');
+            await idle();
+            expect(reads).toBe(3);
+
+            // Version 11 arrives while the read for version 10 still runs.
+            let release!: () => void;
+            hold = new Promise<void>(resolve => { release = resolve; });
+            push(10, 'session-scoped');
+            await vi.waitFor(() => expect(reads).toBe(4));
+            push(10, 'user-scoped');
+            push(11, 'session-scoped');
+            push(11, 'user-scoped');
+            hold = null;
+            release();
+            await idle();
+            expect(reads).toBe(5);
+
+        } finally {
+            await client.close();
+        }
+    });
 });

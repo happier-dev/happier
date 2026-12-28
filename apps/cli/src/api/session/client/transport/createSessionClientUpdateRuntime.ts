@@ -72,6 +72,7 @@ export function createSessionClientUpdateRuntime(
     let pendingWakeSeq = 0;
     const latestExecutionRunPendingWakeVersion = new Map<string, number>();
     let evictedExecutionRunPendingWakeVersionFloor = -1;
+    let latestPendingWakeVersion = -1;
 
     return {
         handleUpdate(data, opts) {
@@ -249,7 +250,12 @@ export function createSessionClientUpdateRuntime(
                                     observedPendingVersion,
                                 );
                             }
-                            if (!recipient.success) deps.onPendingChangedDrainTrigger?.(canonicalPendingQueueState);
+                            // The Session and the Account feed both push each version. Compare the pushed version:
+                            // a claim answer can already have moved the queue state to it.
+                            if (!recipient.success && observedPendingVersion > latestPendingWakeVersion) {
+                                latestPendingWakeVersion = observedPendingVersion;
+                                deps.onPendingChangedDrainTrigger?.(canonicalPendingQueueState);
+                            }
                         }
                     }
                     if (stateUpdateResult.runtimeActivityProjection) {

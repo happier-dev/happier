@@ -174,6 +174,25 @@ describe('createSessionClientUpdateRuntime', () => {
     expect(onPendingChangedDrainTrigger).toHaveBeenCalledWith(canonical);
   });
 
+  it.each([['session-scoped', 'user-scoped'], ['user-scoped', 'session-scoped']] as const)(
+    'drains once per pushed Pending version when the %s feed comes before the %s feed', (first, second) => {
+      // A claim answer already moved the queue state to version 6 before either push arrived.
+      const canonical = { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 6 } as const;
+      const onPendingChangedDrainTrigger = vi.fn();
+      const runtime = createRuntime({ getPendingQueueState: () => canonical, onPendingChangedDrainTrigger });
+      const push = (pendingVersion: number, source: typeof first | typeof second) => runtime.handleUpdate({
+        id: `${source}-${pendingVersion}`, seq: pendingVersion, createdAt: 1_000,
+        body: { t: 'pending-changed', sid: 'session-1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion },
+      } as Update, { source });
+
+      push(5, first);
+      push(5, second);
+      expect(onPendingChangedDrainTrigger).toHaveBeenCalledTimes(1);
+      push(6, first);
+      push(6, second);
+      expect(onPendingChangedDrainTrigger).toHaveBeenCalledTimes(2);
+    });
+
   it('forwards an exact execution-run target hint with the canonical Pending state', () => {
     const canonical = { known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 } as const;
     const onPendingChangedDrainTrigger = vi.fn();
