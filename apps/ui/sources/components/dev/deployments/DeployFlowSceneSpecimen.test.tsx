@@ -14,6 +14,11 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
 const { DeployFlowSceneModal, parseDeployFlowScene } = await import('./DeployFlowSceneSpecimen');
+const { LookedAfterByField: CaretakerField } = await import('@happier-dev/plugin-ui/components');
+
+/** The Machines "Looked after by" offers, the app's own first. */
+const readCaretakerNames = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+  screen.findAllByType(CaretakerField)[0]?.props.machines.map((machine: { name: string }) => machine.name);
 
 afterEach(async () => {
   await standardCleanup();
@@ -83,7 +88,7 @@ describe('DeployFlowSceneSpecimen', () => {
       await vi.waitFor(() => {
         const text = setup.getTextContent();
         expect(text).toContain('Looked after by');
-        expect(text).toContain('maya-mbp');
+        expect(readCaretakerNames(setup)).toEqual(['vps-1', 'maya-mbp']);
         expect(text).toContain('Restarts');
       }, { timeout: 10_000 });
     });
@@ -117,14 +122,14 @@ describe('DeployFlowSceneSpecimen', () => {
     const restartItems = restartsMenu?.props.items as Array<{ id: string; subtitle?: string }>;
     expect(restartItems.find((item) => item.id === 'alwaysOn')?.subtitle).toContain('never stops on its own');
     expect(restartItems.find((item) => item.id === 'keep')?.subtitle).toContain('down while the machine is stopped');
-    // Looked after by selects maya-mbp as a Machine (laptop glyph), not as the Home (R7 fix 2),
+    // Looked after by opens on the app's own Machine, not the Home (R7 fix 2); the person can choose another one,
     // and derives Happier Cloud pricing from the canonical HAPPIER_CLOUD_PLANS_CATALOG_V1 (R10 item 3).
-    const { LookedAfterByField, Dropdown } = await import('@happier-dev/plugin-ui/components');
+    const { Dropdown } = await import('@happier-dev/plugin-ui/components');
     const { HAPPIER_CLOUD_PLANS_CATALOG_V1 } = await import('@happier-dev/protocol/plans/happierCloudPlansCatalog');
     const proPlan = HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.find((plan) => plan.id === 'pro')!;
     const proMonthlyPrice = proPlan.prices.find((price) => price.interval === 'month')!;
-    const lookedAfterField = setup.findByType(LookedAfterByField);
-    expect(lookedAfterField.props.value).toEqual({ kind: 'machine', machineId: 'machine-maya-mbp' });
+    const lookedAfterField = setup.findByType(CaretakerField);
+    expect(lookedAfterField.props.value).toEqual({ kind: 'machine', machineId: 'machine-vps-1' });
     expect(lookedAfterField.props.offer.homeName).toBe('Happier Cloud');
     expect(lookedAfterField.props.offer.kind).toBe('hosted');
     if (lookedAfterField.props.offer.kind === 'hosted') {
@@ -158,7 +163,6 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(setupText).not.toContain('fathom/storefront');
     expect(setupText).toContain('vps-1');
     expect(setupText).toContain('Online');
-    expect(setupText).toContain('maya-mbp');
     expect(setupText).toContain('Looked after by');
     expect(setupText).toContain('Restarts');
     expect(setupText).toContain('Environment');
@@ -235,7 +239,7 @@ describe('DeployFlowSceneSpecimen', () => {
       await vi.waitFor(() => {
         const text = setup.getTextContent();
         expect(text).toContain('vps-1');
-        expect(text).toContain('maya-mbp');
+        expect(readCaretakerNames(setup)).toEqual(['vps-1', 'maya-mbp']);
         expect(text).toContain('Restarts');
       }, { timeout: 10_000 });
     });
