@@ -138,3 +138,57 @@ it.each(['detached', 'attached'] as const)('reports the refused tool when the %s
     } } } } });
   } finally { await run.dispose(); }
 }));
+
+it.each(['Session', 'attached Run', 'detached Run'] as const)('shows and settles Grok structured questions in the %s', surface =>
+  withGrokEngine(async engine => {
+    const prompt = 'Ask me where this should go.';
+    const conversation = surface === 'Session'
+      ? await openSession(engine, prompt)
+      : await startRun(engine, prompt, surface === 'attached Run' ? { attached: createRunParentSession(engine) } : undefined);
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const { vendor } = engine;
+      // A native _x.ai question request in the shape as the real Grok sends it in a detached Run.
+      const ask = (toolCallId: string, signal?: AbortSignal) =>
+        vendor.requestAcpExtension!('_x.ai/ask_user_question', {
+          toolCallId, mode: 'default',
+          questions: [{ id: 'target', question: 'Where should it go?', multiSelect: false,
+            options: [{ id: 'preview', label: 'Preview', description: '' },
+              { id: 'production', label: 'Production', description: '' }] }],
+        }, signal);
+      const waitForQuestion = (response: Promise<unknown>) => Promise.race([
+        vi.waitFor(() => expect(conversation.openAsks).toBe(1)),
+        response.then(result => { throw new Error(`Question answered before it was shown: ${JSON.stringify(result)}`); }),
+      ]);
+      if (surface !== 'attached Run') {
+        const withdrawn = ask('call_4i8bqfq1uf');
+        await waitForQuestion(withdrawn);
+        await conversation.answerQuestions!(null);
+        await expect(withdrawn).resolves.toEqual({ outcome: 'cancelled' });
+        await vi.waitFor(() => expect(conversation.openAsks).toBe(0));
+
+        const next = ask('call_replacement');
+        await waitForQuestion(next);
+        await conversation.answerQuestions!(['Preview']);
+        await expect(next).resolves.toEqual({ outcome: 'accepted', answers: { 'Where should it go?': ['Preview'] } });
+        await vendor.say('Preview selected.');
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+
+        await conversation.send(prompt);
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+      }
+      const cancellation = new AbortController();
+      const cancelled = ask('call_native_cancel', cancellation.signal);
+      await waitForQuestion(cancelled);
+      expect(Object.values(conversation.pendingAsks)).toEqual([
+        expect.objectContaining({ arguments: expect.objectContaining({
+          questions: [expect.objectContaining({ question: 'Where should it go?' })],
+        }) }),
+      ]);
+      cancellation.abort();
+      await expect(cancelled).resolves.toEqual({ outcome: 'cancelled' });
+      await conversation.stop();
+      expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+    } finally { await conversation.dispose(); }
+  }));

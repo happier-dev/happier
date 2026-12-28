@@ -47,8 +47,6 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
       prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
       definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding, reopened),
       sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
-      ...('workState' in context ? {
-        extensions: createGrokAcpRuntimeExtensions(context, reopened),
-      } : {}),
+      extensions: createGrokAcpRuntimeExtensions(context, reopened),
     };
   });

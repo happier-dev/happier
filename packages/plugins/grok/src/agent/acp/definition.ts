@@ -105,17 +105,14 @@ export const GROK_ACP_RUNTIME_DEFINITION: AgentAcpRuntimeDefinition =
   buildGrokAcpRuntimeDefinition({});
 
 export function createGrokAcpRuntimeExtensions(
-  context: Readonly<{
-    services: AgentSessionRuntimeContext['services'];
-    session: AgentSessionRuntimeContext['session'];
-    workState: AgentSessionRuntimeContext['workState'];
-  }>,
+  context: Pick<AgentSessionRuntimeContext, 'services'>
+    | Pick<AgentSessionRuntimeContext, 'services' | 'session' | 'workState'>,
   reopened: { modelGone: boolean } = { modelGone: false },
 ): AgentAcpRuntimeExtensions {
-  const sessionNotification = createGrokSessionNotificationObserver({
+  const sessionNotification = 'workState' in context ? createGrokSessionNotificationObserver({
     context,
     onModelGone: () => { reopened.modelGone = true; },
-  });
+  }) : null;
   const askQuestion = async (
     params: Parameters<NonNullable<AgentAcpRuntimeExtensions['requests']>[string]>[0],
     extensionContext: Parameters<NonNullable<AgentAcpRuntimeExtensions['requests']>[string]>[1],
@@ -154,7 +151,7 @@ export function createGrokAcpRuntimeExtensions(
         },
       ])),
       [GROK_MCP_SERVERS_UPDATED_METHOD]: handleGrokMcpServersUpdated,
-      ...Object.fromEntries(GROK_SESSION_NOTIFICATION_METHODS.map((method) => [method, sessionNotification])),
+      ...(sessionNotification ? Object.fromEntries(GROK_SESSION_NOTIFICATION_METHODS.map((method) => [method, sessionNotification])) : {}),
     }),
   });
 }
