@@ -2979,6 +2979,7 @@
     "src/daemon/spawn/resolveExistingSessionSpawnPreGate.w60p4.cost.test.ts",
     "src/daemon/spawn/resolveSpawnBackendIdentity.disabledAgent.test.ts",
     "src/daemon/spawn/resolveSpawnBackendIdentity.test.ts",
+    "src/daemon/spawn/resolveSpawnChildEnvironment.agentPreconditions.test.ts",
     "src/daemon/spawn/resolveSpawnChildEnvironment.codexFallback.runtimeCatalog.integration.test.ts",
     "src/daemon/spawn/resolveSpawnChildEnvironment.connectedServices.runtimeCatalog.integration.test.ts",
     "src/daemon/spawn/resolveSpawnChildEnvironment.existing.test.ts",
