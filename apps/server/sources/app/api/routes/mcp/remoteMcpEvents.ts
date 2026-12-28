@@ -85,7 +85,11 @@ const EVENTS = {
         title: "Session needs you",
         description: "A Session stopped to ask the person a question or for an approval. Tell the person what it asks; answer only what they decide.",
         argumentsSchema: SessionArgumentsSchema,
-        payloadSchema: z.object({ ...sessionPayload, requestId: text }),
+        payloadSchema: z.object({
+            ...sessionPayload,
+            requestId: text,
+            requestCreatedAt: z.optional(z.number().check(z.describe("Pass it to session_user_action_answer with requestId, so the answer can't reach a later question. Absent for approvals."))),
+        }),
     },
     "session.finished": {
         title: "Session finished",
@@ -156,7 +160,7 @@ async function fetchPublicWebhook(url: string | URL, init?: RequestInit): Promis
 
 function readEventId(occurrence: McpEventOccurrence): string {
     switch (occurrence.name) {
-        case "session.needs_you": return `${occurrence.sessionId}:${occurrence.turnId}:${occurrence.requestId}`;
+        case "session.needs_you": return `${occurrence.sessionId}:${occurrence.turnId}:${occurrence.requestId}${occurrence.askedAt === undefined ? "" : `:${occurrence.askedAt}`}`;
         case "session.finished": return `${occurrence.sessionId}:${occurrence.turnId}:finished`;
         case "run.finished": return `${occurrence.runId}:${occurrence.occurredAt}`;
     }
@@ -275,7 +279,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
             return;
         }
         if (!await canReceive(principal, occurrence)) return;
-        const { name, accountId: _accountId, occurredAt, ...facts } = occurrence;
+        const { name, accountId: _accountId, occurredAt, askedAt: _askedAt, ...facts } = { askedAt: undefined, ...occurrence };
         const url = new URL(subscription.appUrl);
         url.pathname = `${url.pathname.replace(/\/+$/u, "")}/${"runId" in occurrence
             ? `workflows/runs/${encodeURIComponent(occurrence.runId)}` : `session/${encodeURIComponent(occurrence.sessionId)}`}`;

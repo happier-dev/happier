@@ -115,15 +115,16 @@ async function createSession(accountId: string) {
     let observedAt = Date.now();
     const turn = async (action: string, turnId: string) => expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
         mutation: { v: 1, sessionId: id, turnId, action, mutationId: randomUUID(), observedAt: observedAt++ } })).toMatchObject({ ok: true });
-    return { id, turn, ask: async (turnId: string) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
-        expectedVersion: 0, agentStateCiphertext: "{}", pendingUserActionRequestCount: 1,
-        userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now() }],
+    let agentStateVersion = 0;
+    return { id, turn, ask: async (turnId: string, occurrence: object = {}) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
+        expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }), pendingUserActionRequestCount: 1,
+        userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
     })).toMatchObject({ ok: true }) };
 }
 
-async function openFinishedStream(address: string, sessionId?: string) {
+async function openStream(address: string, sessionId?: string, name = "session.finished") {
     const { headers, payload } = remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${owner.token}` },
-        payload: { jsonrpc: "2.0", id: 7, method: "events/stream", params: { name: "session.finished", ...(sessionId ? { arguments: { sessionId } } : {}) } } });
+        payload: { jsonrpc: "2.0", id: 7, method: "events/stream", params: { name, ...(sessionId ? { arguments: { sessionId } } : {}) } } });
     const closing = new AbortController();
     const response = await fetch(`${address}/mcp`, { method: "POST", signal: closing.signal,
         headers: { ...headers as Record<string, string>, "content-type": "application/json" }, body: JSON.stringify(payload) });
@@ -195,6 +196,34 @@ describe("events a connected assistant subscribes to", () => {
         expect(Object.keys(deliveries[1]!.json.data).slice(-2)).toEqual(["answer", "status"]);
         expect(deliveries.slice(1).map(({ json }) => [json.name, json.data.turnId, json.data.outcome]))
             .toEqual([["session.finished", "t1", "completed"], ["session.finished", "t2", "stopped"]]);
+    });
+
+    it("tells of the next question under a reused request ID once, and which question an answer belongs to", async () => {
+        const session = await createSession(owner.accountId);
+        await owner.subscribe("session.needs_you");
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), session.id, "session.needs_you");
+        const question = { followEvent: { kind: "needs_you", type: "decision", mode: "wait", handling: "person" } };
+        try {
+            await session.turn("begin", "t1");
+            await session.ask("t1", { ...question, occurredAt: 100 });
+            await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+            await session.ask("t1", { ...question, occurredAt: 200 });
+            // Both reach Home once more, the first one late.
+            await session.ask("t1", { ...question, occurredAt: 200 });
+            await session.ask("t1", { ...question, occurredAt: 100 });
+            await session.ask("t1", { requestId: "plan", planProposed: true, occurredAt: 300, followEvent: { kind: "needs_you", type: "decision" } });
+            const pushed = () => stream.messages.filter(({ method }) => method === "notifications/events/event").map(({ params }) => params);
+            await vi.waitFor(() => { expect(deliveries.length).toBeGreaterThanOrEqual(3); expect(pushed().length).toBeGreaterThanOrEqual(3); });
+            await settle();
+            for (const events of [deliveries.map(({ json }) => json), pushed()]) {
+                expect(events.map(({ data }) => [data.requestId, data.requestCreatedAt]).sort())
+                    .toEqual([["ask", 100], ["ask", 200], ["plan", undefined]]);
+                expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(3);
+                expect(events.some(({ data }) => "askedAt" in data)).toBe(false);
+            }
+        } finally {
+            await stream.close();
+        }
     });
 
     it("still tells that a Run ended when no computer can open it, and again when the first attempt fails", async () => {
@@ -319,8 +348,8 @@ describe("events a connected assistant subscribes to", () => {
             if (readResult === "failed") throw new Error("Machine read failed");
         };
         const address = await app.listen({ port: 0, host: "127.0.0.1" });
-        const all = await openFinishedStream(address);
-        const independent = await openFinishedStream(address, second.id);
+        const all = await openStream(address);
+        const independent = await openStream(address, second.id);
         const eventSessions = (stream: typeof all) => stream.messages
             .filter(message => message.method === "notifications/events/event")
             .map(message => message.params.data.sessionId);
@@ -344,7 +373,7 @@ describe("events a connected assistant subscribes to", () => {
         const other = await connect();
         const session = await createSession(owner.accountId);
         const address = await app.listen({ port: 0, host: "127.0.0.1" });
-        const stream = await openFinishedStream(address, session.id);
+        const stream = await openStream(address, session.id);
         const { messages } = stream;
         try {
             await vi.waitFor(() => expect(messages).toHaveLength(1));

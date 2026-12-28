@@ -3178,7 +3178,11 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
             ...(input.runtimeComposition ? { runtimeComposition: input.runtimeComposition } : {}),
         }));
         afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'session.needs_you', accountId: input.ownerAccountId, sessionId: input.sessionId,
-            turnId: occurrence.sourceTurnId, requestId: occurrence.requestId, occurredAt: Date.now() }));
+            turnId: occurrence.sourceTurnId, requestId: occurrence.requestId, occurredAt: Date.now(),
+            ...(occurrence.requestKind === 'user_action' ? { askedAt: occurrence.occurredAt } : {}),
+            // Only a structured question has a mode, and only its answer may name the time it was asked.
+            ...(occurrence.followEvent?.kind === 'needs_you' && occurrence.followEvent.mode !== undefined
+                ? { requestCreatedAt: occurrence.occurredAt } : {}) }));
     }
 }
 
