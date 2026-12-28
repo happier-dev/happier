@@ -666,7 +666,8 @@ export function artifactsRoutes(app: Fastify) {
             }
             if (refusal.status === 404) return reply.code(404).send({ error: refusal.error,
                 ...(read.signInTeamId === undefined ? {} : { signInTeamId: read.signInTeamId }) });
-            return reply.code(refusal.status).send({ error: refusal.error });
+            if (refusal.status === 409) return reply.code(409).send({ error: refusal.error });
+            return reply.code(500).send({ error: refusal.error });
         }
         const etag = computeArtifactReadEtag(read.artifact);
         if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) {
