@@ -138,6 +138,9 @@ import {
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
+import { createMachineEndpointProof, readMachineCarrierPublication } from '@/daemon/peer/iroh/machineCarrier';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readManagedMachines } from '@/machines/managed/readManagedMachine';
 import { PeerLoopbackEndpointCandidateV1Schema } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
 import type { FeaturesResponse, PeerLoopbackEndpointCandidateV1 } from '@happier-dev/protocol';
@@ -336,15 +339,15 @@ function mergePeerMediationLoopbackEndpoint(
 
 function reconcileMachineIrohEndpoint(
   state: DaemonState,
-  runtime: DaemonMachineIrohRuntime | undefined,
+  iroh: NonNullable<DaemonState['peerMediation']>['iroh'],
 ): DaemonState {
   const base = StoredMachinePublishedDaemonStateV1Schema.parse(state);
-  if (!runtime && !base.peerMediation?.iroh) return base;
+  if (!iroh && !base.peerMediation?.iroh) return base;
   return {
     ...base,
     peerMediation: {
       ...base.peerMediation,
-      iroh: runtime ? { endpoint: runtime.endpoint } : undefined,
+      iroh,
     },
   };
 }
@@ -434,7 +437,8 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
             if (!params.directPeerServerLifecycle) return null;
             const homeId = readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId);
             return await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(
-              handshake.grant.payload.grantId, signal, homeId ? { homeId, accountId: handshake.accountId } : undefined);
+              handshake.grant.payload.grantId, signal, homeId ? { homeId, accountId: handshake.accountId } : undefined,
+              authenticatedRemoteEndpointId);
           }
           if (handshake.flow !== 'workspace_sync') return null;
           if (!params.acquireWorkspaceSyncMachineIngress) return null;
@@ -596,7 +600,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   machineId: string;
   machine: Machine;
   credentials?: StoredCredentials;
-  peerMediationApi?: Pick<ApiClient, 'getMachineOperationCapabilities' | 'mintPeerMediationRouteGrantWithTargetEndpoint'>;
+  peerMediationApi?: Pick<ApiClient, 'getMachine' | 'getMachineOperationCapabilities' | 'mintPeerMediationRouteGrantWithTargetEndpoint'>;
   providerAccountUsageStore?: Pick<ProviderAccountUsageStore, 'resolveBySource' | 'subscribeToAdvancedSnapshots'>;
   providerAccountSettings?: Pick<Parameters<typeof createProviderAccountSettingsController>[0],
     'scopeKey' | 'processEnv' | 'materializationBaseDir' | 'activeServerDir'>;
@@ -812,20 +816,33 @@ export async function bootstrapMachineSyncRuntime(
   const refreshPeerMediationEndpointPublication = async () => {
     // The Machine client owns publication quiescence. General admission drains
     // must not suppress the endpoint needed by already-admitted broker work.
-    if (!connectedApiMachine) return 'suppressed' as const;
+    const apiMachine = connectedApiMachine;
+    if (!apiMachine) return 'suppressed' as const;
     try {
-      return await runMachineReconnectPhase('endpoint-publication', () => connectedApiMachine!.updateDaemonState((state) => {
-        // The canonical Machine drain owns ordering and conflict reconciliation.
-        // Always read the live listener when this reducer actually runs.
-        const loopback = peerMediationLoopback;
-        const endpoint = loopback?.readEndpoint();
-        return reconcileMachineIrohEndpoint(
-          loopback && endpoint
-            ? mergePeerMediationLoopbackEndpoint(state, endpoint, loopback.activeFlows)
-            : removePeerMediationLoopbackEndpoint(state),
-          activeMachineIrohRuntime,
-        );
-      }));
+      return await runMachineReconnectPhase('endpoint-publication', async () => {
+        const credentials = params.credentials;
+        const activeKeys = credentials && activeMachineIrohRuntime ? await readCliInstalledActiveAccountKeys(credentials) : undefined;
+        return apiMachine.updateDaemonState((state) => {
+          // The canonical Machine drain owns ordering and conflict reconciliation.
+          // Always read the live listener when this reducer actually runs.
+          const loopback = peerMediationLoopback;
+          const endpoint = loopback?.readEndpoint();
+          const irohEndpoint = activeMachineIrohRuntime?.endpoint;
+          const accountId = irohEndpoint && credentials && apiMachine.getMachineEncryptionMode() === 'e2ee'
+            ? readAccountIdFromToken(credentials.token) : undefined;
+          const endpointProof = irohEndpoint && credentials && accountId
+            ? createMachineEndpointProof({
+                accountId, machineId: params.machineId, endpointId: irohEndpoint.endpointId,
+              }, activeKeys, () => readInstallationIdentityIfExistsSync()?.privateKey)
+            : undefined;
+          return reconcileMachineIrohEndpoint(
+            loopback && endpoint
+              ? mergePeerMediationLoopbackEndpoint(state, endpoint, loopback.activeFlows)
+              : removePeerMediationLoopbackEndpoint(state),
+            irohEndpoint ? { endpoint: irohEndpoint, ...(endpointProof ? { endpointProof } : {}) } : undefined,
+          );
+        });
+      });
     } catch (error) {
       // The existing connect/resume wake re-reads the live owner, including a
       // failed withdrawal after its listener has stopped. No timed retry.
@@ -896,6 +913,19 @@ export async function bootstrapMachineSyncRuntime(
             return await prepareSessionHandoffFiniteSourceExport({ request: input, context,
               lifecycle: directPeerServerLifecycle,
               sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir: configuration.activeServerDir }),
+              credentials: params.credentials,
+              readMachineEncryptionMode: () => connectedApiMachine?.getMachineEncryptionMode(),
+              readExpectedReceiverEndpoint: async (receiver, { signal, ...accountKeys }) => {
+                const { credentials, peerMediationApi } = params;
+                if (!credentials || !peerMediationApi) return null;
+                if (!credentials.encryption && readRestrictedMachineCredentialScope(credentials.token)) return undefined;
+                const homeId = readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId);
+                const { expectedRemoteEndpointId } = await readMachineCarrierPublication({
+                  client: peerMediationApi, machineId: receiver.machineId, actingAccountId: receiver.custodianAccountId,
+                  reader: { credentials, homeId, ...accountKeys }, retainedSourceCustodianAccountId: receiver.custodianAccountId, signal,
+                });
+                return expectedRemoteEndpointId;
+              },
             });
           }
           if (input.t === 'plugin_ui_artifact_download_v1') {

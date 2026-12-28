@@ -17,6 +17,24 @@ For transport and event shapes, see `protocol.md`. For HTTP endpoints, see `api.
 - [Encryption Transport and Wire Formats](encryption-wire.md)
 - [Server At-Rest Sealing](encryption-server.md)
 
+Full computers verify the published Iroh endpoint of an encrypted peer that
+folder sync or a private service identifies as belonging to the same Account.
+A handoff exporter with live encryption keys for the Session's Account requires
+the receiver to prove that it belongs to that Account. The proof binds the
+Account, Machine, and endpoint IDs using the current Account key or an
+installation signing key confirmed by an Account-sealed binding.
+
+A new folder link takes the peer's custodian from the Home. A retained peer
+custodian takes precedence over the current Machine listing. When a saved folder
+link only holds Machine and folder IDs, or a private service connection only
+holds a Machine ID, Happier uses the Home's Machine listing to identify an
+own-Account peer. Hosted temporary computers with a Home-issued V2 binding lack
+the Account seal required by this check.
+
+If the endpoint proof is missing, update Happier on that computer or sign in
+there again. If it is Restricted, add it again. Add a Restricted computer again
+after Account encryption was turned off or after replacing the recovery key.
+
 ## Authorship of saved executable content
 
 Automatic execution of personal E2EE saved Workflows, Machine Presets and

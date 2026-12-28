@@ -19936,14 +19936,14 @@ describe("external Action execution authorization", () => {
             };
             const admissionDrain = createDaemonAdmissionDrain();
             const exportHandlers = new Map<string, (params: unknown) => Promise<unknown>>();
-            let exportAllowed = true;
+            let exportRefusal = '';
             registerMachineDirectTransferExportRpcHandlers({
                 admissionDrain,
                 rpcHandlerManager: { registerHandler: (method, handler) => {
                     exportHandlers.set(method, async params => await handler(params as never));
                 } },
                 prepareExportSession: async request => {
-                    if (!exportAllowed) throw Object.assign(new Error('Export refused'), { code: 'handoff_export_forbidden' });
+                    if (exportRefusal) throw Object.assign(new Error('Export refused'), { code: exportRefusal });
                     expect(request).toMatchObject({ handoffId: claim.handoffId, sessionId: claim.sessionId,
                     actorAccountId: fixture.account.id, exporter: { machineId: claim.sourceMachineId },
                     receiver: { machineId: claim.targetMachineId, installationId: claim.targetInstallationId },
@@ -19966,11 +19966,11 @@ describe("external Action execution authorization", () => {
             const sourceIo = createSocketRoomDiscoveryHarness(async room => room === sourceTarget.id
                 || room === `rpc:${fixture.account.id}:${exportMethod}` ? [sourceTarget] : []);
             eventRouter.setIo(sourceIo, { forwardRpc: request => forwardRpcCall({ ...request, io: sourceIo }) });
-            const redeem = (privateKey: Uint8Array) => app.inject({ method: 'POST', url: path,
-                headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
-                payload: { ...claim, machineSignature: signExternalActionMachineRequestV1({ authorizationToken: token,
-                    effectActionId: method, target: { kind: 'machine', machineId: receiver.id }, installationId: claim.targetInstallationId,
-                    requestId: claim.handoffId, method: 'POST', path, body: claim, privateKey }) },
+            const redeem = (privateKey: Uint8Array, bearer = token, body = claim) => app.inject({ method: 'POST', url: path,
+                headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { ...body, machineSignature: signExternalActionMachineRequestV1({ authorizationToken: bearer,
+                    effectActionId: method, target: { kind: 'machine', machineId: body.targetMachineId }, installationId: body.targetInstallationId,
+                    requestId: body.handoffId, method: 'POST', path, body, privateKey }) },
             });
             expect((await redeem(fixture.keyPair.secretKey)).statusCode).toBe(401);
             const response = await redeem(receiverKeys.secretKey);
@@ -19979,25 +19979,42 @@ describe("external Action execution authorization", () => {
                 ephemeralPublicKeyBase64Url: claim.carrierPublicKey, iroh: { initiator: { machineId: receiver.id },
                     target: { machineId: fixture.machine.id }, operationKind: 'finite_transfer' },
             } } });
-            exportAllowed = false;
+            const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+            await db.machine.update({ where: { id: receiver.id }, data: { accessClass: 'restricted', signInId: signIn.id } });
+            const restrictedToken = await auth.createToken(fixture.account.id, { restrictedMachine: { v: 1,
+                homeId: await getOrCreateServerIdentityId(), machineId: receiver.id, installationId: claim.targetInstallationId },
+            }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+            const restricted = await redeem(receiverKeys.secretKey, restrictedToken);
+            expect(restricted.statusCode, restricted.body).toBe(200);
+            expect((await redeem(fixture.keyPair.secretKey, restrictedToken, { ...claim,
+                targetMachineId: fixture.machine.id, targetInstallationId: fixture.machine.installationId! })).statusCode).toBe(403);
+            exportRefusal = 'handoff_export_forbidden';
             expect((await redeem(receiverKeys.secretKey)).statusCode).toBe(401);
-            exportAllowed = true;
+            exportRefusal = 'machine_endpoint_proof_required';
+            const unconfirmed = await redeem(receiverKeys.secretKey, restrictedToken);
+            expect(unconfirmed.statusCode, unconfirmed.body).toBe(409);
+            expect(unconfirmed.json()).toEqual({ error: 'machine_endpoint_proof_required' });
+            const origin = await app.listen({ port: 0, host: '127.0.0.1' });
+            const requestCarrier = (installedAccountToken: string) => prepareAdmittedExternalActionHandoffCarrier({
+                owned: { handoffId: claim.handoffId, sessionId: claim.sessionId, sourceMachineId: claim.sourceMachineId },
+                installation: { machineId: receiver.id, installationId: claim.targetInstallationId, privateKey: receiverKeys.secretKey },
+                installedAccountToken, serverHttpBaseUrl: origin, carrierPublicKey: claim.carrierPublicKey,
+            });
+            await expect(requestCarrier(restrictedToken)).rejects.toMatchObject({
+                code: 'machine_endpoint_proof_required', message: expect.stringContaining('If it is Restricted, add it again.'),
+            });
+            exportRefusal = '';
             const resume = admissionDrain.beginTemporaryDrain();
             const draining = await redeem(receiverKeys.secretKey);
             expect(draining.statusCode, draining.body).toBe(503);
             expect(draining.json()).toEqual({ error: 'transport_unavailable', allowServerRelay: false });
-            const origin = await app.listen({ port: 0, host: '127.0.0.1' });
-            await expect(prepareAdmittedExternalActionHandoffCarrier({
-                owned: { handoffId: claim.handoffId, sessionId: claim.sessionId, sourceMachineId: claim.sourceMachineId },
-                installation: { machineId: receiver.id, installationId: claim.targetInstallationId, privateKey: receiverKeys.secretKey },
-                installedAccountToken: token, serverHttpBaseUrl: origin, carrierPublicKey: claim.carrierPublicKey,
-            })).resolves.toEqual({ kind: 'unavailable', allowServerRelay: false });
+            await expect(requestCarrier(token)).resolves.toEqual({ kind: 'unavailable', allowServerRelay: false });
             resume();
             await db.machine.update({ where: { id: receiver.id }, data: { operationProtocolCapabilities: {} } });
             const unavailable = await redeem(receiverKeys.secretKey);
             expect(unavailable.statusCode, unavailable.body).toBe(503);
             expect(unavailable.json()).toMatchObject({ error: 'transport_unavailable' });
-            expect(sourceEffect).toHaveBeenCalledTimes(4);
+            expect(sourceEffect).toHaveBeenCalledTimes(7);
             expect([response.json().allowServerRelay, unavailable.json().allowServerRelay]).toEqual([false, false]);
         } finally {
             vi.unstubAllEnvs();
@@ -22050,6 +22067,7 @@ describe("external Action execution authorization", () => {
             expect(rootResponse.statusCode, rootResponse.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(rootResponse.json());
             expect(root.binding.admittedMachineTeamIds).toEqual([sourceTeam]);
+            expect(root.binding.handoffAdmission?.targetCustodianAccountId).toBe(target.id);
             const leaf = await auth.deriveExternalActionHandoffAuthorization(root, {
                 kind: 'continuation', actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, machineId: destination.id,
                 requestEnvelopeDigest: root.binding.requestEnvelopeDigest, handoffId: crypto.randomUUID(),

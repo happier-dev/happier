@@ -912,6 +912,8 @@ export type ExternalActionHandoffWorkspaceTargetAdmissionV1 = z.infer<typeof Ext
 export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionHandoffAdmissionV1Schema, {
   sourceInstallationId: ExternalActionTargetIdV1Schema,
   targetInstallationId: ExternalActionTargetIdV1Schema,
+  /** Custody bound at root admission, before the receiver requests the export. */
+  targetCustodianAccountId: z.optional(ExternalActionTargetIdV1Schema),
   /** The requester's role on the TARGET, as Home admitted it once at this root. Later phases keep it. */
   targetMachineRole: z.optional(MachineAccessRoleV1Schema),
   targetMachineTeamIds: z.optional(z.array(ExternalActionTargetIdV1Schema)),

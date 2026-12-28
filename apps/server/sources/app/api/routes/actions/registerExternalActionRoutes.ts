@@ -95,6 +95,7 @@ import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-co
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { isHomeClearInputActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -915,17 +916,19 @@ export function registerExternalActionRoutes(
                 && request.body && typeof request.body === 'object' && 'kind' in request.body
                 && (request.body.kind === 'handoff_finite_carrier' || request.body.kind === 'owned_handoff_finite_carrier')) {
                 if (request.externalActionExecutionAuthorized || request.sessionRuntimePrincipal
-                    || (request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')) {
+                    || (request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal' && request.authTokenKind !== 'restricted_machine')) {
                     return sendExternalActionHttpError(reply, 'invalid_token');
                 }
                 const signed = HandoffFiniteCarrierClaimV1Schema.safeParse(request.body);
                 const owned = OwnedHandoffFiniteCarrierClaimV1Schema.safeParse(request.body);
                 const accountToken = /^Bearer (\S+)$/iu.exec(request.headers.authorization ?? '')?.[1];
-                const prepared = signed.success ? await auth.prepareExternalActionHandoffFiniteCarrier(request.userId, signed.data)
+                const prepared = signed.success ? await auth.prepareExternalActionHandoffFiniteCarrier(request.userId, signed.data,
+                    { ownComputersOnly: request.authTokenKind === 'restricted_machine' })
                     : owned.success && accountToken ? await auth.prepareOwnedHandoffFiniteCarrier(request.userId, accountToken, owned.data)
                         : { kind: 'refused' as const };
                 if (prepared.kind === 'refused') return sendExternalActionHttpError(reply, 'invalid_token');
                 if (prepared.kind === 'unavailable') return reply.code(503).send({ error: 'transport_unavailable', allowServerRelay: prepared.allowServerRelay });
+                if (prepared.kind === MACHINE_ENDPOINT_PROOF_REQUIRED) return reply.code(409).send({ error: prepared.kind });
                 return reply.code(200).send({ ...prepared.carrier, prepared: prepared.prepared, allowServerRelay: prepared.allowServerRelay });
             }
             const actionId = ExternalActionActionIdV1Schema.safeParse(request.params.actionId);

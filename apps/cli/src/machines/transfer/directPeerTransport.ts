@@ -121,6 +121,7 @@ export type PublishDirectPeerTransferInput = Readonly<{
   /** Private export belongs to the Account already admitted by its producing operation. */
   requesterAccountId?: string;
   finiteCarrierGrantId?: string;
+  expectedRemoteEndpointId?: string;
   /** When set, the list and its on-demand payloads are sealed to the admitted installation. */
   recipientPublicKeyBase64?: string;
 }>;
@@ -146,6 +147,7 @@ type StoredPublishedTransfer = Readonly<{
   filesystemScope?: PreparedFilesystemTransferScope;
   requesterAccountId?: string;
   finiteCarrierGrantId?: string;
+  expectedRemoteEndpointId?: string;
   recipientPublicKeyBase64?: string;
   filesystemSettlement?: Readonly<{
     result: Promise<PreparedFilesystemExportSettlement>;
@@ -287,7 +289,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
   const activityListeners = new Set<() => void>();
   const disposedPayloadSources = new WeakSet<object>();
   const pendingPayloadDisposals = new Set<Promise<void>>();
-  const finiteCarrierPublications = new Map<string, { count: number; format: TransferEnvelopeFormat }>();
+  const finiteCarrierPublications = new Map<string, { count: number; expectedRemoteEndpointId?: string }>();
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
 
@@ -351,7 +353,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     if (entry.finiteCarrierGrantId !== undefined) {
       const bound = finiteCarrierPublications.get(entry.finiteCarrierGrantId);
       if (bound) bound.count += 1;
-      else finiteCarrierPublications.set(entry.finiteCarrierGrantId, { count: 1, format: entry.requiredEnvelopeFormat });
+      else finiteCarrierPublications.set(entry.finiteCarrierGrantId, { count: 1, expectedRemoteEndpointId: entry.expectedRemoteEndpointId });
     }
   };
 
@@ -417,6 +419,10 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     }
     cleanupExpiredPublishedTransfers();
     assertRegistryHasCapacityForTransferId(input.transferId);
+    const carrier = input.finiteCarrierGrantId === undefined ? undefined : finiteCarrierPublications.get(input.finiteCarrierGrantId);
+    if (carrier && carrier.expectedRemoteEndpointId !== input.expectedRemoteEndpointId) {
+      throw new Error('Finite transfer publication does not match the admitted endpoint');
+    }
 
     // Re-publishing should clean up any prior payload sources/scope to avoid leaks and drift.
     clearPublishedTransfer(input.transferId, undefined, input.requesterAccountId);
@@ -458,6 +464,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       ...(input.filesystemScope ? { filesystemScope: input.filesystemScope } : {}),
       ...(input.requesterAccountId === undefined ? {} : { requesterAccountId: input.requesterAccountId }),
       ...(input.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: input.finiteCarrierGrantId } : {}),
+      ...(input.expectedRemoteEndpointId !== undefined ? { expectedRemoteEndpointId: input.expectedRemoteEndpointId } : {}),
       ...(input.recipientPublicKeyBase64 !== undefined ? { recipientPublicKeyBase64: input.recipientPublicKeyBase64 } : {}),
       ...(filesystemSettlement ? { filesystemSettlement: { result: filesystemSettlement, settle: settleFilesystemExport } } : {}),
     });
@@ -669,7 +676,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     },
     publishTransfer,
     readPublishedTransfer,
-    readCarrierPublicationEnvelopeFormat: (grantId: string) => finiteCarrierPublications.get(grantId)?.format,
+    readCarrierPublication: (grantId: string): Readonly<{ expectedRemoteEndpointId?: string }> | undefined => finiteCarrierPublications.get(grantId),
     resolveOnDemandTransferOnOpen,
     clearPublishedTransfer,
     async completeFilesystemExport(input: Readonly<{

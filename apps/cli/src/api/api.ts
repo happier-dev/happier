@@ -241,6 +241,7 @@ import { forgetStalePairedInstallationBinding, readConfirmedRestrictedMachineIns
 import { admitSessionCreateReceiptMode, openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionStoredContentError } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { readCliInstalledActiveAccountKeys } from './client/accountModeAdmission';
 import {
   buildSessionMetadataEnvelopeFields,
   SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE,
@@ -259,6 +260,7 @@ export type MachineCarrierPublication = Readonly<{
   access: PublishedMachineRow['access'];
   operationProtocolCapabilities: PublishedMachineRow['operationProtocolCapabilities'];
   operationProtocolCapabilitiesRevision: PublishedMachineRow['operationProtocolCapabilitiesRevision'];
+  installation?: Pick<PublishedMachineRow, 'installationId' | 'installationPublicKey' | 'installationXWingPublicKey' | 'installationKeySelfBindingV1'>;
   opened: Pick<Machine, 'encryptionMode' | 'daemonState'> | null;
 }>;
 
@@ -1227,14 +1229,15 @@ export class ApiClient {
    * Register or update machine with the server
    * Returns the current machine state from the server with decrypted metadata and daemonState
    */
-  async getMachine(machineId: string, options: Readonly<{ signal?: AbortSignal; carrierPublication: true }>): Promise<MachineCarrierPublication | null>;
+  async getMachine(machineId: string, options: Readonly<{ signal?: AbortSignal; carrierPublication: true; accountKeys?: StoredCredentials }>): Promise<MachineCarrierPublication | null>;
   async getMachine(machineId: string, options?: Readonly<{ signal?: AbortSignal;
     authorization?: ExternalActionExecutionAuthorizationV1;
     effectActionId?: string }>): Promise<Machine | null>;
   async getMachine(machineId: string, options?: Readonly<{ signal?: AbortSignal;
     authorization?: ExternalActionExecutionAuthorizationV1;
     effectActionId?: string;
-    carrierPublication?: true }>): Promise<Machine | MachineCarrierPublication | null> {
+    carrierPublication?: true;
+    accountKeys?: StoredCredentials }>): Promise<Machine | MachineCarrierPublication | null> {
     if (options?.carrierPublication) {
       const accountMode = await this.getAccountEncryptionMode({ signal: options.signal });
       const row = await this.readPublishedMachineRow(machineId, options);
@@ -1242,7 +1245,11 @@ export class ApiClient {
       let opened: MachineCarrierPublication['opened'] = null;
       if (accountMode !== 'plain' && (row.access?.resourceMode ?? row.storageMode) !== 'plain') {
         try {
-          const { encryptionMode, daemonState } = await this.decodePublishedMachine(machineId, row, accountMode);
+          const credentials = options.accountKeys ? {
+            ...this.credential, encryption: options.accountKeys.encryption,
+            accountE2eeCustody: options.accountKeys.accountE2eeCustody,
+          } : this.credential;
+          const { encryptionMode, daemonState } = await ApiClient.decodePublishedMachineForAuthority(machineId, row, accountMode, credentials);
           opened = { encryptionMode, daemonState };
         } catch (error) {
           if (!(error instanceof MachineContentKeyUnavailableError)) throw error;
@@ -1251,6 +1258,12 @@ export class ApiClient {
       options.signal?.throwIfAborted();
       return {
         id: row.id, accountMode, access: row.access, opened,
+        installation: {
+          installationId: row.installationId,
+          installationPublicKey: row.installationPublicKey,
+          installationXWingPublicKey: row.installationXWingPublicKey,
+          installationKeySelfBindingV1: row.installationKeySelfBindingV1,
+        },
         operationProtocolCapabilities: row.operationProtocolCapabilities,
         operationProtocolCapabilitiesRevision: row.operationProtocolCapabilitiesRevision,
       };
@@ -1300,7 +1313,11 @@ export class ApiClient {
     const raw = await this.readPublishedMachineRow(machineId, options);
     if (!raw) return null;
     try {
-      const machine = await this.decodePublishedMachine(machineId, raw, accountMode);
+      const liveCredentials = daemonServerId !== undefined && accountMode === 'e2ee'
+        ? await readCliInstalledActiveAccountKeys(this.credential) : undefined;
+      const machine = liveCredentials
+        ? await ApiClient.decodePublishedMachineForAuthority(machineId, raw, accountMode, liveCredentials)
+        : await this.decodePublishedMachine(machineId, raw, accountMode);
       options?.signal?.throwIfAborted();
       return machine;
     } catch (error) {

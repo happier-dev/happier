@@ -12856,7 +12856,7 @@ the target installation and handoff. The source reuses it through target
 preparation, observation, resume, and settlement. Target readiness and failure
 arrive over the existing cancellable machine RPC observation. The source
 reattaches with the last observed status after a connection interruption.
-Use a Home and peers from the same development cut for this flow.
+Update a person's computers and their Home together for the optional receiver custodian in the signed handoff binding.
 
 A failed tracked Move can carry the optional `error.handoffRecovery` observation
 when the source reported that it stopped a running Session. The progress modal

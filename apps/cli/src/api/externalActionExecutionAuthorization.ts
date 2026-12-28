@@ -5,6 +5,7 @@ import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { projectExecutionRunMachineAdmissionFailure } from '@happier-dev/protocol/execution/runs/protocolSupport';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED, MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { reportDefaultAccountUse, reportRequesterMachineUse } from './machine/requesterMachineNotice';
@@ -4714,6 +4715,10 @@ export async function prepareAdmittedExternalActionHandoffCarrier(input: Readonl
     && 'error' in response && response.error === 'transport_unavailable'
     && 'allowServerRelay' in response && typeof response.allowServerRelay === 'boolean') {
     return { kind: 'unavailable' as const, allowServerRelay: response.allowServerRelay };
+  }
+  if (result.status === 409 && typeof response === 'object' && response !== null
+    && 'error' in response && response.error === MACHINE_ENDPOINT_PROOF_REQUIRED) {
+    throw Object.assign(new Error(MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE), { code: MACHINE_ENDPOINT_PROOF_REQUIRED });
   }
   if (result.status !== 200) {
     throw Object.assign(new Error('Home refused the installed handoff carrier claim'), { code: 'handoff_admission_mismatch' });

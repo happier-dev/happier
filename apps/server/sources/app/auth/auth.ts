@@ -1735,6 +1735,7 @@ class AuthModule {
     async prepareExternalActionHandoffFiniteCarrier(
         accountId: string,
         claim: ReturnType<typeof HandoffFiniteCarrierClaimV1Schema.parse>,
+        options: Readonly<{ ownComputersOnly: boolean }>,
     ) {
         const { machineSignature, ...body } = claim;
         const { authorization } = body;
@@ -1743,6 +1744,7 @@ class AuthModule {
             || binding.actionId !== SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
             || !binding.handoffContinuation || binding.handoffPreflight || !binding.handoffAdmission
             || binding.machineId !== binding.handoffAdmission.targetMachineId || binding.custodianAccountId !== accountId
+            || (options.ownComputersOnly && binding.accountId !== accountId)
             || !hasAdmittedExternalActionHandoffScope(binding)) return { kind: 'refused' as const };
 
         const receiver = await db.machine.findFirst({
@@ -1758,7 +1760,9 @@ class AuthModule {
         })) return { kind: 'refused' as const };
 
         const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
-        if (!exporter) return { kind: 'unavailable' as const, allowServerRelay: false };
+        if (!exporter || (options.ownComputersOnly && exporter.custodianAccountId !== accountId)) {
+            return { kind: 'unavailable' as const, allowServerRelay: false };
+        }
         // The forwarded Socket RPC context is strict: the reader's installation class is not part of it.
         const { kind: _kind, disconnectedDiagnostic: _diagnostic, accessClass: _accessClass, ...admission } = exporter;
         return prepareSessionHandoffFiniteCarrier({ exporter: admission,

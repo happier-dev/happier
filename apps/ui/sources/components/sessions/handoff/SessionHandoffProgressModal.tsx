@@ -13,6 +13,7 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import type { HandoffWorkspaceOutcomeV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/manifestSchema';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -691,7 +692,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
             ? [operationFailureCode === WORKSPACE_FILE_UNSUPPORTED ? failurePresentation?.message : undefined,
                 t('sessionHandoff.recovery.messageAfterSourceExportFailure')].filter(Boolean).join(' ')
             : isAwaitingRecovery
-            ? [resumeFailureMessage, t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
+            ? [resumeFailureMessage, operationFailureCode === MACHINE_ENDPOINT_PROOF_REQUIRED ? failurePresentation?.message : undefined,
+                t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
             : isAwaitingUserResume
                 ? t('externalSessions.operationStatusNeedsResume')
                 : isFailureState

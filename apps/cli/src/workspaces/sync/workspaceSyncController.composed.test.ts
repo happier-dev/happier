@@ -3721,12 +3721,16 @@ describe('WorkspaceSyncController', () => {
         return nativeSession;
       } }), lifecycle: lifecycle(), rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
       localMachineId: 'm1', openMachineCarrierTunnel, resolveWorkspaceRef,
+      prepareRelationshipTarget: async () => kind === 'machine'
+        ? { targetCustody: { machineId: 'm2', custodianAccountId: 'retained-owner' } }
+        : undefined,
     });
     try {
       await controller.ensure(definition);
       const stream = await controller.openExternalStream({ endpointId: deriveWorkspaceSyncEndpointId('r1', 'beta') });
       expect(openMachineCarrierTunnel).toHaveBeenCalledWith(expect.objectContaining({
         operationId: 'r1', sourceMachineId: 'm1', targetMachineId: 'm2', flow: 'workspace_sync',
+        ...(kind === 'machine' ? { targetCustodianAccountId: 'retained-owner' } : {}),
       }), undefined);
       const echoed = once(stream, 'data') as Promise<[Buffer]>;
       stream.write(Buffer.from('native-tunnel-loopback'));

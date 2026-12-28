@@ -72,7 +72,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
   resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
   resolveVerifiedHomeId: () => Promise<string | undefined>;
   readTargetMachine: (machineId: string, signal?: AbortSignal) => Promise<TargetMachineCarrierSnapshot | null>;
-  readWorkspaceSyncTargetMachine?: (machineId: string, signal?: AbortSignal) => Promise<TargetMachineCarrierSnapshot | null>;
+  readWorkspaceSyncTargetMachine?: (machineId: string, signal?: AbortSignal, targetCustodianAccountId?: string) => Promise<TargetMachineCarrierSnapshot | null>;
   mintGrant: (request: ReturnType<typeof DirectRouteGrantRequestV2Schema.parse>, signal?: AbortSignal) => Promise<unknown>;
   nowMs?: () => number;
 }>): WorkspaceSyncMachineTunnelOpen {
@@ -111,8 +111,9 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
     const runtime = input.runtime;
     const readEndpointAuthority = async () => {
       const { signal, targetMachineId } = request;
-      const reader = request.flow === 'workspace_sync' ? input.readWorkspaceSyncTargetMachine ?? input.readTargetMachine : input.readTargetMachine;
-      const readTarget = signal ? reader(targetMachineId, signal) : reader(targetMachineId);
+      const readTarget = request.flow === 'workspace_sync' && input.readWorkspaceSyncTargetMachine
+        ? input.readWorkspaceSyncTargetMachine(targetMachineId, signal, request.targetCustodianAccountId)
+        : signal ? input.readTargetMachine(targetMachineId, signal) : input.readTargetMachine(targetMachineId);
       const target = await awaitMachineCarrierControlPlane(readTarget, signal);
       const endpoint = readMachineIrohEndpointAuthorityV1({
         capabilities: target?.operationProtocolCapabilities,

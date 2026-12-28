@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import fastify from 'fastify';
 import { logger } from '@/ui/logger';
+import { configuration } from '@/configuration';
 import {
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     IrohMachineHandshakeV1Schema,
@@ -98,8 +99,16 @@ import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { writePrivateOwnerFile } from '../privateBearerFile';
-import { readAccountChangesCursor } from '@/persistence';
+import { readAccountChangesCursor, readAccountE2eeCustody, writeAccountE2eeCustodyForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { randomBytes } from 'node:crypto';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
+import { readExpectedMachineEndpoint, readMachineCarrierPublication } from '@/daemon/peer/iroh/machineCarrier';
+import { readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1, sessionManagerNoticeAcknowledgementPathV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -2911,7 +2920,13 @@ describe('bootstrapMachineSyncRuntime', () => {
         expect(tcpTunnelRelayListener.current).toBeNull();
     });
 
-    it('starts the peer mediation TCP tunnel loopback route through the daemon lifecycle when RPC is disabled', async () => {
+    it.each([
+        { keyKind: 'contentKey' }, { keyKind: 'contentRoot' }, { keyKind: 'installationSignature' },
+        { keyKind: 'contentRoot', turnEncryptionOn: true },
+    ] as const)('publishes the live Machine endpoint proof for $keyKind (encryption enabled after startup: $turnEncryptionOn)', async variant => {
+    const { keyKind } = variant;
+    const turnEncryptionOn = 'turnEncryptionOn' in variant;
+    await withConfiguredDaemonTestHome({ prefix: 'machine-endpoint-proof-' }, async ({ homeDir }) => {
         const lifecycleOrder: string[] = [];
         const loopbackApp = fastify();
         const stopPeerMediationLoopbackServer = vi.fn(async () => {
@@ -2998,6 +3013,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             daemonState,
             daemonStateVersion: 1,
         };
+        if (turnEncryptionOn) machine.encryptionMode = 'plain';
         // Keep the capability fold/publication real; avoid unrelated constructor
         // RPC registration while the transport fixture controls bootstrap lifecycle.
         Object.setPrototypeOf(fakeConnectedApiMachine, ApiMachineClient.prototype);
@@ -3023,10 +3039,41 @@ describe('bootstrapMachineSyncRuntime', () => {
             bindPort: await reserveEphemeralPort(), listenerClasses: ['loopback_http'],
         });
 
+        const readerCredentials: StoredCredentials = {
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'account_1' })).toString('base64url')}.signature`,
+            encryption: keyKind === 'contentKey'
+                ? { type: 'legacy', secret: new Uint8Array(32).fill(7) }
+                : { type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(7), recoveryLocator: new Uint8Array(32).fill(8) },
+        };
+        const contentRoot = new Uint8Array(32).fill(7);
+        const homeId = 'home-1';
+        const accountId = 'account_1';
+        const restricted = keyKind === 'installationSignature';
+        const bindInstallation = async (identity: ReturnType<typeof readOrCreateInstallationIdentitySync>) => {
+            const installationPublicKey = Buffer.from(identity.publicKey, 'base64url');
+            const recipient = await createXWingDraft11Recipient(randomBytes(32));
+            return {
+                installationId: identity.installationId,
+                installationPublicKey: installationPublicKey.toString('base64'),
+                installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url'),
+                installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes, restricted: true,
+                    target: { homeId, accountId, machineId: machine.id, installationId: identity.installationId,
+                        installationPublicKey, installationXWingPublicKey: recipient.publicKey } }),
+            };
+        };
+        const installation = restricted ? await bindInstallation(readOrCreateInstallationIdentitySync()) : undefined;
+        const credentials = installation ? { token: `header.${Buffer.from(JSON.stringify({
+            sub: accountId, sid: 'restricted-sign-in',
+            restrictedMachine: { v: 1, homeId, machineId: machine.id, installationId: installation.installationId },
+            provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        })).toString('base64url')}.signature`, encryption: null }
+            : turnEncryptionOn ? { ...readerCredentials, accountE2eeCustody: 'historical' as const } : readerCredentials;
+        if (turnEncryptionOn) await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
         const result = await bootstrapMachineSyncRuntime({
             cliVersion: '0.0.0-test',
             machineId: 'machine-1',
             machine,
+            credentials,
             preferredHost: 'host.local',
             happyHomeDir: '/tmp/happy-home',
             happyLibDir: '/tmp/happy-lib',
@@ -3082,6 +3129,12 @@ describe('bootstrapMachineSyncRuntime', () => {
         const connectOptions = connectOptionsRef.current;
         if (!connectOptions?.onConnect) throw new Error('expected machine connect options');
         await connectOptions.onConnect();
+        if (turnEncryptionOn) {
+            expect(daemonState.peerMediation?.iroh?.endpointProof).toBeUndefined();
+            expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, credentials.token, 'active')).toBe(true);
+            Reflect.set(fakeConnectedApiMachine, 'machine', { ...machine, encryptionMode: 'e2ee' });
+            await result.refreshPeerMediationEndpointPublication?.();
+        }
 
         const voiceConsumers = result.roleActivations?.voiceBinaryConsumers;
         expect(result.roleActivations?.get('voice')).not.toBeNull();
@@ -3246,6 +3299,61 @@ describe('bootstrapMachineSyncRuntime', () => {
                 iroh: { endpoint: machineIrohRuntime.endpoint },
             },
         });
+        const codec = createMachineContentCodec(machine);
+        const published = StoredMachinePublishedDaemonStateV1Schema.parse(codec.decodeStored(codec.encodeStored(daemonState)));
+        const iroh = published.peerMediation?.iroh;
+        expect(iroh?.endpointProof).toEqual({ [keyKind]: expect.any(String) });
+        if (!iroh) throw new Error('Expected the endpoint publication');
+        const publication = {
+            id: machine.id, accountMode: 'e2ee' as const, access: undefined, installation,
+            opened: { encryptionMode: 'e2ee' as const, daemonState: published },
+            operationProtocolCapabilities: undefined, operationProtocolCapabilitiesRevision: undefined,
+        };
+        const currentReaderCredentials = turnEncryptionOn ? credentials : readerCredentials;
+        if (turnEncryptionOn) {
+            await expect(readMachineCarrierPublication({
+                client: { getMachine: async (_id, options) => {
+                    expect(options.accountKeys && readAccountE2eeCustody(options.accountKeys)).toBe('active');
+                    return publication;
+                } },
+                machineId: machine.id, actingAccountId: accountId, reader: { credentials: currentReaderCredentials, homeId },
+            })).resolves.toMatchObject({ expectedRemoteEndpointId: iroh.endpoint.endpointId });
+        }
+        const reader = { credentials: currentReaderCredentials, homeId,
+            activeKeys: await readCliInstalledActiveAccountKeys(currentReaderCredentials) };
+        const expectRefusal = (candidate: typeof publication) => {
+            expect(() => readExpectedMachineEndpoint(candidate, accountId, reader))
+                .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
+        };
+        expect(readExpectedMachineEndpoint(publication, accountId, reader)).toBe(iroh.endpoint.endpointId);
+        expectRefusal({ ...publication, id: 'another-machine' });
+        for (const changed of [{ ...iroh, endpoint: { ...iroh.endpoint, endpointId: 'b'.repeat(64) } }, { endpoint: iroh.endpoint }]) {
+            const unconfirmed = { ...publication, opened: { ...publication.opened,
+                daemonState: { ...published, peerMediation: { ...published.peerMediation, iroh: changed } } } };
+            expectRefusal(unconfirmed);
+            expect(readExpectedMachineEndpoint(unconfirmed, accountId, reader, 'another-account')).toBe(changed.endpoint.endpointId);
+            const reportedForeign = { ...unconfirmed, access: {
+                custodian: { accountId: 'another-account', displayName: 'Another Account' },
+                role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+            } };
+            expect(readExpectedMachineEndpoint(reportedForeign, accountId, reader)).toBe(changed.endpoint.endpointId);
+            expect(() => readExpectedMachineEndpoint(reportedForeign, accountId, reader, accountId))
+                .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
+            expect(readExpectedMachineEndpoint({ ...unconfirmed, accountMode: 'plain' }, accountId, reader)).toBeUndefined();
+            if (installation) expect(readExpectedMachineEndpoint(unconfirmed, accountId, { credentials, homeId, activeKeys: undefined })).toBe(changed.endpoint.endpointId);
+        }
+        if (installation) {
+            const dataKey = { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(10), machineKey: new Uint8Array(32).fill(11) };
+            const dataKeyReader = (root?: Uint8Array) => {
+                const credentials = { token: readerCredentials.token, encryption: { ...dataKey, contentRoot: root } };
+                return { homeId, credentials, activeKeys: credentials };
+            };
+            expect(readExpectedMachineEndpoint(publication, accountId, dataKeyReader(contentRoot))).toBe(iroh.endpoint.endpointId);
+            expect(() => readExpectedMachineEndpoint(publication, accountId, dataKeyReader()))
+                .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
+            expectRefusal({ ...publication, installation: { ...installation, installationKeySelfBindingV1: undefined } });
+            expectRefusal({ ...publication, installation: await bindInstallation(readOrCreateInstallationIdentitySync(join(homeDir, 'another-installation.json'))) });
+        }
 
         await result.stopMachineIrohAcceptor();
         await expect(readCapabilities()).resolves.toBeNull();
@@ -3262,6 +3370,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         ]);
         expect(stopPeerMediationLoopbackServer).toHaveBeenCalledOnce();
         await result.roleActivations?.stop();
+    });
     });
 
     it.each([true, false])('withdraws a stale Iroh endpoint when peer mediation loopback starts: %s', async (loopbackStarts) => {

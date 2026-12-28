@@ -12,7 +12,7 @@ import type { AuthTokenAuthenticationEvidenceV1, AuthTokenAuthority, AuthTokenKi
 import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { canCredentialDecideV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionSpawnHomeDefaultsReadEffectV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionSpawnHomeDefaultsReadEffectV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_MAINTENANCE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
@@ -886,6 +886,18 @@ export function isRestrictedAuthTokenDeniedForRoute(
                     || readRecord(request.params)?.id !== scope.machineId;
             }
             const body = readRecord(request.body);
+            if (request.method === "POST" && request.routeOptions?.url === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1
+                && readRecord(request.params)?.actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1) {
+                if (!resolveEnrolledRestrictedMachineScope(scope, request.authMachineId)) return true;
+                if (body?.kind === 'owned_handoff_finite_carrier') {
+                    return body.targetMachineId !== scope.machineId || body.targetInstallationId !== scope.installationId;
+                }
+                if (body?.kind === 'handoff_finite_carrier') {
+                    const binding = readRecord(readRecord(body.authorization)?.binding);
+                    return binding?.machineId !== scope.machineId || binding?.installationId !== scope.installationId;
+                }
+                return true;
+            }
             // It carries out the maintenance choices its custodian made for it, so it reads its own.
             if (request.method === "POST" && request.routeOptions?.url === getActionSpec(MACHINE_MAINTENANCE_GET_ACTION_ID_V1).serverTransport?.path) {
                 return !resolveEnrolledRestrictedMachineScope(scope, request.authMachineId) || body?.machineId !== scope.machineId;

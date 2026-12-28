@@ -1226,6 +1226,8 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
     if (source.kind !== 'admitted' || target.kind !== 'admitted'
         || ('sourceInstallationId' in handoff && handoff.sourceInstallationId !== source.installationId)
         || ('targetInstallationId' in handoff && handoff.targetInstallationId !== target.installationId)
+        || ('targetCustodianAccountId' in handoff && handoff.targetCustodianAccountId !== undefined
+            && handoff.targetCustodianAccountId !== target.custodianAccountId)
         || !await hasCurrentSessionActionRpcSourceBindingInTx(reader, { accountId: input.accountId,
             machineId: handoff.sourceMachineId, installationId: source.installationId,
             sourceSessionId: handoff.sessionId })) return null;
@@ -1236,6 +1238,7 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
     return { sessionId: handoff.sessionId, sourceMachineId: handoff.sourceMachineId,
         targetMachineId: handoff.targetMachineId, sourceInstallationId: source.installationId,
         targetInstallationId: target.installationId, targetMachineRole: target.role,
+        targetCustodianAccountId: target.custodianAccountId,
         ...(targetMachineTeamIds ? { targetMachineTeamIds } : {}) };
 }
 

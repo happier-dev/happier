@@ -6,6 +6,8 @@ import { VerifiedEphemeralSessionRunnerPrincipalSchema } from '@happier-dev/prot
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { registerSessionFollowRoutes } from '@/app/api/routes/session/registerSessionFollowRoutes';
 import type { Fastify as HappierFastify } from '@/app/api/types';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 const principal = {
     accountId: "account-1", principalId: "token-1", credentialId: "token-1",
@@ -18,6 +20,24 @@ const principal = {
 };
 
 describe("scoped API-token route admission", () => {
+    it("allows an enrolled Restricted computer to redeem a Handoff carrier for its exact installation", () => {
+        const machineId = 'machine';
+        const installationId = 'installation';
+        const request = {
+            authTokenKind: 'restricted_machine', authMachineId: machineId, method: 'POST',
+            authRestrictedMachine: { v: 1, homeId: 'home', machineId, installationId },
+            routeOptions: { url: EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 },
+            params: { actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 },
+        } as const;
+        const owned = { kind: 'owned_handoff_finite_carrier', targetMachineId: machineId, targetInstallationId: installationId };
+        const signed = { kind: 'handoff_finite_carrier', authorization: { binding: { machineId, installationId } } };
+        expect(isRestrictedAuthTokenDeniedForRoute({ ...request, body: owned })).toBe(false);
+        expect(isRestrictedAuthTokenDeniedForRoute({ ...request, body: signed })).toBe(false);
+        expect(isRestrictedAuthTokenDeniedForRoute({ ...request, body: { ...owned, targetInstallationId: 'other' } })).toBe(true);
+        expect(isRestrictedAuthTokenDeniedForRoute({ ...request, authMachineId: null, body: owned })).toBe(true);
+        expect(isRestrictedAuthTokenDeniedForRoute({ ...request, body: { v: 1, machineId } })).toBe(true);
+    });
+
     it("confines a pending managed enrollment to bootstrap HTTP surfaces", () => {
         const authTerminalCredential = { pendingDeploymentAppEnrollment: false,
             pendingManagedEnrollment: { homeId: 'home', managedId: 'managed', requestId: 'request',

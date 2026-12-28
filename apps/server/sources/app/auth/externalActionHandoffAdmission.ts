@@ -86,6 +86,8 @@ export function projectAdmittedExternalActionHandoffMachineFromRow(
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
     const handoff = binding.handoffAdmission!;
     const isTarget = machineId === handoff.targetMachineId;
+    if (isTarget && handoff.targetCustodianAccountId !== undefined
+        && machine?.accountId !== handoff.targetCustodianAccountId) return null;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
         : isTarget ? handoff.targetInstallationId : null;
     const admission = installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained,

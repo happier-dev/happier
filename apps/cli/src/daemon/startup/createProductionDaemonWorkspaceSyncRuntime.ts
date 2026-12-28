@@ -2522,7 +2522,21 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       prepare, relationship, target,
       ...(requesterTarget ? { context: requesterTarget.context, ...(requesterTarget.physicalEndpoint ? { expectedPhysicalEndpoint: requesterTarget.physicalEndpoint } : {}) } : {}),
     });
-    return prepared.ownershipHandles ? { ownershipHandles: prepared.ownershipHandles } : undefined;
+    const context = requesterTarget?.context;
+    const binding = context?.callerInputAuthorization?.binding ?? context?.localActionContext?.externalActionExecutionAuthorization?.binding;
+    const admission = [
+      context?.workspaceSyncTargetRouting?.targetContext.machineAdmission,
+      binding?.handoffPreflight?.workspaceTargetAdmission?.machineAdmission,
+      binding?.handoffContinuation?.workspaceTargetAdmission?.machineAdmission,
+    ].find(candidate => candidate?.machineId === target.machineId);
+    const handoff = binding?.handoffAdmission;
+    const custodianAccountId = (handoff?.targetMachineId === target.machineId ? handoff.targetCustodianAccountId : undefined)
+      ?? admission?.custodianAccountId;
+    if (!custodianAccountId && !prepared.ownershipHandles) return undefined;
+    return {
+      ownershipHandles: prepared.ownershipHandles,
+      ...(custodianAccountId ? { targetCustody: { machineId: target.machineId, custodianAccountId } } : {}),
+    };
   };
 
   runtime = factories.createDaemonRuntime({

@@ -8222,6 +8222,7 @@ export class ApiMachineClient {
         const stored = await readStoredCredentialsForServerId(this.machineRuntimeServerId);
         if (started?.encryption && stored?.encryption && !this.projectionSchedulingClosed
             && readAccountE2eeCustody(started) !== readAccountE2eeCustody(stored)) {
+            if (currentness.mode === 'e2ee') await this.refreshMachineFromServer();
             this.lifecycleDependencies.onAccountKeyReceived?.();
         }
     }
@@ -8309,6 +8310,7 @@ export class ApiMachineClient {
             this.notifyMachineMetadataChanged({
                 serviceWatchesChanged: !previousContext.ready || publication.change.serviceWatchesChanged,
                 finitePolicyChanged: !previousContext.ready || publication.change.finitePolicyChanged,
+                contentKeyBasisChanged: !retainCodec,
             });
             return undefined;
         } catch (error) {

@@ -41,6 +41,13 @@ describe('workspaceSyncPresentation', () => {
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'requestId', value: 'private-request-reference' }));
     });
 
+    it('shows how to repair a computer whose endpoint proof could not be verified', () => {
+        const code = 'machine_endpoint_proof_required';
+        expect(presentWorkspaceSyncFailure({ ok: false, errorCode: code })).toMatchObject(failure(
+            expect.stringMatching(/update Happier.*add.*again/iu), code,
+        ));
+    });
+
     it('names the refused nested repository in the copy failure', () => {
         const code = 'workspace_file_unsupported';
         const message = 'packages/inner is a separate Git repository inside this folder. Copy it separately.';

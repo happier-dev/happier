@@ -8,6 +8,7 @@ import { RuntimeDescriptorV1Schema } from '../../metadata/runtimeDescriptorV1.js
 import { AgentExecutionTargetV1Schema } from '../../../agents/executionTargetV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
 import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '../../../connectivity/iroh/endpointDescriptorV1.js';
 
 import {
   SessionHandoffStorageModeSchema,
@@ -426,6 +427,7 @@ const SessionHandoffPrepareTargetResultGetFailureResponseSchema = lazyZodSchema(
       'handoff_existing_state_update_required',
       'transport_unavailable',
       'handoff_admission_mismatch',
+      MACHINE_ENDPOINT_PROOF_REQUIRED,
       'agent_isolation_unavailable',
       'workspace_private_checkout_review_required',
     ]),

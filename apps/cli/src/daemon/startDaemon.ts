@@ -20,7 +20,7 @@ import { publishDaemonHostEvent } from './events/publishDaemonHostEvent';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { readRequesterAccountActionContext } from './sessionEncryption/requesterAccountActionContext';
 import { enableLocalSessionRpcCalls } from '@/session/transport/rpc/localSessionRpcChannel';
-import { readExpectedMachineEndpoint } from './peer/iroh/machineCarrier';
+import { readMachineCarrierPublication } from './peer/iroh/machineCarrier';
 import { createServiceExportMachineForward } from './peer/iroh/serviceExportMachineForward';
 import { observeSourceRuntimeDependencies } from '@happier-dev/cli-common/sourceRuntimeEntries';
 import { combineRecordingStorageOwners, type RecordingStorageOwner } from './recording/service';
@@ -2087,14 +2087,18 @@ export async function startDaemon(
       resolveRequesterWorkFolder({ machineId, custodianAccountId: externalActionAccountId, agentIsolation,
         resolveCurrentMachineExecutionOriginContext }, requester, work, homeTransportCancellation.signal, signal);
     const deploymentAccountHomeServerId = configuration.activeServerId;
-    const readMachineCarrierTarget = async (client: typeof api, accountId: string, targetMachineId: string, signal?: AbortSignal) => {
-      const publication = await client.getMachine(targetMachineId, { carrierPublication: true, signal });
+    const readMachineCarrierTarget = async (client: typeof api, accountId: string, targetMachineId: string, signal?: AbortSignal,
+      retainedSourceCustodianAccountId?: string) => {
+      const { publication, expectedRemoteEndpointId } = await readMachineCarrierPublication({
+        client, machineId: targetMachineId, actingAccountId: accountId, signal, retainedSourceCustodianAccountId,
+        reader: { credentials, homeId: resolveBoundHomeServerIdentityId() },
+      });
       if (!publication) return null;
       return {
         id: publication.id,
         operationProtocolCapabilities: publication.operationProtocolCapabilities,
         operationProtocolCapabilitiesRevision: publication.operationProtocolCapabilitiesRevision,
-        expectedRemoteEndpointId: readExpectedMachineEndpoint(publication, accountId),
+        expectedRemoteEndpointId,
       };
     };
     const acquireServiceExportForward: NonNullable<ApiMachineClientLifecycleDependencies['acquireServiceExportForward']> = async input => {
@@ -4773,8 +4777,8 @@ export async function startDaemon(
                 resolveTrustRoots: resolvePeerMediationTrustRoots,
                 resolveVerifiedHomeId,
                 readTargetMachine: (targetMachineId, signal) => api.getMachineOperationCapabilities(targetMachineId, { signal }),
-                readWorkspaceSyncTargetMachine: (targetMachineId, signal) =>
-                  readMachineCarrierTarget(api, externalActionAccountId, targetMachineId, signal),
+                readWorkspaceSyncTargetMachine: (targetMachineId, signal, targetCustodianAccountId) =>
+                  readMachineCarrierTarget(api, externalActionAccountId, targetMachineId, signal, targetCustodianAccountId),
                 mintGrant: async (request, signal) => await api.mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
               })
               : undefined;
@@ -4794,9 +4798,13 @@ export async function startDaemon(
               credentials,
               readExpectedMachineEndpoint: (request, actorCredentials) => runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(), async () => {
                 const client = await api.forCredentials(actorCredentials);
-                const publication = await client.getMachine(request.sourceMachineId, { carrierPublication: true, signal: request.signal });
+                const { publication, expectedRemoteEndpointId } = await readMachineCarrierPublication({
+                  client, machineId: request.sourceMachineId, actingAccountId: request.actorAccountId, signal: request.signal,
+                  reader: { credentials, homeId: resolveBoundHomeServerIdentityId() },
+                  retainedSourceCustodianAccountId: request.sourceCustodianAccountId,
+                });
                 if (!publication && await client.getAccountEncryptionMode({ signal: request.signal }) === 'plain') return undefined;
-                return readExpectedMachineEndpoint(publication, request.actorAccountId, request.sourceCustodianAccountId);
+                return expectedRemoteEndpointId;
               }),
               openManagedProjectWorkspace,
               openManagedWorkspaceTarget: ({ workspace, relationshipId, requesterAccountId, lifetime }) =>
@@ -4850,8 +4858,8 @@ export async function startDaemon(
                   return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: registeredMachineId,
                     runtime: workspaceMachineIrohRuntime, resolveTrustRoots: resolvePeerMediationTrustRoots, resolveVerifiedHomeId,
                     readTargetMachine: async (machineId, signal) => (await requesterApi).getMachineOperationCapabilities(machineId, { signal }),
-                    readWorkspaceSyncTargetMachine: async (machineId, signal) =>
-                      readMachineCarrierTarget(await requesterApi, accountId, machineId, signal),
+                    readWorkspaceSyncTargetMachine: async (machineId, signal, targetCustodianAccountId) =>
+                      readMachineCarrierTarget(await requesterApi, accountId, machineId, signal, targetCustodianAccountId),
                     mintGrant: async (request, signal) => (await requesterApi).mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
                   });
                 },
@@ -4913,6 +4921,8 @@ export async function startDaemon(
         onMachineMetadataChanged: change => {
           agentIsolationReadiness.notifyChanged();
           if (change.finitePolicyChanged) void projectWorkerAdmission?.notifyChanged();
+          if (change.contentKeyBasisChanged) void refreshMachinePeerMediationEndpointPublication?.().catch(error =>
+            logger.debug('[DAEMON RUN] Machine endpoint refresh failed', error));
           void machineResourcesPolicy?.reload().catch(error => logger.debug('[DAEMON RUN] Resources policy refresh failed', error));
           void machineRoles?.reload().catch(error => logger.debug('[DAEMON RUN] Machine roles refresh failed', error));
         },
