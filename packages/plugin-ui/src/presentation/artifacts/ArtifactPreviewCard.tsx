@@ -1,3 +1,4 @@
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import type { HappierPortableStyle } from '../portableTypes.js';
@@ -67,9 +68,6 @@ function useVisibleStructure(rows: readonly unknown[] | undefined, hasSummary: b
     },
   };
 }
-function stripInline(text: string): string {
-  return text.replace(/`([^`]*)`/g, '$1').replace(/\*\*([^*]*)\*\*/g, '$1').replace(/[*_]([^*_]+)[*_]/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
-}
 /** A one-line text run collapses leading spaces; non-breaking ones keep a code excerpt's indentation on every host. */
 function keepIndentation(line: string): string {
   const indent = /^[ \t]*/.exec(line)![0];
@@ -81,10 +79,10 @@ function readMarkdownPreviewLines(markdown: string): readonly PreviewLine[] {
     const line = raw.trim();
     if (line.length === 0 || line.startsWith('```')) continue;
     const check = /^[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
-    if (check) lines.push({ kind: 'check', text: stripInline(check[2]!), done: check[1] !== ' ' });
-    else if (/^#{1,6}\s/.test(line)) lines.push({ kind: 'heading', text: stripInline(line.replace(/^#{1,6}\s+/, '')) });
-    else if (/^([-*]|\d+\.)\s/.test(line)) lines.push({ kind: 'bullet', text: stripInline(line.replace(/^([-*]|\d+\.)\s+/, '')) });
-    else lines.push({ kind: 'text', text: stripInline(line) });
+    if (check) lines.push({ kind: 'check', text: stripMarkdown(check[2]!), done: check[1] !== ' ' });
+    else if (/^#{1,6}\s/.test(line)) lines.push({ kind: 'heading', text: stripMarkdown(line.replace(/^#{1,6}\s+/, '')) });
+    else if (/^([-*]|\d+\.)\s/.test(line)) lines.push({ kind: 'bullet', text: stripMarkdown(line.replace(/^([-*]|\d+\.)\s+/, '')) });
+    else lines.push({ kind: 'text', text: stripMarkdown(line) });
     if (lines.length >= PREVIEW_LINES) break;
   }
   return lines;
