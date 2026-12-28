@@ -339,10 +339,8 @@ export function createStorageModuleStub<TOverrides extends object>(
         updateWorkspaceScmStatus,
         pruneWorkspaceScmCommitSelectionPaths,
         pruneWorkspaceScmCommitSelectionPatches,
-        clearSessionReviewCommentDrafts: () => undefined,
         upsertWorkspaceReviewCommentDraft: () => undefined,
         deleteWorkspaceReviewCommentDraft: () => undefined,
-        clearWorkspaceReviewCommentDrafts: () => undefined,
     } satisfies Partial<StorageState>);
 
     const defaults = {

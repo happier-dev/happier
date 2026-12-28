@@ -125,13 +125,6 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
                     storage.getState().deleteSessionReviewCommentDraft(params.sessionId, draftId);
                 }
             },
-            onClearDrafts: () => {
-                if (reviewWorkspaceCacheKey) {
-                    storage.getState().clearWorkspaceReviewCommentDrafts(reviewWorkspaceCacheKey);
-                } else {
-                    storage.getState().clearSessionReviewCommentDrafts(params.sessionId);
-                }
-            },
         });
     }, [canOpenFile, openFile, params.reviewCommentsEnabled, params.reviewScope,
         params.reviewCommentDrafts, params.sessionId, reviewWorkspaceCacheKey]);

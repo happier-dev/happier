@@ -29,7 +29,6 @@ installFileOpsRendererCommonModuleMocks({
                 getState: () => ({
                     upsertWorkspaceReviewCommentDraft: () => undefined,
                     deleteWorkspaceReviewCommentDraft: () => undefined,
-                    clearWorkspaceReviewCommentDrafts: () => undefined,
                 }),
             },
         }),

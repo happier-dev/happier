@@ -111,7 +111,6 @@ describe('sessions domain: review comment drafts', () => {
             upsert: scope === 'session' ? domain.upsertSessionReviewCommentDraft : domain.upsertWorkspaceReviewCommentDraft,
             include: scope === 'session' ? domain.setSessionReviewCommentDraftIncluded : domain.setWorkspaceReviewCommentDraftIncluded,
             remove: scope === 'session' ? domain.deleteSessionReviewCommentDraft : domain.deleteWorkspaceReviewCommentDraft,
-            clear: scope === 'session' ? domain.clearSessionReviewCommentDrafts : domain.clearWorkspaceReviewCommentDrafts,
             read: () => scope === 'session' ? get().reviewCommentsDraftsBySessionId : get().reviewCommentsDraftsByWorkspaceCacheKey,
         }));
         const stored = () => {
@@ -128,7 +127,7 @@ describe('sessions domain: review comment drafts', () => {
         one!.remove('first', 'one');
         expect(stored()).toEqual({ first: [draft('three')], second: [draft('two')] });
         expect(one!.read()).toEqual(stored());
-        two!.clear('second');
+        two!.remove('second', 'two');
         expect(stored()).toEqual({ first: [draft('three')] });
     });
 

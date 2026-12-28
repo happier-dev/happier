@@ -101,7 +101,7 @@ describe('materialized Runner attachment recovery integration', () => {
         });
         boundaries.followUps.length = 0;
         boundaries.events.length = 0;
-        storage.getState().clearWorkspaceReviewCommentDrafts(buildWorkspaceCacheKey(workspace));
+        storage.getState().deleteWorkspaceReviewCommentDraft(buildWorkspaceCacheKey(workspace), comment.id);
     });
 
     afterEach(() => {

@@ -463,11 +463,9 @@ export type SessionsDomain = ActiveSessionMachineState & {
     upsertSessionReviewCommentDraft: (sessionId: string, draft: ReviewCommentDraft) => void;
     setSessionReviewCommentDraftIncluded: (sessionId: string, commentId: string, included: boolean) => void;
     deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
-    clearSessionReviewCommentDrafts: (sessionId: string) => void;
     upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) => void;
     setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) => void;
     deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
-    clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => void;
 
     getProject: (projectId: string) => import('../../runtime/orchestration/projectManager').Project | null;
     getProjectForSession: (sessionId: string, serverId?: string | null) => import('../../runtime/orchestration/projectManager').Project | null;
@@ -2723,14 +2721,12 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             changeSessionReviewCommentDrafts(sessionId, includeReviewCommentDraft(commentId, included)),
         deleteSessionReviewCommentDraft: (sessionId: string, commentId: string, expectedDraft?: ReviewCommentDraft) =>
             changeSessionReviewCommentDrafts(sessionId, removeReviewCommentDraft(commentId, expectedDraft)),
-        clearSessionReviewCommentDrafts: (sessionId: string) => changeSessionReviewCommentDrafts(sessionId, () => []),
         upsertWorkspaceReviewCommentDraft: (workspaceCacheKey: string, draft: ReviewCommentDraft) =>
             changeWorkspaceReviewCommentDrafts(workspaceCacheKey, upsertReviewCommentDraft(draft)),
         setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) =>
             changeWorkspaceReviewCommentDrafts(workspaceCacheKey, includeReviewCommentDraft(commentId, included)),
         deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) =>
             changeWorkspaceReviewCommentDrafts(workspaceCacheKey, removeReviewCommentDraft(commentId, expectedDraft)),
-        clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => changeWorkspaceReviewCommentDrafts(workspaceCacheKey, () => []),
 
         markSessionOptimisticThinking: (sessionId: string) => set((state) => {
             const session = state.sessions[sessionId];

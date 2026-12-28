@@ -273,10 +273,6 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         }
     }, [includedReviewCommentDrafts, reviewDraftHandlers]);
 
-    const discardReviewCommentDrafts = React.useCallback(() => {
-        reviewDraftHandlers.clearReviewCommentDrafts();
-    }, [reviewDraftHandlers]);
-
     const pasteAttachmentImage = attachmentDraftManager.pasteClipboardImage;
 
     const actionPresentation = React.useMemo(() => {
@@ -300,7 +296,6 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 onSetDraftIncluded: setReviewCommentDraftIncluded,
                 onUpdateDraft: updateReviewCommentDraft,
                 onDeleteDraft: deleteReviewCommentDraft,
-                onClearDrafts: discardReviewCommentDrafts,
                 disabled: params.isCreating,
             });
             if (reviewCommentsPresentation) {
@@ -335,7 +330,6 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         setReviewCommentDraftIncluded,
         updateReviewCommentDraft,
         deleteReviewCommentDraft,
-        discardReviewCommentDrafts,
     ]);
 
     const latestParamsRef = React.useRef(params);

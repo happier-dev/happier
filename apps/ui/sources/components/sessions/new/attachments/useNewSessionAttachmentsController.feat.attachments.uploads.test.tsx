@@ -43,7 +43,6 @@ const workspaceReviewDraftsState = vi.hoisted(() => ({
         createdAt: number;
     }>>(),
 }));
-const clearWorkspaceReviewCommentDraftsSpy = vi.hoisted(() => vi.fn());
 const upsertWorkspaceReviewCommentDraftSpy = vi.hoisted(() => vi.fn());
 const deleteWorkspaceReviewCommentDraftSpy = vi.hoisted(() => vi.fn());
 const reviewDraftHandlerScopeSpy = vi.hoisted(() => vi.fn());
@@ -72,7 +71,6 @@ vi.mock('@/components/workspaces/files/details/workspaceFileDetails/useWorkspace
             onUpsertReviewCommentDraft: upsertWorkspaceReviewCommentDraftSpy,
             onDeleteReviewCommentDraft: deleteWorkspaceReviewCommentDraftSpy,
             onReviewCommentError: vi.fn(),
-            clearReviewCommentDrafts: clearWorkspaceReviewCommentDraftsSpy,
         };
     },
 }));
@@ -287,7 +285,6 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         followUpSpawnedSessionWithServerScopeSpy.mockReset();
         featureEnabledSpy.mockClear();
         workspaceReviewDraftsState.draftsByRootPath.clear();
-        clearWorkspaceReviewCommentDraftsSpy.mockReset();
         upsertWorkspaceReviewCommentDraftSpy.mockReset();
         deleteWorkspaceReviewCommentDraftSpy.mockReset();
         reviewDraftHandlerScopeSpy.mockReset();
@@ -1583,7 +1580,6 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         });
         expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('draft-1');
         expect(deleteWorkspaceReviewCommentDraftSpy).not.toHaveBeenCalledWith('draft-2');
-        expect(clearWorkspaceReviewCommentDraftsSpy).not.toHaveBeenCalled();
     });
 
     it('reads a first-line TITLE before review comments wrap the daemon first turn', async () => {
@@ -1936,7 +1932,6 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         });
 
         expect(handleCreateSession).toHaveBeenCalledWith({ inputTextOverride: 'Focus on correctness' });
-        expect(clearWorkspaceReviewCommentDraftsSpy).not.toHaveBeenCalled();
     });
 
     it('opens the shared review-comments modal and lets users detach or discard matching workspace review comments', async () => {
@@ -2016,6 +2011,6 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }));
 
         discardButton.onPress();
-        expect(clearWorkspaceReviewCommentDraftsSpy).toHaveBeenCalledTimes(1);
+        expect(deleteWorkspaceReviewCommentDraftSpy.mock.calls).toEqual([['draft-1']]);
     });
 });
