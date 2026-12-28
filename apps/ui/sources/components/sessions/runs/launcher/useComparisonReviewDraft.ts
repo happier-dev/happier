@@ -43,6 +43,7 @@ export function useComparisonReviewDraft(params: Readonly<{
     const narratorEngineId = narrator && typeof narrator === 'object' && 'engineId' in narrator && typeof narrator.engineId === 'string'
         ? narrator.engineId : null;
     const enabled = params.comparisonReview !== null;
+    const pinnedComparisonId = params.comparisonReview?.comparisonId ?? params.comparisonReview?.comparison.comparisonId;
     const engines = React.useMemo(() => inventory ? projectReviewWalkthroughEngines(inventory) : EMPTY_ENGINES, [inventory]);
     const plan = React.useMemo(() => resolveReviewWalkthroughPlan({ engines, reviewers: readReviewLauncherReviewers(params.actionInput),
         walkthrough, narratorEngineId, resolveReviewerEngine: reviewer => {
@@ -52,12 +53,15 @@ export function useComparisonReviewDraft(params: Readonly<{
     // The retained draft uses [] to remember an explicit findings-only choice.
     // The Action represents that choice by omitting outputs. A walkthrough carries the narrator the sheet names.
     const launchInput = React.useMemo(() => {
-        if (!enabled || !Array.isArray(params.actionInput.outputs) || params.actionInput.outputs.length > 0) {
-            return applyReviewWalkthroughNarrator(params.actionInput, plan);
+        const launchInput = pinnedComparisonId && pinnedComparisonId !== params.actionInput.comparisonId
+            ? { ...params.actionInput, comparisonId: pinnedComparisonId }
+            : params.actionInput;
+        if (!enabled || !Array.isArray(launchInput.outputs) || launchInput.outputs.length > 0) {
+            return applyReviewWalkthroughNarrator(launchInput, plan);
         }
-        const { outputs: _outputs, ...input } = params.actionInput;
+        const { outputs: _outputs, ...input } = launchInput;
         return input;
-    }, [enabled, params.actionInput, plan]);
+    }, [enabled, params.actionInput, pinnedComparisonId, plan]);
     const submit = React.useCallback(async (submission: Readonly<{
         start: (actionId: 'review.start', input: Record<string, unknown>, operationId: string) => Promise<ActionExecuteResult>;
         input: Record<string, unknown>;
@@ -71,7 +75,7 @@ export function useComparisonReviewDraft(params: Readonly<{
             if (capturedComparisonId) params.setActionInput(previous => ({ ...previous, comparisonId: capturedComparisonId }));
         };
         const comparison = await startReviewOfComparison({ ...params.comparisonReview,
-            comparisonId: params.comparisonReview.comparisonId ?? params.comparisonReview.comparison.comparisonId ?? capturedComparisonId,
+            comparisonId: pinnedComparisonId ?? capturedComparisonId,
             sessionId: params.sessionId, machineId: params.machineId, serverId: params.serverId, plan,
             instructions: submission.instructions.trim() || t('reviewWalkthrough.dialog.defaultInstructions'),
             launchInput: submission.input,
@@ -90,7 +94,7 @@ export function useComparisonReviewDraft(params: Readonly<{
         // retains its captured source for the person's next explicit retry.
         if (!comparison.ok) retainCapturedComparison();
         return { comparison, actionResult, capturedComparisonId };
-    }, [params.comparisonReview, params.sessionId, params.machineId, params.serverId, params.setActionInput, plan]);
+    }, [params.comparisonReview, params.sessionId, params.machineId, params.serverId, params.setActionInput, pinnedComparisonId, plan]);
     // One identity while nothing it shows changes: the form's options read it.
     const { setActionInput, reviewInventory: { refresh } } = params;
     const fields = React.useMemo(() => ({
