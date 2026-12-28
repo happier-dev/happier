@@ -11,8 +11,12 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 import { t } from '@/text';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { UsageBodyReadFailed, type UsageBodyProps, type UsageSuppliedBreakdown, type UsageWidgetPresentationInputs } from './usageBodyKit';
 import { UsageExactHistoryDemandContext } from './usageMountedControls';
+import { UsageWidgetBodyBatchContext, UsageWidgetPageAuthorityContext } from './usageWidgetPageContext';
 import { UsageCoachGlanceDemand, useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
 import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { useUsageQueryActions } from './useUsageQueryActions';
@@ -168,8 +172,24 @@ const UsageStandaloneQueryWidgetBody = React.memo(function UsageStandaloneQueryW
       {coachGlance => <UsageQueryWidgetBody {...props} coachGlance={coachGlance} />}
     </UsageCoachGlanceDemand>
   );
+  if (props.id === 'usage_resets' && props.widgetSurface) return <UsageStandaloneResetAuthority serverId={props.serverId}>
+    <UsageQueryWidgetBody {...props} />
+  </UsageStandaloneResetAuthority>;
   return <UsageQueryWidgetBody {...props} />;
 });
+
+function UsageStandaloneResetAuthority({ serverId, children }: Readonly<{ serverId: string; children: React.ReactNode }>) {
+  const batch = React.useContext(UsageWidgetBodyBatchContext);
+  const pageAuthority = React.useContext(UsageWidgetPageAuthorityContext);
+  const activeHome = useActiveServerSnapshot(!batch && pageAuthority === undefined);
+  const currentHome = pageAuthority?.scope.serverId ?? activeHome.serverId;
+  // A standalone wallet still belongs to the Home that owns the surface.
+  const background = !batch && pageAuthority !== null && !areServerProfileIdentifiersEquivalent(serverId, currentHome);
+  const { binding } = useServerCredentialAccountScopeBinding(background ? serverId : undefined);
+  return background
+    ? <UsageWidgetPageAuthorityContext.Provider value={binding}>{children}</UsageWidgetPageAuthorityContext.Provider>
+    : <>{children}</>;
+}
 
 // Reporting settled geometry does not rerun the query subscriber when its inputs and selected facts are unchanged.
 const UsageQueryWidgetBody = React.memo(function UsageQueryWidgetBody({ coachGlance, ...props }:

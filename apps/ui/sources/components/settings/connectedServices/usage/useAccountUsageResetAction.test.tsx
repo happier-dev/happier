@@ -48,6 +48,12 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { AccountUsageResetsLine } from './AccountUsageFacts';
 import { useAccountUsageResetAction } from './useAccountUsageResetAction';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { UsageWidgetBody } from '@/components/settings/usage/widgets/UsageWidgetBody';
+import { UsageResetPlannerWidget } from '@/components/settings/usage/widgets/UsageResetPlannerWidget';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -63,6 +69,154 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 });
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
+
+it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)', async (machineKnown) => {
+    const bridge = await loadSyncSingletonForTests();
+    const previous = storage.getState();
+    const home = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(home);
+    const now = Date.now();
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const accountId = 'personal';
+    const attempts: Array<{ serverId: string; machineId: string; input: unknown }> = [];
+    async function addResetHome(name: string) {
+        const serverUrl = `https://${name}-reset-wallet.test`;
+        const serverIdentityId = `srv_${name}_reset_wallet`;
+        const homeAccountId = `${name}-account`;
+        const serverId = await home.addHome({ name, serverUrl, serverIdentityId, accountId: homeAccountId, currentAccount: true });
+        const machine = createHydratedPlainMachineFixture({ id: `${name}-machine`, accountId: homeAccountId, machine: {
+            activeAt: now, presenceProtocolVersion: 1, installationId: `${name}-installation`,
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey),
+        } });
+        const row = createPlainMachineRowFixture({ id: machine.id, accountId: homeAccountId, machine });
+        home.answer(serverId, '/v1/machines', { body: [row] });
+        home.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: row } });
+        home.answer(serverId, `POST /v1/actions/${CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1}/execution-authorization`, {
+            select(input) {
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+                attempts.push({ serverId, machineId: request.machineId, input: request.envelope.input });
+                return { status: 403, body: { error: 'test_refused' } };
+            },
+        });
+        const session = createSessionFixture({ id: `${name}-session`, serverId, active: true, activeAt: now, metadata: {
+            path: '/repo', host: name, machineId: machine.id, flavor: 'codex',
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: accountId },
+            } },
+        } });
+        return { serverId, serverUrl, serverIdentityId, accountId: homeAccountId, machine, session };
+    }
+    const front = await addResetHome('front');
+    const other = await addResetHome('other');
+    const token = home.findByServerUrl(front.serverUrl)?.token;
+    if (!token) throw new Error('Missing fixture credentials');
+    const account = await restoreServerAccountForTest({
+        ...front, credentials: { token }, request: home.request, additionalRequestOrigins: [other.serverUrl],
+    });
+    const frontScope = { serverId: getActiveServerSnapshot().serverId, accountId: front.accountId };
+    expect(frontScope.serverId).toBe(front.serverIdentityId);
+    storage.getState().activateProfileScope(frontScope);
+    await storage.getState().activateSettingsScope(frontScope);
+    storage.getState().applyProfile({ ...profileDefaults, id: front.accountId });
+    storage.getState().applyMachines([front.machine], true, { sourceServerId: frontScope.serverId });
+    storage.getState().applyMachines(machineKnown ? [other.machine] : [], true, { sourceServerId: other.serverId });
+    storage.setState(state => ({
+        sessions: { ...state.sessions, [front.session.id]: { ...front.session, serverId: frontScope.serverId }, [other.session.id]: other.session },
+        isDataReady: true,
+    }));
+    const query = normalizeUsageQuery({ session: other.session.id });
+    const recordKey = { providerId: 'openai', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    const quota = ConnectedServiceQuotaGetResultV1Schema.parse({
+        source: { ref: { service, accountId }, bindingKind: 'account' },
+        current: {
+            v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+            providerId: 'openai', accountSubject: { kind: 'providerSubject', id: accountId },
+            observedAtMs: now, fetchedAtMs: now, staleAfterMs: 3_600_000, source: 'providerHttp',
+            confidence: 'confirmed', state: 'loaded_data', meters: [],
+            recoveryCredits: { availableCount: 1, credits: [{ id: 'fixture-credit', kind: 'usage_limit_reset', status: 'available' }] },
+        },
+        history: { nextCursor: null, entries: [] }, pace: [], targets: [],
+        waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+    const slice = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: [quota] } },
+        bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsageResetPlannerWidget id="usage_resets" testID="reset" serverId={other.serverId}
+        query={query} slice={slice} model={{ refresh: async () => {} }} />);
+    try {
+        await screen.pressByTestIdAsync('reset.credits.personal:use');
+        await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalled());
+        if (machineKnown) {
+            expect(attempts).toEqual([{ serverId: other.serverId, machineId: other.machine.id, input: expect.objectContaining({
+                machineId: other.machine.id, sessionId: other.session.id, profileId: accountId, providerCreditId: 'fixture-credit',
+            }) }]);
+        } else {
+            expect(attempts).toEqual([]);
+            expect(Modal.alert).toHaveBeenCalledWith('common.error', 'connectedServices.quota.recoveryCreditMachineUnavailable');
+        }
+    } finally {
+        await screen.unmount();
+        storage.setState(previous);
+        await account.dispose();
+        await home.reset();
+        bridge.dispose();
+    }
+});
+
+it('keeps focused-Home quota out of a standalone Resets widget when its Project Home is signed out', async () => {
+    const bridge = await loadSyncSingletonForTests();
+    const previous = storage.getState();
+    const home = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(home);
+    async function addUsageHome(name: string) {
+        const serverUrl = `https://${name}-project-wallet.test`;
+        const serverIdentityId = `srv_${name}_project_wallet`;
+        const accountId = `${name}-project-account`;
+        const serverId = await home.addHome({ name, serverUrl, serverIdentityId, accountId, currentAccount: true });
+        const profile = { ...profileDefaults, id: accountId, connectedAccountsV4: [{
+            ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'personal' },
+            status: 'connected' as const, authenticationModeId: 'manual', revisionSemantics: 'revisioned' as const,
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [],
+        }] };
+        const features = createRootLayoutFeaturesResponse({
+            features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId } },
+        });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        home.answer(serverId, '/v1/account/profile', { body: profile });
+        return { serverId, serverUrl, serverIdentityId, accountId, profile, features };
+    }
+    const front = await addUsageHome('front');
+    const projectServerId = await home.addHome({ name: 'Project Home', serverUrl: 'https://project-wallet.test',
+        accountId: null, active: false });
+    const token = home.findByServerUrl(front.serverUrl)?.token;
+    if (!token) throw new Error('Missing fixture credentials');
+    const account = await restoreServerAccountForTest({
+        ...front, credentials: { token }, request: home.request, additionalRequestOrigins: ['https://project-wallet.test'],
+    });
+    const frontScope = { serverId: getActiveServerSnapshot().serverId, accountId: front.accountId };
+    storage.getState().activateProfileScope(frontScope);
+    await storage.getState().activateSettingsScope(frontScope);
+    storage.setState({ profileScope: frontScope, profile: front.profile });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId: frontScope.serverId, snapshot: { status: 'ready', features: front.features } });
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}>
+        <UsageWidgetBody id="usage_resets" input={{ projects: ['fixture-project'], period: { relative: '30days' } }}
+            serverId={projectServerId} testID="project-reset"
+            widgetSurface={{ serverId: projectServerId, accountId: 'project-account', owner: { kind: 'project', projectId: 'fixture-project' } }} />
+    </InjectedAuthProvider>);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('project-reset.unavailable')).toBeTruthy());
+        expect(home.requests.filter(request => request.serverId === front.serverId
+            && request.path.startsWith('/v4/connect/qualified/provider-account-usage/'))).toEqual([]);
+    } finally {
+        await screen.unmount();
+        storage.setState(previous);
+        await account.dispose();
+        await home.reset();
+        bridge.dispose();
+    }
+});
 
 it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'silent-machine', 'lost-machine-ack', 'daemon-control-timeout', 'available-after-check', 'sidebar-after-check',
     'unconfirmed-provider-receipt', 'consumed-without-projection', 'confirmed-consume', 'cancel-wait', 'detail-machine-withdrawn', 'inventory-admission', 'plugin-inventory-admission'] as const)('settles the Connected Account reset through the shared Action (%s)', async decision => {

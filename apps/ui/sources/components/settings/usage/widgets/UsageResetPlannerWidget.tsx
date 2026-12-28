@@ -159,7 +159,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
     return [];
   });
   const walletRows = withCredits.length > 0 ? (
-    <WalletRows accounts={withCredits} nameOf={nameOf} nowMs={nowMs} onApplied={settle}
+    <WalletRows accounts={withCredits} serverId={props.serverId} nameOf={nameOf} nowMs={nowMs} onApplied={settle}
       retainWallet={retainWallet} testID={props.testID} />
   ) : null;
   const nextReset = useCalendarSizes ? projection.events.find(event => event.kind === 'reset') : undefined;
@@ -292,8 +292,9 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   );
 }
 
-function WalletRows({ accounts, nameOf, nowMs, onApplied, retainWallet, testID }: Readonly<{
+function WalletRows({ accounts, serverId, nameOf, nowMs, onApplied, retainWallet, testID }: Readonly<{
   accounts: readonly UsagePlanAccount[];
+  serverId: string;
   nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
   nowMs: number;
   onApplied: () => void;
@@ -311,6 +312,7 @@ function WalletRows({ accounts, nameOf, nowMs, onApplied, retainWallet, testID }
           recoveryCredits={account.recoveryCredits}
           serviceId={buildQualifiedPluginContributionKey(account.service)}
           accountId={account.accountId}
+          serverId={serverId}
           snapshotFetchedAtMs={account.observedAtMs}
           now={nowMs}
           onApplied={onApplied}
