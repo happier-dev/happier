@@ -1,3 +1,4 @@
+import { buildFileDiffRequest } from '@/scm/diff/fetchUnifiedDiffForPath';
 import { getActionSpec, requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { getScmRpcSideEffectClass, type ScmCommitCreateActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
@@ -114,7 +115,8 @@ export function createUiScmAction(
                     if (repositoryRootPath === null || repositoryRootPath !== selection.cwd) return null;
                     if ('reset' in selection) return { repositoryRootPath, source: selection.source, changeKeys: [] } satisfies ScmReviewedMarksSource;
                     const groups = await Promise.all(snapshot.entries.map(async entry => (await Promise.all(snapshot.capabilities.supportedDiffAreas.map(async area => {
-                        const diff = ScmDiffFileResponseSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_FILE, { cwd: selection.cwd, path: entry.path, area }));
+                        const request = buildFileDiffRequest({ path: entry.path, diffArea: area, file: { oldPath: entry.previousPath ?? undefined } });
+                        const diff = ScmDiffFileResponseSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_FILE, { cwd: selection.cwd, ...request }));
                         account.assertCurrent();
                         if (!diff.success || !diff.data.success) throw new Error('Live change evidence is unavailable.');
                         const layer = area === 'both' ? 'combined' : area === 'included' ? 'staged' : entry.kind === 'untracked' ? 'untracked' : 'unstaged';

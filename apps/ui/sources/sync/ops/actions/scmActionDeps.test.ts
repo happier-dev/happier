@@ -1,6 +1,6 @@
 import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createScmCapabilities, ScmPullRequestPrepareWorktreeRequestSchema, buildScmChangeKeys,
+import { createScmCapabilities, ScmPullRequestPrepareWorktreeRequestSchema, buildReviewUnits, buildScmChangeKeys,
     SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, buildScmReviewedMarksKey, buildScmReviewScopeId, type ScmComparison } from '@happier-dev/protocol/scm';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -124,6 +124,31 @@ describe('SCM Action target binding', () => {
                 context, executeCanonicalAction })).toMatchObject({ success: true, record: { reviewedChangeKeys: [] } });
             // Reset needs repository/scope authority, never per-file content bodies.
             expect(liveReads).toEqual(['scm.status.snapshot']);
+            const renamedPatch = 'diff --git a/old.ts b/new.ts\nsimilarity index 66%\nrename from old.ts\nrename to new.ts\n'
+                + '--- a/old.ts\n+++ b/new.ts\n@@ -1,3 +1,3 @@\n before\n-old\n+edited\n after\n';
+            const selected = buildReviewUnits('new.ts', 'staged', renamedPatch).map(unit => unit.key);
+            expect(selected).toHaveLength(1);
+            rpc.mockImplementation(async ({ method, payload }: { method: string; payload: unknown }) => {
+                if (method === 'scm.diff.file') {
+                    const renamed = payload && typeof payload === 'object' && 'renamed' in payload && payload.renamed;
+                    return { success: true, diff: renamed && typeof renamed === 'object' && 'previousPath' in renamed
+                        && 'path' in renamed && renamed.previousPath === 'old.ts' && renamed.path === 'new.ts' ? renamedPatch : '' };
+                }
+                if (method !== 'scm.status.snapshot') throw new Error('Expected live working-tree evidence');
+                return { success: true, snapshot: { projectKey: 'machine:/repo', fetchedAt: 1,
+                    repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+                    capabilities: createScmCapabilities({ supportedDiffAreas: ['included'] }),
+                    branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false }, hasConflicts: false,
+                    entries: [{ path: 'new.ts', previousPath: 'old.ts', kind: 'renamed', includeStatus: 'R', pendingStatus: '.', hasIncludedDelta: true }],
+                    totals: { includedFiles: 1, pendingFiles: 0, untrackedFiles: 0, includedAdded: 1, includedRemoved: 1,
+                        pendingAdded: 0, pendingRemoved: 0, isComplete: true } } };
+            });
+            const workingTree = { kind: 'workingTree' as const };
+            expect(await invoke({ actionId: 'scm.diffSummary.reviewed.mark',
+                input: { v: 2, cwd: '/repo', source: workingTree, changeKeys: selected }, context, executeCanonicalAction }))
+                .toMatchObject({ success: true, record: { reviewedChangeKeys: selected } });
+            const liveKey = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: '/repo', source: workingTree }));
+            expect(JSON.parse(Buffer.from(kv.read(liveKey)!.value!, 'base64').toString()).v.reviewedChangeKeys).toEqual(selected);
         } finally { account.dispose(); }
     });
     it.each([

@@ -24,7 +24,7 @@ export type UnifiedDiffInput = Readonly<{
     readFileForFallback: () => Promise<string | null>;
 }>;
 
-export function buildFileDiffRequest(input: Pick<UnifiedDiffInput, 'path' | 'diffArea' | 'file'>): ScmLiveDiffFileRequest {
+export function buildFileDiffRequest(input: Pick<UnifiedDiffInput, 'path' | 'diffArea'> & { file: Pick<ScmFileStatus, 'oldPath'> | null }): ScmLiveDiffFileRequest {
     return input.file?.oldPath
         ? { renamed: { path: input.path, previousPath: input.file.oldPath }, area: input.diffArea }
         : { path: input.path, area: input.diffArea };
