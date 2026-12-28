@@ -3,20 +3,20 @@ import { Animated } from 'react-native';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 
-export function usePaneAnimatedPresence(input: Readonly<{
+export function usePaneAnimatedPresence<Node>(input: Readonly<{
     targetOpen: boolean;
-    node: React.ReactNode | null;
+    node: Node | null;
     durationMs: number;
     useNativeDriver: boolean;
     /** The open motion settled: the pane is drawn where it stands (see `ModalPanePresentationInput.onOpened`). */
     onOpened?: () => void;
 }>): Readonly<{
     present: boolean;
-    node: React.ReactNode | null;
+    node: Node | null;
     progress: Animated.Value;
 }> {
     const [progress] = React.useState(() => new Animated.Value(0));
-    const nodeRef = React.useRef<React.ReactNode | null>(input.node);
+    const nodeRef = React.useRef<Node | null>(input.node);
     const [present, setPresent] = React.useState(input.targetOpen);
     const presentRef = React.useRef(present);
     presentRef.current = present;

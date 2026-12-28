@@ -47,8 +47,8 @@ export type MultiPaneHostWithBottomProps = MultiPaneHostProps & Readonly<{
 export const MultiPaneHostWithBottom = React.memo((props: MultiPaneHostWithBottomProps) => {
     const {
         bottomPane,
-        bottomPresentation,
-        bottomDockHeightPx,
+        bottomPresentation: requestedBottomPresentation,
+        bottomDockHeightPx: requestedBottomDockHeightPx,
         bottomDockMinHeightPx,
         bottomDockMaxHeightPx,
         onCloseBottom,
@@ -63,12 +63,14 @@ export const MultiPaneHostWithBottom = React.memo((props: MultiPaneHostWithBotto
     const overlayZIndexBase = 80;
     const bottomPresence = useModalPanePresentation({
         targetOpen: Boolean(bottomPane),
-        node: bottomPane,
-        overlay: bottomPresentation === 'overlay',
+        node: { content: bottomPane, heightPx: requestedBottomDockHeightPx },
+        overlay: requestedBottomPresentation === 'overlay',
         onClose: onCloseBottom,
     });
     const shouldRenderBottomPane = bottomPresence.present;
-    const renderedBottomPane = bottomPresence.node;
+    const renderedBottomPane = bottomPresence.node?.content;
+    const bottomPresentation = bottomPresence.closing ? 'overlay' : requestedBottomPresentation;
+    const bottomDockHeightPx = bottomPresence.node?.heightPx ?? requestedBottomDockHeightPx;
     const isBottomOverlayPresented = bottomPresentation === 'overlay' && bottomPresence.present;
     const bottomRegionVisible = bottomPresence.present && bottomPresentation !== 'hidden';
     const overlayTranslateY = React.useMemo(

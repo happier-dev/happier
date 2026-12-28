@@ -159,28 +159,44 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     // (e.g. overlayStack where details overlays and right is hidden).
     const detailsPresence = useModalPanePresentation({
         targetOpen: Boolean(detailsPane),
-        node: detailsPane,
+        node: {
+            content: detailsPane,
+            widthPx: detailsDockWidthPx,
+            overPage: props.detailsOverPage === true,
+            fillsRegion: props.overlayFillsRegion === true,
+        },
         overlay: layout.details === 'overlay',
         onClose: onCloseDetails,
         onOpened: onPaneOpened,
     });
     const rightPresence = useModalPanePresentation({
         targetOpen: Boolean(rightPane),
-        node: rightPane,
+        node: {
+            content: rightPane,
+            widthPx: rightDockWidthPx,
+            inMain: props.rightInMain === true,
+            fillsRegion: props.overlayFillsRegion === true,
+        },
         overlay: layout.right === 'overlay',
         onClose: onCloseRight,
         onOpened: onPaneOpened,
     });
-    const rightInMain = props.rightInMain === true;
+    // Closing updates the owner's layout immediately. Keep the last overlay geometry through its exit.
+    const detailsPresentation = detailsPresence.closing ? 'overlay' : layout.details;
+    const rightPresentation = rightPresence.closing ? 'overlay' : layout.right;
+    const detailsWidthPx = detailsPresence.node?.widthPx ?? detailsDockWidthPx;
+    const rightWidthPx = rightPresence.node?.widthPx ?? rightDockWidthPx;
+    const detailsOverPage = detailsPresence.node?.overPage ?? props.detailsOverPage === true;
+    const rightInMain = rightPresence.node?.inMain ?? props.rightInMain === true;
     const hasMainSurface = props.rightSurfaces?.some(surface => surface.placement === 'main') === true;
     const sharedMainModal = mainModalActive && hasMainSurface;
     const [settledMainProgress] = React.useState(() => new Animated.Value(1));
-    const rightModalActive = !rightInMain && layout.right === 'overlay' && rightPresence.present && !mainModalActive;
-    const detailsOverlayActive = layout.details === 'overlay' && detailsPresence.present && !rightModalActive && !mainModalActive;
-    const detailsModalActive = detailsOverlayActive && props.detailsOverPage !== true;
+    const rightModalActive = !rightInMain && rightPresentation === 'overlay' && rightPresence.present && !mainModalActive;
+    const detailsOverlayActive = detailsPresentation === 'overlay' && detailsPresence.present && !rightModalActive && !mainModalActive;
+    const detailsModalActive = detailsOverlayActive && !detailsOverPage;
     // Over a live page there is no scrim: a press on the page itself closes the detail, and a control in the
     // page answers its own press first, because the responder system offers a press to the deepest claimant.
-    const pagePressClosesDetails = detailsOverlayActive && props.detailsOverPage === true && !detailsPresence.closing;
+    const pagePressClosesDetails = detailsOverlayActive && detailsOverPage && !detailsPresence.closing;
     const rightModalLabel = t('ui.modalPane.right');
     const detailsModalLabel = t('ui.modalPane.details');
     const detailsModalBoundary = useModalPaneBoundary({
@@ -189,7 +205,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
         onRequestClose: detailsPresence.requestClose,
         focusReturnRef: props.detailsOverlayFocusReturnRef,
         discardPendingFocusReturn: Boolean(detailsPane) && layout.details !== 'overlay',
-        escapeEnabled: props.detailsClosable !== false && (detailsOverlayActive || (layout.details === 'docked' && detailsPresence.present)),
+        escapeEnabled: props.detailsClosable !== false && (detailsOverlayActive || (detailsPresentation === 'docked' && detailsPresence.present)),
         escapePriority: detailsOverlayActive
             ? ESCAPE_LAYER_PRIORITIES.overlay
             : DOCKED_DETAILS_ESCAPE_PRIORITY,
@@ -203,7 +219,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
         focusReturnRef: props.rightOverlayFocusReturnRef,
         discardPendingFocusReturn: Boolean(rightPane) && (rightInMain || layout.right !== 'overlay'),
         // Escape leaves a pane presented in the session column for the transcript, as Back does.
-        escapeEnabled: rightModalActive || ((rightInMain || layout.right === 'docked') && rightPresence.present)
+        escapeEnabled: rightModalActive || ((rightInMain || rightPresentation === 'docked') && rightPresence.present)
             || (hasMainSurface && hideMain !== true),
         escapePriority: rightModalActive
             ? ESCAPE_LAYER_PRIORITIES.overlay
@@ -241,8 +257,8 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const detailsOverlayFocusEligible = detailsOverlayActive && !detailsPresence.closing;
     const rightOverlayFocusEligible = rightModalActive && !rightPresence.closing;
 
-    const detailsDocked = layout.details === 'docked' && detailsPresence.present;
-    const rightDocked = layout.right === 'docked' && rightPresence.present;
+    const detailsDocked = detailsPresentation === 'docked' && detailsPresence.present;
+    const rightDocked = rightPresentation === 'docked' && rightPresence.present;
     // The details drawer is inset by a docked side column's width, so it covers the main column only:
     // the column beside it stays live (T-INTEL H-T1). Only what an overlay actually covers is its underlay.
     const rightBesideDetailsOverlay = rightDocked && !rightInMain;
@@ -455,21 +471,21 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     name="details"
                     mirrored={mirrored}
                     flexible={mirrored}
-                    presentation={layout.details}
-                    fillsRegion={props.overlayFillsRegion === true}
+                    presentation={detailsPresentation}
+                    fillsRegion={detailsPresence.node?.fillsRegion ?? props.overlayFillsRegion === true}
                     modalActive={detailsModalActive}
                     progress={detailsPresence.progress}
                     open={Boolean(detailsPane)}
                     motionDurationMs={detailsPresence.durationMs}
-                    widthPx={detailsDockWidthPx}
+                    widthPx={detailsWidthPx}
                     minWidthPx={props.detailsDockMinWidthPx ?? DEFAULT_DETAILS_MIN_PX}
                     maxWidthPx={props.detailsDockMaxWidthPx ?? Number.POSITIVE_INFINITY}
                     onCommitWidthPx={props.onCommitDetailsDockWidthPx}
                     onDragWidthPx={props.onDragDetailsDockWidthPx}
                     onResetWidthPx={props.onResetDetailsDockWidthPx}
-                    overlayRightInsetPx={rightDocked && !rightOnCanvas ? rightDockWidthPx : 0}
+                    overlayRightInsetPx={rightDocked && !rightOnCanvas ? rightWidthPx : 0}
                     // Over the page, the drawer starts under the page's top band, so its header stays in view.
-                    {...(props.detailsOverPage === true ? { mainTopInsetPx } : {})}
+                    {...(detailsOverPage ? { mainTopInsetPx } : {})}
                     overlayZIndex={overlayZIndexBase + 1}
                     overlayFocusRef={detailsModalBoundary.setOverlayFocusRef}
                     overlayProps={detailsModalOverlayProps}
@@ -477,9 +493,9 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     underlayFocusRef={mirrored ? mainModalBoundary.setUnderlayFocusRef : undefined}
                     nativeAccessibilityFocusAnchor={detailsNativeAccessibilityFocusAnchor}
                     nativeBackLayer={detailsNativeBackLayer}
-                    focusEligible={layout.details === 'docked' ? !rightModalActive && !mainModalActive : detailsOverlayFocusEligible}
+                    focusEligible={detailsPresentation === 'docked' ? !rightModalActive && !mainModalActive : detailsOverlayFocusEligible}
                 >
-                    {detailsPresence.node}
+                    {detailsPresence.node?.content}
                     {mirrored && (mainModalActive || rightModalActive) ? <PaneAnimatedScrimPressable
                         testID={mainModalActive ? 'multi-pane-main-scrim' : 'multi-pane-right-scrim'}
                         accessibilityRole="button" accessibilityLabel={t('ui.modalPane.dismiss', { pane: mainModalActive ? mainLabel : rightModalLabel })}
@@ -498,7 +514,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                 // A direct plugin rightPane has no sidebar descriptor and keeps its existing owner.
                 ...(rightPresence.present && (props.rightSurfaces === undefined
                     || (rightPane != null && !props.rightSurfaces.some(surface => surface.placement === 'side')))
-                    ? [{ key: 'right', id: 'right', content: rightPresence.node, placement: rightInMain ? 'main' as const : 'side' as const }]
+                    ? [{ key: 'right', id: 'right', content: rightPresence.node?.content, placement: rightInMain ? 'main' as const : 'side' as const }]
                     : []),
             ].map(surface => {
                 const inMain = surface.placement === 'main';
@@ -511,8 +527,8 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     mirrored={mirrored}
                     onCanvas={side && rightOnCanvas}
                     divider={props.rightDivider ?? 'line'}
-                    presentation={inMain ? (mainVisible ? 'main' : 'hidden') : side ? layout.right : 'hidden'}
-                    fillsRegion={props.overlayFillsRegion === true}
+                    presentation={inMain ? (mainVisible ? 'main' : 'hidden') : side ? rightPresentation : 'hidden'}
+                    fillsRegion={rightPresence.node?.fillsRegion ?? props.overlayFillsRegion === true}
                     modalActive={side && rightModalActive}
                     progress={inMain && props.rightSurfaces !== undefined ? settledMainProgress : rightPresence.progress}
                     open={Boolean(rightPane)}
@@ -529,14 +545,14 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                         mainTopInsetPx,
                         mainZIndex: overlayZIndexBase + 6,
                     } : {
-                        widthPx: rightDockWidthPx,
+                        widthPx: rightWidthPx,
                         minWidthPx: props.rightDockMinWidthPx ?? DEFAULT_RIGHT_MIN_PX,
                         maxWidthPx: props.rightDockMaxWidthPx ?? Number.POSITIVE_INFINITY,
                         onCommitWidthPx: props.onCommitRightDockWidthPx,
                         onDragWidthPx: props.onDragRightDockWidthPx,
                         onResetWidthPx: props.onResetRightDockWidthPx,
                     })}
-                    overlayRightInsetPx={!mirrored && detailsDocked ? detailsDockWidthPx : 0}
+                    overlayRightInsetPx={!mirrored && detailsDocked ? detailsWidthPx : 0}
                     overlayZIndex={overlayZIndexBase + 3}
                     overlayFocusRef={rightModalBoundary.setOverlayFocusRef}
                     overlayProps={rightModalOverlayProps}
@@ -545,7 +561,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     nativeAccessibilityFocusAnchor={side ? rightNativeAccessibilityFocusAnchor : undefined}
                     nativeBackLayer={side ? rightNativeBackLayer : undefined}
                     focusEligible={inMain ? mainVisible && mainFocusEligible
-                        : side && (layout.right === 'docked' ? !rightUnderDetailsOverlay && !mainModalActive : rightOverlayFocusEligible)}
+                        : side && (rightPresentation === 'docked' ? !rightUnderDetailsOverlay && !mainModalActive : rightOverlayFocusEligible)}
                     regionFocus={inMain ? mainRegionFocus : undefined}
                 >
                     {surface.content}
