@@ -10,6 +10,8 @@ import { listConnectedServiceNativeHomes } from './nativeHome.js';
 
 type ImportProfile = Readonly<{ id: string; title: string; location: string; file: string }>;
 
+type CanImportCredentialFile = (file: string, signal: AbortSignal) => Promise<boolean>;
+
 async function directories(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
   return entries.filter(entry => entry.isDirectory()).map(entry => entry.name);
@@ -21,7 +23,7 @@ export function createConnectedServiceProfileImport(layout: Readonly<{
   homeDirectoryName: string;
   credentialFile: string;
 }>) {
-  async function profiles(signal: AbortSignal): Promise<ImportProfile[]> {
+  async function profiles(signal: AbortSignal, canImport?: CanImportCredentialFile): Promise<ImportProfile[]> {
     signal.throwIfAborted();
     const userHome = resolveHomeDirFromEnvironment(process.env);
     const defaultHome = join(userHome, '.happier');
@@ -48,6 +50,7 @@ export function createConnectedServiceProfileImport(layout: Readonly<{
           if (!profileId) continue;
           const file = join(homePath, layout.credentialFile);
           if (!(await lstat(file).catch(() => null))?.isFile() || await realpath(file).catch(() => null) !== file) continue;
+          if (canImport && !await canImport(file, signal)) continue;
           const id = createHash('sha256').update(homePath).digest('hex');
           profiles.set(id, { id, title: profileId, location: `${root.title} / ${server}`, file });
         }
@@ -58,8 +61,11 @@ export function createConnectedServiceProfileImport(layout: Readonly<{
   }
 
   return {
-    async selectionField(signal: AbortSignal): Promise<PluginConnectedAccountConfigurationFieldV2 | null> {
-      const choices = await profiles(signal);
+    async selectionField(
+      signal: AbortSignal,
+      canImport?: CanImportCredentialFile,
+    ): Promise<PluginConnectedAccountConfigurationFieldV2 | null> {
+      const choices = await profiles(signal, canImport);
       if (choices.length === 0) return null;
       const titleCounts = new Map<string, number>();
       for (const choice of choices) titleCounts.set(choice.title, (titleCounts.get(choice.title) ?? 0) + 1);

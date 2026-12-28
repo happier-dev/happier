@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectedAccountAuthenticationContext } from '@happier-dev/plugin-sdk/connected-accounts';
+import { buildCodexCloudAuthFile } from '../agent/auth/services/openai/cloud/authFile.js';
 import { openAiCodexConnectedAccountRuntime as runtime } from './openAiCodexNativeRuntime.js';
 
 function jwt(payload: Record<string, unknown>) {
@@ -49,6 +50,14 @@ describe('Codex Connected Account native import', () => {
     };
     const service = join(home, '.happier', 'servers', 'owner', 'daemon', 'connected-services', 'homes', 'openai-codex');
     await writeLogin(join(service, 'codex5', 'codex', 'codex-home'), 'codex5');
+    const launchHome = join(service, 'launch-only', 'codex', 'codex-home');
+    await mkdir(launchHome, { recursive: true });
+    await writeFile(join(launchHome, 'auth.json'), JSON.stringify(buildCodexCloudAuthFile({
+      accessToken: jwt({ exp: 4_102_444_800 }),
+      idToken: jwt({ email: 'launch@example.test', chatgpt_account_id: 'launch' }),
+      accountId: 'launch',
+      lastRefreshIso: new Date(0).toISOString(),
+    })));
     await writeLogin(join(service, '__groups', 'pooled', 'codex', 'codex-home'), 'pooled');
     await writeLogin(home, 'ambient');
     const values = new Map<string, string>();
