@@ -1,5 +1,6 @@
-import type {
-    OlderPaginationScrollTrigger,
+import {
+    isAtOlderPaginationPixelEdge,
+    type OlderPaginationScrollTrigger,
 } from '@/components/sessions/transcript/pagination/olderPaginationMachine';
 import type {
     TranscriptOlderPaginationSnapshot,
@@ -79,14 +80,12 @@ export function applySidechainCommittedLayoutObservation(params: Readonly<{
     nativeObservedOffset: TranscriptViewportObservedOffset | null;
     onObservation: (observation: SidechainOlderLoadObservationInput) => void;
     platformOS: string;
-    viewportGuardThresholdPx: number;
     webElement: unknown;
 }>): boolean {
     if (params.platformOS === 'web') {
         const webObservation = resolveWebDomOlderLoadObservation({
             requestedTrigger: 'layout-committed',
             target: params.webElement,
-            viewportGuardThresholdPx: params.viewportGuardThresholdPx,
         });
         if (!webObservation) return false;
         params.onObservation({
@@ -108,7 +107,6 @@ type ScrollObservedTelemetryEvent = TranscriptViewportTelemetryEvent & Readonly<
 
 export function resolveSidechainOlderLoadScrollEventObservation(params: Readonly<{
     event: unknown;
-    viewportGuardThresholdPx: number;
 }>): SidechainOlderLoadIngressResult {
     const nativeEventTarget = readNativeEventTarget(params.event);
     const topLevelEventTarget = readTopLevelEventTarget(params.event);
@@ -116,7 +114,6 @@ export function resolveSidechainOlderLoadScrollEventObservation(params: Readonly
     const webObservation = resolveWebDomOlderLoadObservation({
         requestedTrigger: 'scroll',
         target: webObservationTarget,
-        viewportGuardThresholdPx: params.viewportGuardThresholdPx,
     });
     if (webObservation) {
         return {
@@ -151,7 +148,6 @@ export function resolveSidechainOlderLoadEdgeReachedObservation(params: Readonly
     nativeObservedOffset?: TranscriptViewportObservedOffset | null;
     reachedEdge?: 'start' | 'end';
     resolveReachedEdge?: (edge: 'start' | 'end') => 'newer' | 'older';
-    viewportGuardThresholdPx: number;
     webElement: unknown;
 }>): SidechainOlderLoadIngressResult {
     if (
@@ -164,7 +160,6 @@ export function resolveSidechainOlderLoadEdgeReachedObservation(params: Readonly
     const webObservation = resolveWebDomOlderLoadObservation({
         requestedTrigger: 'edge-reached',
         target: params.webElement,
-        viewportGuardThresholdPx: params.viewportGuardThresholdPx,
     });
     if (webObservation) {
         return {
@@ -274,10 +269,14 @@ export function resolveSidechainOlderLoadObservation(params: Readonly<{
             ? webObservation.distanceFromBottom
             : nativeObservedOffset?.distanceFromLiveTailPx ??
                 Math.max(0, Math.trunc(contentHeightPx - layoutHeightPx - normalizedOffsetY));
-    const scrollable =
-        params.platformOS === 'web' && webObservation
-            ? webObservation.scrollable
-            : distanceFromBottomPx > params.viewportGuardThresholdPx;
+    // The guard suppresses prefetch near the live tail. A measured older edge
+    // remains reachable when the entire scroll range is smaller than the guard.
+    const atOlderEdge =
+        (trigger === 'edge-reached' || trigger === 'layout-committed') &&
+        isAtOlderPaginationPixelEdge(normalizedOffsetY) &&
+        distanceFromBottomPx > 0;
+    const scrollable = (webObservation?.scrollable ?? true) &&
+        (atOlderEdge || distanceFromBottomPx > params.viewportGuardThresholdPx);
 
     return {
         ok: true,

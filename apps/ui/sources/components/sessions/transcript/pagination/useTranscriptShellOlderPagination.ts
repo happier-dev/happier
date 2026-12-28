@@ -343,13 +343,11 @@ export function useTranscriptShellOlderPagination<TItem>(
             nativeObservedOffset: readCurrentNativeObservedOffset(),
             onObservation: observeOlderPaginationScroll,
             platformOS: Platform.OS,
-            viewportGuardThresholdPx: resolveViewportGuardThresholdPx(listLayoutHeightRef.current),
             webElement: webScrollElementRef.current,
         });
     }, [
         observeOlderPaginationScroll,
         readCurrentNativeObservedOffset,
-        resolveViewportGuardThresholdPx,
     ]);
 
     const observeRenderedOlderEdge = React.useCallback((reachedEdge: 'start' | 'end') => {
@@ -361,7 +359,6 @@ export function useTranscriptShellOlderPagination<TItem>(
             nativeObservedOffset: readCurrentNativeObservedOffset(),
             reachedEdge,
             resolveReachedEdge,
-            viewportGuardThresholdPx: resolveViewportGuardThresholdPx(listLayoutHeightRef.current),
             webElement: webScrollElementRef.current,
         });
         if (!ingress.ok) return;
@@ -373,7 +370,6 @@ export function useTranscriptShellOlderPagination<TItem>(
         observeOlderPaginationScroll,
         readCurrentNativeObservedOffset,
         resolveNativeFactSource,
-        resolveViewportGuardThresholdPx,
     ]);
 
     const onStartReached = React.useCallback(() => {
@@ -400,7 +396,6 @@ export function useTranscriptShellOlderPagination<TItem>(
     const onScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const ingress = resolveSidechainOlderLoadScrollEventObservation({
             event,
-            viewportGuardThresholdPx: resolveViewportGuardThresholdPx(listLayoutHeightRef.current),
         });
         if (!ingress.ok) return;
         if (ingress.webElement) {
@@ -412,7 +407,6 @@ export function useTranscriptShellOlderPagination<TItem>(
     }, [
         attachNativeObservedOffset,
         observeOlderPaginationScroll,
-        resolveViewportGuardThresholdPx,
     ]);
 
     const readWebScrollElement = React.useCallback(

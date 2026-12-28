@@ -140,6 +140,10 @@ function withSuspendedReason(
     return next;
 }
 
+export function isAtOlderPaginationPixelEdge(offsetY: number): boolean {
+    return offsetY >= 0 && offsetY <= TRANSCRIPT_WEB_GENUINE_TOP_EPSILON_PX;
+}
+
 function reduceScrollObserved(
     state: OlderPaginationState,
     observation: OlderPaginationScrollObservation,
@@ -160,10 +164,7 @@ function reduceScrollObserved(
     const trigger = observation.trigger ?? 'scroll';
     // The genuine top is reported as a near-zero (integer-rounded / sub-pixel-residue) offset,
     // not exactly 0, so accept the same epsilon band the web genuine-top classifier emits.
-    const atGenuineTop =
-        Number.isFinite(observation.offsetY) &&
-        observation.offsetY >= 0 &&
-        observation.offsetY <= TRANSCRIPT_WEB_GENUINE_TOP_EPSILON_PX;
+    const atGenuineTop = isAtOlderPaginationPixelEdge(observation.offsetY);
     const atItemEdge = validItemMetrics && observation.itemsToOlderEdge === 0;
     const physicallyAtExactEdge = validItemMetrics ? atItemEdge : atGenuineTop;
     const allowsExactEdge =

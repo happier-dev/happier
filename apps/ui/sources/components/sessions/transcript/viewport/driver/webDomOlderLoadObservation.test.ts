@@ -44,7 +44,6 @@ describe('resolveWebDomOlderLoadObservation', () => {
         expect(resolveWebDomOlderLoadObservation({
             target: scroller({ clientHeight: 500, scrollHeight: 2000, scrollTop: 0 }),
             requestedTrigger: 'scroll',
-            viewportGuardThresholdPx: 400,
         })).toMatchObject({
             contentHeight: 2000,
             distanceFromBottom: 1500,
@@ -57,21 +56,18 @@ describe('resolveWebDomOlderLoadObservation', () => {
         expect(resolveWebDomOlderLoadObservation({
             target: scroller({ clientHeight: 500, scrollHeight: 2000, scrollTop: 1 }),
             requestedTrigger: 'scroll',
-            viewportGuardThresholdPx: 400,
         })?.trigger).toBe('edge-reached');
 
         expect(resolveWebDomOlderLoadObservation({
             target: scroller({ clientHeight: 500, scrollHeight: 2000, scrollTop: 2 }),
             requestedTrigger: 'scroll',
-            viewportGuardThresholdPx: 400,
         })?.trigger).toBe('scroll');
     });
 
-    it('keeps short content and bottom-guarded viewports non-scrollable for older loading', () => {
+    it('reports physical overflow independently of position', () => {
         expect(resolveWebDomOlderLoadObservation({
             target: scroller({ clientHeight: 500, scrollHeight: 500, scrollTop: 0 }),
             requestedTrigger: 'edge-reached',
-            viewportGuardThresholdPx: 400,
         })).toMatchObject({
             contentHeight: 500,
             distanceFromBottom: 0,
@@ -84,10 +80,9 @@ describe('resolveWebDomOlderLoadObservation', () => {
         expect(resolveWebDomOlderLoadObservation({
             target: scroller({ clientHeight: 500, scrollHeight: 2000, scrollTop: 1200 }),
             requestedTrigger: 'edge-reached',
-            viewportGuardThresholdPx: 400,
         })).toMatchObject({
             distanceFromBottom: 300,
-            scrollable: false,
+            scrollable: true,
             trigger: 'edge-reached',
         });
     });
@@ -96,7 +91,6 @@ describe('resolveWebDomOlderLoadObservation', () => {
         expect(resolveWebDomOlderLoadObservation({
             target: { scrollTop: 0 },
             requestedTrigger: 'scroll',
-            viewportGuardThresholdPx: 400,
         })).toBeNull();
     });
 });

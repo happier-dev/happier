@@ -25,7 +25,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
 
         expect(resolveSidechainOlderLoadScrollEventObservation({
             event: { nativeEvent: { target } },
-            viewportGuardThresholdPx: 80,
         })).toMatchObject({
             ok: true,
             observation: {
@@ -53,7 +52,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
             nativeObservedOffset: null,
             onObservation,
             platformOS: 'web',
-            viewportGuardThresholdPx: 80,
             webElement: target,
         })).toBe(true);
         expect(onObservation).toHaveBeenCalledWith(expect.objectContaining({
@@ -102,7 +100,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
     it('falls scroll-event ingress back to native content offset facts', () => {
         expect(resolveSidechainOlderLoadScrollEventObservation({
             event: { nativeEvent: { contentOffset: { y: 320 } } },
-            viewportGuardThresholdPx: 80,
         })).toEqual({
             ok: true,
             observation: {
@@ -116,7 +113,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
     it('falls scroll-event ingress back to target scrollTop when content offset is missing', () => {
         expect(resolveSidechainOlderLoadScrollEventObservation({
             event: { nativeEvent: { target: { scrollTop: 42 } } },
-            viewportGuardThresholdPx: 80,
         })).toEqual({
             ok: true,
             observation: {
@@ -133,7 +129,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
                 nativeEvent: { target: { nodeType: 1 } },
                 target: { scrollTop: 64 },
             },
-            viewportGuardThresholdPx: 80,
         })).toEqual({
             ok: true,
             observation: {
@@ -147,7 +142,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
     it('ignores scroll-event ingress without finite offset facts', () => {
         expect(resolveSidechainOlderLoadScrollEventObservation({
             event: { nativeEvent: { contentOffset: { y: Number.NaN } } },
-            viewportGuardThresholdPx: 80,
         })).toEqual({ ok: false, reason: 'missing_offset' });
     });
 
@@ -167,7 +161,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
             },
             reachedEdge: 'start',
             resolveReachedEdge: (edge) => edge === 'start' ? 'older' : 'newer',
-            viewportGuardThresholdPx: 80,
             webElement,
         })).toMatchObject({
             ok: true,
@@ -191,7 +184,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
             },
             reachedEdge: 'start',
             resolveReachedEdge: (edge) => edge === 'start' ? 'older' : 'newer',
-            viewportGuardThresholdPx: 80,
             webElement: null,
         })).toEqual({
             ok: true,
@@ -222,14 +214,12 @@ describe('resolveSidechainOlderLoadObservation', () => {
             nativeObservedOffset: standardObservedOffset,
             reachedEdge: 'start',
             resolveReachedEdge: standardFacts.resolveReachedEdge,
-            viewportGuardThresholdPx: 80,
             webElement: null,
         })).toMatchObject({ ok: true });
         expect(resolveSidechainOlderLoadEdgeReachedObservation({
             nativeObservedOffset: standardObservedOffset,
             reachedEdge: 'end',
             resolveReachedEdge: standardFacts.resolveReachedEdge,
-            viewportGuardThresholdPx: 80,
             webElement: null,
         })).toEqual({ ok: false, reason: 'not_older_edge' });
     });
@@ -238,7 +228,6 @@ describe('resolveSidechainOlderLoadObservation', () => {
         expect(resolveSidechainOlderLoadEdgeReachedObservation({
             reachedEdge: 'start',
             resolveReachedEdge: (edge) => edge === 'start' ? 'older' : 'newer',
-            viewportGuardThresholdPx: 80,
             webElement: null,
         })).toEqual({ ok: false, reason: 'missing_offset' });
     });

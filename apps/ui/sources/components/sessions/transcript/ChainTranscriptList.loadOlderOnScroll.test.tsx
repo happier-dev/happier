@@ -989,6 +989,54 @@ describe('ChainTranscriptList', () => {
         expect(loadOlder).not.toHaveBeenCalled();
     });
 
+    it.each(['web', 'ios'] as const)('loads older at the top of a slightly overflowing transcript on %s', async (platform) => {
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+        try {
+            const loadOlder = vi.fn(async () => ({ loaded: 0, hasMore: false, status: 'no_more' as const }));
+            const screen = await renderChainTranscriptList({
+                sessionId: 's1',
+                messages: [{ kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: 'hi', isThinking: false }],
+                metadata: null,
+                interaction: { canSendMessages: true, canApprovePermissions: true },
+                loadOlder,
+            });
+            const list = getLegendList(screen);
+            const scroller = { scrollTop: 100, scrollHeight: 600, clientHeight: 500 };
+
+            function scrollTo(y: number) {
+                scroller.scrollTop = y;
+                legendState.current = { ...legendState.current, scroll: y };
+                list.props.onScroll({ nativeEvent: {
+                    contentOffset: { y },
+                    contentSize: { height: scroller.scrollHeight },
+                    layoutMeasurement: { height: scroller.clientHeight },
+                    ...(platform === 'web' ? { target: scroller } : {}),
+                } });
+            }
+
+            await act(async () => {
+                fireShellLayout(screen, 500);
+                setShellContentHeight(list, 600);
+                scrollTo(100);
+                list.props.onStartReached();
+                scrollTo(40);
+                await settleListEffects();
+            });
+            expect(loadOlder).not.toHaveBeenCalled();
+
+            await act(async () => {
+                scrollTo(0);
+                if (platform !== 'web') list.props.onStartReached();
+                await settleListEffects();
+            });
+            expect(loadOlder).toHaveBeenCalledTimes(1);
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
     it('does not let the rendered older edge bypass the pinned short-transcript guard', async () => {
                 const loadOlder = vi.fn(async () => ({ loaded: 1, hasMore: true, status: 'loaded' as const }));
 
