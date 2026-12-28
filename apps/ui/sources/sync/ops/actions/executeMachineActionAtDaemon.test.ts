@@ -57,6 +57,12 @@ it('keeps approval creation on the originating account executor', () => {
     expect(isUiMachineOwnedAdmissionAction('session.spawn_new', {})).toBe(true);
 });
 
+it('sends a saved health alert Test to the computer that sends the alerts', () => {
+    // Only that computer can review the saved destination and send to it.
+    expect(isUiMachineOwnedAdmissionAction('notifications.test', { serverId: 'home', machineId: 'controller',
+        sourceInstanceId: 'saved-check', channelId: 'saved-channel', channelIndex: 0, expectedSourceRevision: 'revision' })).toBe(true);
+});
+
 const workflow = 'repo:.happier/workflows/checks.yaml';
 const definitionId = 'saved-checks';
 const definition = { blocks: [{ id: 'check' }] };

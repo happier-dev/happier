@@ -187,6 +187,8 @@ function createNotificationConfigurationActionSpecs() {
     && id !== 'notifications.push.permission.read',
   requiredAuthority: 'account_automation', executionPlacement: id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? 'machine'
     : id === WEBHOOK_NOTIFICATION_TEST_ACTION_ID || isAccountNotificationConfigurationActionId(id) ? 'account' : 'client', placements: [],
+  // Its controller reviews and sends it; the App has neither the saved destination nor the sender.
+  ...(id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? { originalExecution: { daemonIngressSurfaces: ['ui' as const] } } : {}),
   ...(isAccountNotificationConfigurationActionId(id) ? { requesterAccountContentDemandForInput: () => true } : {}),
   bindings: { mcpToolName: id.replace(/[.]/g, '_').replace('signingSecret', 'signing_secret'),
     voiceClientToolName: id.replace(/[.]/g, '_').replace('signingSecret', 'signing_secret') },
