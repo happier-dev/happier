@@ -130,14 +130,14 @@
     "description": "Pool your Claude Code and Codex accounts: Happier moves a running session to a fresh account before the limit hits, so the turn keeps going.",
     "ogTitle": "A usage limit should not end your session.",
     "ogDescription": "Happier moves a running Claude Code or Codex session to a fresh account in your pool before the limit hits, in the middle of the turn. On one account, it holds its place through the reset.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
+    "ogImageAlt": "Run anywhere: agents at work on a laptop, a server, a cloud sandbox and a team server."
   },
   "/features/terminal": {
     "title": "Claude Code and Codex in your terminal, and in the app",
     "description": "Use Claude Code, Codex or OpenCode in the terminal and follow the same session from your phone. See what each agent supports for local attachment.",
     "ogTitle": "Keep your Claude Code, Codex and OpenCode terminals, or work from the app",
     "ogDescription": "One session, two front ends: the provider’s own TUI in your shell and Happier on your phone. Same session id, same transcript, same queue on both sides of the switch.",
-    "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
+    "ogImageAlt": "Hands on: a phone in a jeans pocket asks whether an agent may go on, with the buttons Deny and Allow once."
   },
   "/security": {
     "title": "End-to-end encryption in Happier — what the relay sees",

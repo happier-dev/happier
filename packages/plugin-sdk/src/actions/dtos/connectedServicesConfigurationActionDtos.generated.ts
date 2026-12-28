@@ -518,6 +518,7 @@ export type ConnectedServicesConfigurationActionResultById = {
         status: 'revoked';
         account: ActionDtoShape_8d1c121da3206070;
         remoteStatus: 'remoteNotAttempted' | 'remoteRevoked' | 'remoteUnsupported';
+        revocationInstruction?: string | undefined;
         metadataCleanup?: ActionDtoShape_6140e23dec298983;
         savedSecretCleanup?: 'incomplete' | undefined;
         savedSecretCleanupReason?: 'unreadable_references' | undefined;
@@ -525,6 +526,7 @@ export type ConnectedServicesConfigurationActionResultById = {
         status: 'revoked';
         account: ActionDtoShape_8d1c121da3206070;
         remoteStatus: 'remoteNotAttempted' | 'remoteRevoked' | 'remoteUnsupported';
+        revocationInstruction?: string | undefined;
     } | ActionDtoShape_15576dc5462d0ebe;
     readonly "connectedServices.accounts.default.set": {
         applied: true;
