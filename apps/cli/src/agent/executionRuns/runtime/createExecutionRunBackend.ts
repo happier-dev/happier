@@ -14,7 +14,9 @@ import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/polic
 import { getExecutionRunBackendDescriptor } from '@/agent/executionRuns/registry/executionRunBackendRegistry';
 import { resolveCustomHappierToolsContext } from '@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext';
 import { resolveBackendIsolationBundle } from '@/runtime/isolation/resolveBackendIsolationBundle';
+import { applyEnvVarOverrides, normalizeEnvVarKeyForPlatform } from '@/runtime/isolation/effectiveProcessEnv';
 import type { BackendIsolationBundle, BackendIsolationRequest, BackendIsolationScope } from '@/runtime/isolation/types';
+import { stripInheritedConnectedServiceEnvironmentWithRemovedKeys } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readCredentials, readSettings } from '@/persistence';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -109,6 +111,7 @@ function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
   resolveMcpServers: (context?: ExecutionRunMcpResolutionContext) => Promise<Record<string, McpServerConfig>>;
   cleanupMcpMaterial: () => void;
   interactivePermissionHandler?: AcpPermissionHandler;
+  isolationScope?: BackendIsolationScope;
 }>): AgentBackend {
   const configuredBackendId = opts.backendTarget.kind === 'configuredAcpBackend'
     ? opts.backendTarget.backendId
@@ -153,11 +156,28 @@ function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
         accountSettings: settings,
         credentials,
       });
+      const unsetEnv = (() => {
+        if (opts.isolationScope === 'ephemeral_task') return undefined;
+        const stripped = stripInheritedConnectedServiceEnvironmentWithRemovedKeys(process.env);
+        const presentProcessKeys = new Set(
+          Object.keys(process.env)
+            .filter((key) => typeof process.env[key] === 'string')
+            .map((key) => normalizeEnvVarKeyForPlatform(key)),
+        );
+        const hasInheritedConnectedServiceEnv = stripped.removedKeys.some((key) =>
+          presentProcessKeys.has(normalizeEnvVarKeyForPlatform(key)),
+        );
+        if (!hasInheritedConnectedServiceEnv) return undefined;
+        const launchKeys = new Set(Object.keys(launchEnv).map((key) => normalizeEnvVarKeyForPlatform(key)));
+        const filtered = stripped.removedKeys.filter((key) => !launchKeys.has(normalizeEnvVarKeyForPlatform(key)));
+        return filtered.length > 0 ? filtered : undefined;
+      })();
       const resolvedMcpServers = await opts.resolveMcpServers({ credentials, accountSettings: settings });
       const backend = createConfiguredAcpBackend({
         cwd: opts.cwd,
         backend: backendDefinition,
         launchEnv,
+        ...(unsetEnv ? { unsetEnv } : {}),
         mcpServers: resolvedMcpServers,
         permissionHandler,
       });
@@ -330,6 +350,7 @@ export function createExecutionRunBackend(opts: Readonly<{
         resolveMcpServers,
         cleanupMcpMaterial,
         interactivePermissionHandler: opts.interactivePermissionHandler,
+        isolationScope: opts.isolationScope,
       });
     }
     const runId = normalizeNonEmptyString(opts.runId);
@@ -378,15 +399,19 @@ export function createExecutionRunBackend(opts: Readonly<{
     // Generic, pre-descriptor CS env merge (design pin: the isolation-bundle choke point). Provider env
     // keys (e.g. `CODEX_HOME`) come from the daemon materializer and take precedence over the base
     // isolation env so the run reads the materialized CS home instead of the runner's inherited account.
-    const connectedKeysLower = hasConnectedServicesEnv && connectedServicesEnv
-      ? new Set(Object.keys(connectedServicesEnv).map((key) => key.toLowerCase()))
+    const connectedKeysNormalized = hasConnectedServicesEnv && connectedServicesEnv
+      ? new Set(Object.keys(connectedServicesEnv).map((key) => normalizeEnvVarKeyForPlatform(key)))
       : null;
     const baseBundle = resolvedBaseBundle && hasConnectedServicesEnv && connectedServicesEnv
       ? {
           ...resolvedBaseBundle,
-          env: { ...resolvedBaseBundle.env, ...connectedServicesEnv },
+          env: applyEnvVarOverrides({ ...resolvedBaseBundle.env }, connectedServicesEnv) as Record<string, string>,
           ...(resolvedBaseBundle.unsetEnv
-            ? { unsetEnv: resolvedBaseBundle.unsetEnv.filter((key) => !connectedKeysLower!.has(key.toLowerCase())) }
+            ? {
+                unsetEnv: resolvedBaseBundle.unsetEnv.filter(
+                  (key) => !connectedKeysNormalized!.has(normalizeEnvVarKeyForPlatform(key)),
+                ),
+              }
             : {}),
         }
       : resolvedBaseBundle;

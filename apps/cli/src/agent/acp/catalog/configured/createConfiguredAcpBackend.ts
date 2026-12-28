@@ -16,6 +16,10 @@ export type ConfiguredAcpBackendOptions = AgentFactoryOptions & Readonly<{
 
 export function createConfiguredAcpBackend(options: ConfiguredAcpBackendOptions): AcpBackend {
   const env = { ...options.env, ...options.launchEnv, NODE_ENV: 'production', DEBUG: '' };
+  const unsetEnv = [
+    ...(options.unsetEnv ?? []),
+    ...(options.happierSessionId !== undefined ? [HAPPIER_SESSION_ID_ENV_KEY] : []),
+  ];
   return createAcpBackend({
     agentName: options.backend.backendId,
     cwd: options.cwd,
@@ -24,8 +28,8 @@ export function createConfiguredAcpBackend(options: ConfiguredAcpBackendOptions)
     env: options.happierSessionId !== undefined
       ? withCurrentHappierSessionId(env, options.happierSessionId)
       : env,
-    // The process adapter merges ambient env again; clear caller identity before explicit overrides.
-    unsetEnv: options.happierSessionId !== undefined ? [HAPPIER_SESSION_ID_ENV_KEY] : undefined,
+    // The process adapter merges ambient env again; clear caller identity and stripped isolation keys before explicit overrides.
+    unsetEnv: unsetEnv.length > 0 ? unsetEnv : undefined,
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
     transportHandler: resolveAcpCatalogTransportHandler(options.backend.transportProfile, options.backend.backendId),

@@ -62,7 +62,7 @@ function createLazyCatalogExecutionRunBackend<
     }
     return turnHooksPromise;
   };
-  const effectiveChildEnv = buildEffectiveProcessEnv(
+  let effectiveChildEnv = buildEffectiveProcessEnv(
     process.env,
     options.isolation?.env,
     options.isolation?.unsetEnv,
@@ -91,6 +91,11 @@ function createLazyCatalogExecutionRunBackend<
         const catalogOptions = resolveCatalogBackendOptions
           ? resolveCatalogBackendOptions(options, defaultCatalogOptions)
           : defaultCatalogOptions;
+        effectiveChildEnv = buildEffectiveProcessEnv(
+          process.env,
+          catalogOptions.env,
+          catalogOptions.unsetEnv,
+        );
         return createCatalogAcpBackend(agentId, catalogOptions);
       })().then(({ backend }) => {
         const resolved = backend as ConfigurableCatalogBackend;

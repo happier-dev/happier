@@ -196,4 +196,47 @@ describe('createExecutionRunPermissionHandler', () => {
       expect(response).toEqual({ action: 'decline' });
     },
   );
+
+  it.each(['no_tools', 'read_only', 'read-only', 'plan', 'workspace_write', 'safe-yolo', 'yolo'])(
+    'denies interactive-only question/plan tools in %s runs without invoking interactiveHandler',
+    async (permissionMode) => {
+      const interactiveHandler = {
+        handleToolCall: vi.fn(async () => ({ decision: 'approved' as const })),
+      };
+      const handler = createExecutionRunPermissionHandler({
+        backendId: 'agy',
+        permissionMode,
+        interactiveHandler,
+      });
+
+      for (const toolName of ['AskUserQuestion', 'ask_user_question', 'ask_question', 'request_user_input', 'ExitPlanMode', 'exit_plan_mode']) {
+        await expect(handler.handleToolCall(`call-${toolName}`, toolName, { questions: [] })).resolves.toEqual({
+          decision: 'denied',
+        });
+      }
+      expect(interactiveHandler.handleToolCall).not.toHaveBeenCalled();
+    },
+  );
+
+  it('delegates ask_question to interactiveHandler as AskUserQuestion only in default mode', async () => {
+    const interactiveHandler = {
+      handleToolCall: vi.fn(async () => ({ decision: 'approved' as const, answers: { q1: ['yes'] } })),
+    };
+    const handler = createExecutionRunPermissionHandler({
+      backendId: 'agy',
+      permissionMode: 'default',
+      interactiveHandler,
+    });
+
+    await expect(handler.handleToolCall('ask-default', 'ask_question', { questions: [] })).resolves.toEqual({
+      decision: 'approved',
+      answers: { q1: ['yes'] },
+    });
+    expect(interactiveHandler.handleToolCall).toHaveBeenCalledWith(
+      'ask-default',
+      'AskUserQuestion',
+      { questions: [] },
+      { permissionMode: 'default' },
+    );
+  });
 });

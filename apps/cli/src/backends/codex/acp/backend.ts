@@ -12,6 +12,7 @@ import { resolveCodexApiKeyAuthMethodId } from '@/backends/codex/cli/auth/readCo
 import type { PermissionMode } from '@/api/types';
 import { CodexAcpTransport } from './transport';
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { withCodexNativeStartupLock } from '../utils/withCodexNativeStartupLock';
 
 export interface CodexAcpBackendOptions extends AgentFactoryOptions {
@@ -43,10 +44,7 @@ function resolveCodexAcpPreToolIdleTimeoutMs(): number {
 }
 
 export function createCodexAcpBackend(options: CodexAcpBackendOptions): CodexAcpBackendResult {
-  const mergedEnv = {
-    ...process.env,
-    ...options.env,
-  };
+  const mergedEnv = buildEffectiveProcessEnv(process.env, options.env, options.unsetEnv);
   const spawn = resolveCodexAcpSpawn({
     permissionMode: options.permissionMode,
     reasoningSummary: options.reasoningSummary,
@@ -61,6 +59,7 @@ export function createCodexAcpBackend(options: CodexAcpBackendOptions): CodexAcp
     command: spawn.command,
     args: spawn.args,
     env: options.env,
+    ...(options.unsetEnv?.length ? { unsetEnv: options.unsetEnv } : {}),
     withProcessStartup: async (initialize, signal) => await withCodexNativeStartupLock(
       resolveCodexAcpInitTimeoutMs(spawn), initialize, signal,
     ),

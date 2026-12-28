@@ -22,6 +22,9 @@ const EXECUTION_RUN_INTERACTIVE_ONLY_TOOL_NAMES = new Set([
   'askuserquestion',
   'ask_user_question',
   'ask_question',
+  'request_user_input',
+  'exitplanmode',
+  'exit_plan_mode',
 ]);
 
 export function isExecutionRunInteractiveOnlyToolName(toolName: string): boolean {
@@ -90,22 +93,27 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
 }>): AcpPermissionHandler {
   return {
     async handleToolCall(toolCallId, toolName, input) {
+      const rawMode = String(args.permissionMode ?? '').trim().toLowerCase();
+      const normalizedMode = permissionModeForExecutionRunPolicy(args.permissionMode);
       if (isExecutionRunInteractiveOnlyToolName(toolName)) {
-        if (args.interactiveHandler) {
-          return args.interactiveHandler.handleToolCall(toolCallId, toolName, input, {
-            permissionMode: permissionModeForExecutionRunPolicy(args.permissionMode),
+        if (normalizedMode === 'default' && rawMode !== 'no_tools' && args.interactiveHandler) {
+          const delegatedToolName = String(toolName ?? '').trim().toLowerCase() === 'ask_question'
+            ? 'AskUserQuestion'
+            : toolName;
+          return args.interactiveHandler.handleToolCall(toolCallId, delegatedToolName, input, {
+            permissionMode: normalizedMode,
           });
         }
         return { decision: 'denied' };
       }
       if (
-        permissionModeForExecutionRunPolicy(args.permissionMode) === 'default'
+        normalizedMode === 'default'
         && !shouldAlwaysApproveExecutionRunTool(toolName)
         && isExecutionRunWriteLikeToolName(toolName)
       ) {
         if (!args.interactiveHandler) throw createExecutionRunInteractionUnavailableError();
         return args.interactiveHandler.handleToolCall(toolCallId, toolName, input, {
-          permissionMode: permissionModeForExecutionRunPolicy(args.permissionMode),
+          permissionMode: normalizedMode,
         });
       }
       return {

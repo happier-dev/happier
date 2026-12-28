@@ -162,10 +162,22 @@ export function serializeConnectedServiceMaterializedEnvKeys(
   return keys.length > 0 ? JSON.stringify(Array.from(new Set(keys)).sort()) : null;
 }
 
+import { normalizeEnvVarKeyForPlatform } from '@/runtime/isolation/effectiveProcessEnv';
+
 export function readConnectedServiceMaterializedEnvKeysFromEnv(
   env: Pick<NodeJS.ProcessEnv, string>,
+  platform: NodeJS.Platform = process.platform,
 ): string[] {
-  const raw = env[HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY];
+  let raw = env[HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY];
+  if (typeof raw !== 'string' && platform === 'win32') {
+    const target = normalizeEnvVarKeyForPlatform(HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY, platform);
+    for (const [key, value] of Object.entries(env)) {
+      if (typeof value === 'string' && normalizeEnvVarKeyForPlatform(key, platform) === target) {
+        raw = value;
+        break;
+      }
+    }
+  }
   if (typeof raw !== 'string' || !raw.trim()) return [];
   let parsed: unknown;
   try {
@@ -193,20 +205,30 @@ export function readConnectedServiceMaterializedEnvKeysFromEnv(
  */
 export function stripInheritedConnectedServiceEnvironmentWithRemovedKeys(
   env: Pick<NodeJS.ProcessEnv, string>,
+  platform: NodeJS.Platform = process.platform,
 ): Readonly<{ env: Record<string, string>; removedKeys: readonly string[] }> {
-  const inheritedKeys = new Set<string>([
-    ...readConnectedServiceMaterializedEnvKeysFromEnv(env),
+  const canonicalKeys = [
+    ...readConnectedServiceMaterializedEnvKeysFromEnv(env, platform),
     HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY,
-  ]);
+  ];
+  const inheritedKeyLookup = new Set<string>(
+    canonicalKeys
+      .map((key) => normalizeEnvVarKeyForPlatform(key, platform))
+      .filter((key) => key.length > 0),
+  );
+  const removedKeys = new Set<string>(canonicalKeys);
   const sanitized: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (typeof value === 'string' && !inheritedKeys.has(key)) {
+    if (typeof value !== 'string') continue;
+    if (inheritedKeyLookup.has(normalizeEnvVarKeyForPlatform(key, platform))) {
+      removedKeys.add(key);
+    } else {
       sanitized[key] = value;
     }
   }
-  return { env: sanitized, removedKeys: Array.from(inheritedKeys) };
+  return { env: sanitized, removedKeys: Array.from(removedKeys) };
 }
 
 export function stripInheritedConnectedServiceEnvironment(

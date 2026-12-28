@@ -23,6 +23,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
       ...opts.isolation?.env,
       ...resolveClaudeSessionEnvOverlay({ claudeCodeIncludeInNativeHistory: opts.accountSettings?.claudeCodeIncludeInNativeHistory }),
     },
+    ...(opts.isolation?.unsetEnv?.length ? { unsetEnv: opts.isolation.unsetEnv } : {}),
   });
 };
 
