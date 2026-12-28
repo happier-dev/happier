@@ -316,6 +316,51 @@ describe('runWithRunnerHomeTransport', () => {
       expect(boundary.endpoints.size).toBe(0);
     }, 60_000);
 
+    it.each([
+      { where: 'in a terminal', isTTY: true, waitingLine: true, shown: true },
+      { where: 'for a program that reads the answer', isTTY: true, waitingLine: false, shown: false },
+      { where: 'in a pipe', isTTY: false, waitingLine: true, shown: false },
+    ])('names the Home it waits for $where: $shown', async ({ isTTY, waitingLine, shown }) => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      const ensureHomeTunnel = boundary.native.ensureHomeTunnel;
+      let reached = () => {};
+      let answer = () => {};
+      const waiting = new Promise<void>(resolve => { reached = resolve; });
+      const answered = new Promise<void>(resolve => { answer = resolve; });
+      vi.spyOn(boundary.native, 'ensureHomeTunnel').mockImplementation(async input => {
+        reached();
+        await answered;
+        return await ensureHomeTunnel(input);
+      });
+      const terminals = [process.stdout, process.stderr].map(stream => ({ stream, isTTY: Object.getOwnPropertyDescriptor(stream, 'isTTY') }));
+      for (const { stream } of terminals) Object.defineProperty(stream, 'isTTY', { configurable: true, value: isTTY });
+      const written = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const lines = () => written.mock.calls.map(([text]) => String(text)).join('').split('Connecting to').length - 1;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const command = runWithTypedCommandHomeTransport(async () => 'done', { waitingLine });
+        await waiting;
+        await vi.advanceTimersByTimeAsync(1_900);
+        expect(lines()).toBe(0);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(lines()).toBe(shown ? 1 : 0);
+        vi.useRealTimers();
+        answer();
+        expect(await command).toBe('done');
+        expect(lines()).toBe(shown ? 1 : 0);
+      } finally {
+        vi.useRealTimers();
+        answer();
+        written.mockRestore();
+        for (const { stream, isTTY: saved } of terminals) {
+          if (saved) Object.defineProperty(stream, 'isTTY', saved);
+          else Reflect.deleteProperty(stream, 'isTTY');
+        }
+      }
+    });
+
     it('tells the person at once that the Home is off when they list Sessions', async () => {
       const listener = await listenAsHome('srv_other_home');
       await listener.close();

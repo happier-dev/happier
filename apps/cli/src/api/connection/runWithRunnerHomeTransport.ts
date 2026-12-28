@@ -33,12 +33,16 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
  * the command runs as before and reports the outage in its own words, unless `onUnavailable` ends it: one that keeps
  * running would never get the connection back.
  */
-export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>, signal?: AbortSignal,
-  onUnavailable?: (error: unknown) => never): Promise<T> {
-  const connection = await openTypedCommandHomeConnection(signal).catch((error: unknown) => {
+export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>, options: Readonly<{
+  signal?: AbortSignal;
+  onUnavailable?: (error: unknown) => never;
+  /** Names the Home in the terminal while the person waits for the connection. */
+  waitingLine?: boolean;
+}> = {}): Promise<T> {
+  const connection = await openTypedCommandHomeConnection(options).catch((error: unknown) => {
     logger.warnLocalFile('[CLI] No private connection to the Home for this command', {
       message: error instanceof Error ? error.message : 'unavailable' });
-    onUnavailable?.(error);
+    options.onUnavailable?.(error);
     return null;
   });
   try {
@@ -48,7 +52,10 @@ export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>,
   }
 }
 
-async function openTypedCommandHomeConnection(signal?: AbortSignal): Promise<RunnerHomeConnection | null> {
+const WAITING_LINE_AFTER_MS = 2_000;
+
+async function openTypedCommandHomeConnection({ signal, waitingLine }: Readonly<{
+  signal?: AbortSignal; waitingLine?: boolean }>): Promise<RunnerHomeConnection | null> {
   // An added Session inherits the connection of its Session Host.
   if (!configuration.serverUrl || readHostedSessionScope()?.end) return null;
   const { profile } = await resolveCurrentCliHomeTargetWithProfile();
@@ -57,7 +64,14 @@ async function openTypedCommandHomeConnection(signal?: AbortSignal): Promise<Run
   const { createLoopbackHomeIdentityProbe } = await import('./createLoopbackReadinessProbe');
   const nearby = await createLoopbackHomeIdentityProbe({ serverUrl: resolveServerHttpBaseUrl(),
     expectedServerIdentityId: descriptor.homeServerIdentityId, ...(signal ? { signal } : {}) })();
-  return nearby.status === 'ready' ? null : await openRunnerHomeConnection(signal);
+  if (nearby.status === 'ready') return null;
+  const line = waitingLine && process.stdout.isTTY && process.stderr.isTTY
+    ? setTimeout(() => process.stderr.write(`Connecting to ${profile?.name ?? 'your Home'}…\n`), WAITING_LINE_AFTER_MS) : undefined;
+  try {
+    return await openRunnerHomeConnection(signal);
+  } finally {
+    clearTimeout(line);
+  }
 }
 
 type RunnerHomeConnection = Readonly<{ close(): Promise<void> }>;

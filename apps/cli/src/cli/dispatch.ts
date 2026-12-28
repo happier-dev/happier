@@ -377,7 +377,8 @@ export async function dispatchCli(params: Readonly<{
     const { configuration } = await import('@/configuration');
     if (configuration.apiServerUrl.startsWith('http://')) {
       const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
-      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params), params.signal);
+      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params),
+        { signal: params.signal, waitingLine: !wantsJson(readCliInvocationOptionArgs(params.args)) });
     }
   }
   return await dispatchSelectedCli(params);

@@ -48,11 +48,11 @@ export async function runMcpServeCommand(
   if (!configuration.apiServerUrl.startsWith('http://')) return await serve();
   const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
   const { classifyDaemonHomeCarrierFailure } = await import('@/daemon/peer/iroh/failureClassification');
-  await runWithTypedCommandHomeTransport(serve, undefined, error => {
+  await runWithTypedCommandHomeTransport(serve, { onUnavailable: error => {
     if (!classifyDaemonHomeCarrierFailure(error).fallbackAllowed) throw error;
     throw Object.assign(new Error("Couldn't reach your Home. Make sure it is running and reachable, then restart the MCP client."),
       { code: 'home_unreachable', cause: error });
-  });
+  } });
 }
 
 async function serveSelectedHome(
