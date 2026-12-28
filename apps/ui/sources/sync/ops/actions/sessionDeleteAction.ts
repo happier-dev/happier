@@ -1,4 +1,5 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { isActionMachineRevokedAtHome } from '@/sync/api/externalActionAccountTransport';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -10,7 +11,7 @@ import { completeOfflineSessionDelete } from '@happier-dev/protocol/actions/exec
 import { createUiAccountAction, resolveUiAccountActionReceiverMachineId } from './accountActionDeps';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
-/** Resolve the Session once; known-offline Machines leave their managed files in Storage. */
+/** Resolve the Session once; unreachable Machines leave their managed files in Storage. */
 export function createUiSessionDeleteAction(account: LazyActionAccountContext | undefined): NonNullable<ActionExecutorDeps['sessionDelete']> {
     const execute = account ? createUiAccountAction({ account }) : null;
     return async ({ input, context, deleteFromHome }) => {
@@ -54,7 +55,11 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
                 return receiver.errorCode === 'machine_unreachable'
                     ? completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata) : receiver;
             }
-            return execute(args);
+            const result = await execute(args);
+            if (!result.ok && result.effectAttempted === false && isActionMachineRevokedAtHome(result)) {
+                return completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata);
+            }
+            return result;
         });
     };
 }

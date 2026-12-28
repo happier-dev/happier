@@ -645,10 +645,16 @@ export async function readActionMachineAtHome(account: LazyActionAccountContext,
 }
 
 const machineMissingAtHome = Symbol('machineMissingAtHome');
+const machineRevokedAtHome = Symbol('machineRevokedAtHome');
 
 /** Only this transport's exact read can report a miss before dispatch. */
 export function isActionMachineMissingAtHome(result: unknown): boolean {
     return typeof result === 'object' && result !== null && machineMissingAtHome in result;
+}
+
+/** Only an exact Home read can confirm revocation before dispatch. */
+export function isActionMachineRevokedAtHome(result: unknown): boolean {
+    return typeof result === 'object' && result !== null && machineRevokedAtHome in result;
 }
 
 /** Account discovery has content; validate the canonical identity projection. */
@@ -2428,7 +2434,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             [machineMissingAtHome]: true };
         return refusal;
     }
-    if (!custody && !telemetryRead && !deploymentCarrierDispatch) return { ...failure('admission_unavailable'), effectAttempted: false };
+    if (!custody && !telemetryRead && !deploymentCarrierDispatch) {
+        const refusal = { ...failure('admission_unavailable'), effectAttempted: false };
+        if (homeRead?.row && homeRead.row.revokedAt !== null) return { ...refusal, [machineRevokedAtHome]: true };
+        return refusal;
+    }
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
     if (needsAccessClass && foreignCustody && custody.accessClass === undefined) {
         const errorCode = 'requester_account_material_unavailable';

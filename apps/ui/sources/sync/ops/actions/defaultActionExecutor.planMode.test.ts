@@ -26,7 +26,7 @@ import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { createSessionFixture, createSessionAccessFixture, createExistingSessionDirectoryPreflightResult, createLockedEncryptedSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { supportsEditableSessionGoals } from '@/agents/registry/registryUiBehavior';
 import { createPlainAccountEncryptionCurrentnessFixture, createDataKeyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -3880,6 +3880,27 @@ describe('default Action executor mode and catalog contracts', () => {
     const { executeSessionLifecycleAction } = await import('@/components/sessions/actions/sessionActionExecution');
     const result = await executeSessionLifecycleAction('session.delete', sessionId, { serverId, confirmed: true });
     expect(result).toEqual({ success: true, ...(managed ? { filesNotRemoved: { machineId: 'machine-a' } } : {}) });
+    expect(homes.requestsFor(`/v1/sessions/${sessionId}`).filter(request => request.method === 'DELETE')).toHaveLength(1);
+    expect(homes.requestsFor('/v1/actions/session.delete')).toHaveLength(0);
+  });
+
+  it('deletes an archived Session when Home reports its Machine was revoked', async () => {
+    const sessionId = 'revoked-machine-session';
+    const machineId = 'revoked-machine';
+    const revokedAt = Date.now();
+    const metadata = { machineId, path: '/repo', host: 'tester.local', sessionDirectoryV1: { v: 1, kind: 'managed' } };
+    installSession(sessionId, { machineId }, serverId, 1,
+      { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }), archivedAt: revokedAt });
+    const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'alice',
+      machine: createMachineFixture({ id: machineId, active: false }) }), revokedAt };
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
+      body: await createMachineReadBatchResponseFixture(input, id => id === machineId ? machine : null).json(),
+    }) });
+    homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
+
+    const { executeSessionLifecycleAction } = await import('@/components/sessions/actions/sessionActionExecution');
+    await expect(executeSessionLifecycleAction('session.delete', sessionId, { serverId, confirmed: true }))
+      .resolves.toEqual({ success: true, filesNotRemoved: { machineId } });
     expect(homes.requestsFor(`/v1/sessions/${sessionId}`).filter(request => request.method === 'DELETE')).toHaveLength(1);
     expect(homes.requestsFor('/v1/actions/session.delete')).toHaveLength(0);
   });
