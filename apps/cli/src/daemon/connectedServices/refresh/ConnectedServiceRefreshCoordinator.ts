@@ -234,6 +234,23 @@ function isUsableUntil(expiresAt: number | null | undefined, now: number): boole
   return typeof expiresAt !== 'number' || expiresAt > now;
 }
 
+function isRefusedCredential(
+  source: ConnectedServiceCredentialSource,
+  record: OauthCredentialRecord,
+  refused: RefusedRuntimeCredential | undefined,
+): boolean {
+  if (!refused) return false;
+  const decision = resolveForcedRefreshFreshnessDecision({
+    force: true,
+    currentAccessToken: record.oauth.accessToken,
+    currentTokenAdoptable: true,
+    failingAccessTokenFingerprint: refused.accessTokenFingerprint,
+    currentCredentialRevision: source.credentialRevision,
+    failingCredentialRevision: refused.credentialRevision,
+  });
+  return decision.kind === 'rotate' && decision.reason === 'store_token_failed';
+}
+
 const ROTATION_DELIVERY_RETRY_BASE_MS = 5_000;
 // Below the default refresh lease, so each attempt renews it before another daemon can take over.
 const ROTATION_DELIVERY_RETRY_MAX_MS = 60_000;
@@ -285,9 +302,11 @@ export class ConnectedServiceRefreshCoordinator {
    * in memory only: a daemon that exits before delivery still loses it.
    */
   private readonly undeliveredRotations = new Map<string, {
-    readonly revokedRefreshToken: string;
+    /** Every token spent on the way to `updated`. A delayed earlier save can still store any of them. */
+    readonly spentRefreshTokens: ReadonlySet<string>;
     readonly updated: OauthCredentialRecord;
-    readonly retainedAtMs: number;
+    /** Start of the outage. Renewing the retained login does not restart it. */
+    readonly undeliveredSinceMs: number;
     attempts: number;
     timer: ReturnType<typeof setTimeout> | null;
   }>();
@@ -1542,7 +1561,7 @@ export class ConnectedServiceRefreshCoordinator {
   }
 
   /**
-   * The retained rotation, as long as the server still holds the refresh token it replaced. The
+   * The retained rotation, as long as the server still holds a refresh token that led to it. The
    * revision alone does not tell: a provider-context update mints a new one around the revoked token.
    */
   private resolveUndeliveredRotation(
@@ -1551,7 +1570,7 @@ export class ConnectedServiceRefreshCoordinator {
   ): OauthCredentialRecord | null {
     const retained = this.undeliveredRotations.get(bindingKey(binding));
     if (!retained) return null;
-    if (source.record.kind === 'oauth' && source.record.oauth.refreshToken === retained.revokedRefreshToken) {
+    if (source.record.kind === 'oauth' && retained.spentRefreshTokens.has(source.record.oauth.refreshToken)) {
       return retained.updated;
     }
     // Either an earlier attempt was committed after all, or the user signed in again.
@@ -1564,9 +1583,19 @@ export class ConnectedServiceRefreshCoordinator {
     if (updated.oauth.refreshToken === revokedRefreshToken) return;
     const existing = this.undeliveredRotations.get(bindingKey(binding));
     if (existing?.updated === updated) return;
+    const spentRefreshTokens = new Set([revokedRefreshToken]);
+    if (existing) {
+      for (const token of existing.spentRefreshTokens) spentRefreshTokens.add(token);
+      spentRefreshTokens.add(existing.updated.oauth.refreshToken);
+      spentRefreshTokens.delete(updated.oauth.refreshToken);
+    }
     this.forgetUndeliveredRotation(binding);
     this.undeliveredRotations.set(bindingKey(binding), {
-      revokedRefreshToken, updated, retainedAtMs: this.params.now(), attempts: 0, timer: null,
+      spentRefreshTokens,
+      updated,
+      undeliveredSinceMs: existing?.undeliveredSinceMs ?? this.params.now(),
+      attempts: existing?.attempts ?? 0,
+      timer: null,
     });
   }
 
@@ -1578,7 +1607,7 @@ export class ConnectedServiceRefreshCoordinator {
 
   private isRotationDeliverySlow(binding: BoundProfile): boolean {
     const retained = this.undeliveredRotations.get(bindingKey(binding));
-    return retained !== undefined && this.params.now() - retained.retainedAtMs > ROTATION_DELIVERY_SLOW_AFTER_MS;
+    return retained !== undefined && this.params.now() - retained.undeliveredSinceMs > ROTATION_DELIVERY_SLOW_AFTER_MS;
   }
 
   private scheduleRotationDelivery(binding: BoundProfile): void {
@@ -1622,8 +1651,8 @@ export class ConnectedServiceRefreshCoordinator {
       binding,
     });
     if (!source) {
-      // An unavailable account mode also reads as missing, so only a lasting absence means disconnected.
-      if (this.isRotationDeliverySlow(binding)) this.forgetUndeliveredRotation(binding);
+      // Keep a retained rotation: a server with connected services switched off reads the same as a
+      // disconnected account. Delivery needs a stored credential, so this never brings one back.
       return {
         status: 'credential_missing',
         credential: null,
@@ -1663,7 +1692,8 @@ export class ConnectedServiceRefreshCoordinator {
     const deliveredRefreshToken = this.undeliveredRotations.get(bindingKey(binding))?.updated.oauth.refreshToken;
     const undelivered = this.resolveUndeliveredRotation(binding, source);
     if (record.oauth.refreshToken === deliveredRefreshToken && source.revisionSemantics === 'revisioned'
-      && isUsableUntil(expiresAt, now)) {
+      && isUsableUntil(expiresAt, now)
+      && !isRefusedCredential(source, record, options.refusedCredential)) {
       // The write was committed and only its response was lost. Report it, so sessions receive it.
       return {
         status: 'refreshed',
@@ -1875,8 +1905,11 @@ export class ConnectedServiceRefreshCoordinator {
 
     const leasedExpiresAt = this.resolveExpiresAtForSource(leasedSource);
     const leasedObservedAtMs = this.params.now();
+    // A changed credential that still holds a spent refresh token is no newer login to adopt.
+    const pending = undelivered && this.resolveUndeliveredRotation(binding, leasedSource);
     if (
-      (!providerContextOnly || readConnectedServiceCredentialOrganizationId(leasedSource.record))
+      !pending
+      && (!providerContextOnly || readConnectedServiceCredentialOrganizationId(leasedSource.record))
       && isChangedUsableOauthCredentialRevision({
         before: record,
         after: leasedSource.record,
@@ -1919,7 +1952,6 @@ export class ConnectedServiceRefreshCoordinator {
       };
     }
 
-    const pending = undelivered && this.resolveUndeliveredRotation(binding, leasedSource);
     // After a long outage the retained access token has expired, but its refresh token still works.
     const resumed = pending && isUsableUntil(pending.expiresAt, this.params.now()) ? pending : null;
     let refreshed;

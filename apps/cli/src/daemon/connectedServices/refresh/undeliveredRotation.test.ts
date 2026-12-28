@@ -26,28 +26,34 @@ type SaveMode = 'store' | 'lose_request' | 'lose_response';
 
 /** A relay with one credential that enforces the revision and consumes the lease, like the real route. */
 function createRelay() {
-  const record = (accessToken: string, refreshToken: string, expiresAt: number) => buildConnectedServiceCredentialRecord({
-    now: START, ...binding, kind: 'oauth', expiresAt,
+  const record = (accessToken: string, refreshToken: string, expiresAt: number, updatedAt = START) => buildConnectedServiceCredentialRecord({
+    now: updatedAt, ...binding, kind: 'oauth', expiresAt,
     oauth: { accessToken, refreshToken, idToken: null, scope: null, tokenType: null, providerAccountId: 'acct', providerEmail: null },
   });
   const seal = (payload: ReturnType<typeof record>) => sealAccountScopedBlobCiphertext({
     kind: 'connected_service_credential', material, payload, randomBytes: (length) => randomBytes(length),
   });
   const state = { ciphertext: seal(record('a0', 'r0', START + 10_000)), revision: 1, mode: 'store' as SaveMode, expiresAt: START + 10_000 };
+  const outage = { missing: false };
+  const onLease: { run: (() => void) | null } = { run: null };
+  const saves: Array<{ ciphertext: string; expiresAt: number }> = [];
   const revisionId = () => `csr_${String(state.revision).padStart(22, '0')}`;
   const metadata = () => ({ kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt: state.expiresAt });
   const api = {
     getAccountEncryptionMode: vi.fn(async () => 'e2ee'),
-    getConnectedServiceCredentialSealed: vi.fn(async () => ({
+    getConnectedServiceCredentialSealed: vi.fn(async () => outage.missing ? null : ({
       sealed: { format: 'account_scoped_v1', ciphertext: state.ciphertext }, metadata: metadata(),
       revisionSemantics: 'revisioned', credentialRevision: revisionId(),
     })),
-    acquireConnectedServiceRefreshLease: vi.fn(async (input: { ownerId?: string }) => ({
-      acquired: true, leaseUntil: START + 60_000, ownerId: input.ownerId ?? 'machine-1', credentialRevision: revisionId(),
-    })),
+    acquireConnectedServiceRefreshLease: vi.fn(async (input: { ownerId?: string }) => {
+      onLease.run?.();
+      onLease.run = null;
+      return { acquired: true, leaseUntil: START + 60_000, ownerId: input.ownerId ?? 'machine-1', credentialRevision: revisionId() };
+    }),
     registerConnectedServiceCredentialSealed: vi.fn(async (input: {
       sealed: { ciphertext: string }; metadata: { expiresAt: number }; expectedCredentialRevision: string;
     }) => {
+      saves.push({ ciphertext: input.sealed.ciphertext, expiresAt: input.metadata.expiresAt });
       if (state.mode === 'lose_request') throw new Error('timeout of 30000ms exceeded');
       if (input.expectedCredentialRevision !== revisionId()) {
         return { error: 'connect_credential_mutation_superseded', reason: 'revision_mismatch', credentialRevision: revisionId() };
@@ -62,9 +68,11 @@ function createRelay() {
     listConnectedServiceProfiles: vi.fn(async () => ({ ...binding, profiles: [] })),
   };
   return {
-    api, state,
-    /** Another daemon adds provider context: new revision, same (already revoked) refresh token. */
-    touchContext() { state.revision += 1; },
+    api, state, outage, onLease,
+    /** Another daemon adds provider context: new revision and time, same (already revoked) refresh token. */
+    touchContext() { state.ciphertext = seal(record('a0', 'r0', state.expiresAt, START + state.revision)); state.revision += 1; },
+    /** The first save, given up by the client, reaches the server after all. */
+    commitFirstSave() { Object.assign(state, saves[0]); state.revision += 1; },
     signInAgain() { state.ciphertext = seal(record('a9', 'r9', START + 9_000_000)); state.expiresAt = START + 9_000_000; state.revision += 1; },
     storedRefreshToken() {
       const opened = openConnectedServiceCredentialCiphertext({ material, ciphertext: state.ciphertext });
@@ -208,6 +216,72 @@ describe('rotated credential whose storage is not confirmed', () => {
     await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
     await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding))
       .resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a1' } } });
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the retained login while the server reports no credential', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.outage.missing = true;
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    relay.outage.missing = false;
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(relay.storedRefreshToken()).toBe(`r${provider.mock.calls.length}`);
+    expect(relay.state.expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it('stays at the slow retry pace when the retained login is renewed during an outage', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    await vi.advanceTimersByTimeAsync(90 * 60_000);
+    const saves = relay.api.registerConnectedServiceCredentialSealed.mock.calls.length;
+    const renewals = provider.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    expect(provider.mock.calls.length).toBeGreaterThan(renewals);
+    expect(relay.api.registerConnectedServiceCredentialSealed.mock.calls.length - saves).toBeLessThanOrEqual(12);
+  });
+
+  it('still delivers the latest login when a delayed earlier save stored a spent one', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    while (provider.mock.calls.length < 2) await vi.advanceTimersByTimeAsync(60_000);
+    relay.commitFirstSave();
+    expect(relay.storedRefreshToken()).toBe('r1');
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(relay.storedRefreshToken()).toBe('r2');
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  it('renews a committed credential that the session already reported as refused', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_response';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.state.mode = 'store';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+      ...binding, refusedCredential: { credentialRevision: `csr_${'2'.padStart(22, '0')}`, accessTokenFingerprint: null },
+    })).resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a2' } } });
+    expect(relay.storedRefreshToken()).toBe('r2');
+  });
+
+  it('does not adopt the revoked credential when its context changes while waiting for the lease', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.state.mode = 'store';
+    relay.onLease.run = () => relay.touchContext();
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding))
+      .resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a1' } } });
+    expect(relay.storedRefreshToken()).toBe('r1');
     expect(provider).toHaveBeenCalledTimes(1);
   });
 });
