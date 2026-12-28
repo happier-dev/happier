@@ -2119,7 +2119,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     />
                 ) : displayMode === 'diff' && scope ? (
                     <FileChangesSection review={changesReview} scope={scope} filePath={filePath}
-                        keyboardActive={isActive} liveChangeKind={fileEntry?.kind ?? null}
+                        keyboardActive={isActive} area={diffMode} liveChangeKind={fileEntry?.kind ?? null}
                         ask={{ scopeId: props.scopeId, sessionId: sessionId || null, active: isActive, rootRef: changesBodyRef, lineRange: lineRangeAsk,
                             onCommentRange: reviewCommentsEnabled ? onCommentSelectedRange : undefined,
                             onPhoneBarShownChange: reportSelectionBarShown }}>

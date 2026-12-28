@@ -1,3 +1,10 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ScmFileAtRevisionRequest } from '@happier-dev/protocol/scm';
+import { gitFileAtRevision } from '../../../../../../packages/plugins/scm-git/src/operations/fileAtRevision';
+import { runWithRealGitScmRuntime } from '../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -22,6 +29,13 @@ import { useFilePreviewSource, type FilePreviewSource } from './useFilePreviewSo
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
 import { buildImageCompareModel, projectImageComparePreview } from '@/components/workspaces/scm/review/imageCompare/imageCompareModel';
 import { useImageCompare } from '@/components/workspaces/scm/review/imageCompare/useImageCompare';
+
+const revisionBoundary = vi.hoisted(() => ({ read: null as null | ((request: ScmFileAtRevisionRequest) => unknown) }));
+vi.mock('@/sync/ops/scm/machineScm', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/ops/scm/machineScm')>();
+    return { ...actual, machineScmFileRead: (...args: Parameters<typeof actual.machineScmFileRead>) =>
+        revisionBoundary.read ? revisionBoundary.read(args[1]) : actual.machineScmFileRead(...args) };
+});
 
 const files = vi.hoisted(() => new Map<string, { exists: boolean; chunks: Uint8Array[]; closed: number; deletes: number }>());
 const handoffs = vi.hoisted(() => ({ copies: [] as string[], shares: [] as number[][] }));
@@ -127,6 +141,53 @@ describe('useFilePreviewSource', () => {
             } });
     });
     afterEach(async () => { await fixture.dispose(); });
+
+    it('shows the index image in Included even after the working image changes', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'image-compare-'));
+        const path = 'drawing.svg';
+        const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        const image = (color: string) => `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="${color}" width="1" height="1"/></svg>`;
+        const head = image('red');
+        const index = image('green');
+        const working = image('blue');
+        try {
+            git('init', '-q');
+            writeFileSync(join(cwd, path), head);
+            git('add', path);
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
+            writeFileSync(join(cwd, path), index);
+            git('add', path);
+            writeFileSync(join(cwd, path), working);
+            transfer.setPayload(readFileSync(join(cwd, path)), path);
+            revisionBoundary.read = request => runWithRealGitScmRuntime(() => gitFileAtRevision({
+                context: { cwd, projectKey: 'pictures', detection: { isRepo: true, rootPath: cwd, mode: '.git' } },
+                request,
+            }));
+
+            const compare = await renderHook((area: 'included' | 'pending' | 'both') => useImageCompare({
+                enabled: true, scope: fixture.scope, filePath: path, source: { kind: 'workingTree', changeKind: 'modified', area },
+            }), { initialProps: 'included' });
+            try {
+                for (const [area, before, after] of [
+                    ['included', head, index], ['pending', index, working], ['both', head, working],
+                ] as const) {
+                    await compare.rerender(area);
+                    await vi.waitFor(() => {
+                        const model = compare.getCurrent();
+                        expect(model.before.kind).toBe('present');
+                        expect(model.after.kind).toBe('present');
+                        if (model.before.kind !== 'present' || model.after.kind !== 'present') return;
+                        const bytes = (uri: string) => new TextDecoder().decode(new Uint8Array(files.get(uri)!.chunks.flatMap(chunk => [...chunk])));
+                        expect(bytes(model.after.uri)).toBe(after);
+                        expect(bytes(model.before.uri)).toBe(before);
+                    });
+                }
+            } finally { await compare.unmount(); }
+        } finally {
+            revisionBoundary.read = null;
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    });
 
     it('does not serialize an undemanded repository revision, and still loads changed bytes on demand', async () => {
         const marker = 'fileopen-cost-revision';
