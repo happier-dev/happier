@@ -61,7 +61,9 @@ export class CliAccountServiceSessionError extends Error {
   readonly code: CliAccountServiceSessionErrorCode;
 
   constructor(code: CliAccountServiceSessionErrorCode) {
-    super(code);
+    super(code === 'account_service_invalid_selection'
+      ? 'Use an HTTPS address or an HTTP address on this computer for the sign-in service.'
+      : code);
     this.name = 'CliAccountServiceSessionError';
     this.code = code;
   }
