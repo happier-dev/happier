@@ -553,6 +553,21 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
 export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; threadId?: string; handoff?: DesignHandoff }>;
 
 type DesignFeedbackTarget = 'agent' | 'comment';
+type FeedbackDraft = DesignCommentDraft & Readonly<{ audience?: DesignFeedbackTarget }>;
+
+function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThread: boolean): FeedbackDraft {
+    const text = typeof stored?.text === 'string' ? stored.text : '';
+    const expressions = readStoredDraftExpressions(stored?.expressions);
+    const linkReplyTo = linkThread && typeof stored?.linkReplyTo === 'string' ? stored.linkReplyTo : undefined;
+    let audience: DesignFeedbackTarget | undefined;
+    if (text || expressions.length) {
+        if (stored?.audience === 'comment' || stored?.audience === 'agent') audience = stored.audience;
+        // Only older link replies have a defined recipient independent of the entry point.
+        else if (stored?.audience == null) audience = linkThread ? 'comment' : undefined;
+        else audience = 'agent';
+    }
+    return { text, expressions, linkReplyTo, audience };
+}
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
 function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
     if (target === 'comment') return thread?.source === 'link' ? say('plugins.design.ui.everyoneWithThePreviewLink', 'This guest can read it. Everyone else with the link can too, if the link shows everyone’s comments.')
@@ -588,7 +603,7 @@ export function DesignCommentPopover(props: {
     thread: DesignCommentThread | null;
     where: string;
     placement: 'anchored' | 'sheet';
-    initialTarget?: DesignFeedbackTarget;
+    recipient?: Readonly<{ value: DesignFeedbackTarget; onChange(next: DesignFeedbackTarget): void }>;
     style: React.CSSProperties;
     /** The agent can be told from here, and where that goes: this Session, or a draft in a new one. */
     tell?: Readonly<{ inSession: boolean }>;
@@ -628,7 +643,11 @@ export function DesignCommentPopover(props: {
         void readPeople(threadId).then(next => { if (open) setLoadedPeople({ threadId, people: next }); }, () => {});
         return () => { open = false; };
     }, [threadId, readPeople, otherReactors]);
-    const [value, setValue] = useState<DesignCommentDraft>({ text: '', expressions: [] });
+    const [localTarget, setLocalTarget] = useState<DesignFeedbackTarget>(() => props.tell ? 'agent' : 'comment');
+    const target = props.recipient?.value ?? localTarget;
+    const setTarget = props.recipient?.onChange ?? setLocalTarget;
+    const linkThread = props.thread?.source === 'link';
+    const [value, setValue] = useState<FeedbackDraft>({ text: '', expressions: [] });
     const latestDraft = useRef(value);
     const [draftSaveFailed, setDraftSaveFailed] = useState(false);
     const [itemEncryptionMode, setItemEncryptionMode] = useState(props.itemEncryptionMode);
@@ -639,39 +658,41 @@ export function DesignCommentPopover(props: {
         const initial = latestDraft.current;
         void draftDevice({ operation: 'read', scope: 'plugin', key: draftKey }).then(result => {
             if (!open || latestDraft.current !== initial || result.status !== 'ready' || !isRecord(result.value)) return;
-            const { text, expressions, itemEncryptionMode: retainedMode, linkReplyTo } = result.value;
+            const { text, itemEncryptionMode: retainedMode } = result.value;
             if (typeof text !== 'string') return;
-            const restored = { text, ...(props.thread?.source === 'link' && typeof linkReplyTo === 'string' ? { linkReplyTo } : {}),
-                expressions: readStoredDraftExpressions(expressions) };
-            if ((restored.text || restored.expressions.length) && (retainedMode === 'plain' || retainedMode === 'e2ee')) {
+            const restored = readFeedbackDraft(result.value, linkThread);
+            if (restored.audience) setTarget(restored.audience);
+            if ((restored.text || restored.expressions?.length) && (retainedMode === 'plain' || retainedMode === 'e2ee')) {
                 setItemEncryptionMode(retainedMode);
             }
             latestDraft.current = restored;
             setValue(restored);
         }, () => {});
         return () => { open = false; };
-    }, [draftDevice, draftKey, props.thread?.source]);
+    }, [draftDevice, draftKey, linkThread, setTarget]);
     const draft = value.text;
     const pendingExpressions = value.expressions ?? [];
     const emptyDraft = { text: '', expressions: [] };
     const retrySettlement = useRef<() => Promise<void>>(undefined);
     const draftParts = (draft: DesignCommentDraft) => [...buildDesignCommentParts({ text: '', expressions: draft.expressions })];
-    function showDraft(next: DesignCommentDraft) {
+    function showDraft(next: FeedbackDraft) {
         latestDraft.current = next;
         setValue(next);
         if (!next.text && !next.expressions?.length) setItemEncryptionMode(props.itemEncryptionMode);
     }
-    function writeDraft(next: DesignCommentDraft) {
+    function writeDraft(next: FeedbackDraft) {
         const hasContent = Boolean(next.text || next.expressions?.length);
         if (!draftDevice || !draftKey) return;
         return draftDevice({ operation: 'update', scope: 'plugin', key: draftKey, initial: emptyDraft,
-            set: { text: next.text, expressions: draftParts(next),
+            set: { text: next.text, expressions: draftParts(next), audience: next.audience ?? null,
                 ...(!props.thread ? { itemEncryptionMode: hasContent ? itemEncryptionMode ?? null : null } : {}),
-                ...(props.thread?.source === 'link' ? { linkReplyTo: next.linkReplyTo ?? null } : {}),
+                ...(linkThread ? { linkReplyTo: next.linkReplyTo ?? null } : {}),
             },
         });
     }
-    function updateDraft(next: DesignCommentDraft) {
+    function updateDraft(change: DesignCommentDraft, destination: DesignFeedbackTarget = target) {
+        const next: FeedbackDraft = change.text || change.expressions?.length
+            ? { ...change, audience: destination } : { ...change, audience: undefined };
         retrySettlement.current = undefined;
         const previous = latestDraft.current;
         if (previous.text !== next.text || previous.linkReplyTo !== next.linkReplyTo
@@ -683,16 +704,12 @@ export function DesignCommentPopover(props: {
         );
     }
     // A dismissed composer can settle after its replacement writes to the same device key.
-    async function readSubmittedDraft(submitted: DesignCommentDraft) {
+    async function readSubmittedDraft(submitted: FeedbackDraft) {
         if (!draftDevice || !draftKey) return { same: true, draft: submitted };
         const kept = await draftDevice({ operation: 'read', scope: 'plugin', key: draftKey });
         if (kept.status !== 'ready') throw new Error('Cannot read the draft');
-        const stored = isRecord(kept.value) ? kept.value : undefined;
-        const draft = { text: typeof stored?.text === 'string' ? stored.text : '',
-            expressions: readStoredDraftExpressions(stored?.expressions),
-            ...(props.thread?.source === 'link' && typeof stored?.linkReplyTo === 'string' ? { linkReplyTo: stored.linkReplyTo } : {}),
-        };
-        return { same: draft.text === submitted.text && draft.linkReplyTo === submitted.linkReplyTo
+        const draft = readFeedbackDraft(isRecord(kept.value) ? kept.value : undefined, linkThread);
+        return { same: draft.text === submitted.text && draft.linkReplyTo === submitted.linkReplyTo && draft.audience === submitted.audience
             && pluginJsonValuesEqual(draft.expressions, readStoredDraftExpressions(draftParts(submitted))), draft };
     }
     async function settleDraft(operation: () => Promise<boolean>, afterRetry?: () => void) {
@@ -707,9 +724,6 @@ export function DesignCommentPopover(props: {
         return settle();
     }
     const composer = useRef<HTMLTextAreaElement | null>(null);
-    // Default to the agent unless the person explicitly opened Comment, or can only look and comment.
-    const [chosenTarget, setTarget] = useState<DesignFeedbackTarget>(props.initialTarget ?? 'agent');
-    const target: DesignFeedbackTarget = !props.tell ? 'comment' : props.canComment ? chosenTarget : 'agent';
     const telling = target === 'agent';
     const linkRecipients = props.thread?.linkReplyRecipients;
     const linkReplyTo = value.linkReplyTo;
@@ -754,9 +768,10 @@ export function DesignCommentPopover(props: {
     // Expressions belong to the discussion; the Session's input has no place for them, so they wait there.
     const hasContent = Boolean(draft.trim() || (!telling && pendingExpressions.length > 0));
     // An open thread can go to the agent as it is, without another word.
-    const canSend = !submitting && (hasContent || (telling && Boolean(threadId)));
+    const canSendToTarget = !submitting && (telling ? Boolean(props.tell) : props.canComment);
+    const canSend = canSendToTarget && (hasContent || (telling && Boolean(threadId)));
     const send = async (standalone?: DesignDraftExpression) => {
-        if (standalone ? submitting : !canSend) return;
+        if (standalone ? !canSendToTarget : !canSend) return;
         setSubmitting(true);
         setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
         let result: DesignCommentSubmissionResult | undefined;
@@ -784,7 +799,7 @@ export function DesignCommentPopover(props: {
                     if (standalone && !threadId && created && props.onThreadCreated
                         && draftDevice && props.draftDevice && (submitted.text || submitted.expressions?.length)) {
                         const written = await draftDevice({ operation: 'update', scope: 'plugin', key: props.draftDevice.keyForThread(created),
-                            initial: emptyDraft, set: { text: submitted.text, expressions: draftParts(submitted) },
+                            initial: emptyDraft, set: { text: submitted.text, expressions: draftParts(submitted), audience: target },
                         });
                         if (written.status !== 'ready') return false;
                     }
@@ -797,7 +812,7 @@ export function DesignCommentPopover(props: {
                 if (composer.current && created) props.onThreadCreated?.(created);
                 if (settled) commentSettled();
             } else if (!telling && standalone) {
-                const restored = { ...submitted, expressions: [...(submitted.expressions ?? []), standalone] };
+                const restored: FeedbackDraft = { ...submitted, expressions: [...(submitted.expressions ?? []), standalone], audience: 'comment' };
                 showDraft(restored);
                 await settleDraft(async () => {
                     const { same, draft: kept } = await readSubmittedDraft(submitted);
@@ -911,7 +926,13 @@ export function DesignCommentPopover(props: {
             {props.tell && !props.thread?.resolved ? <div className="aud">
                 {props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting}
                     options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['comment', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]}
-                    onPick={(next) => { setTarget(next); setStatus(null); }} /> : null}
+                    onPick={next => {
+                        if (next === target) return;
+                        setTarget(next);
+                        const current = latestDraft.current;
+                        if (current.text || current.expressions?.length) updateDraft(current, next);
+                        setStatus(null);
+                    }} /> : null}
                 <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread)}</span></p>
             </div> : null}
             {!telling && linkRecipients && (linkRecipients.length > 1 || (linkReplyTo && !linkRecipient)) ? (

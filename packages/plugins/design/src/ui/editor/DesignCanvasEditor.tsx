@@ -586,6 +586,10 @@ function strokeBounds({ points }: DesignMarkupStroke) {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
+function chooseFeedbackAudience(wantsAgent: boolean, canTell: boolean, canComment: boolean): 'agent' | 'discussion' {
+  return canTell && (wantsAgent || !canComment) ? 'agent' : 'discussion';
+}
+
 export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const { work, chrome } = props;
   // A frozen public preview is outside the live room and read-only: decided once here, consumed by every piece below.
@@ -700,11 +704,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const markupDrafts = useMemo(() => createDesignMarkupDrafts(markupDraftDevice,
     () => onEditError?.(say('plugins.design.ui.couldNotSaveThisDrawing', 'Could not save this drawing on this device.'))), [markupDraftDevice, onEditError]);
   const [markupSending, setMarkupSending] = useState(false);
-  const [thread, setThread] = useState<DesignFeedbackAnchor & { threadId: string | null; openingThreadId: string | null;
-    at: { x: number; y: number } | null; audience?: 'agent' | 'discussion' } | null>(() => props.initialFeedback ? {
-    threadId: null, openingThreadId: null, frameId: props.initialFeedback.frameId, nodeId: props.initialFeedback.layerId,
-    at: null, audience: props.initialFeedback.audience,
+  // Posting can change the thread while the open composer still owns draft cleanup and Retry.
+  const [thread, setThread] = useState<DesignFeedbackAnchor & { threadId: string | null; composerKey: number;
+    at: { x: number; y: number } | null; audience: 'agent' | 'discussion' } | null>(() => props.initialFeedback ? {
+    threadId: null, composerKey: 0, frameId: props.initialFeedback.frameId, nodeId: props.initialFeedback.layerId,
+    at: null, audience: chooseFeedbackAudience(props.initialFeedback.audience !== 'discussion', Boolean(props.onAskAgent), Boolean(props.onComment)),
   } : null);
+  const composerKey = thread?.composerKey;
+  const changeThreadRecipient = useCallback((next: 'agent' | 'comment') => {
+    const audience = next === 'comment' ? 'discussion' : 'agent';
+    setThread(current => current && current.composerKey === composerKey && current.audience !== audience
+      ? { ...current, audience } : current);
+  }, [composerKey]);
   useDesignSheetOpener(props.chrome === 'touch' && Boolean(sheet || thread || insertPanel));
   const [reviewId, setReviewId] = useState<string | null>(props.initialProposalId ?? null);
   useEffect(() => {
@@ -722,9 +733,19 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [playTrail, setPlayTrail] = useState<readonly string[]>([]);
   const playFrameId = playTrail.at(-1) ?? null;
   const playing = playFrameId !== null && work.frames[playFrameId] !== undefined;
-  const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number } | null, placementKey?: string) => {
-    setThread({ threadId, openingThreadId: threadId, frameId, nodeId, at, placementKey });
-  }, []);
+  const askAgentForThread = useCallback((source?: DesignCommentThread['source']) =>
+    source === 'link' ? props.onAskLinkReviewAgent ?? props.onAskAgent : props.onAskAgent,
+  [props.onAskAgent, props.onAskLinkReviewAgent]);
+  const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number } | null, placementKey?: string, wantsAgent = canEditWork || !threadId) => {
+    const source = threadId ? props.comments?.find(candidate => candidate.id === threadId)?.source : undefined;
+    const audience = chooseFeedbackAudience(wantsAgent, Boolean(askAgentForThread(source)), Boolean(props.onComment));
+    setThread(current => {
+      if (current && current.threadId === threadId && current.frameId === frameId && current.nodeId === nodeId) {
+        return { ...current, at, placementKey };
+      }
+      return { threadId, frameId, nodeId, at, placementKey, audience, composerKey: (current?.composerKey ?? 0) + 1 };
+    });
+  }, [askAgentForThread, canEditWork, props.comments, props.onComment]);
 
   const placements = useMemo(
     () => playing && playFrameId
@@ -1674,7 +1695,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   );
 
   const openedThread = thread?.threadId ? comments.find((candidate) => candidate.id === thread.threadId) ?? null : null;
-  const askThreadAgent = openedThread?.source === 'link' ? props.onAskLinkReviewAgent ?? props.onAskAgent : props.onAskAgent;
+  const askThreadAgent = askAgentForThread(openedThread?.source);
   const threadFrame = thread ? work.frames[thread.frameId] : undefined;
   const threadLayer = thread && threadFrame ? designLayerName(threadFrame, thread.nodeId) : say('plugins.design.ui.layer', 'Layer');
   const threadWhere = thread ? `${work.nodes[thread.frameId]?.title ?? say('plugins.design.ui.frame', 'Frame')} › ${threadLayer}` : '';
@@ -1688,9 +1709,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   } : null;
   const threadPopover = thread && (thread.threadId === null || openedThread) ? (
     <DesignCommentPopover
-      key={`${thread.frameId}:${thread.openingThreadId ?? 'new'}:${thread.nodeId}`}
+      key={thread.composerKey}
       thread={openedThread}
-      initialTarget={(thread.audience ?? (canEditWork || (!openedThread && props.onAskAgent) ? 'agent' : 'discussion')) === 'discussion' ? 'comment' : 'agent'}
+      recipient={{
+        value: thread.audience === 'discussion' ? 'comment' : 'agent',
+        onChange: changeThreadRecipient,
+      }}
       where={openedThread?.where ?? threadWhere}
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
@@ -1931,7 +1955,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
       const threadId = existing?.id ?? null;
-      setThread({ threadId, openingThreadId: threadId, frameId, nodeId, at: null, audience: 'agent' });
+      openThread(threadId, frameId, nodeId, null, undefined, true);
     }
     return renderEditor(
       <>

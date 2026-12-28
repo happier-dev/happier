@@ -219,6 +219,111 @@ describe('Design collaboration', () => {
         expect(empty.querySelector('.dce-empty')?.textContent).toBe('No comments yet.');
     });
 
+    it.each([
+        ['studio', 'touch', 'Comment on design'], ['touch', 'studio', 'Tell the agent'],
+    ] as const)('keeps the selected feedback recipient from %s to %s', async (from, to, recipient) => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const onComment = vi.fn(async () => ({ accepted: true }));
+        const onAskAgent = vi.fn(async () => ({ accepted: true }));
+        let persisted = { text: '' };
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') persisted = { ...persisted, ...mutation.set };
+            return { status: 'ready', value: persisted };
+        };
+        const writingToAgent = recipient === 'Tell the agent';
+        const editor = await mount({
+            work, chrome: from, onComment, onAskAgent, tellsThisSession: true,
+            initialFeedback: { frameId, layerId, audience: writingToAgent ? 'discussion' : 'agent' },
+            commentDraftDevice: { request, key: 'pricing-draft' },
+        });
+        onTestFinished(editor.unmount);
+        const composer = () => editor.container.querySelector('.dce-thread')!;
+        const text = 'There is a gap above this label.';
+        await act(async () => editor.button(recipient)!.click());
+        await writeNote(composer(), text);
+        await editor.update({ chrome: to });
+        expect(composer().querySelector('textarea')?.value).toBe(text);
+        expect(composer().querySelector('[role=radio][aria-checked=true]')?.textContent).toBe(recipient);
+        await act(async () => editor.button(writingToAgent ? 'Send' : 'Post comment')!.click());
+        expect(writingToAgent ? onAskAgent : onComment).toHaveBeenCalledWith({ frameId, nodeId: layerId }, text, null);
+        expect(writingToAgent ? onComment : onAskAgent).not.toHaveBeenCalled();
+    });
+
+    it.each(['reopens the same pin', 'loses edit access'] as const)('keeps the feedback route when the editor %s mid-draft', async scenario => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const nodeId = layerIdByName(work, frameId, 'Start a Team');
+        const parent = { messageId: 'm1' };
+        const thread: DesignCommentThread = {
+            id: 't1', frameId, nodeId, where: 'Start a Team', resolved: false, parent,
+            messages: [{ id: 'm1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false }, text: 'Ready?', at: '10:14' }],
+        };
+        const onComment = vi.fn(async () => ({ accepted: true }));
+        const onAskAgent = vi.fn(async () => ({ accepted: true }));
+        const editor = await mount({ work, comments: [thread], onComment, onAskAgent, initialSelection: null });
+        onTestFinished(editor.unmount);
+        const pin = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+        await act(async () => pin.click());
+        const composer = editor.container.querySelector('.dce-thread')!;
+        const reopening = scenario === 'reopens the same pin';
+        if (reopening) await act(async () => editor.button('Comment on design')!.click());
+        const text = 'There is a gap above this label.';
+        await writeNote(composer, text);
+        if (reopening) await act(async () => pin.click());
+        else await editor.update({ canEdit: false });
+        expect(composer.querySelector('textarea')?.value).toBe(text);
+        expect(composer.querySelector('[role=radio][aria-checked=true]')?.textContent)
+            .toBe(reopening ? 'Comment on design' : 'Tell the agent');
+        await act(async () => editor.button('Send')!.click());
+        expect(reopening ? onComment : onAskAgent).toHaveBeenCalledExactlyOnceWith({ frameId, nodeId }, text, parent);
+        expect(reopening ? onAskAgent : onComment).not.toHaveBeenCalled();
+    });
+
+    it('reopens a Team thread with its saved Agent recipient and keeps the usual default for older drafts', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const nodeId = layerIdByName(work, frameId, 'Start a Team');
+        const parent = { messageId: 'm1' };
+        const thread: DesignCommentThread = {
+            id: 't1', frameId, nodeId, where: 'Start a Team', resolved: false, parent,
+            messages: [{ id: 'm1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false }, text: 'Ready?', at: '10:14' }],
+        };
+        let persisted = { text: '' };
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') persisted = { ...persisted, ...mutation.set };
+            return { status: 'ready', value: persisted };
+        };
+        const onComment = vi.fn(async () => ({ accepted: true }));
+        const onAskAgent = vi.fn(async () => ({ accepted: true }));
+        const editor = await mount({ work, comments: [thread], canEdit: false, onComment, onAskAgent,
+            initialSelection: null, commentDraftDevice: { request, key: 'pricing-draft' } });
+        onTestFinished(editor.unmount);
+        const open = () => act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        const close = () => act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        const composer = () => editor.container.querySelector('.dce-thread')!;
+        const route = () => composer().querySelector('[role=radio][aria-checked=true]')?.textContent;
+        await open();
+        expect(route()).toBe('Comment on design');
+        await act(async () => editor.button('Tell the agent')!.click());
+        await writeNote(composer(), 'Keep this with the Agent.');
+        await close();
+        await open();
+        expect(composer().querySelector('textarea')?.value).toBe('Keep this with the Agent.');
+        expect(route()).toBe('Tell the agent');
+        await act(async () => editor.button('Send')!.click());
+        expect(onAskAgent).toHaveBeenCalledExactlyOnceWith({ frameId, nodeId }, 'Keep this with the Agent.', parent);
+        expect(onComment).not.toHaveBeenCalled();
+
+        await close();
+        persisted = { text: 'A draft from before recipients were saved.' };
+        await editor.update({ canEdit: true });
+        await open();
+        expect(composer().querySelector('textarea')?.value).toBe(persisted.text);
+        expect(route()).toBe('Tell the agent');
+    });
+
     it('keeps Tell in the device draft until Clear after both refusal and delivery', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');

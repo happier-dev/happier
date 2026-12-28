@@ -1775,6 +1775,62 @@ describe('Studio canvas tools', () => {
   const pressed = (editor: Awaited<ReturnType<typeof mount>>) =>
     editor.container.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
 
+  it('keeps a posted thread and a new comment on its layer in separate drafts', async () => {
+    const work = createPricingWork();
+    const frameId = 'pricing-page';
+    const layerId = layerIdByName(work, frameId, 'Start a Team');
+    const target = { frameId, nodeId: layerId };
+    const parent = { messageId: 'message-1' };
+    const posted = Promise.withResolvers<{ accepted: true; threadId: string }>();
+    const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+      .mockReturnValueOnce(posted.promise).mockResolvedValue({ accepted: true });
+    const onAskAgent = vi.fn(async () => ({ accepted: true }));
+    const saved = new Map<string, Record<string, JsonValue>>();
+    const request: NonNullable<DesignCanvasEditorProps['commentDraftDevice']>['request'] = async mutation => {
+      if (mutation.operation === 'update') {
+        saved.set(mutation.key, { ...saved.get(mutation.key), ...mutation.set });
+      }
+      return { status: 'ready', value: saved.get(mutation.key) ?? null };
+    };
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, initialTool: 'comment',
+      initialFeedback: { frameId, layerId, audience: 'discussion' }, onComment, onAskAgent,
+      commentDraftDevice: { key: 'pricing-draft', request } });
+    onTestFinished(editor.unmount);
+    const field = () => editor.container.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+    const write = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), value);
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const recipient = () => editor.container.querySelector('.dce-thread [role=radio][aria-checked=true]')?.textContent;
+    await write('Start a new discussion.');
+    await act(async () => editor.button('Send')!.click());
+    expect(onComment).toHaveBeenCalledExactlyOnceWith(target, 'Start a new discussion.', null);
+    await editor.render({ comments: [{ id: 't1', ...target, where: 'Start a Team', resolved: false, parent,
+      messages: [{ id: 'message-1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false },
+        text: 'Start a new discussion.', at: '10:14' }],
+    }] });
+    await act(async () => posted.resolve({ accepted: true, threadId: 't1' }));
+    await write('A reply still in progress.');
+    const pin = () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+    await act(async () => pin().click());
+    expect(recipient()).toBe('Comment on design');
+    expect(field().value).toBe('A reply still in progress.');
+    await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+    await act(async () => pin().click());
+    expect(field().value).toBe('A reply still in progress.');
+
+    const layer = editor.container.querySelector('[data-dce-placement]')!.shadowRoot!
+      .querySelector(`[data-sc-layer="${layerId}"]`)!;
+    await act(async () => pressAt(layer, 110, 110));
+    expect(field().value).toBe('');
+    await act(async () => editor.button('Comment on design')!.click());
+    await write('A separate new comment.');
+    await act(async () => editor.button('Send')!.click());
+    expect(onComment).toHaveBeenCalledTimes(2);
+    expect(onComment).toHaveBeenLastCalledWith(target, 'A separate new comment.', null);
+    expect(onAskAgent).not.toHaveBeenCalled();
+  });
+
   it('Frame: a press on the canvas makes a frame (no page yet: null) and hands back Select', async () => {
     const onCreateFrame = vi.fn(async () => undefined);
     const work = createPricingWork();

@@ -2525,6 +2525,23 @@ describe('hosted Design editor mounted observation', () => {
         expect(pin).toBeDefined();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
+        await chooseAudience(host, 'agent');
+        const agentDraft = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(agentDraft, 'Ask the agent about the budget.');
+            agentDraft.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        await act(async () => pin!.click());
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!.value).toBe('Ask the agent about the budget.');
+        expect(host.querySelector('.dce-thread [aria-label="Send"]')?.getAttribute('title')).toBe('Send');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        const agentDraftKey = [...savedDrafts.entries()].find(([, draft]) =>
+            (draft as { text?: string })?.text === 'Ask the agent about the budget.')![0];
+        savedDrafts.set(agentDraftKey, { text: 'An older reply for Jules.', expressions: [] });
+        await act(async () => pin!.click());
+        expect(host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!.value).toBe('An older reply for Jules.');
+        expect(host.querySelector('.dce-thread [aria-label="Send"]')?.getAttribute('title')).toBe('Post comment');
         await chooseAudience(host, 'comment');
         const firstComposer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
@@ -2612,7 +2629,7 @@ describe('hosted Design editor mounted observation', () => {
             .find(button => button.textContent?.includes('Jules Roche'));
         expect(threadRow).toBeDefined();
         await act(async () => threadRow!.click());
-        await chooseAudience(host, 'comment');
+        expect(host.querySelector('.dce-thread [aria-label="Send"]')?.getAttribute('title')).toBe('Post comment');
         const reopened = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         expect(reopened).not.toBe(composer);
         expect(reopened.value).toBe('Adding a toggle.');
@@ -2620,6 +2637,7 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         expect(reopened.value).toBe('Adding a toggle.');
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(firstReply);
+        expect(openSideChat).toHaveBeenCalledTimes(1);
         await act(async () => {
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reopened, 'Adding a toggle. ');
             reopened.dispatchEvent(new Event('input', { bubbles: true }));
