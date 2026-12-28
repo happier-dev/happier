@@ -10113,7 +10113,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         readGroup: expect.any(Function),
                         listAccounts: expect.any(Function),
                     }),
-                }));
+                }), expect.anything());
             expect(groupRead).toHaveBeenCalledWith(expect.stringContaining('/v4/connect/qualified/group?'), expect.anything());
         } finally {
             groupRead.mockRestore();
@@ -21568,7 +21568,7 @@ describe('startDaemonSessionControlRuntime', () => {
             homeRead.mockRestore();
             await runtime.stopControlServer();
             Object.assign(configuration, originalScope);
-            await rm(home, { recursive: true, force: true });
+            await rm(home, { recursive: true, force: true, maxRetries: 5 });
         }
     });
 
@@ -21826,6 +21826,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     expectedGroupGenerationByServiceId: { [CODEX_QUALIFIED_SERVICE_KEY]: 6 },
                 }),
             }),
+            expect.anything(),
         );
 
         await runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator.switchBeforeTurn({
@@ -25916,7 +25917,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     [CODEX_QUALIFIED_SERVICE_KEY]: 4,
                 },
             },
-        }));
+        }), expect.anything());
         expect(requestConnectedServiceSessionRestartSignalMock).not.toHaveBeenCalled();
 
         const applyInput = applyConnectedServiceAuthGenerationToTrackedSessionMock.mock.calls.at(-1)?.[0] as {
@@ -26077,7 +26078,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     [CODEX_QUALIFIED_SERVICE_KEY]: 4,
                 },
             },
-        }));
+        }), expect.anything());
         expect(requestConnectedServiceSessionRestartSignalMock).not.toHaveBeenCalled();
     });
 

@@ -71,7 +71,7 @@ describe('durable runtime-auth wait presentation', () => {
       })]);
     } finally {
       scheduler.dispose();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -105,7 +105,7 @@ describe('durable runtime-auth wait presentation', () => {
       expect(deliveries).toEqual([expect.objectContaining({ status: 'waiting', nextCheckAtMs: 6_000, resetAtMs: null })]);
     } finally {
       scheduler.dispose();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
@@ -144,7 +144,7 @@ describe('durable runtime-auth wait presentation', () => {
     expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: 60_000 });
     return { scheduler, key, attemptId: intake.attemptId, readHome: () => home,
       reachReset: () => { nowMs = 60_000; },
-      close: async () => { scheduler.dispose(); await rm(directory, { recursive: true, force: true }); } };
+      close: async () => { scheduler.dispose(); await rm(directory, { recursive: true, force: true, maxRetries: 5 }); } };
   }
 
   it('tells the Home that the Session went on, and then that the wait is over', async () => {
