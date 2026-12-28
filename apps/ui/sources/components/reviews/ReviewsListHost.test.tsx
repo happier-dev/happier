@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkCollectionFilterValue, readCollectionFilterProperty, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -639,9 +640,8 @@ describe('/reviews live host', () => {
         } finally { await screen.unmount(); await connection.dispose(); }
     });
     it('renders real list metadata and withdraws demand while its retained page is hidden', async () => {
-        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-        await loadSyncSingletonForTests();
-        const serverId = await homes.addHome({ serverUrl: 'https://reviews-host.example', name: 'Reviews', accountId: 'alice' });
+        const serverUrl = 'https://reviews-host.example';
+        const serverId = await homes.addHome({ serverUrl, name: 'Reviews', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
         const previousScope = storage.getState().profileScope;
         const previousApplied = getAppliedActiveServerSnapshot();
@@ -651,6 +651,12 @@ describe('/reviews live host', () => {
         storage.setState(state => ({ profileScope: { serverId, accountId: 'alice' },
             workflowRunListWindows: { ...state.workflowRunListWindows, [attentionKey]: { runIds: [], nextCursor: null, loaded: true } } }));
         let reads = 0;
+        const titleRead = createDeferred<void>();
+        homes.answer(serverId, 'POST /v1/artifacts/read', { select: async input => {
+            await titleRead.promise;
+            const { artifactIds } = input as { artifactIds: string[] };
+            return { body: { items: artifactIds.map(artifactId => ({ artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false })) } };
+        } });
         const changedAt = Date.now() - 2 * 60 * 60_000;
         homes.answer(serverId, 'POST /v1/reviews/list', { select: () => {
             reads++;
@@ -669,6 +675,8 @@ describe('/reviews live host', () => {
                     needsYou: { reviewId: 'review-later-round', roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
                         requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: 'next-page' } };
         } });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
         const page = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={active}>
             <WorkspaceRouteBody />
         </PluginSurfaceFocusEligibilityProvider>;
@@ -711,6 +719,9 @@ describe('/reviews live host', () => {
             expect(homes.requests).toHaveLength(beforeAttention);
             // Its sealed title hasn't opened yet: the title's place holds a skeleton bar, never the word "Review" (U8 R8 L3).
             expect(screen.findByTestId('reviews:row:review-live:title-pending')).not.toBeNull();
+            // A finished read that brought no title leaves nothing to wait for.
+            await act(async () => titleRead.resolve());
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:row:review-live:title-pending')).toBeNull());
             // One fact: what needs the person, never the total beside it (U8 A2).
             const pendingLabel = t('reviewWalkthrough.detail.glanceToDecide', { count: 1 });
             expect(screen.getTextContent()).toContain(pendingLabel);
@@ -731,7 +742,9 @@ describe('/reviews live host', () => {
             await act(async () => { screen.update(page(true)); });
             await waitForHomeGovernance(() => expect(reads).toBe(2));
         } finally {
+            titleRead.resolve();
             await screen.unmount();
+            await connection.dispose();
             restorePopoverGlobals();
             storage.setState({ profileScope: previousScope });
             publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
