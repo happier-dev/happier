@@ -33,7 +33,7 @@ describe('provider connection presentation', () => {
         }
     });
 
-    it('keeps the typed probe cause with matching failed health and retires it after canonical recovery', () => {
+    it('uses the last check for a matching failure and keeps a separate Test failure visible', () => {
         const error = createProviderErrorV1('provider_endpoint_unreachable', {
             failureCause: { phase: 'providers.probe.resolve_host', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null },
         });
@@ -44,7 +44,11 @@ describe('provider connection presentation', () => {
         expect(presentProviderConnectionDetail(failed, error)).toMatchObject({
             probeError: null, lastCheck: { error },
         });
-        expect(presentProviderConnectionDetail(base, error).probeError).toBeNull();
+        expect(presentProviderConnectionDetail(base, error).probeError).toBe(error);
+        const distinctError = createProviderErrorV1('provider_endpoint_rate_limited', {
+            failureCause: { phase: 'providers.probe.request', errorClass: 'Error', errorCode: null, httpStatus: 429 },
+        });
+        expect(presentProviderConnectionDetail(failed, distinctError).probeError).toBe(distinctError);
         const actionRefusal = createProviderErrorV1('agent_error', {
             failureCause: { phase: 'actions.execute', errorClass: 'Error', errorCode: 'EIO', httpStatus: null },
         });

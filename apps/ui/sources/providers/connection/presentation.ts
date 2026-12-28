@@ -134,10 +134,8 @@ export function presentProviderConnectionDetail(connection: DaemonProviderConnec
         : null;
     return {
         ...presentation,
-        // Endpoint diagnostics describe the canonical failed observation; an
-        // Action refusal is independent of endpoint health and remains visible.
-        probeError: reflectedProbeError || probeError?.failureCause?.phase.startsWith('providers.probe.')
-            ? null : probeError,
+        // The last check already carries the matching failure. A separate Test error stays visible.
+        probeError: reflectedProbeError ? null : probeError,
         lastCheck,
     };
 }

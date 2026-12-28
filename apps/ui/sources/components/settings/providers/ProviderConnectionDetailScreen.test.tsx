@@ -1985,7 +1985,7 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(findTestRow(screen)).toBeDefined();
     });
 
-    it('tests a saved external Provider through Account execution with no Machine', async () => {
+    it('shows an Account-only HTTP 429 and clears it after a successful retry', async () => {
         await account.publishMachines(account.serverId, []);
         await account.selectMachine(account.serverId, null);
         state.connection = connection({ probeCapability: 'catalog' });
@@ -1997,6 +1997,7 @@ describe('ProviderConnectionDetailScreen', () => {
             const url = new URL(input instanceof Request ? input.url : String(input));
             if (url.origin !== 'https://acme.test') return next(input, init);
             requestedPaths.push(url.pathname);
+            if (requestedPaths.length === 1) return new Response(null, { status: 429 });
             return Response.json({ object: 'list', data: [{ id: 'fixture-external-model' }] });
         });
         try {
@@ -2004,9 +2005,17 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(findTestRow(screen)).toBeDefined();
             await pressAndFlush(findTestRow(screen));
             await waitForHomeGovernance(() => {
-                expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.detail.testSucceeded');
+                const result = findComposite(screen, 'provider-connection-probe-result', 'text');
+                expect(result?.props.text).toBe('settingsProviders.errors.rateLimitedDescription');
+                expect(result?.props.failed).toBe(true);
             });
-            expect(requestedPaths).toEqual(['/v1/models']);
+            await pressAndFlush(findTestRow(screen));
+            await waitForHomeGovernance(() => {
+                const result = findComposite(screen, 'provider-connection-probe-result', 'text');
+                expect(result?.props.text).toBe('settingsProviders.detail.testSucceeded');
+                expect(result?.props.failed).toBe(false);
+            });
+            expect(requestedPaths).toEqual(['/v1/models', '/v1/models']);
             expect(probeProviderConnection).not.toHaveBeenCalled();
         } finally { removeFetchOverlay(); }
     });
@@ -2091,7 +2100,7 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(missing.findByTestId(retry)).toBeNull();
     });
 
-    it('reports a failed probe beside the header Test action', async () => {
+    it('reports a reflected Machine probe failure once beside the header Test action', async () => {
         state.connection = connection({ probeCapability: 'catalog',
             probeObservationIdentity: 'probe-observation:v1:failed-test',
             authorized: true, grants: { accountEnabled: true, enabledMachineIds: [],
@@ -2117,6 +2126,7 @@ describe('ProviderConnectionDetailScreen', () => {
             const probeResult = findComposite(screen, 'provider-connection-probe-result', 'text')?.props.text;
             expect(probeResult).toContain('settingsProviders.errors.unreachableDescription');
             expect(probeResult).toContain('connectedServicesCollection.checkedAt');
+            expect(screen.getTextContent().split('settingsProviders.errors.unreachableDescription')).toHaveLength(2);
             const meta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as
                 Array<{ key: string; text: string }> | undefined;
             expect(meta?.find(fact => fact.key === 'status')?.text).toBe('settingsProviders.status.unreachable');
