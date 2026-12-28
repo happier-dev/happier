@@ -755,15 +755,14 @@ type FocusedSelectionBlock = Readonly<{
 // A chooser Claude renders without the "Enter to confirm · Esc to cancel" footer (2.1.274 effort
 // nudge) is still distinguishable from the composer by shape: the composer is rule-boxed
 // (`────` directly above and below its `❯`) and is the last prompt glyph on screen, while a chooser
-// indents its focused row, lists its sibling options directly beneath it and hides the composer.
+// indents its focused row, lists its adjacent sibling options and hides the composer.
 function isFooterlessChooserBlock(lines: readonly string[], start: number, end: number, focusedIndex: number): boolean {
   const glyphColumn = (lines[focusedIndex] ?? '').search(new RegExp(SELECTION_FOCUS_GLYPH_SOURCE, 'u'));
   if (glyphColumn < 1) return false;
-  if (end === focusedIndex) return false;
   for (let index = start; index <= end; index += 1) {
     const line = lines[index] ?? '';
     if (COMPOSER_BORDER_LINE.test(line) || /[\u2502|]/u.test(line)) return false;
-    if (index > focusedIndex && line.search(/\S/u) <= glyphColumn) return false;
+    if (index !== focusedIndex && line.search(/\S/u) <= glyphColumn) return false;
   }
   return !lines.slice(end + 1).some((line) => FOCUSED_SELECTION_LINE.test(line) || COMPOSER_LINE.test(line));
 }

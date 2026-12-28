@@ -77,6 +77,18 @@ function confirmOption(dialogId: 'effort_change') {
 }
 
 describe('answerClaudeUnifiedRegisteredDialog', () => {
+  it('confirms the recorded footerless effort chooser after focus moves to its last row', async () => {
+    const screen = readFileSync(new URL('../__fixtures__/claude-2.1.274-effort-default-nudge.ansi', import.meta.url), 'utf8');
+    const focused = screen.replace(/^   .*Keep xhigh.*$/m, '     Keep xhigh')
+      .replace('     Switch Fable 5.1 to high effort', '   ❯ Switch Fable 5.1 to high effort');
+    const port = createFakeControlPort({ captures: [screen, focused, IDLE_COMPOSER] });
+    await expect(answerClaudeUnifiedRegisteredDialog({
+      port, dialogId: 'effort_change', option: getClaudeUnifiedRecognizedDialogRegistryEntry('effort_change').options(parseClaudeScreenState(screen))[0]!,
+      settleMs: 0, wait: async () => undefined,
+    })).resolves.toEqual({ status: 'answered' });
+    expect(port.sentKeys).toEqual(['ArrowDown', 'Enter']);
+  });
+
   it.each([HIDDEN_TRUST_DIALOG, '❯ No, exit\n  Yes, I trust this folder'])('navigates a visible trust chooser to the semantic target and confirms it (%s)', async (screen) => {
     const state = parseClaudeScreenState(screen);
     const dialog = resolveClaudeUnifiedVisibleDialog(state);
