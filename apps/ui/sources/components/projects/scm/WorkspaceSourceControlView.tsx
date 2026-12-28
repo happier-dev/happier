@@ -162,10 +162,9 @@ export const WorkspaceSourceControlView = React.memo((props: WorkspaceSourceCont
         void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
     }, [activeReviewPath, filteredChangedFiles]);
 
-    const repositorySelectedCount = React.useMemo(() => {
-        if (isAtomicCommitStrategy(scmCommitStrategy)) return commitSelectionCount;
-        return filteredChangedFiles.filter((file) => isSelectedForCommit(file)).length;
-    }, [commitSelectionCount, filteredChangedFiles, isSelectedForCommit, scmCommitStrategy]);
+    const repositorySelectedCount = isAtomicCommitStrategy(scmCommitStrategy)
+        ? commitSelectionCount
+        : selectedRepositoryChangedFiles.length;
 
     const [selectionModeUserOn, setSelectionModeUserOn] = React.useState(false);
     const commitSelectionAvailable = scmWriteEnabled === true;

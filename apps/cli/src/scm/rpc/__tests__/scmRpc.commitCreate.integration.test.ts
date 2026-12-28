@@ -144,6 +144,28 @@ describe('git RPC handlers', () => {
         expect(response.errorCode).toBe(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
     });
 
+    it('commits every staged file and leaves unstaged changes when the scope is omitted', async () => {
+        const workspace = createGitWorkspace();
+        writeFileSync(join(workspace, 'a.txt'), 'base a\n');
+        writeFileSync(join(workspace, 'b.txt'), 'base b\n');
+        writeFileSync(join(workspace, 'c.txt'), 'base c\n');
+        git(workspace, ['add', 'a.txt', 'b.txt', 'c.txt']);
+        git(workspace, ['commit', '-m', 'base']);
+        writeFileSync(join(workspace, 'a.txt'), 'staged a\n');
+        writeFileSync(join(workspace, 'b.txt'), 'staged b\n');
+        git(workspace, ['add', 'a.txt', 'b.txt']);
+        writeFileSync(join(workspace, 'c.txt'), 'unstaged c\n');
+
+        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const response = await call<ScmCommitCreateResponse, ScmCommitCreateRequest>(RPC_METHODS.SCM_COMMIT_CREATE, {
+            cwd: '.', message: 'commit staged files',
+        });
+
+        expect(response.success, JSON.stringify(response)).toBe(true);
+        expect(git(workspace, ['show', '--pretty=', '--name-only', 'HEAD'])).toBe('a.txt\nb.txt');
+        expect(git(workspace, ['diff', '--name-only'])).toBe('c.txt');
+    });
+
     it('creates path-scoped commit without consuming unrelated pre-staged changes', async () => {
         const workspace = createGitWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'base-a\n');

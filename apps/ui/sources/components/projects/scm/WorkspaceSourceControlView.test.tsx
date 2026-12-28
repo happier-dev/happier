@@ -70,7 +70,11 @@ vi.mock('@/components/workspaces/scm/changes/ScmChangeOverflowMenu', async () =>
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({
+        translate: (key, params) => key === 'files.sourceControlOperations.selection'
+            ? String(params?.count)
+            : key,
+    });
 });
 
 vi.mock('@/modal', async () => {
@@ -594,6 +598,40 @@ describe('WorkspaceSourceControlView', () => {
             expect.objectContaining({ serverId: 'server', machineId: 'm1', rootPath: '/repo' }),
             ['src/b.ts'],
         );
+    });
+
+    it('keeps the staged commit count and index scope while searching changed files', async () => {
+        const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
+        const snapshot = createMultiFileSnapshot();
+        workspaceSnapshotMock = {
+            ...snapshot,
+            entries: snapshot.entries.map(entry => ({
+                ...entry,
+                includeStatus: 'M',
+                hasIncludedDelta: true,
+                hasPendingDelta: false,
+            })),
+            totals: { ...snapshot.totals, includedFiles: 2, pendingFiles: 0 },
+        };
+        commitSelectionPaths = [];
+        commitSelectionPatches = [];
+        scmCommitStrategySetting = 'git_staging';
+
+        const screen = await renderScreen(
+            <WorkspaceSourceControlView serverId="server" machineId="m1" rootPath="/repo" onOpenFile={() => {}} />,
+        );
+        const stagedCount = () => screen.findByTestId('scm-commit-selection-summary')?.props.children;
+        expect(stagedCount()).toBe('2');
+        for (const [query, visiblePaths] of [['a.ts', ['src/a.ts']], ['missing', []]] as const) {
+            await act(async () => screen.tree.findByType(CompactSearchField).props.onChangeText(query));
+            expect(screen.tree.findByType('LegendList' as any).props.data.map((file: { fullPath: string }) => file.fullPath))
+                .toEqual(visiblePaths);
+            expect(stagedCount()).toBe('2');
+        }
+        await act(async () => screen.changeTextByTestId('scm-commit-message', 'Save staged files'));
+        await act(async () => screen.tree.findByProps({ testID: 'scm-commit-submit' }).props.onPress());
+        expect(machineScmCommitCreateSpy).toHaveBeenCalledTimes(1);
+        expect(machineScmCommitCreateSpy.mock.calls[0]?.[1].scope).toBeUndefined();
     });
 
     it('hides write controls when source control writes are disabled', async () => {
