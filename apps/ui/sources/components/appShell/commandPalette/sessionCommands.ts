@@ -26,6 +26,10 @@ type SessionCommandParams = Readonly<{
 export function buildSessionCommands(params: SessionCommandParams): Command[] {
     const reader = params.reader;
     if (!reader) return [];
+    const openTarget = (commandKey: string, title: string) => openSessionCommandTarget({
+        commandKey, title, reader, execute: params.execute, pickerContext: params.pickerContext,
+        navigateToSession: params.navigateToSession,
+    });
     const focusedSource = readFocusedSessionActionCommandSource();
     const descriptors = reader.readCurrentUiContext()?.commands ?? [];
     const listCommands = descriptors.filter(descriptor => {
@@ -55,23 +59,22 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
             });
             return executeMountedCurrentUiContextCommand({ reader, command, execute });
         };
-        return [{ id, actionSpecId: 'ui.current_context.command.invoke',
+        const commandKey = command.key;
+        return [{ id, chooseTarget: () => openTarget(commandKey, descriptor.title), actionSpecId: 'ui.current_context.command.invoke',
             title: descriptor.title, subtitle: descriptor.description, icon: metadata?.icon,
             shortcut: params.shortcutLabels?.[id], category: t('commandPalette.commands.actionsCategory'),
             ...(params.contextCategory ? { contextCategory: params.contextCategory } : {}),
             action: async () => { presentActionExecutionResult(await invoke(params.execute)); },
         }];
     });
-    const grouped = new Map<string, Command[]>();
+    const grouped = new Map<string, typeof commands>();
     for (const command of commands) {
         const group = grouped.get(command.id);
         if (group) group.push(command);
         else grouped.set(command.id, [command]);
     }
     const built = [...grouped.values()].map((group): Command => {
-        const chooseTarget = () => openSessionCommandTarget({ commandId: group[0]!.id,
-            title: group[0]!.title, reader, execute: params.execute, pickerContext: params.pickerContext,
-            navigateToSession: params.navigateToSession });
+        const { chooseTarget } = group[0]!;
         return { ...group[0]!, chooseTarget, shortcutCommandId: getKeyboardCommand(group[0]!.id)?.id,
             action: async invocation => {
                 if (invocation?.targetMode === 'ask') { await chooseTarget(); return; }
@@ -86,8 +89,7 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
         const metadata = getSessionActionMetadata(id.slice('session.action:'.length));
         if (!metadata) continue;
         const title = resolveSessionActionTitle(metadata);
-        const chooseTarget = () => openSessionCommandTarget({ commandId: id, title, reader,
-            execute: params.execute, pickerContext: params.pickerContext, navigateToSession: params.navigateToSession });
+        const chooseTarget = () => openTarget(id, title);
         built.push({ id, title, icon: metadata.icon, shortcut: params.shortcutLabels?.[id],
             actionSpecId: 'ui.current_context.command.invoke', category: t('commandPalette.commands.actionsCategory'),
             chooseTarget, shortcutCommandId: getKeyboardCommand(id)?.id, action: chooseTarget });

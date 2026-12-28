@@ -9,7 +9,7 @@ import { isJsonObject, normalizeStrictJsonValue } from '@happier-dev/protocol/js
 import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { createSessionFixture, createSessionViewerFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, createSessionViewerFixture, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -419,10 +419,11 @@ describe('mounted current-context descendant commands', () => {
         }
     });
 
-    it.each(['home', 'session', 'header', 'info', 'cancel', 'unavailable', 'missing', 'leave', 'same-id-different-home'] as const)('chooses another scoped Session for an Ask command from %s and invokes only its mounted presenter', async origin => {
+    it.each(['home', 'session', 'header', 'header-log', 'header-machine', 'info', 'cancel', 'unavailable', 'missing', 'leave', 'same-id-different-home'] as const)('chooses another scoped Session for an Ask command from %s and invokes only its mounted presenter', async origin => {
+        const isHeader = origin === 'header' || origin === 'header-log' || origin === 'header-machine';
         const headerMetadata = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
         const sessionReads = createSessionReadBatchHttpBoundary(request => {
-            if (origin === 'header') {
+            if (isHeader) {
                 const response = headerMetadata.handle(request.url, { method: request.method });
                 if (response) return response;
             }
@@ -449,15 +450,22 @@ describe('mounted current-context descendant commands', () => {
             import('@/components/sessions/info/SessionInfoDeveloperSection'), import('@/utils/sessions/sessionUtils'),
         ]);
         if (origin === 'info') getStorage().getState().applyLocalSettings({ devModeEnabled: true });
-        const commandId = origin === 'info' ? 'session.action:session.info.session-log' : 'session.action:ui.session.mark-unread';
+        const { SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID } = await import('@/components/sessions/actions/sessionActionIds');
+        const commandId = origin === 'info' || origin === 'header-log' ? `session.action:${SESSION_INFO_SESSION_LOG_ACTION_ID}`
+            : origin === 'header-machine' ? `session.action:${SESSION_INFO_MACHINE_ACTION_ID}` : 'session.action:ui.session.mark-unread';
         const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
         const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
         const { sessionAddressKey } = await import('@/sync/domains/session/sessionAddress');
         const { SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu');
         const { deriveSessionReadState } = await import('@/sync/domains/session/readState/sessionReadState');
-        if (origin === 'header') {
+        if (isHeader) {
+            getStorage().getState().applyLocalSettings({ devModeEnabled: false });
+            getStorage().getState().applyMachines(['session-a', 'session-b'].map(id =>
+                createMachineFixture({ id: `machine-${id}`, activeAt: Date.now(), presenceProtocolVersion: 1 })),
+            false, { sourceServerId: server.id });
             getStorage().getState().applySessions(['session-a', 'session-b'].map(id =>
                 createSessionFixture({ id, serverId: server.id, encryptionMode: 'plain', seq: 1, lastViewedSessionSeq: 1,
+                    metadata: { machineId: `machine-${id}`, path: '/repo', host: 'local' },
                     // The list row states what this person has read through its viewer projection, as every Home sends it.
                     viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null } }) })));
             for (const sessionId of ['session-a', 'session-b']) {
@@ -492,7 +500,7 @@ describe('mounted current-context descendant commands', () => {
                 providerDisplayName="Agent" status={getSessionStatus(session)} />;
         }
         function SessionPresenter(props: Readonly<{ sessionId: string }>) {
-            useCurrentUiContextLocalCommands(origin === 'info' || origin === 'header' ? [] : buildSessionMenuCommands({
+            useCurrentUiContextLocalCommands(origin === 'info' || isHeader ? [] : buildSessionMenuCommands({
                 items: origin === 'unavailable' && props.sessionId === 'session-b'
                     ? [{ id: 'ui.session.rename', title: 'Rename' }]
                     : [{ id: 'ui.session.mark-unread', title: 'Mark as unread' }],
@@ -501,7 +509,7 @@ describe('mounted current-context descendant commands', () => {
             if (origin === 'info') {
                 return <DirectInfoPresenter sessionId={props.sessionId} />;
             }
-            if (origin === 'header') return <SessionHeaderActionMenu sessionId={props.sessionId}
+            if (isHeader) return <SessionHeaderActionMenu sessionId={props.sessionId}
                 session={getStorage().getState().sessions[props.sessionId]!} />;
             return null;
         }
@@ -582,13 +590,18 @@ describe('mounted current-context descendant commands', () => {
         }
         await screen.update(tree('session-b'));
         expect(reader!.readCurrentSessionAddress?.()).toEqual({ serverId: server.id, sessionId: 'session-b' });
-        if (origin !== 'missing' && origin !== 'unavailable' && origin !== 'header') expect(reader!.readCurrentUiContext()?.commands.map(descriptor =>
+        if (origin !== 'missing' && origin !== 'unavailable' && !isHeader) expect(reader!.readCurrentUiContext()?.commands.map(descriptor =>
             reader!.resolveCurrentUiCommand(descriptor.id)?.command).filter(command => command?.kind === 'hostLocal')
             .map(command => command?.kind === 'hostLocal' ? command.key : null)).toContain(
             origin === 'info' ? 'session.info.session-log' : commandId);
         await vi.waitFor(() => expect(settled).toBe(true));
         await act(async () => { await pending; });
-        if (origin === 'info') {
+        if (origin === 'header-machine') {
+            const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+            expect(router.push).toHaveBeenCalledWith(machinePageHref({ door: 'rail', target: { machineId: 'machine-session-b', serverId: server.id } }));
+            return;
+        }
+        if (origin === 'info' || origin === 'header-log') {
             expect(router.push).toHaveBeenCalledWith(`/session/session-b/log?serverId=${server.id}`);
             return;
         }

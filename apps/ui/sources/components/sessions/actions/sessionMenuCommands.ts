@@ -1,5 +1,6 @@
 import type { CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SESSION_INFO_MACHINE_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID } from './sessionActionIds';
 import { getSessionActionMetadata } from './sessionActionMetadata';
 
 /** List menus, Headers and Info expose the same palette identity through their own presenters. */
@@ -7,8 +8,12 @@ export function readSessionActionCommandIdentity(key: string): Readonly<{ id: st
     const id = key.startsWith('session.list.action:') ? `session.action:${key.slice('session.list.action:'.length)}`
         : key.startsWith('session.action:') ? key
         : key.startsWith('session.info.') ? `session.action:${key}` : null;
-    if (!id || !getSessionActionMetadata(id.slice('session.action:'.length))) return null;
-    return { id, routeSuffix: id.startsWith('session.action:session.info.') ? '/info' : '' };
+    if (!id) return null;
+    const actionId = id.slice('session.action:'.length);
+    if (!getSessionActionMetadata(actionId)) return null;
+    const fromInfo = key.startsWith('session.info.');
+    const opensFromHeader = actionId === SESSION_INFO_SESSION_LOG_ACTION_ID || actionId === SESSION_INFO_MACHINE_ACTION_ID;
+    return { id, routeSuffix: actionId.startsWith('session.info.') && (fromInfo || !opensFromHeader) ? '/info' : '' };
 }
 
 /** UI presenters retain their dialogs; automation must use caller-aware domain Actions. */
