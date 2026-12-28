@@ -1,7 +1,7 @@
 import type { ReviewCommentAnchorV1 } from '@happier-dev/plugin-sdk/reviews';
 
 export type DeepSecExportFinding = Readonly<{
-  anchor: ReviewCommentAnchorV1;
+  anchor: Extract<ReviewCommentAnchorV1, { kind: 'file' | 'line' }>;
   severity: string;
   ruleId?: string;
   body: string;
@@ -51,21 +51,15 @@ export function parseDeepSecExport(json: string): readonly DeepSecExportFinding[
       || lines.some(line => typeof line !== 'number' || !Number.isSafeInteger(line) || line < 1)) {
       throw new Error('DeepSec export contained an invalid finding.');
     }
-    const lineNumbers = lines as number[];
-    let firstLine: number | undefined;
-    let lastLine: number | undefined;
-    for (const line of lineNumbers) {
-      firstLine = firstLine === undefined ? line : Math.min(firstLine, line);
-      lastLine = lastLine === undefined ? line : Math.max(lastLine, line);
-    }
+    const [firstLine, ...otherLines] = [...new Set(lines as number[])].sort((a, b) => a - b);
+    const references = otherLines.map(line => markdownCode(`${filePath}:${line}`)).join(', ');
     const prefix = `[${severity}] `;
     return {
       anchor: firstLine === undefined ? { kind: 'file', filePath }
-        : lastLine !== undefined && lastLine > firstLine ? { kind: 'range', filePath, startLine: firstLine, endLine: lastLine }
-          : { kind: 'line', filePath, line: firstLine },
+        : { kind: 'line', filePath, line: firstLine },
       severity,
       ...(typeof metadata?.vulnSlug === 'string' && metadata.vulnSlug.trim() ? { ruleId: metadata.vulnSlug.trim() } : {}),
-      body: `${title.startsWith(prefix) ? title.slice(prefix.length) : title}\n\n${description}`,
+      body: `${title.startsWith(prefix) ? title.slice(prefix.length) : title}\n\n${description}${references ? `\n\n${references}` : ''}`,
       confidence: firstLine === undefined ? 'low' : 'high',
       tags: firstLine === undefined ? ['deepsec.low_confidence_anchor'] : [],
     };

@@ -657,7 +657,7 @@ describe('activate', () => {
     const findings = JSON.stringify([{
       title: '[CRITICAL] Validate redirects', severity: 'CRITICAL',
       description: 'Validate redirect destinations before use.\n\n## Recommendation\n\nCheck roles.',
-      metadata: { filePath: 'src/auth.ts', lineNumbers: [2], vulnSlug: 'CWE-601' },
+      metadata: { filePath: 'src/auth.ts', lineNumbers: [14048, 2, 4, 4], vulnSlug: 'CWE-601' },
     }]);
     const fixture = createRuntimeContext({
       async run(request) {
@@ -695,7 +695,10 @@ describe('activate', () => {
     expect(filesFromContents.split('\n').filter(Boolean)).toEqual(selectedPaths);
     expect(filesFromContents).not.toContain('other-area.ts');
     expect(fixture.stat.mock.calls.map(([path]) => path.relativePath)).toEqual(selectedPaths);
-    expect(readStructuredOutput(events)).toMatchObject({
+    const output = readStructuredOutput(events);
+    expect(output.findings[0]?.endLine).toBe(2);
+    expect(output.proposedComments?.[0]?.body).toContain('`src/auth.ts:4`, `src/auth.ts:14048`');
+    expect(output).toMatchObject({
       runRef: { runId: 'run-1', callId: 'deepsec:run-1' },
       reviewOutcome: 'complete',
       findings: [expect.objectContaining({

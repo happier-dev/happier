@@ -348,8 +348,8 @@ describe('runDeepSecReview', () => {
     });
 
     expect(result).toMatchObject({ status: 'completed', exportedEntries: [{
-      anchor: { kind: 'range', filePath: 'src/auth.ts', startLine: 2, endLine: 4 }, severity: 'HIGH', ruleId: 'missing-auth',
-      body: 'Missing authorization\n\n**File:** `src/auth.ts`\n\n## Finding\n\nCheck auth.\n\n## Recommendation\n\nRequire a role.',
+      anchor: { kind: 'line', filePath: 'src/auth.ts', line: 2 }, severity: 'HIGH', ruleId: 'missing-auth',
+      body: 'Missing authorization\n\n**File:** `src/auth.ts`\n\n## Finding\n\nCheck auth.\n\n## Recommendation\n\nRequire a role.\n\n`src/auth.ts:4`',
     }] });
     expect(run).toHaveBeenNthCalledWith(1, {
       executable: resolvedTool.executable,

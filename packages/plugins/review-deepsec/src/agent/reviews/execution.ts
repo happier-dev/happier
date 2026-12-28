@@ -270,9 +270,7 @@ function createOutput(params: Readonly<{
       const body = finding.summary.trim();
       if (!filePath || !body) return [];
       const anchor = typeof finding.startLine === 'number'
-        ? typeof finding.endLine === 'number' && finding.endLine > finding.startLine
-          ? { kind: 'range' as const, filePath, startLine: finding.startLine, endLine: finding.endLine }
-          : { kind: 'line' as const, filePath, line: finding.startLine }
+        ? { kind: 'line' as const, filePath, line: finding.startLine }
         : { kind: 'file' as const, filePath };
       const severity = finding.severity === 'blocker'
         ? 'critical' as const

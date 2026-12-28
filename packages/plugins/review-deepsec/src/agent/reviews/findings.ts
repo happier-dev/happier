@@ -24,17 +24,8 @@ function taxonomyFamily(ruleId: string | undefined): string | undefined {
 
 export function normalizeDeepSecFindings(entries: readonly DeepSecExportFinding[]): readonly ReviewFinding[] {
   return entries.map((entry, index): ReviewFinding => {
-    const startLine = entry.anchor.kind === 'line'
-      ? entry.anchor.line
-      : entry.anchor.kind === 'range'
-        ? entry.anchor.startLine
-        : undefined;
-    const endLine = entry.anchor.kind === 'line'
-      ? entry.anchor.line
-      : entry.anchor.kind === 'range'
-        ? entry.anchor.endLine
-        : undefined;
-    const filePath = 'filePath' in entry.anchor ? entry.anchor.filePath : undefined;
+    const { filePath } = entry.anchor;
+    const line = entry.anchor.kind === 'line' ? entry.anchor.line : undefined;
     const ruleId = entry.ruleId?.trim() || undefined;
     const severity = (entry.severity ?? '').trim().toLowerCase();
     const category = severity === 'high_bug' || severity === 'bug' ? 'correctness' : 'security';
@@ -44,8 +35,8 @@ export function normalizeDeepSecFindings(entries: readonly DeepSecExportFinding[
       title: firstLine(entry.body),
       severity: mapSeverity(severity),
       category,
-      ...(filePath ? { filePath } : {}),
-      ...(startLine && endLine ? { startLine, endLine } : {}),
+      filePath,
+      ...(line !== undefined ? { startLine: line, endLine: line } : {}),
       summary: entry.body,
       ...(ruleId ? { ruleId } : {}),
       ...(taxonomy ? { taxonomy: { family: taxonomyFamily(ruleId) ?? 'security', id: taxonomy } } : {}),
