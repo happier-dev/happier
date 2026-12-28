@@ -1,13 +1,15 @@
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  ConversationIngressAutomationEventCandidateV1Schema,
   ConversationProviderConnectionReadResultV1Schema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
   parseConversationConnectionWebhookSourceInstanceIdV1,
   type ConversationProviderFailureV1,
 } from '@happier-dev/channels-protocol/v1';
 import { isPluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { defineProtocolJsonValue, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { admitDurablePushPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
+import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import {
   decodePluginWebhookActionRawBody,
   PluginWebhookActionInputSchema,
@@ -31,6 +33,17 @@ export const slackWebhookObservationInput = defineProtocolObject({
   payload: defineProtocolJsonValue(),
   providerDeliveryId: defineProtocolString({ minLength: 1 }),
 }, { policy: 'closed' });
+
+const slackWebhookEvent = defineProtocolObject({
+  kind: defineProtocolLiteral('event'),
+  candidate: ConversationIngressAutomationEventCandidateV1Schema,
+  occurrenceId: defineProtocolString({ minLength: 1 }),
+  occurredAt: defineProtocolNumber({ integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+}, { policy: 'closed' });
+type SlackWebhookObservationResult = PluginWebhookActionResult | ReturnType<typeof slackWebhookEvent.parse>;
+export const slackWebhookObservationResultJsonSchema = {
+  anyOf: [PluginWebhookActionResultSchema.jsonSchema, slackWebhookEvent.jsonSchema],
+};
 
 function settleSlackFailure(failure: ConversationProviderFailureV1): PluginWebhookActionResult {
   const code = `slack_webhook_${failure.reason.replace(/[A-Z]/g, character => `_${character.toLowerCase()}`)}`;
@@ -67,16 +80,29 @@ export async function receiveSlackWebhook(rawInput: unknown, context: PluginInvo
   }, { connectionId, webhookEndpointId }, { signal }));
   const connection = snapshots[connectionId];
   if (connection === undefined || !connection.enabled) return ignored;
-  return PluginWebhookActionResultSchema.parse(await services.actions.execute({
+  const observed = await services.actions.execute({
     pluginId: SLACK_PLUGIN_ID, localId: SLACK_EVENTS_OBSERVE_ACTION_ID,
-  }, { connection, payload, providerDeliveryId: input.delivery.providerDeliveryId }, { signal }));
+  }, { connection, payload, providerDeliveryId: input.delivery.providerDeliveryId }, { signal });
+  const result = slackWebhookEvent.safeParse(observed);
+  if (!result.success) return PluginWebhookActionResultSchema.parse(observed);
+
+  // The host stamps the active claim on this webhook invocation.
+  const { candidate, occurrenceId, occurredAt } = result.data;
+  const { receivedAtMs, attempt, replay } = input.delivery;
+  const admitted = await admitDurablePushPluginEventObservationV1({
+    ...candidate, occurrenceId, occurredAt, observationReceivedAt: receivedAtMs,
+    observedDelta: attempt === 1 && replay === 0 ? 1 : 0,
+  }, context, webhookEndpointId);
+  return admitted.kind === 'unsettled'
+    ? { kind: 'retry', code: 'slack_automation_event_unavailable' }
+    : { kind: 'settled', disposition: 'accepted' };
 }
 
 /** The handler's exact Connected Account selection is admitted by the Action host. */
 export async function observeSlackWebhook(
   { connection, payload, providerDeliveryId }: ReturnType<typeof slackWebhookObservationInput.parse>,
   context: PluginInvocationContext,
-): Promise<PluginWebhookActionResult> {
+): Promise<SlackWebhookObservationResult> {
   const caller = context.caller;
   if (context.surface !== 'plugin' || caller?.kind !== 'plugin' || caller.pluginId !== SLACK_PLUGIN_ID
     || caller.contribution.qualifiedId !== `${SLACK_PLUGIN_ID}/actions/${SLACK_EVENTS_WEBHOOK_ACTION_ID}`) {
@@ -100,12 +126,21 @@ export async function observeSlackWebhook(
   try {
     await services.actions.execute({
       pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
-    }, { connectionId: connection.connectionId, authorityEpoch: connection.authorityEpoch, entry: { observation, eventCandidate: createSlackAutomationEventCandidate({ identity, observation, originalText: typeof callback.event.text === 'string' ? callback.event.text : undefined }) } }, { signal });
+    }, { connectionId: connection.connectionId, authorityEpoch: connection.authorityEpoch, entry: { observation, eventCandidate: null } }, { signal });
   } catch (error) {
     if (signal.aborted || !isPluginError(error)) throw error;
     if (error.code === 'channels_ingress_stale_authority') return { kind: 'retry', code: error.code };
     return error.retryable ? { kind: 'retry', code: error.code } : { kind: 'deadLetter', code: error.code };
   }
   signal.throwIfAborted();
+  if (observation.kind === 'fullText') {
+    const candidate = createSlackAutomationEventCandidate({
+      identity, observation, originalText: typeof callback.event.text === 'string' ? callback.event.text : undefined,
+    });
+    if (candidate !== null) {
+      const { occurrenceId, occurredAt } = observation.observation;
+      return { kind: 'event', candidate, occurrenceId, occurredAt };
+    }
+  }
   return { kind: 'settled', disposition: 'accepted' };
 }

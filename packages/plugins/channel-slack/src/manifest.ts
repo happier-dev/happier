@@ -27,7 +27,7 @@ import {
   SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA, SLACK_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
   SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS, setupSlackAutomationMessageSource, admitSlackAutomationEvent,
 } from './automationEvents.js';
-import { observeSlackWebhook, receiveSlackWebhook, slackWebhookObservationInput } from './slackWebhook.js';
+import { observeSlackWebhook, receiveSlackWebhook, slackWebhookObservationInput, slackWebhookObservationResultJsonSchema } from './slackWebhook.js';
 import {
   SLACK_PLUGIN_ID, SLACK_BRAND_RESOURCE_ID, SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID, SLACK_CHANNEL_ACTION_IDS,
   SLACK_CONNECTED_ACCOUNT_ID, SLACK_CREDENTIAL_PURPOSE,
@@ -150,7 +150,7 @@ function createSlackPlugin() {
       },
       [SLACK_EVENTS_OBSERVE_ACTION_ID]: {
         title: 'Admit a Slack Events API observation', execution: { target: 'daemon' }, surfaces: ['plugin'],
-        inputSchema: slackWebhookObservationInput, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+        inputSchema: slackWebhookObservationInput, resultSchema: slackWebhookObservationResultJsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: [{ path: 'connection.credentialRef', purpose: SLACK_CREDENTIAL_PURPOSE }],
         run: observeSlackWebhook,
       },

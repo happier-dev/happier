@@ -318,7 +318,9 @@ whose operator runs a Slack app offers two rows under **Connect an app**:
   window that opens, then check the review and select **Create connection**.
   Happier keeps the workspace's bot token as your own Connected Account. The
   approval belongs to the Account that asked for it, and a workspace already
-  connected by someone else on that Home is refused. The Home may need Always-On.
+  connected by someone else on that Home is refused. You can use an incoming
+  Slack message as a Workflow trigger for this connection. If Slack delivers
+  the same message again, the Workflow starts once. The Home may need Always-On.
 - **Slack, your own app** keeps the usual path with an app you created.
 
 **Discord without creating a bot.** In unreleased 0.3 development source, a Home
