@@ -153,15 +153,17 @@ it.for(["reconcile", "seat confirmation"] as const)(
         planEndsAt: newEnd, planVoiceBillingBlocked: false });
 });
 
-it("recovers missed returns and plan switches without rereading an unchanged Polar subscriber", async () => {
+it("recovers missed subscription changes without rereading an unchanged Polar subscriber", async () => {
     const plusProductId = "22222222-2222-4222-8222-222222222202";
     const memberProductId = "22222222-2222-4222-8222-222222222203";
+    const storeProductId = "plus-monthly";
     const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
     const [plus] = plans.plans;
     plus.prices[0].polarProductId = plusProductId;
     plans.plans.push({ ...plus, id: "member", name: "Member", prices: [
         { ...plus.prices[0], polarProductId: memberProductId },
     ] });
+    plus.prices[0].storeProductId = storeProductId;
     const mappedEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans) };
     const dayStart = Math.floor(Date.now() / DAY_MS) * DAY_MS;
     const at = (hour: number) => new Date(dayStart + hour * DAY_MS / 24);
@@ -169,30 +171,62 @@ it("recovers missed returns and plan switches without rereading an unchanged Pol
     const returning = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const current = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const switching = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-    const ids = [returning.id, current.id, switching.id];
+    const store = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const formerTeamMember = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const cases = [
+        { name: "cancel", before: { status: "active", ending: false }, after: { status: "active", ending: true } },
+        { name: "resume", before: { status: "active", ending: true }, after: { status: "active", ending: false } },
+        { name: "payment recovered", before: { status: "past_due", ending: false }, after: { status: "active", ending: false } },
+        { name: "payment overdue", before: { status: "active", ending: false }, after: { status: "past_due", ending: false } },
+        { name: "older snapshot", before: { status: "active", ending: false }, after: { status: "active", ending: false } },
+        { name: "subscription replaced", before: { status: "active", ending: false }, after: { status: "active", ending: false } },
+    ];
+    const subscribers = await Promise.all(cases.map(async scenario => ({
+        ...scenario,
+        account: await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } }),
+    })));
+    const ids = [returning.id, current.id, switching.id, store.id, formerTeamMember.id, ...subscribers.map(({ account }) => account.id)];
+    const states = new Map(subscribers.map(({ account, before }) => [account.id, before]));
+    const subscriptionIds = new Map(ids.map(id => [id, randomUUID()]));
     const live = new Map(ids.map(id => [id, plusProductId]));
+    const storePeriodEnd = new Date(periodEnd.getTime() + DAY_MS);
     const reads: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
         const url = new URL(String(input));
+        if (url.hostname === "api.revenuecat.com") {
+            if (url.pathname !== `/v1/subscribers/${store.id}`) return new Response(null, { status: 404 });
+            return Response.json({ subscriber: {
+                entitlements: { plus: { product_identifier: storeProductId } },
+                subscriptions: { [storeProductId]: { purchase_date: at(1).toISOString(), expires_date: storePeriodEnd.toISOString(),
+                    store: "app_store", is_sandbox: false } },
+                non_subscriptions: {},
+            } });
+        }
         const ref = url.searchParams.get("metadata[reference_id]");
         const productIds = url.searchParams.getAll("product_id");
         const owners = url.pathname !== "/v1/subscriptions/" ? [] : ref ? [ref] : ids.filter(id => productIds.includes(live.get(id) ?? ""));
         if (ref && url.pathname === "/v1/subscriptions/") reads.push(ref);
         const items = owners.filter(id => live.has(id)).map(id => ({
-            id: `subscription-${id}`, status: "active", product_id: live.get(id), recurring_interval: "month",
+            id: subscriptionIds.get(id), status: states.get(id)?.status ?? "active",
+            cancel_at_period_end: states.get(id)?.ending ?? false,
+            product_id: live.get(id), recurring_interval: "month", recurring_interval_count: 1,
             current_period_end: periodEnd.toISOString(), metadata: { reference_id: id },
         }));
         return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
     };
     const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
+    const { createRevenueCatClient } = await import("./revenueCatClient");
+    const revenueCat = createRevenueCatClient("fixture", fetchImpl);
     const readReturning = () => db.account.findUniqueOrThrow({ where: { id: returning.id } });
     const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
+    const { providerPlanCandidatesKeyPrefix } = await import("./providerPlanCandidates");
+    const snapshotKey = (id: string) => providerPlanCandidatesKeyPrefix + id;
     const lockKey = "server.billing.daily-reconciliation";
     let worker: ReturnType<typeof startBillingReconciliationWorker> | undefined;
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
         vi.setSystemTime(at(1));
-        for (const id of ids) await reconcileBillingForRef(id, { env: mappedEnv, polar });
+        for (const id of ids) await reconcileBillingForRef(id, { env: mappedEnv, polar, revenueCat });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd });
 
         vi.setSystemTime(at(2));
@@ -200,7 +234,33 @@ it("recovers missed returns and plan switches without rereading an unchanged Pol
         await reconcileBillingForRef(returning.id, { env: mappedEnv, polar });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: at(2) });
 
-        // The person subscribes again, and no webhook reaches the Home before the daily sweep.
+        // Preserve the Team grace projection from an older Home that kept the Polar candidate.
+        await db.account.update({ where: { id: formerTeamMember.id }, data: {
+            planSource: "team", planEndsAt: at(2), planRenews: false,
+        } });
+        await expect(db.account.findUniqueOrThrow({ where: { id: store.id } })).resolves.toMatchObject({
+            planSource: "app_store", planEndsAt: storePeriodEnd,
+        });
+
+        const legacy = subscribers.find(({ name }) => name === "older snapshot")!;
+        const replaced = subscribers.find(({ name }) => name === "subscription replaced")!;
+        const key = snapshotKey(legacy.account.id);
+        const snapshot = await db.simpleCache.findUniqueOrThrow({ where: { key } });
+        const legacySnapshot = JSON.parse(snapshot.value);
+        delete legacySnapshot.candidates[0].subscriptionId;
+        await db.simpleCache.update({ where: { key }, data: { value: JSON.stringify(legacySnapshot) } });
+
+        for (const { account, before, name } of subscribers) {
+            await expect(db.account.findUniqueOrThrow({ where: { id: account.id } }), name).resolves.toMatchObject({
+                planSource: "polar", planEndsAt: periodEnd,
+                planRenews: !before.ending, planVoiceBillingBlocked: before.status === "past_due",
+            });
+        }
+
+        // Polar changes after the Home has stored this period. No webhook reaches the Home.
+        for (const { account, after } of subscribers) states.set(account.id, after);
+        subscriptionIds.set(replaced.account.id, randomUUID());
+        for (const id of [store.id, formerTeamMember.id]) states.set(id, { status: "past_due", ending: true });
         vi.setSystemTime(at(3));
         live.set(returning.id, plusProductId);
         live.set(switching.id, memberProductId);
@@ -211,8 +271,21 @@ it("recovers missed returns and plan switches without rereading an unchanged Pol
         await expect(db.account.findUniqueOrThrow({ where: { id: switching.id } })).resolves.toMatchObject({
             plan: "member", planSource: "polar", planEndsAt: periodEnd, planRenews: true,
         });
-        expect(new Set(reads)).toEqual(new Set([returning.id, switching.id]));
-        expect(reads).toHaveLength(2);
+        for (const { account, after, name } of subscribers) {
+            await expect.soft(db.account.findUniqueOrThrow({ where: { id: account.id } }), name).resolves.toMatchObject({
+                planSource: "polar", planEndsAt: periodEnd,
+                planRenews: !after.ending, planVoiceBillingBlocked: after.status === "past_due",
+            });
+            const saved = await db.simpleCache.findUniqueOrThrow({ where: { key: snapshotKey(account.id) } });
+            expect.soft(JSON.parse(saved.value), name).toMatchObject({
+                candidates: [{ subscriptionId: subscriptionIds.get(account.id) }],
+            });
+        }
+        expect(reads.filter(id => [current.id, store.id, formerTeamMember.id].includes(id))).toHaveLength(0);
+        await expect(db.account.findUniqueOrThrow({ where: { id: formerTeamMember.id } })).resolves.toMatchObject({
+            planSource: "team", planEndsAt: at(2),
+        });
+        expect(reads.slice().sort()).toEqual([returning.id, switching.id, ...subscribers.map(({ account }) => account.id)].sort());
     } finally {
         await worker?.stop();
         vi.useRealTimers();
@@ -274,11 +347,11 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         const ref = url.searchParams.get("metadata[reference_id]") ?? url.searchParams.get("metadata[team_id]");
         const products = url.searchParams.getAll("product_id");
         if (url.pathname === "/v1/subscriptions/" && products.includes(teamProductId)) {
-            return Response.json({ items: [{ product_id: teamProductId, metadata: { team_id: team.id } }], pagination: { max_page: 1, total_count: 1 } });
+            return Response.json({ items: [{ id: "team-subscription", status: "active", product_id: teamProductId, metadata: { team_id: team.id } }], pagination: { max_page: 1, total_count: 1 } });
         }
         if (url.pathname === "/v1/subscriptions/" && products.includes(vaultProductId)) {
             const items = [firstVault, vaultOnly, overdue, deletedVault].map(account => ({
-                product_id: vaultProductId,
+                id: `vault-${account.id}`, status: "active", product_id: vaultProductId,
                 metadata: { reference_id: account.id },
             }));
             return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });

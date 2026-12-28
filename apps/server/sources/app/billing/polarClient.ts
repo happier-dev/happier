@@ -96,6 +96,15 @@ const PolarSubscriptionSchema = z.object({
 });
 export type PolarSubscription = z.infer<typeof PolarSubscriptionSchema>;
 
+const PolarProductSubscriptionSchema = z.object({
+    id: PolarSubscriptionSchema.shape.id,
+    status: PolarSubscriptionSchema.shape.status,
+    cancel_at_period_end: PolarSubscriptionSchema.shape.cancel_at_period_end,
+    product_id: z.string(),
+    metadata: MetadataSchema,
+});
+type PolarProductSubscription = z.infer<typeof PolarProductSubscriptionSchema>;
+
 const PolarUnitSubscriptionSchema = z.object({
     ...PolarSubscriptionSchema.shape,
     product_id: z.string(),
@@ -272,7 +281,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionOwnersForProducts(
             productIds: readonly string[], ownerKey: "reference_id" | "team_id",
             statuses: ReadonlySet<string>, shouldStop: () => boolean,
-        ): Promise<Array<{ productId: string; ownerId: string }>>;
+        ): Promise<Array<Pick<PolarProductSubscription, "id" | "status" | "cancel_at_period_end"> & { productId: string; ownerId: string }>>;
     }> {
     async function request(path: string, options: Readonly<{
         version?: string;
@@ -410,10 +419,11 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             const subscriptions = await listAll("/v1/subscriptions/", [
                 ...productIds.map(productId => ["product_id", productId] as const),
                 ...Array.from(statuses, status => ["status", status] as const),
-            ], z.object({ product_id: z.string(), metadata: MetadataSchema }), POLAR_API_VERSION, shouldStop);
-            return subscriptions.flatMap(subscription => {
-                const ownerId = subscription.metadata?.[ownerKey];
-                return typeof ownerId === "string" && ownerId ? [{ productId: subscription.product_id, ownerId }] : [];
+            ], PolarProductSubscriptionSchema, POLAR_API_VERSION, shouldStop);
+            return subscriptions.flatMap(({ id, status, cancel_at_period_end, product_id, metadata }) => {
+                const ownerId = metadata?.[ownerKey];
+                return typeof ownerId === "string" && ownerId
+                    ? [{ productId: product_id, ownerId, id, status, cancel_at_period_end }] : [];
             });
         },
         async createReferralDiscount(productIds, amountCents, kind) {

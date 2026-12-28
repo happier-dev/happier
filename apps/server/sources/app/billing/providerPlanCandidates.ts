@@ -1,13 +1,14 @@
 import { z } from "zod/mini";
 import { PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
+import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 import { readKnownAlwaysOnAddOnAccountIds, readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
 import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
-import { isProductionStorePlan, isStoreRenewalUnresolved } from "./billingFacts";
+import { isProductionStorePlan, isStoreRenewalUnresolved, type readPolarPlanSubscriptionState } from "./billingFacts";
 import type { MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
@@ -129,7 +130,8 @@ export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number 
     return Number.isFinite(next) ? next : null;
 }
 
-export type DiscoveredPolarAccountProduct = MappedPolarAccountPlanProduct | Readonly<{ productId: string; planId: null }>;
+export type DiscoveredPolarAccountProduct = (MappedPolarAccountPlanProduct | Readonly<{ productId: string; planId: null }>)
+    & ReturnType<typeof readPolarPlanSubscriptionState>;
 
 const DUE_ACCOUNT_BILLING_SELECT = {
     id: true,
@@ -155,7 +157,7 @@ async function selectDueAccountBillingIds(
     accounts: readonly DueAccountBillingRow[],
     nowMs: number,
     canVerifyPolar: boolean,
-    discovered: Map<string, Set<DiscoveredPolarAccountProduct>>,
+    discovered: Map<string, DiscoveredPolarAccountProduct[]>,
 ): Promise<string[]> {
     if (accounts.length === 0) return [];
     const rows = await db.simpleCache.findMany({
@@ -171,10 +173,15 @@ async function selectDueAccountBillingIds(
         if (products) {
             discovered.delete(id);
             const currentPolarPlan = planSource === "polar" && (planEndsAt === null || planEndsAt.getTime() > nowMs);
+            const storeOrTeamPlan = planSource === "team" || isProductionStorePlan({ source: planSource ?? "" })
+                || isSandboxPlanSource(planSource);
             // Monthly Polar candidates historically omit the interval in the stored snapshot.
-            const matches = currentPolarPlan && [...products].every(product => product.planId !== null
+            const matches = (currentPolarPlan || storeOrTeamPlan) && products.every(product => product.planId !== null
                 && snapshot?.candidates.some(candidate => candidate.source === "polar"
-                    && candidate.planId === product.planId && (candidate.interval ?? "month") === product.interval));
+                    && candidate.planId === product.planId && (candidate.interval ?? "month") === product.interval
+                    && (storeOrTeamPlan || (candidate.subscriptionId === product.subscriptionId
+                        && candidate.renews === product.renews
+                        && candidate.voiceBillingBlocked === product.voiceBillingBlocked))));
             if (!matches) return true;
         }
         if (canVerifyPolar && snapshot?.verified) {
@@ -210,7 +217,7 @@ async function readPaidAccountBillingPage(
     after: PaidAccountBillingCursor | undefined,
     nowMs: number,
     canVerifyPolar: boolean,
-    discovered: Map<string, Set<DiscoveredPolarAccountProduct>>,
+    discovered: Map<string, DiscoveredPolarAccountProduct[]>,
 ) {
     // Ordered by (plan, id) so both SQLite and PostgreSQL seek Account_plan_planEndsAt_idx
     // instead of scanning all free (plan IS NULL) Accounts.
@@ -261,7 +268,7 @@ async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
 /** Select each Account for one provider reconciliation even when several billing facts are due. */
 export async function* readDueAccountBillingIds(
     now: Date, canVerifyPolar: boolean,
-    discoverPaidAccounts?: () => Promise<Map<string, Set<DiscoveredPolarAccountProduct>>>,
+    discoverPaidAccounts?: () => Promise<Map<string, DiscoveredPolarAccountProduct[]>>,
 ): AsyncGenerator<string> {
     const visitedAccountIds = new Set<string>();
     if (canVerifyPolar) {
@@ -283,7 +290,7 @@ export async function* readDueAccountBillingIds(
         }
     }
 
-    const discovered = await discoverPaidAccounts?.() ?? new Map<string, Set<DiscoveredPolarAccountProduct>>();
+    const discovered = await discoverPaidAccounts?.() ?? new Map<string, DiscoveredPolarAccountProduct[]>();
     for (const id of visitedAccountIds) discovered.delete(id);
     // Arm 1: Accounts with a non-null plan via Account_plan_planEndsAt_idx.
     let afterPaid: PaidAccountBillingCursor | undefined;

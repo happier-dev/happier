@@ -242,7 +242,7 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation PostgreSQL (PGlite) EXPLAIN
             writeProviderPlanCandidatesInTx(
                 tx,
                 paidCurrent.id,
-                [{ planId: "plus", source: "polar", endsAt: future, renews: true, voiceBillingBlocked: false, interval: "month" }],
+                [{ planId: "plus", source: "polar", endsAt: future, renews: true, voiceBillingBlocked: false, interval: "month", subscriptionId: "sub-plus" }],
                 true,
                 undefined,
                 { terms: [], paid: { plan: null, endedAt: null }, now: new Date() },
@@ -377,11 +377,11 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation PostgreSQL (PGlite) EXPLAIN
         }
 
         // 2. Account billing reconciliation sweep (including discovered Polar products)
-        const discoverPaidAccounts = async (): Promise<Map<string, Set<DiscoveredPolarAccountProduct>>> =>
+        const discoverPaidAccounts = async (): Promise<Map<string, DiscoveredPolarAccountProduct[]>> =>
             new Map([
-                [paidCurrent.id, new Set([{ productId: "prod_plus_m", planId: "plus", interval: "month" }])],
-                [paidSwitched.id, new Set([{ productId: "prod_pro_m", planId: "pro", interval: "month" }])],
-                [newCheckout.id, new Set([{ productId: "prod_plus_m", planId: "plus", interval: "month" }])],
+                [paidCurrent.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
+                [paidSwitched.id, [{ productId: "prod_pro_m", planId: "pro", interval: "month", subscriptionId: "sub-pro", renews: true, voiceBillingBlocked: false }]],
+                [newCheckout.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
             ]);
 
         captured.length = 0;

@@ -12,10 +12,10 @@ import { inTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 
-import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { LIVE_SUBSCRIPTION_STATUSES, readPolarPlanSubscriptionState } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
-import { listMappedPolarAccountPlanProducts } from "./polarProductFacts";
+import { listMappedPolarAccountPlanProducts, type MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds, readNextLocalPlanGrantBoundary, type DiscoveredPolarAccountProduct } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
@@ -134,24 +134,25 @@ export function startBillingReconciliationWorker(input: Readonly<{
 
         const vault = polar ? readBackupVaultConfig(env) : null;
         const plans = polar ? readPlansConfig(env, now) : null;
-        const accountProducts = new Map<string, DiscoveredPolarAccountProduct>();
+        const accountProducts = new Map<string, MappedPolarAccountPlanProduct | null>();
         for (const product of plans?.ok ? listMappedPolarAccountPlanProducts(plans.config) : []) {
             accountProducts.set(product.productId, product);
         }
         for (const productId of vault?.ok ? listBackupVaultPolarProductIds(vault.config) : []) {
-            accountProducts.set(productId, { productId, planId: null });
+            accountProducts.set(productId, null);
         }
         const discoverPaidAccounts = polar && accountProducts.size > 0 ? async () => {
-            const accounts = new Map<string, Set<DiscoveredPolarAccountProduct>>();
+            const accounts = new Map<string, DiscoveredPolarAccountProduct[]>();
             try {
                 const subscriptions = await polar.listSubscriptionOwnersForProducts(
                     [...accountProducts.keys()], "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
                 );
-                for (const { productId, ownerId } of subscriptions) {
+                for (const subscription of subscriptions) {
+                    const { productId, ownerId } = subscription;
                     const product = accountProducts.get(productId);
-                    if (!product || !isAccountIdForStorageKey(ownerId)) continue;
-                    const products = accounts.get(ownerId) ?? new Set<DiscoveredPolarAccountProduct>();
-                    products.add(product);
+                    if (product === undefined || !isAccountIdForStorageKey(ownerId)) continue;
+                    const products = accounts.get(ownerId) ?? [];
+                    products.push({ ...(product ?? { productId, planId: null }), ...readPolarPlanSubscriptionState(subscription) });
                     accounts.set(ownerId, products);
                 }
             } catch (error) {

@@ -19,6 +19,15 @@ export function isPolarSubscriptionPastDue(subscription: Pick<PolarSubscription,
     return subscription.status === "past_due";
 }
 
+/** The subscription facts stored for a personal Polar plan. */
+export function readPolarPlanSubscriptionState(subscription: Pick<PolarSubscription, "id" | "status" | "cancel_at_period_end">) {
+    return {
+        subscriptionId: subscription.id,
+        renews: subscription.cancel_at_period_end !== true,
+        voiceBillingBlocked: isPolarSubscriptionPastDue(subscription),
+    };
+}
+
 export function pickBillingPlan(plans: readonly DerivedPlanFacts[], planOrder: readonly string[]): DerivedPlanFacts | null {
     return plans.reduce<DerivedPlanFacts | null>((current, candidate) => {
         if (!current) return candidate;

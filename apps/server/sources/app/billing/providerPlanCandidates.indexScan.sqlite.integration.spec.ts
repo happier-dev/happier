@@ -173,7 +173,7 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation avoids correlated-OR full A
             writeProviderPlanCandidatesInTx(
                 tx,
                 paidCurrentMatchingPolar.id,
-                [{ planId: "plus", source: "polar", endsAt: future, renews: true, voiceBillingBlocked: false, interval: "month" }],
+                [{ planId: "plus", source: "polar", endsAt: future, renews: true, voiceBillingBlocked: false, interval: "month", subscriptionId: "sub-plus" }],
                 true,
                 undefined,
                 { terms: [], paid: { plan: null, endedAt: null }, now: new Date() },
@@ -266,11 +266,11 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation avoids correlated-OR full A
             },
         });
 
-        const discoverPaidAccounts = async (): Promise<Map<string, Set<DiscoveredPolarAccountProduct>>> =>
+        const discoverPaidAccounts = async (): Promise<Map<string, DiscoveredPolarAccountProduct[]>> =>
             new Map([
-                [paidCurrentMatchingPolar.id, new Set([{ productId: "prod_plus_m", planId: "plus", interval: "month" }])],
-                [paidPolarSwitched.id, new Set([{ productId: "prod_pro_m", planId: "pro", interval: "month" }])],
-                [newCheckoutDiscovered.id, new Set([{ productId: "prod_plus_m", planId: "plus", interval: "month" }])],
+                [paidCurrentMatchingPolar.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
+                [paidPolarSwitched.id, [{ productId: "prod_pro_m", planId: "pro", interval: "month", subscriptionId: "sub-pro", renews: true, voiceBillingBlocked: false }]],
+                [newCheckoutDiscovered.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
             ]);
 
         const expectedLocalFull = await readCanonicalLocalGrantReferenceIds(now);

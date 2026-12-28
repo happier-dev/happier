@@ -34,7 +34,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, readStoreCoverageEnd, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, readStoreCoverageEnd, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { latestDate } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
@@ -182,8 +182,7 @@ export function deriveBillingFacts(input: Readonly<{
             subscriberTerms.push({ planId: plan.planId, endsAt });
         }
         livePlans.push({
-            planId: plan.planId, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true,
-            voiceBillingBlocked: isPolarSubscriptionPastDue(subscription), subscriptionId: subscription.id,
+            planId: plan.planId, source: "polar", endsAt, ...readPolarPlanSubscriptionState(subscription),
             ...(plan.interval === "year" && { interval: plan.interval }),
             ...(plan.nextInterval && { nextInterval: plan.nextInterval }),
         });
