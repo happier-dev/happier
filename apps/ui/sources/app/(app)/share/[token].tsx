@@ -112,8 +112,8 @@ type PublicShareDataset = Readonly<{
 }>;
 
 type PublicShareProblem =
-    | Readonly<{ kind: 'gone' }>
-    | Readonly<{ kind: 'error' | 'transcript_unavailable' | 'metadata_privacy_upgrade_required'; reason: string }>
+    | Readonly<{ kind: 'gone'; retryable?: boolean }>
+    | Readonly<{ kind: 'error' | 'transcript_unavailable' | 'metadata_privacy_upgrade_required'; reason: string; retryable?: boolean }>
     | Readonly<{ kind: 'unavailable' }>;
 
 const PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER = 'x-public-share-messages-access-token';
@@ -325,6 +325,13 @@ export default memo(function PublicShareViewerScreen() {
     datasetRef.current = dataset;
     // Older pages must repeat the consent the viewer already gave, or the server refuses them.
     const consentedRef = useRef(false);
+    const admittedVisitRef = useRef<{
+        home: ReturnType<typeof getActiveServerSnapshot>;
+        token: string;
+        authHeader: string | null;
+        withConsent: boolean;
+        share: PublicShareResponse;
+    } | null>(null);
 
     const authHeader = useMemo(() => {
         if (!credentials?.token) return null;
@@ -346,6 +353,13 @@ export default memo(function PublicShareViewerScreen() {
             return;
         }
 
+        const home = getActiveServerSnapshot();
+        const visit = admittedVisitRef.current;
+        const admittedShare = visit?.home.serverId === home.serverId && visit.home.serverUrl === home.serverUrl
+            && visit.token === requestedTokenParam && visit.authHeader === authHeader && visit.withConsent === withConsent
+            ? visit.share : null;
+        if (!admittedShare) admittedVisitRef.current = null;
+
         setIsLoading(true);
         setConsentInfo(null);
         setDataset(null);
@@ -363,7 +377,7 @@ export default memo(function PublicShareViewerScreen() {
             return;
         }
 
-        const read = async (path: string, headers: HeadersInit): Promise<Response | null> => {
+        const read = async (path: string, headers: HeadersInit, usesAdmittedVisit = false): Promise<Response | null> => {
             let response: Response;
             try {
                 response = await reader.read(path, headers);
@@ -374,6 +388,7 @@ export default memo(function PublicShareViewerScreen() {
             }
 
             if (!isCurrentLoad()) return null;
+            if (usesAdmittedVisit && response.status < 500) admittedVisitRef.current = null;
             if (response.ok) return response;
 
             // Transcript refusals also use 404, so look for a typed cause before falling back to status.
@@ -390,15 +405,16 @@ export default memo(function PublicShareViewerScreen() {
                     : null;
                 setConsentInfo({ ...consent, owner });
             } else if (response.status === 404 || response.status === 410 || isDemoUnavailable(data)) {
-                setProblem({ kind: 'gone' });
+                setProblem({ kind: 'gone', retryable: usesAdmittedVisit });
             } else {
-                setProblem({ kind: 'error', reason: t('errors.operationFailed') });
+                setProblem({ kind: 'error', reason: t('errors.operationFailed'), retryable: usesAdmittedVisit });
             }
             setIsLoading(false);
             return null;
         };
 
         try {
+            if (!isCurrentLoad()) return;
             const path = withConsent
                 ? `/v1/public-share/${requestedTokenParam}?consent=true`
                 : `/v1/public-share/${requestedTokenParam}`;
@@ -408,11 +424,15 @@ export default memo(function PublicShareViewerScreen() {
                 headers['Authorization'] = authHeader;
             }
 
-            const response = await read(path, headers);
-            if (!response || !isCurrentLoad()) return;
+            let data = admittedShare;
+            if (!data) {
+                const response = await read(path, headers);
+                if (!response || !isCurrentLoad()) return;
 
-            const data = (await response.json()) as PublicShareResponse;
-            data.owner = { ...data.owner, name: readAccountNameFromLegacyProfileV1(data.owner) };
+                const share = (await response.json()) as PublicShareResponse;
+                share.owner = { ...share.owner, name: readAccountNameFromLegacyProfileV1(share.owner) };
+                data = share;
+            }
             if (!isCurrentLoad()) return;
 
             const messagesPath = buildPublicShareMessagesPath({
@@ -422,9 +442,11 @@ export default memo(function PublicShareViewerScreen() {
             const messagesHeaders = { ...headers };
             if (typeof data.messagesAccessToken === 'string' && data.messagesAccessToken.trim().length > 0) {
                 messagesHeaders[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER] = data.messagesAccessToken;
+                admittedVisitRef.current = { home, token: requestedTokenParam, authHeader, withConsent, share: data };
             }
-            const messagesResponse = await read(messagesPath, messagesHeaders);
-            if (!messagesResponse || !isCurrentLoad()) return;
+            const messagesResponse = await read(messagesPath, messagesHeaders, admittedVisitRef.current !== null);
+            if (!isCurrentLoad()) return;
+            if (!messagesResponse) return;
             const messagesData = (await messagesResponse.json()) as PublicShareMessagesResponse;
             if (!isCurrentLoad()) return;
             const shareMessages = Array.isArray(messagesData.messages) ? messagesData.messages : null;
@@ -544,6 +566,7 @@ export default memo(function PublicShareViewerScreen() {
         void load(false);
         return () => {
             loadGenerationRef.current += 1;
+            admittedVisitRef.current = null;
         };
     }, [load]);
 
@@ -669,8 +692,7 @@ export default memo(function PublicShareViewerScreen() {
             : problem.kind === 'transcript_unavailable'
                 ? t('externalSessions.sharingTranscriptUnavailableTitle')
                 : problem.kind === 'gone' ? t('session.sharing.shareNotFound') : t('common.error');
-        // The owner's update finishes on its own; every other answer is final for this link.
-        const canRetry = problem.kind === 'metadata_privacy_upgrade_required';
+        const canRetry = problem.kind === 'metadata_privacy_upgrade_required' || problem.retryable === true;
         return (
             <ConnectFamilyFrame
                 testID="public-share-problem"
