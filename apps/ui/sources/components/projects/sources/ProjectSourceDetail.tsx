@@ -281,6 +281,7 @@ export type ProjectSourceDetailProps = Readonly<{
   creating: boolean;
   onCreated: (sourceId: string) => void;
   onDiscardCreate: () => void;
+  onDraftResolved?: () => void;
   onOpen: (source: ProjectSourceV1) => void;
   onOpenCheckout: (address: WorkspaceAddressV2) => void;
   onOpenDashboard?: (source: ProjectSourceV1, reference: PromptArtifactRefV1, workspace?: WorkspaceAddressV2) => void;
@@ -416,13 +417,13 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     if (props.creating) {
       // An unconfirmed create retries only its sealed intent, after the explicit inspection below.
       if (!retryReady && !parsedNew) return;
-      await controller.save();
-      const saved = controller.getSnapshot();
-      if (retryReady && !saved.uncertainCreate) setInspection('idle');
-      if (saved.current && !saved.draft) props.onCreated(saved.current.id);
+      const created = await controller.save();
+      if (retryReady && !controller.getSnapshot().uncertainCreate) setInspection('idle');
+      if (created) props.onCreated(created.id);
       return;
     }
-    await controller.save();
+    const updated = await controller.save();
+    if (updated && !controller.getSnapshot().draft) props.onDraftResolved?.();
   }, [controller, parsedNew, props, retryReady]);
 
   const remove = React.useCallback(async () => {
@@ -671,6 +672,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
                   onPress: () => {
                     controller.discard();
                     if (props.creating) props.onDiscardCreate();
+                    else props.onDraftResolved?.();
                     setAddressError(null);
                   },
                   testID: 'projects.sources.detail.discard',

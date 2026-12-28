@@ -35,15 +35,15 @@ type SaveAsSourceModalProps = CustomModalInjectedProps &
     serverId: string;
     accountId: string;
     teamName: ProjectsListModel['teamName'];
-    /** Records the accepted checkout on the Source the editor just created. */
+    /** Settles the sheet with the checkout link result from the create acknowledgement. */
     settle: () => Promise<SaveResult>;
     discard: () => void;
   }>;
 
 /**
  * "Save as a source" (lab p-projects TREE row menu): the existing new-Source editor, prefilled from
- * this checkout, in a sheet. Its Save creates the Source through the Source controller; the sheet then
- * records this checkout as that Source's checkout. A refused link keeps the created Source and says so.
+ * this checkout, in a sheet. Save creates the Source and links the checkout through the Source controller.
+ * The sheet keeps edits made during creation visible. A refused link keeps the created Source and says so.
  */
 function ProjectSaveAsSourceModal(props: SaveAsSourceModalProps) {
   const { controller, settle, discard, onClose } = props;
@@ -56,7 +56,7 @@ function ProjectSaveAsSourceModal(props: SaveAsSourceModalProps) {
     getServerProfileById(props.serverId),
     props.serverId,
   );
-  const onCreated = React.useCallback(() => {
+  const finish = React.useCallback(() => {
     void settle().then((result) => {
       onClose();
       if (
@@ -78,8 +78,11 @@ function ProjectSaveAsSourceModal(props: SaveAsSourceModalProps) {
         accountId={props.accountId}
         homeName={homeName}
         teamName={props.teamName}
-        creating
-        onCreated={onCreated}
+        creating={state.current === null}
+        onCreated={() => {
+          if (!controller.getSnapshot().draft) finish();
+        }}
+        onDraftResolved={finish}
         onDiscardCreate={() => {
           discard();
           onClose();

@@ -293,7 +293,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
       teamName={teamName}
       teams={teams}
       creating={creating}
-      onCreated={(sourceId) => navigate(projectSourceRoute(sourceId), true)}
+      onCreated={(sourceId) => router.setParams({ source: sourceId })}
       onDiscardCreate={() =>
         navigate(projectSourceRoute(state.rows[0]?.id ?? null), true)
       }

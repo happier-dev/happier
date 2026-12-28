@@ -522,8 +522,10 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         discard() {
             resetAddress();
             drafts.delete(state.selectedId);
-            if (state.selectedId) { conflicts.delete(state.selectedId); draftBases.delete(state.selectedId); }
-            else if (!uncertainDraft) createIntent = null;
+            if (state.selectedId) {
+                draftBases.delete(state.selectedId);
+                controller.acceptCurrentRevision();
+            } else if (!uncertainDraft) createIntent = null;
             publish({ draft: null, conflict: null, ...(!state.selectedId ? { creationDraft: null } : {}) });
         },
         acceptCurrentRevision() {
