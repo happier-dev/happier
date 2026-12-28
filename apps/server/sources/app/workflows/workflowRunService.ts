@@ -3766,6 +3766,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
     return await inTx(async (tx) => {
         const observedSettlement = params.lifecycle === "completed" || params.lifecycle === "failed"
             || params.lifecycle === "cancelled" || params.lifecycle === "needs_attention"
+            || params.lifecycle === "waiting_for_review"
             || params.lifecycle === "outcome_uncertain" && canObserveLostWorkflowActionOperationV1(params.expectedLifecycle);
         if ((rootProjection && !observation) || (observation && (params.parentAttempt !== undefined
             || (rootProjection ? params.lifecycle !== params.expectedLifecycle

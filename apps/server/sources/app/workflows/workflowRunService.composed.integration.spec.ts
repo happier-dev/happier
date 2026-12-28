@@ -6688,6 +6688,7 @@ describe("workflowRunService (integration)", () => {
 
     it.each([
         ["needs_attention", "completed"],
+        ["running", "waiting_for_review"],
         ["running", "outcome_uncertain"],
         ["needs_attention", "outcome_uncertain"],
         ["outcome_uncertain", "outcome_uncertain"],
@@ -6793,6 +6794,19 @@ describe("workflowRunService (integration)", () => {
             const wrongMachine = await observe(freshBody);
             expect(wrongMachine.statusCode, wrongMachine.body).toBe(401);
             await db.automationRunAssignment.updateMany({ where: { runId }, data: { machineId: seeded.machineId } });
+            if (lifecycle === "waiting_for_review") {
+                const accepted = await app.inject({ method: "POST", url: path, headers: { authorization: `Bearer ${token}` },
+                    payload: { operation: "invocations.complete_review", mode: "use_result", runId, invocationId,
+                        invocationAttempt: "0", expectedContentRevision: "1", accountCurrentness: body.accountCurrentness,
+                        contentEnvelope: body.contentEnvelope },
+                });
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                expect(accepted.json()).toMatchObject({ disposition: "completed", run: { state: "interrupted", workflowCustodyState: "pending" },
+                    invocation: { index: { id: invocationId, lifecycle: "completed", contentRevision: "2" }, contentEnvelope: body.contentEnvelope } });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: "interrupted",
+                    claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null });
+                return;
+            }
             const replacementId = randomUUID();
             await db.workflowRunInvocation.create({ data: {
                 id: replacementId, runId, sequence: 2n, parentRecordId: rootId, memberOrdinal: 0n, attempt: 1n, lifecycle: "needs_attention",

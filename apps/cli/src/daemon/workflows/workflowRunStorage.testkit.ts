@@ -457,7 +457,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         const attentionBefore = requiresAttention();
         const row = rows.get(String(operation.invocationId));
         if (!row) throw notFound();
-        const observedSettlement = ['completed', 'failed', 'cancelled', 'needs_attention'].includes(String(operation.lifecycle))
+        const observedSettlement = ['completed', 'failed', 'cancelled', 'needs_attention', 'waiting_for_review'].includes(String(operation.lifecycle))
           || operation.lifecycle === 'outcome_uncertain' && canObserveLostWorkflowActionOperationV1(row.index.lifecycle);
         if (operation.expectedRevision !== undefined) {
           expectRevision();

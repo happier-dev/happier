@@ -202,6 +202,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       throw error;
     }
   };
+  let expectedRevision = params.expectedRevision;
   let latestRunBody: Readonly<Record<string, unknown>> | undefined = params.initialRunBody ?? undefined;
   let rootTerminalObserved = false;
   let cachedRootRow: OpenedInvocationRow | undefined;
@@ -433,8 +434,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       const result = await params.storage.execute({
         operation: 'invocations.fact',
         runId: params.run.id,
-        ...(params.expectedRevision !== undefined
-          ? { expectedRevision: params.expectedRevision, resolution: 'observed_terminal_execution' as const }
+        ...(expectedRevision !== undefined
+          ? { expectedRevision, resolution: 'observed_terminal_execution' as const }
           : { parentAttempt: params.parentAttempt }),
         accountCurrentness: params.encryption.witness,
         invocationId: index.id,
@@ -452,6 +453,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       }
       if (parsed.success) {
         const { parentRevision, frontierCommitted: _frontierCommitted, rootProgressCommitted: _rootProgressCommitted, ...updated } = parsed.data;
+        if (expectedRevision !== undefined && parentRevision !== undefined) {
+          expectedRevision = Math.max(expectedRevision, parentRevision);
+        }
         if (parentRevision !== undefined && latestRunBody) {
           const existingRun = record(latestRunBody.run);
           if (existingRun) {

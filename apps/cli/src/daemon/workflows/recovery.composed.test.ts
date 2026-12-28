@@ -833,6 +833,59 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
 });
 
 describe('workflow Run startup/reconnect recovery', () => {
+  it('recovers both interrupted invocation results after the first clears Run attention', async () => {
+    const rootId = '33333333-3333-4333-8333-333333333333';
+    const leaves = [
+      { id: '44444444-4444-4444-8444-444444444444', blockId: 'first', lifecycle: 'needs_attention' },
+      { id: '55555555-5555-4555-8555-555555555555', blockId: 'second', lifecycle: 'running' },
+    ] as const;
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: leaves.map(({ blockId }) => ({
+      kind: 'step', id: blockId, document: { text: blockId, references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    })) };
+    const acceptedEnvelope = directAcceptedEnvelope({ definition, materializedLeaves: leaves.map(({ blockId }) => ({
+      sourceKey: '$root', blockId, kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: definition.defaults,
+      executionTarget: { kind: 'session' },
+    })) });
+    const kit = createWorkflowRunStorageTestkit({ accountId, runId, machineId, now, origin: { kind: 'direct' }, acceptedEnvelope });
+    const checkpoint = checkpointEnvelope(rootId);
+    const seal = (id: string, blockId: string, parentRecordId: string | null, sequence: string, memberOrdinal: string) =>
+      serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence, parentRecordId, memberOrdinal, attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind: parentRecordId ? 'step' : 'root',
+          invocationPath: { blockId, scope: [] }, attempt: '0', logicalInvocationRecordId: id,
+          ...(parentRecordId ? { execution: { kind: 'session' as const, sessionId: `session-${blockId}`, localInputId: `input-${blockId}` } }
+            : { stepProgress: { completed: 0, total: leaves.length } }) },
+      }));
+    await kit.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: checkpoint,
+      rootInvocation: { id: rootId, contentEnvelope: seal(rootId, '$root', null, '0', '0') } });
+    await kit.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, checkpointEnvelope: checkpoint,
+      invocations: leaves.map(({ id, blockId, lifecycle }, i) => ({
+        id, sequence: String(i + 1), parentRecordId: rootId, memberOrdinal: String(i), lifecycle,
+        contentEnvelope: seal(id, blockId, rootId, String(i + 1), String(i)),
+      })) });
+    await kit.execute({ operation: 'transition', runId, expectedRevision: 2, state: 'interrupted', checkpointEnvelope: checkpoint });
+    const before = kit.run();
+    expect(before.invocationAttentionRequired).toBe(true);
+    const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
+      storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+        ? { candidates: [{ run: kit.run(), parentAttempt: 0 }] } : await kit.execute(operation, options) },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+      reconcileInvocation: async ({ progress }) => ({ kind: 'completed', result: `answer for ${progress.invocationPath.blockId}` }),
+    });
+
+    await recover('reconnect');
+
+    const reader = createWorkflowInvocationRecoveryFactWriter({ accountId, run: kit.run(), expectedRevision: kit.run().revision,
+      storage: kit, encryption: { witness, runCrypto: { mode: 'plain' } } });
+    for (const { id, blockId } of leaves) {
+      expect(await reader.readInvocation(id)).toMatchObject({ index: { lifecycle: 'completed' },
+        progress: { result: `answer for ${blockId}` } });
+    }
+    expect(kit.run()).toMatchObject({ state: 'interrupted', workflowCustodyState: 'pending',
+      invocationAttentionRequired: false, revision: before.revision + 1 });
+  });
+
   it.each(['already_completed', 'late_completion', 'aggregate_publication_lost', 'wrong_birth',
     'startup_failed', 'startup_failed_expired', 'startup_failed_missing_correspondence', 'startup_failure_wrong_request'] as const)(
     'reconciles an uncertain startup with its exact Session input (%s)', async scenario => {
