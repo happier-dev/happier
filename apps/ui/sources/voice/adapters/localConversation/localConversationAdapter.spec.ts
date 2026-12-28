@@ -414,6 +414,113 @@ describe('local conversation voice adapter', () => {
     expect(adapter.getSnapshot()).toMatchObject({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, micMuted: true });
   });
 
+  it.each([
+    { shareAction: 'replace', watch: 'region', shouldSpeak: false },
+    { shareAction: 'stop sharing', watch: 'region', shouldSpeak: false },
+    { shareAction: 'keep', watch: 'region', shouldSpeak: true },
+    { shareAction: 'replace', watch: 'run', shouldSpeak: true },
+    { shareAction: 'stop sharing', watch: 'run', shouldSpeak: true },
+    { shareAction: 'retire', watch: 'active region', shouldSpeak: true },
+    { shareAction: 'upgrade', watch: 'active region', shouldSpeak: true },
+    { shareAction: 'stop sharing', watch: 'active region', shouldSpeak: false },
+    { shareAction: 'stop watching', watch: 'active region', shouldSpeak: false },
+  ] as const)('handles a queued $watch report when the share action is $shareAction', async ({ shareAction, watch, shouldSpeak }) => {
+    const [{ registerVoiceVisualFeature }, { startRunWatch }, { voiceHooks },
+      { captureActiveServerAccountScopeLifetime }, { setVoiceSessionSnapshot }] = await Promise.all([
+      import('@/voice/visual/registerVoiceVisualFeature'), import('@/voice/visual/voiceRunWatch'),
+      import('@/voice/context/voiceHooks'),
+      import('@/sync/domains/scope/activeServerAccountScope'), import('@/voice/session/voiceSessionStore'),
+    ]);
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the active Home Account');
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({ attemptId: 'queued-region', signal: attempt.signal,
+      readAccountScope: () => accountLifetime.scope });
+    if (!feature.available) throw new Error('Expected visual Voice');
+    const share = (windowId: number, access: 'see' | 'use' = 'see') => feature.reviewComputerShare({
+      source: { machineId: 'machine-1', provider: 'cua', target: { kind: 'window', displayId: ':73', pid: 7, windowId } },
+      access, processingDestination: 'Local conversation',
+    }, { sourceId: `window-${windowId}`, signal: attempt.signal, accountLifetime }).share();
+    const binding = await share(9);
+    if (!('marks' in binding)) throw new Error('Expected the first shared window');
+
+    const storage = await getStorage();
+    const { settings } = storage.getState();
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice,
+      providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1,
+        config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
+    await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+    await adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted: true });
+    setVoiceSessionSnapshot(adapter.getSnapshot());
+    const fallback = sessionRpcWithServerScope.getMockImplementation();
+    if (!fallback) throw new Error('Missing daemon transport responder');
+    const reading = createDeferred<void>();
+    const releaseRead = createDeferred<void>();
+    const run = { runId: 'watched-run', callId: 'watched-call', sidechainId: 'watched-sidechain', intent: 'delegate',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, finishedAtMs: 2, status: 'succeeded' };
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT && request.sessionId === 's1') {
+        return { ok: true, status: 'succeeded', result: { run } };
+      }
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        reading.resolve();
+        await releaseRead.promise;
+      }
+      return fallback(request);
+    });
+    const turn = send('A pending reply', 'held-turn-for-watch');
+    try {
+      await reading.promise;
+      if (watch === 'run') {
+        startRunWatch(feature.runWatch, { scope: accountLifetime.scope, sessionId: 's1', runId: run.runId });
+        await vi.waitFor(() => expect(feature.runWatch.read()).toMatchObject({ status: 'finished' }));
+        expect(feature.runWatch.readSpoken()).toBe(true);
+      } else {
+        feature.regionWatch.start(binding, receive => {
+          receive({ status: 'frame', width: 1, height: 1, rgba: new Uint8Array([0, 0, 0, 255]) });
+          if (watch === 'region') receive({ status: 'frame', width: 1, height: 1, rgba: new Uint8Array([255, 0, 0, 255]) });
+          return () => {};
+        }, undefined, false);
+        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: watch === 'region' ? 'changed' : 'watching' });
+        if (watch === 'region') expect(feature.regionWatch.readSpoken()).toBe(true);
+      }
+      const report = watch === 'active region'
+        ? (await import('@/voice/visual/resolveComputerRegionWatchMessage')).resolveComputerRegionWatchMessage({
+          kind: 'region', status: 'unavailable', code: 'target_unavailable',
+        })
+        : t(watch === 'run' ? 'voicePresence.runWatch.finished' : 'voicePresence.heldPicture.changed');
+      const spoken = () => expoSpeechSpeak.mock.calls.map(([text]) => text);
+      expect(spoken()).not.toContain(report);
+
+      if (shareAction === 'replace') expect(await share(10)).toHaveProperty('marks');
+      if (shareAction === 'upgrade') expect(await share(9, 'use')).toMatchObject({ access: 'use' });
+      if (shareAction === 'retire') binding.release();
+      if (shareAction === 'stop sharing') feature.stopSharing(watch === 'run' ? undefined : binding);
+      if (shareAction === 'stop watching') feature.stopWatching(binding);
+      expect(binding.signal.aborted).toBe(shareAction !== 'keep' && shareAction !== 'stop watching');
+      if (watch === 'active region') {
+        const stopped = shareAction === 'stop sharing' || shareAction === 'stop watching';
+        expect(feature.regionWatch.read(binding)).toMatchObject({ status: stopped ? 'stopped' : 'unavailable' });
+        if (stopped) expect(feature.readComputerShare()).toBe(shareAction === 'stop sharing' ? null : binding);
+      }
+      // Wait until speech queued after the Watch report has played.
+      const marker = 'The speech queue reached the next notice.';
+      expect(voiceHooks.onWatchReport(marker, () => true)).toBe(true);
+      releaseRead.resolve();
+      await turn;
+      await vi.waitFor(() => expect(spoken()).toContain(marker));
+      expect(spoken().filter(text => text === report)).toHaveLength(shouldSpeak ? 1 : 0);
+    } finally {
+      releaseRead.resolve();
+      attempt.abort();
+      await turn;
+      await adapter.stop({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
+      setVoiceSessionSnapshot(adapter.getSnapshot());
+    }
+  });
+
   it('interrupt settles a held actual Agent stream without hanging up', async () => {
     await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
     const read = createDeferred<ReturnType<typeof ExecutionRunTurnStreamReadResponseSchema.parse>>();

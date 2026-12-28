@@ -716,7 +716,9 @@ export async function registerVoiceVisualFeature(
         regionWatchState = state;
         if (state.status === 'unavailable') regionReports = {};
         const reports = regionReports;
-        regionWatchSpoken = report(resolveComputerRegionWatchMessage(state), () => regionReports === reports);
+        const binding = watchedRegion?.binding;
+        regionWatchSpoken = report(resolveComputerRegionWatchMessage(state),
+            () => regionReports === reports && (state.status === 'unavailable' || binding?.signal.aborted === false));
         for (const listener of regionWatchListeners) listener();
     };
     const regionWatch = createReportingWatch(state => {
