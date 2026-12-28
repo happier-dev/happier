@@ -156,6 +156,7 @@ const ProviderConnectionHomeRow = React.memo(function ProviderConnectionHomeRow(
 export const ProviderConnectionsSettingsScreen = React.memo(function ProviderConnectionsSettingsScreen(props: Readonly<{
     variant?: 'rail' | 'page' | 'home';
     active?: boolean;
+    revealRequested?: boolean;
     selectedConnectionId?: string | null;
 }>) {
     const variant = props.variant ?? 'page';
@@ -367,8 +368,8 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     const machineState = providerTarget.selection.state;
     const firstLoad = !availabilityPresentation && loading && !data;
     const empty = !availabilityPresentation && data !== null && collection.total === 0;
-    // A revealed page owns its controls; populated homes retain the column's single filter owner.
-    useClaimProviderCollectionPane(rail ? null : !home || Boolean(availabilityPresentation) || empty || (!data && Boolean(error) && !loading));
+    // Reveal intent can claim the pane even in split mode. A stacked list keeps the rail in the width calculation.
+    useClaimProviderCollectionPane(rail ? null : props.revealRequested === true || Boolean(availabilityPresentation) || empty || (!data && Boolean(error) && !loading));
     const draftOpen = pathname === NEW_PROVIDER_ROUTE;
     const initialTarget = providerTarget.selection.initialTarget;
     const openAdd = () => { openProviderAddModal({ onAdd: navigate, initialTarget }); };

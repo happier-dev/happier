@@ -14,5 +14,11 @@ export const ProviderSettingsIndex = React.memo(function ProviderSettingsIndex()
     const focused = useIsFocused();
     const collectionSettingRequested = useSettingRevealRequested(PROVIDER_COLLECTION_SETTINGS);
     if (view === 'pending') return null;
-    return <ProviderConnectionsSettingsScreen variant={view === 'land' && !collectionSettingRequested ? 'home' : 'page'} active={focused} />;
+    return (
+        <ProviderConnectionsSettingsScreen
+            variant={view === 'land' && !collectionSettingRequested ? 'home' : 'page'}
+            active={focused}
+            revealRequested={collectionSettingRequested}
+        />
+    );
 });
