@@ -357,11 +357,15 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
     const waitingHomeId = waitingForSeat ? accountScope?.serverId : undefined;
     React.useEffect(() => {
         if (!waitingHomeId) return;
-        return subscribeHomeAccountChange((event) => {
+        const unsubscribe = subscribeHomeAccountChange((event) => {
             if (!event.entityIds || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
                 setRetryRevision((revision) => revision + 1);
             }
         }, { serverIds: [waitingHomeId], reconnect: 'refresh' });
+        // A seat decision can arrive after the Home answered but before this listener was attached.
+        // Reconcile once after attaching it, then let the existing wakes drive refreshes.
+        setRetryRevision((revision) => revision + 1);
+        return unsubscribe;
     }, [waitingHomeId]);
 
     // Diagnose a refusal only; a successful contextual projection remains the

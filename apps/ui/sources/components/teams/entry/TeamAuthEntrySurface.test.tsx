@@ -1389,9 +1389,14 @@ describe('TeamAuthEntrySurface', () => {
         entryScope = 'invitation';
         entryInvitationPreview = activePreview();
         authorityFetch.mockImplementation(async () => readyResponse('invitation', 'verification_required'));
-        acceptHttpResponse.mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse({
-            outcome: 'seat_pending', teamId: 'team-1', requestId: 'request-1',
-        }) });
+        acceptHttpResponse.mockImplementationOnce(() => {
+            authorityFetch.mockImplementation(async () => Response.json({
+                v: 1, state: 'unavailable', scope: { kind: 'invitation' }, reason: 'seat_pending', autoRedirect: null,
+            }));
+            return { body: TeamInvitationAcceptResultV1Schema.parse({
+                outcome: 'seat_pending', teamId: 'team-1', requestId: 'request-1',
+            }) };
+        });
         const onInvitationSettled = vi.fn();
         const screen = await renderScreen(<TeamAuthEntrySurface
             invitation={{
@@ -1458,7 +1463,14 @@ describe('TeamAuthEntrySurface', () => {
         { outcome: 'seat_request_conflict' },
     ] as const)('says the join waits for a seat and offers no second Join ($outcome)', async (answer) => {
         entryScope = 'invitation';
-        acceptHttpResponse.mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse(answer) });
+        acceptHttpResponse.mockImplementationOnce(() => {
+            if (answer.outcome === 'seat_pending') {
+                authorityFetch.mockImplementation(async () => Response.json({
+                    v: 1, state: 'unavailable', scope: { kind: 'invitation' }, reason: 'seat_pending', autoRedirect: null,
+                }));
+            }
+            return { body: TeamInvitationAcceptResultV1Schema.parse(answer) };
+        });
         const screen = await renderScreen(
             <TeamAuthEntrySurface
                 invitation={{ token: 'B'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}

@@ -490,7 +490,11 @@ it.each([
     expect(home.requestsFor('/v1/auth/entry')).toHaveLength(1);
 });
 
-it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decision after provisioning a new Account (%s)', async method => {
+it.each([
+    ['key_challenge', 'while the first pending snapshot is in flight'],
+    ['key_challenge', 'after the pending view is visible'],
+    ['email_password', 'after the pending view is visible'],
+] as const)('follows a paid-seat decision after provisioning a new Account (%s, %s)', async (method, delivery) => {
     const identity = `srv_${method}_seat`;
     const origin = `https://${method.replaceAll('_', '-')}-seat.test`;
     const mode = method === 'key_challenge' ? 'keyed' : 'keyless';
@@ -508,18 +512,23 @@ it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decis
     const accountToken = createAccountTokenForTests('new-account', { currentAccount: true });
     let invitationSpent = false;
     let declined = false;
+    const publishDecline = () => {
+        declined = true;
+        publishHomeAccountChangeWake(identity, {
+            t: 'account-change', changeKinds: ['account'], entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+        }, 'socket');
+    };
     home.answer(serverId, '/v1/team-invitations/preview', { select: () => ({
         body: TeamInvitationPreviewResultV1Schema.parse(invitationSpent
             ? { outcome: 'unavailable', reason: 'used' }
             : { outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }) }),
     }) });
-    home.answer(serverId, '/v1/auth/entry', { select: (_input, request) => ({
-        body: AuthEntryProjectionV1Schema.parse(invitationSpent
+    home.answer(serverId, '/v1/auth/entry', { select: (_input, request) => {
+        const authenticated = new Headers(request.init?.headers).get('authorization') === `Bearer ${accountToken}`;
+        const body = AuthEntryProjectionV1Schema.parse(invitationSpent
             ? {
                 v: 1, state: 'unavailable', scope: { kind: 'invitation' }, autoRedirect: null,
-                reason: new Headers(request.init?.headers).get('authorization') === `Bearer ${accountToken}`
-                    ? declined ? 'seat_declined' : 'seat_pending'
-                    : 'invitation_unavailable',
+                reason: authenticated ? declined ? 'seat_declined' : 'seat_pending' : 'invitation_unavailable',
             }
             : {
                 v: 1, state: 'admission_required', scope: { kind: 'invitation' },
@@ -529,8 +538,13 @@ it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decis
                 actions: [{ kind: 'authenticate', methodId: method, action: 'provision',
                     mode, origin: 'home', presentation: { displayName: method === 'key_challenge' ? 'Device key' : 'Email and password' } }],
                 autoRedirect: null,
-            }),
-    }) });
+            });
+        if (body.state === 'unavailable' && body.reason === 'seat_pending'
+            && delivery === 'while the first pending snapshot is in flight') {
+            publishDecline();
+        }
+        return { body };
+    } });
     home.answer(serverId, method === 'key_challenge' ? '/v1/auth' : '/v1/auth/email/provision', { select: () => {
         const record = home.findByServerUrl(origin);
         if (!record) throw new Error('The provisioning Home must exist');
@@ -553,17 +567,17 @@ it.each(['key_challenge', 'email_password'] as const)('follows a paid-seat decis
         });
         await screen.pressByTestIdAsync('email-password-create');
     }
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle')));
-    expect(screen.getTextContent()).toContain(t('teams.seats.joinPending'));
-    expect(screen.findByTestId('team-auth-entry-admission-complete-action')).toBeNull();
-    expect(screen.findByTestId('team-auth-entry-join')).toBeNull();
-    declined = true;
-    await act(async () => {
-        publishHomeAccountChangeWake(identity, {
-            t: 'account-change', changeKinds: ['account'], entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
-        }, 'socket');
-    });
+    if (delivery === 'after the pending view is visible') {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle')));
+        expect(screen.getTextContent()).toContain(t('teams.seats.joinPending'));
+        expect(screen.findByTestId('team-auth-entry-admission-complete-action')).toBeNull();
+        expect(screen.findByTestId('team-auth-entry-join')).toBeNull();
+        await act(async () => publishDecline());
+    }
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.billing.declinedTitle')));
+    if (delivery === 'while the first pending snapshot is in flight') {
+        expect(home.requestsFor('/v1/auth/entry').filter((request) => request.token === accountToken)).toHaveLength(2);
+    }
     await screen.pressByTestIdAsync('team-auth-entry-unavailable-secondary-action');
     expect(navigation.replace).toHaveBeenCalledWith('/');
 });
