@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createInitialSessionTitleFile } from '@/daemon/sessionAttachFile';
 import axios from 'axios';
@@ -11,6 +11,7 @@ import type { Metadata } from '@/api/types';
 import type { initializeRuntimeOverridesSynchronizer as initializeRuntimeOverridesSynchronizerFn } from '@/agent/runtime/runtimeOverridesSynchronizer';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { partitionClaudeSessionArgs } from './cli/partitionClaudeSessionArgs';
+import { resolveClaudeSessionTranscriptPath } from './utils/claudeCheckSession';
 
 const agentStateUpdateSnapshots = vi.hoisted(() => [] as Array<{
     reason: string;
@@ -775,6 +776,38 @@ describe('runClaude startup metadata ordering', () => {
             expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeUndefined();
         } finally {
             vi.unstubAllEnvs();
+        }
+    });
+
+    it.each([
+        { name: 'names a new session after the Claude conversation it resumes', title: 'Renovate grouping check' },
+        { name: 'starts a resumed session without a name when the conversation has none', title: null },
+    ])('$name', async ({ title }) => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
+        vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+        const resumeId = '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5';
+        if (title) {
+            const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, process.cwd(), null, configDir);
+            await mkdir(dirname(transcriptPath), { recursive: true });
+            await writeFile(transcriptPath, `${JSON.stringify({ type: 'ai-title', aiTitle: title, sessionId: resumeId })}\n`);
+        }
+        const { runClaude } = await import('./runClaude');
+
+        try {
+            const runPromise = runClaude(testCredentials, {
+                startedBy: 'daemon',
+                startingMode: 'remote',
+                claudeArgs: ['--resume', resumeId],
+            }).catch((error) => error);
+            await waitFor(() => applyStartupMetadataUpdateToSessionMock.mock.calls.length === 1);
+            metadataUpdateDeferred.resolve();
+            expect(await runPromise).toBe(stopAfterSeed);
+
+            const { metadata } = getOrCreateSessionMock.mock.calls[0]![0];
+            expect(metadata.summary?.text ?? null).toBe(title);
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(configDir, { recursive: true, force: true });
         }
     });
 

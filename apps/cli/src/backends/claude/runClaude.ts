@@ -116,6 +116,7 @@ import type { SessionRuntimeActivityContributionHandle } from '@/session/runtime
 import type { RuntimeActivityApplicability } from '@/session/runtimeActivity/types';
 import { createClaudeProviderRuntimeActivityBindingOwner } from './providerActivity/createClaudeProviderRuntimeActivityAdapter';
 import { createPendingFirstInputCommitter } from '@/daemon/spawn/pendingFirstInput';
+import { readResumedClaudeSessionTitle } from './directSessions/readResumedClaudeSessionTitle';
 
 function routeClaudeSessionHookAtCallerBoundary(params: Readonly<{
     session: Pick<import('./session').Session, 'onSessionFound' | 'onClaudeSessionHook'>;
@@ -339,7 +340,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         return;
     }
 
-    const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) });
+    const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, {
+        existingSession: Boolean(existingSessionId),
+        resumedConversationTitle: existingSessionId
+            ? null
+            : await readResumedClaudeSessionTitle({ claudeArgs: options.claudeArgs, workingDirectory }),
+    });
 
     logger.infoFile('[CLAUDE_STARTUP] stage=backend_api_context_started');
     const { api, machineId } = await initializeBackendApiContext({
@@ -2075,6 +2081,9 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     terminalHostOwner: unifiedTerminalRuntimeActive ? 'runtime' : 'startup',
                     runtimeActivityLifecycle: runtimeActivity.lifecycle,
                     deferPendingFirstInputCommitUntilRuntimeReady: true,
+                    resumedConversationTitle: existingSessionId
+                        ? null
+                        : await readResumedClaudeSessionTitle({ claudeArgs: options.claudeArgs, workingDirectory }),
                     onSessionSwap: wireServerSession,
                 });
                 stopCreateSpan();

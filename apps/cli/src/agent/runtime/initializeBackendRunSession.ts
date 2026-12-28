@@ -89,6 +89,8 @@ export interface InitializeBackendRunSessionOptions {
   runtimeActivityLifecycle?: BackendRunRuntimeActivityLifecycle
   /** Keep daemon-carried first input durable until the provider installs its input consumer. */
   deferPendingFirstInputCommitUntilRuntimeReady?: boolean
+  /** Names a new Session that resumes an existing provider conversation. */
+  resumedConversationTitle?: string | null
 }
 
 export interface InitializeBackendRunSessionResult {
@@ -242,7 +244,10 @@ export async function initializeBackendRunSession(
     )
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const existingSessionId = normalizeExistingSessionId(opts.existingSessionId)
-  const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) })
+  const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, {
+    existingSession: Boolean(existingSessionId),
+    resumedConversationTitle: opts.resumedConversationTitle,
+  })
   let currentSession: ApiSessionClient | undefined
   let runtimeReady: { signal?: AbortSignal; stopSignal?: AbortSignal } | null = null
   let completeStartupAfterAdmission: (() => Promise<void>) | null = null

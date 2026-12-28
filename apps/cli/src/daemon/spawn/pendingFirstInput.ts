@@ -69,12 +69,16 @@ export type PendingFirstInputCommitter = Readonly<{
 
 export async function createPendingFirstInputCommitter(
   env: NodeJS.ProcessEnv = process.env,
-  options?: Readonly<{ existingSession?: boolean }>,
+  options?: Readonly<{
+    existingSession?: boolean;
+    /** Name of the provider conversation a new Session resumes; an explicit launch title wins. */
+    resumedConversationTitle?: string | null;
+  }>,
 ): Promise<PendingFirstInputCommitter> {
   const initialTitle = await readInitialSessionTitleFromEnv(env);
   const pendingFirstInput = readPendingFirstInputFromEnv(env);
   const directive = pendingFirstInput && !options?.existingSession ? readFirstMessageTitle(pendingFirstInput.text) : null;
-  const title = options?.existingSession ? null : initialTitle ?? directive?.title;
+  const title = options?.existingSession ? null : initialTitle ?? directive?.title ?? options?.resumedConversationTitle;
   const applyInitialTitle = title ? createFirstMessageTitleMetadataUpdater(title) : null;
   let committed = pendingFirstInput === null;
   let inFlight: Promise<void> | null = null;
