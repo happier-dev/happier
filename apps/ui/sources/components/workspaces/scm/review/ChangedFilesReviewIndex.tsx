@@ -10,7 +10,7 @@ import { indexPathsByFileName } from '@/components/ui/path/InlineRepoPathLabel';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { DiffFilesListViewProps } from '@/components/ui/code/diff/DiffFilesListView';
 import { HAPPIER_TREE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { SCM_COMPARISON_RAIL_INSET_PX, ScmComparisonRailCaption, ScmComparisonRailKeys } from '@/components/sessions/files/comparison/ScmComparisonBar';
+import { SCM_COMPARISON_RAIL_CAPTION_MIN_HEIGHT_PX, SCM_COMPARISON_RAIL_INSET_PX, ScmComparisonRailCaption, ScmComparisonRailKeys } from '@/components/sessions/files/comparison/ScmComparisonBar';
 import { useActiveReviewFilePath } from '@/components/workspaces/scm/review/activeReviewFile';
 import { resolveScmChangePathTag } from '@/scm/scmChangePathTag';
 import { projectChangedFilesAsScmSnapshot } from '@/scm/scmStatusFiles';
@@ -33,6 +33,7 @@ import type { ChangedFilesReviewFindModel } from './useChangedFilesReviewFind';
 type ChangedFilesReviewIndexProps = Readonly<{
     files: readonly ScmFileStatus[];
     totalFiles?: number;
+    treeMaxViewportHeight?: number;
     onScroll?: ScrollViewProps['onScroll'];
     listFooter?: React.ReactElement | null;
     findModel?: ChangedFilesReviewFindModel;
@@ -235,7 +236,10 @@ const ChangedFilesReviewRail = React.memo(function ChangedFilesReviewRail(props:
 }>) {
     const styles = stylesheet;
     const display = useGitDisplaySettings();
+    const { theme } = useUnistyles();
     const index = props.index;
+    const treeMaxHeight = index.treeMaxViewportHeight === undefined ? undefined
+        : Math.max(0, index.treeMaxViewportHeight - SCM_COMPARISON_RAIL_CAPTION_MIN_HEIGHT_PX - theme.space.s6);
     const tree = display.changesLayout === 'tree' ? (
         <ChangedFilesReviewRailTree
             files={index.files}
@@ -247,6 +251,7 @@ const ChangedFilesReviewRail = React.memo(function ChangedFilesReviewRail(props:
             inline={props.inline}
             onScroll={index.onScroll}
             listFooter={index.listFooter}
+            maxViewportHeight={treeMaxHeight}
         />
     ) : null;
     if (props.inline) {
@@ -262,7 +267,7 @@ const ChangedFilesReviewRail = React.memo(function ChangedFilesReviewRail(props:
         );
     }
     return (
-        <View testID="scm-review-index" style={props.floating ? styles.floating : styles.rail}>
+        <View testID="scm-review-index" style={[props.floating ? styles.floating : styles.rail, treeMaxHeight === undefined ? null : styles.fitRows]}>
             <ScmComparisonRailCaption title={t('detailsSurface.review.changedFiles')} count={indexCount(index)} countPlacement="leading"
                 trailing={<ChangedFilesLayoutSwitch testIDPrefix="scm-review-index-layout" />} />
             {tree ?? <ChangedFilesReviewRailRows index={index} />}
@@ -290,6 +295,7 @@ const ChangedFilesReviewRailTree = React.memo(function ChangedFilesReviewRailTre
     inline?: boolean;
     onScroll?: ScrollViewProps['onScroll'];
     listFooter?: React.ReactElement | null;
+    maxViewportHeight?: number;
 }>) {
     const { theme } = useUnistyles();
     const scopedActivePath = useActiveReviewFilePath(props.activeReviewFileKey);
@@ -303,7 +309,7 @@ const ChangedFilesReviewRailTree = React.memo(function ChangedFilesReviewRailTre
         node.type === 'file' ? <ChangedFilesReviewFindCount model={props.findModel} path={node.path} /> : null
     ), [props.findModel]);
     return (
-        <View style={props.inline ? null : stylesheet.railScroll}>
+        <View style={props.inline ? null : props.maxViewportHeight === undefined ? stylesheet.railScroll : stylesheet.fitRows}>
             <WorkspaceRepositoryTreeList
                 presentation={props.inline ? 'inline' : 'scroll'}
                 theme={theme}
@@ -319,6 +325,7 @@ const ChangedFilesReviewRailTree = React.memo(function ChangedFilesReviewRailTre
                 onOpenFile={props.onFocusPath}
                 onScroll={props.onScroll}
                 listFooter={props.listFooter}
+                maxViewportHeight={props.maxViewportHeight}
             />
         </View>
     );
@@ -382,6 +389,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
     },
+    fitRows: { flex: 0, flexShrink: 1, minHeight: 0 },
     railRows: {
         paddingBottom: theme.space.s12,
     },

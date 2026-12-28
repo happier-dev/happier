@@ -183,6 +183,8 @@ type WorkspaceRepositoryTreeListProps = Readonly<{
     listFooter?: React.ReactElement | null;
     listHeader?: React.ReactElement | null;
     listEmpty?: React.ReactElement | null;
+    /** Fit the shown rows within a picker viewport. */
+    maxViewportHeight?: number;
     /** `inline`: rows drawn in place inside an enclosing scroll (a turn card), see `FilesystemBrowserListProps`. */
     presentation?: 'scroll' | 'inline';
     /** A preview of the folder (the Overview Code widget): at most this many rows are drawn; counts still see every entry. */
@@ -804,7 +806,9 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         ) : null;
     if (emptyRootState && !props.listHeader && !props.listFooter && !props.listEmpty) return emptyRootState;
 
-    return (
+    const rowHeights = props.folderPage ? HAPPIER_TREE_ROW_METRICS.tableMinHeightPx : HAPPIER_TREE_ROW_METRICS.minHeightPx;
+    const rowHeight = touchPrimaryPointer ? rowHeights.touch : rowHeights.precise;
+    const tree = (
         <FilesystemBrowser
             treeRole
             treeDataSet={themeSurfaceDataSet('file-tree', 'root', 'default')}
@@ -844,13 +848,14 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             scrollEventThrottle={props.scrollEventThrottle ?? 16}
             getItemLayout={
                 Platform.OS === 'web'
-                    ? (_data, index) => {
-                        const heights = props.folderPage ? HAPPIER_TREE_ROW_METRICS.tableMinHeightPx : HAPPIER_TREE_ROW_METRICS.minHeightPx;
-                        const length = touchPrimaryPointer ? heights.touch : heights.precise;
-                        return { length, offset: length * index, index };
-                    }
+                    ? (_data, index) => ({ length: rowHeight, offset: rowHeight * index, index })
                     : undefined
             }
         />
+    );
+    return props.maxViewportHeight === undefined || shownNodes.length === 0 ? tree : (
+        <View style={{ height: Math.min(props.maxViewportHeight, rowHeight * shownNodes.length), flexShrink: 1, minHeight: 0 }}>
+            {tree}
+        </View>
     );
 });

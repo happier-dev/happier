@@ -215,6 +215,8 @@ export type DropdownMenuProps = Readonly<{
     footerNote?: DropdownMenuFooterNote;
     /** Replace rows with a domain chooser inside this menu's existing overlay and dismissal lifecycle. */
     renderContent?: (layout: PopoverRenderProps) => React.ReactNode;
+    /** A custom chooser with its own scroll viewport. */
+    contentOwnsScroll?: boolean;
     /**
      * The trigger element.
      * Prefer the render-prop form so DropdownMenu can provide a consistent `toggle()` helper.
@@ -1225,6 +1227,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             footer={contentInPlace ? undefined : props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
                 : typeof props.footer === 'function' ? props.footer(selection) : props.footer}
             maxHeight={maxHeight}
+            scrollEnabled={contentInPlace ? undefined : !props.contentOwnsScroll}
             edgeFades={{ top: true, bottom: true }}
             edgeIndicators={props.showEdgeIndicators === false ? false : { size: 14, opacity: 0.35 }}
             arrow={overlayArrowCfg ? { placement, size: overlayArrowCfg.size } : false}
