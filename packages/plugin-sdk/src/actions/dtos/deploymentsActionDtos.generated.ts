@@ -1775,6 +1775,7 @@ export type DeploymentsActionResultById = {
                 count: number;
             }[];
             hasMore: boolean;
+            requestTracesEnabled?: boolean | undefined;
         } & {
             readonly [key: string]: JsonValue;
         }) | (ActionDtoShape_a003e5d23ac5e0d6 & {
