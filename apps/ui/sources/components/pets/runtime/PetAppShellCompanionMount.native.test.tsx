@@ -81,7 +81,7 @@ const activitySourceState = vi.hoisted(() => ({
         activeServer: null,
     } as ActivityAttentionSource,
 }));
-const executePetCompanionActionSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+const executePetCompanionActionSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true, result: { status: 'accepted', localId: 'reply-1' } })));
 /**
  * The host's app state, driveable. The pet's motion is gated on "is anyone looking?", so the
  * fixture has to be able to answer that question differently over time — a frozen `'active'`

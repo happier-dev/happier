@@ -3,6 +3,10 @@ import {
     I18nManager, Pressable, ScrollView, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import { alertComposerActionResultFailure } from '@/components/sessions/composer/alertComposerFailure';
+import { readSessionComposerMessageAdmission } from '@/components/sessions/composer/readSessionComposerMessageAdmission';
 import type { PetCompanionTrayItem } from '@/components/pets/activity';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
@@ -67,7 +71,7 @@ export type PetCompanionActivityTrayProps = Readonly<{
     open: boolean;
     onOpenItem: (item: PetCompanionTrayItem) => void | Promise<void>;
     onDismissItem: (item: PetCompanionTrayItem) => void;
-    onQuickReply: (item: PetCompanionTrayItem, message: string) => void | Promise<void>;
+    onQuickReply: (item: PetCompanionTrayItem, message: string) => Promise<ActionExecuteResult | null>;
     onInteractionLayoutChange?: () => void;
     externalActiveItemId?: string | null;
     /** The tray floats over an app page (not in the desktop overlay's own window), so its bubbles take the floating surface. */
@@ -97,7 +101,7 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     onReplyOpenChange: (item: PetCompanionTrayItem, open: boolean) => void;
     onOpen: (item: PetCompanionTrayItem) => void | Promise<void>;
     onDismiss: (item: PetCompanionTrayItem) => void;
-    onQuickReply: (item: PetCompanionTrayItem, message: string) => void | Promise<void>;
+    onQuickReply: (item: PetCompanionTrayItem, message: string) => Promise<ActionExecuteResult | null>;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const [draft, setDraft] = React.useState('');
@@ -138,8 +142,18 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     const handleSend = React.useCallback(async () => {
         const message = draft.trim();
         if (!message) return;
-        await props.onQuickReply(props.item, message);
-        setDraft('');
+        const result = await props.onQuickReply(props.item, message);
+        if (!result) return;
+        if (!result.ok) {
+            alertComposerActionResultFailure(result);
+            return;
+        }
+        const admission = readSessionComposerMessageAdmission(result.result);
+        if (admission.kind === 'unaccepted') {
+            alertComposerActionResultFailure({ ...admission.receipt, type: 'rejected', code: admission.code });
+            return;
+        }
+        setDraft(current => current === draft ? '' : current);
     }, [draft, props]);
     const stopEventPropagation = React.useCallback((event?: StopPropagationEvent) => {
         event?.stopPropagation?.();

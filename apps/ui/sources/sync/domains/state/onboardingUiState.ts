@@ -25,7 +25,7 @@ export const homesJourneyAcknowledgementsState = createPersistentUiState('homes-
 export const cliVersionAcknowledgementsState = createPersistentUiState('cli-version-acknowledgements-v1',
     value => z.catch(VersionsSchema, EMPTY_VERSIONS).parse(value));
 export const petActivityDismissalsState = createPersistentUiState('pet-activity-dismissals-v1',
-    value => z.catch(DismissalKeysSchema, EMPTY_IDS).parse(value));
+    value => z.catch(DismissalKeysSchema, EMPTY_IDS).parse(value), { syncWebKeys: true });
 
 export function readPersonalizeProgress(): StoredPersonalizeProgress {
     return personalizeProgressState.read('progress') ?? EMPTY_PROGRESS;

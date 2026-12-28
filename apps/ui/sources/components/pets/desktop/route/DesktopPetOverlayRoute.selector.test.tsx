@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
     createDeferred,
@@ -11,6 +11,7 @@ import {
     renderScreen as renderTestkitScreen,
     standardCleanup,
 } from '@/dev/testkit';
+import { Modal } from '@/modal';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { resolveBuiltInPetPackage } from '@/components/pets/builtIns/builtInPetRegistry';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -135,7 +136,7 @@ const listenDesktopPetOverlayNativeMouseMock = vi.hoisted(() =>
 );
 const petPointerNativeListen = vi.hoisted(() => vi.fn(async () => () => {}));
 vi.mock('@tauri-apps/api/event', () => ({ listen: petPointerNativeListen }));
-const executePetOverlayActionMock = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+const executePetOverlayActionMock = vi.hoisted(() => vi.fn<() => Promise<import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteResult>>());
 const applyLocalSettingsMock = vi.hoisted(() => vi.fn());
 const platformState = vi.hoisted(() => ({
     os: 'web',
@@ -487,7 +488,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
         listenDesktopPetOverlayNativeMouseMock.mockReset();
         listenDesktopPetOverlayNativeMouseMock.mockResolvedValue(() => {});
         executePetOverlayActionMock.mockReset();
-        executePetOverlayActionMock.mockResolvedValue({ ok: true });
+        executePetOverlayActionMock.mockResolvedValue({ ok: true, result: { status: 'accepted', localId: 'reply-1' } });
         applyLocalSettingsMock.mockReset();
         platformState.os = 'web';
         vi.unstubAllGlobals();
@@ -1576,6 +1577,16 @@ describe('DesktopPetOverlayRoute selectors', () => {
             );
         });
 
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        onTestFinished(() => { alert.mockRestore(); });
+        const expectRefusal = () => {
+            const details = alert.mock.lastCall?.[2]?.find(button => button.quiet);
+            expect(details).toBeDefined();
+            details?.onPress?.();
+            expect(alert.mock.lastCall?.[1]).toContain('session_input_unauthorized');
+            alert.mockClear();
+        };
+        executePetOverlayActionMock.mockResolvedValueOnce({ ok: false, error: 'Denied', errorCode: 'session_input_unauthorized' });
         const enterEvent = {
             nativeEvent: { key: 'Enter', shiftKey: false },
             preventDefault: vi.fn(),
@@ -1597,7 +1608,12 @@ describe('DesktopPetOverlayRoute selectors', () => {
                 serverId: 'server-pets',
             }),
         );
+        expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply')?.props.value).toBe('  Ship it\nwith details  ');
+        expectRefusal();
         executePetOverlayActionMock.mockClear();
+        executePetOverlayActionMock.mockResolvedValueOnce({
+            ok: true, result: { status: 'rejected', code: 'session_input_unauthorized' },
+        });
 
         await act(async () => {
             invokeTestInstanceHandler(input, 'onChangeText', '  Ship it  ');
@@ -1614,6 +1630,17 @@ describe('DesktopPetOverlayRoute selectors', () => {
                 serverId: 'server-pets',
             }),
         );
+        expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply')?.props.value).toBe('  Ship it  ');
+        expectRefusal();
+        await act(async () => {
+            invokeTestInstanceHandler(send, 'onPress');
+        });
+        expect(executePetOverlayActionMock).toHaveBeenLastCalledWith(
+            'session.message.send',
+            { sessionId: 'session-reply', message: 'Ship it' },
+            expect.objectContaining({ defaultSessionId: 'session-reply', serverId: 'server-pets' }),
+        );
+        expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-reply')?.props.value).toBe('');
     });
 
     it('collapses and expands tray bubbles from the no-drag mascot badge', async () => {

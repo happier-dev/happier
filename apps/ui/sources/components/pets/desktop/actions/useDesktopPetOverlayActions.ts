@@ -15,7 +15,7 @@ import {
 
 export function useDesktopPetOverlayActions(): Readonly<{
     openTrayItem: (item: PetCompanionTrayItem) => Promise<void>;
-    quickReply: (item: PetCompanionTrayItem, message: string) => Promise<void>;
+    quickReply: (item: PetCompanionTrayItem, message: string) => ReturnType<typeof sendDesktopPetOverlayQuickReply>;
     tuck: () => void;
 }> {
     const applyLocalSettings = useApplyLocalSettings();
@@ -29,9 +29,8 @@ export function useDesktopPetOverlayActions(): Readonly<{
         });
     }, [executor]);
 
-    const quickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
-        await sendDesktopPetOverlayQuickReply({ item, message, executor });
-    }, [executor]);
+    const quickReply = React.useCallback((item: PetCompanionTrayItem, message: string) =>
+        sendDesktopPetOverlayQuickReply({ item, message, executor }), [executor]);
 
     const tuck = React.useCallback(() => {
         tuckDesktopPetOverlay({ applyLocalSettings });

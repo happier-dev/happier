@@ -218,10 +218,8 @@ function PetAppShellCompanionRuntime({
     }, [actionExecutor]);
     const handleQuickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
         const trimmedMessage = message.trim();
-        if (!trimmedMessage) {
-            return;
-        }
-        await actionExecutor.execute(
+        if (!trimmedMessage) return null;
+        return actionExecutor.execute(
             'session.message.send',
             { sessionId: item.address.sessionId, message: trimmedMessage },
             {
