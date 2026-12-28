@@ -30,7 +30,7 @@ const endpoint = 'https://api.example.test';
 const network = vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>();
 let features: () => Response | Promise<Response>;
 let entry: () => Response | Promise<Response>;
-let retention: () => Response | Promise<Response>;
+let retention: (init?: RequestInit) => Response | Promise<Response>;
 function keyFeatures(provision = true, login = true) {
     return createRootLayoutFeaturesResponse({ capabilities: { auth: { methods: [{ id: 'key_challenge', actions: [
         { id: 'login', enabled: login, mode: 'keyed' }, { id: 'provision', enabled: provision, mode: 'keyed' },
@@ -52,11 +52,11 @@ beforeEach(async () => {
     entry = () => new Response('', { status: 404 });
     retention = () => new Response('', { status: 503 });
     network.mockReset();
-    network.mockImplementation(async (input) => {
+    network.mockImplementation(async (input, init) => {
         switch (new URL(String(input)).pathname) {
             case '/v1/features': return await features();
             case '/v1/auth/entry': return await entry();
-            case '/v2/retention-policy': return await retention();
+            case '/v2/retention-policy': return await retention(init);
             default: return new Response('', { status: 404 });
         }
     });
@@ -196,6 +196,40 @@ describe('useAuthEntryOptions', () => {
             kind: 'summary', summary: expect.stringContaining('tool outputs after 30 days'),
         });
         expect(calls('/v2/retention-policy')).toHaveLength(2);
+    });
+
+    it('reads the data retention for the next look at the Home when the look before it was given up', async () => {
+        const home = await adoptPersonalHomeProfileAndComplete({
+            source: 'desktop-personal-home',
+            descriptorAuthority: 'current_connection_observation',
+            descriptor: homeConnectionDescriptorFixture({
+                homeServerIdentityId: 'srv_descriptor',
+                canonicalServerUrl: endpoint,
+                endpoints: [{ kind: 'https', url: endpoint }],
+            }),
+        });
+        await setActiveServer({ serverId: home.id, scope: 'device' });
+        features = () => {
+            const response = keyFeatures();
+            Object.assign(response.capabilities, { serverIdentity: { serverIdentityId: 'srv_descriptor' } });
+            return Response.json(response);
+        };
+        const answers: Array<(answer: Response) => void> = [];
+        // As a browser does: a request given up by its reader ends with that reader's reason.
+        retention = (init) => new Promise<Response>((resolve, reject) => {
+            answers.push(resolve);
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        });
+        const hook = await mount();
+        await settle();
+        expect(calls('/v2/retention-policy')).toHaveLength(1);
+        await act(async () => hook.getCurrent().retryServerCheck());
+        await settle();
+        expect(calls('/v2/retention-policy')).toHaveLength(2);
+        answers[1]?.(Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: true, complete: true,
+            domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] })));
+        await settle();
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({ kind: 'summary' });
     });
 
     it('names what the Home still deletes before sign-in while its automatic deletion is off', async () => {

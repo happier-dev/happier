@@ -47,6 +47,8 @@ export type PublicRetentionPolicyEndpoint = Readonly<{
     endpointUrl: string;
     generation: ReturnType<typeof getActiveServerSnapshot>['generation'];
     request: ServerFetch;
+    /** Ends with the reader's transport. */
+    signal: AbortSignal;
     features: FeaturesResponse;
 }>;
 
@@ -79,7 +81,7 @@ export async function getServerRetentionPolicy(params?: {
         return cached.kind === 'success' ? { status: 'ready', policy: cached.value } : { status: 'failed' };
     }
 
-    return await cache.runDedupe(cacheKey, async (): Promise<ServerRetentionPolicyRead> => {
+    const read = async (): Promise<ServerRetentionPolicyRead> => {
         const succeed = (policy: ServerRetentionPolicyView): ServerRetentionPolicyRead => {
             cache.setSuccess(cacheKey, policy);
             return { status: 'ready', policy };
@@ -154,11 +156,14 @@ export async function getServerRetentionPolicy(params?: {
             writeConditionalHttpCache(conditionalScope, conditionalKey, etag ? { etag, value: normalized } : null);
             return succeed(normalized);
         } catch {
-            return fail();
+            // Given up by its reader: that says nothing about the Home.
+            return endpoint?.signal.aborted ? { status: 'failed' } : fail();
         } finally {
             if (transport) fireAndForget(transport.release(), { tag: 'serverRetentionPolicyClient.releaseTransport' });
         }
-    });
+    };
+    // An admitted transport ends with the reader that opened it, so its read is never shared with the next reader.
+    return endpoint ? await read() : await cache.runDedupe(cacheKey, read);
 }
 
 function cacheKeyForHome(serverId?: string): string {

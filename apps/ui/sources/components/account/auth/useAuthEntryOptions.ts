@@ -626,6 +626,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                                 endpointUrl: homeEndpoint.endpointUrl,
                                 generation: policySnapshot.generation,
                                 request: (path, init) => requestPolicy(path, { ...init, signal: enrollmentPolicyController.signal }),
+                                signal: enrollmentPolicyController.signal,
                                 features,
                             };
                         },
