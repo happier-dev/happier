@@ -358,6 +358,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
                     agentIdentity={control.agentIdentity}
                     connectedAccounts={control.connectedAccounts}
                     context={control.context}
+                    modelSelection={values.modelSelection?.ref}
                     value={values.connectedServices}
                     onChange={(bindings) => onChangeField('connectedServices', bindings)}
                     chipRenderContext={props.chipRenderContext}

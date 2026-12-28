@@ -25,6 +25,9 @@ import { composeConnectedServiceTeamCredentialBindingIntents } from '@/component
 import { getConnectedServicesAuthActionChipPlacement } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { readProviderConnectionRouteSource, readProviderRouteConnectionId, type RouteSelection } from '@/providers/session/resolveSessionRoutePresentation';
+import { readProviderCatalogConnection, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { CONNECTED_SERVICES_BINDINGS_KEY } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
 
@@ -64,6 +67,7 @@ export type SessionAuthoringConnectedServicesChipParams = Readonly<{
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     unavailableNativeSignInServiceIds?: readonly string[];
     context: SessionAuthoringConnectedServicesContext;
+    modelSelection?: RouteSelection;
     /**
      * A Composer aimed at several Sessions whose routes differ: the chip says this instead of the route, and its
      * popover chooses no row (Mixed means nothing is chosen) until the person picks one.
@@ -126,6 +130,18 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
 
     /** The shared picker owns service matching, currentness, and recovery. */
     const serverId = props.context.serverId;
+    const providerConnectionId = readProviderRouteConnectionId(props.modelSelection ?? null);
+    const selectProviderConnection = React.useCallback((snapshot: ProviderCatalogSnapshot | null) =>
+        // No catalog yet says nothing about the connection; a read catalog without it does.
+        providerConnectionId && !snapshot ? undefined
+            : providerConnectionId ? readProviderCatalogConnection(snapshot?.scope, providerConnectionId) : null,
+    [providerConnectionId]);
+    const providerConnection = useProviderCatalogForServer(serverId, selectProviderConnection, {
+        enabled: providerConnectionId !== null,
+    });
+    const providerSources = React.useMemo(() =>
+        providerConnection ? [readProviderConnectionRouteSource(providerConnection)] : undefined,
+    [providerConnection]);
     const credentialResourcesFeatureScope = React.useMemo(
         () => (serverId === null ? undefined : { scopeKind: 'spawn' as const, serverId }),
         [serverId],
@@ -181,6 +197,9 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
         defaultAuthAgentId: props.agentId,
         defaultAuthConsumer: props.agentIdentity,
         nativeAgentTargetKey: setupAccounts?.agentTargetKey ?? props.nativeAgentTargetKey,
+        modelSelection: props.modelSelection,
+        providerSources,
+        providerSourcesPending: providerConnection === undefined,
         connectedAccounts: props.connectedAccounts,
         unavailableNativeSignInServiceIds: props.unavailableNativeSignInServiceIds,
         agentOptionState: setupOptions?.agentOptions ?? agentOptionState,
@@ -228,6 +247,7 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     nativeAgentTargetKey?: string;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
     context: SessionAuthoringConnectedServicesContext;
+    modelSelection?: RouteSelection;
     mixedLabel?: string;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
     /** `select`: the bordered field select of the `selects` presentation; the composer chip otherwise. */
