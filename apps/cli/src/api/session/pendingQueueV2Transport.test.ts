@@ -585,6 +585,19 @@ describe('pendingQueueV2Transport', () => {
             deliveryTiming: 'after_runtime_idle',
         });
         expect(mockPost).not.toHaveBeenCalled();
+
+        await materializeNextPendingQueueV2Message({
+            token: 'token',
+            sessionId: 'session-1',
+            socket: socket as any,
+            deliveryTiming: 'after_runtime_idle',
+            expectedRuntimeActivityRevision: 42,
+        });
+        expect(socket.emitWithAck).toHaveBeenLastCalledWith('pending-materialize-next', {
+            sid: 'session-1',
+            deliveryTiming: 'after_runtime_idle',
+            expectedRuntimeActivityRevision: 42,
+        });
     });
 
     it('never redrives a durable row over HTTP after a connected socket attempt becomes ambiguous', async () => {

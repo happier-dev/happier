@@ -514,7 +514,7 @@ function readPendingMaterializePayload(payload: unknown): PendingMaterializePayl
     if (typeof record.sid !== 'string') {
         throw new Error('Invalid pending queue materialize session id');
     }
-    const pendingVersion = record.pendingVersion;
+    const { pendingVersion, expectedRuntimeActivityRevision } = record;
     const custody = PendingClaimCustodySchema.safeParse(record);
     return {
         sid: record.sid,
@@ -527,6 +527,10 @@ function readPendingMaterializePayload(payload: unknown): PendingMaterializePayl
             : {}),
         ...(record.foregroundState === 'ready' || record.foregroundState === 'active_steerable' || record.foregroundState === 'active_unsteerable'
             ? { foregroundState: record.foregroundState }
+            : {}),
+        ...(typeof expectedRuntimeActivityRevision === 'number' && Number.isSafeInteger(expectedRuntimeActivityRevision)
+            && expectedRuntimeActivityRevision >= 0
+            ? { expectedRuntimeActivityRevision }
             : {}),
         ...(custody.success ? custody.data : {}),
     };
