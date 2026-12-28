@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
@@ -22,7 +22,6 @@ import { createFilesystemEffectChannel, createFilesystemEffectTransferAdapter, i
 import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
 import { buildDirectPeerTransferEndpointPath, startDirectPeerTransferServer } from './directPeerTransport';
 import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
-import { resolveInMemoryTransferMaxBytes } from './inMemoryTransferSizeLimit';
 
 
 const sourceReadBoundary = vi.hoisted(() => ({ stream: vi.fn() }));
@@ -52,6 +51,8 @@ vi.mock('node:child_process', async importOriginal => {
   nativeProcessBoundary.spawn.mockImplementation(original.spawn);
   return { ...original, spawn: nativeProcessBoundary.spawn };
 });
+
+const requestRealHttp = globalThis.fetch;
 
 describe('headless prepared filesystem client', () => {
   it.each([
@@ -455,7 +456,7 @@ describe('headless prepared filesystem client', () => {
     const isTree = kind !== 'file';
     const isLarge = kind === 'entry_tree' || kind === 'native_entry_tree';
     const cancellation = new AbortController();
-    const defaultBudget = resolveInMemoryTransferMaxBytes({});
+    const inMemoryBudget = 128 * 1024;
     captureBoundary.written.mockClear();
     const directory = await mkdtemp(join(tmpdir(), 'happier-cross-copy-'));
     const sourceRoot = join(directory, 'source');
@@ -491,12 +492,11 @@ describe('headless prepared filesystem client', () => {
           context: { ...context, runtimeAccountId: 'account-one', operationAcceptance, signal },
           ...(actionId === 'daemon.filesystem.download' && nativeFilesystem ? { nativeFilesystem } : {}) })) }); },
     });
-    const nativeFetch = globalThis.fetch;
     const downloadManifests: unknown[] = [];
     let manifestSize: number | undefined;
     const entryManifestOpen = `${buildDirectPeerTransferEndpointPath('copy-operation-1')}/open`;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
-      const response = await nativeFetch(...args);
+      const response = await requestRealHttp(...args);
       if (response.ok && String(args[0]).endsWith('/open')) {
         downloadManifests.push(await response.clone().json());
         if (isTree && new URL(String(args[0])).pathname === entryManifestOpen) {
@@ -507,7 +507,17 @@ describe('headless prepared filesystem client', () => {
       }
       return response;
     });
+    const fixtureFinished = Promise.withResolvers<void>();
+    onTestFinished(async () => {
+      cancellation.abort();
+      await fixtureFinished.promise;
+      fetchBoundary.mockRestore();
+      vi.unstubAllEnvs();
+    });
     try {
+      // Use the supported buffer setting so the fixture needs many real files
+      // but does not need unusually long paths to exceed the buffer budget.
+      if (isLarge) vi.stubEnv('HAPPIER_FILES_READ_MAX_BYTES', String(inMemoryBudget));
       if (kind === 'native_entry_tree') {
         // Only the OS process pipes are substituted. The native entry exporter,
         // protocol, file reads and disposal all run through their real owners.
@@ -530,12 +540,12 @@ describe('headless prepared filesystem client', () => {
         await mkdir(join(sourceRoot, 'tree', name)); await writeFile(join(sourceRoot, 'tree', name, 'literal.bin'), bytes);
       }
       await symlink('~/literal.bin', join(sourceRoot, 'tree', 'literal-link'));
-      const deepPath = join(...['a', 'b', 'c', 'd'].map(segment => segment.repeat(185)));
       const names = isLarge ? Array.from({ length: 3_000 }, (_, index) => `file-${String(index).padStart(4, '0')}.bin`) : [];
       if (isLarge) {
-        const deepSource = join(sourceRoot, 'tree', deepPath);
-        await mkdir(deepSource, { recursive: true });
-        for (const name of names) await writeFile(join(deepSource, name), bytes);
+        const bulkSource = join(sourceRoot, 'tree', 'bulk');
+        await mkdir(bulkSource);
+        // Keep the large entry count. The literal files above exercise binary data.
+        for (const name of names) await writeFile(join(bulkSource, name), '');
       }
       const source: FilesystemPreparedCopyInput['source'] | FilesystemTargetCopyInput['source'] = kind === 'file' ? { kind: 'file', serverId: 'home-one', machineId: 'machine-source', rootPath: sourceRoot,
         path: 'source.dat', sourceId: 'copy-source', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
@@ -559,11 +569,11 @@ describe('headless prepared filesystem client', () => {
       else if (kind !== 'cancel_entry_tree') {
         for (const name of ['.git', 'node_modules', '.hidden', '~']) expect(await readFile(join(destinationRoot, 'tree', name, 'literal.bin'))).toEqual(bytes);
         expect(await readlink(join(destinationRoot, 'tree', 'literal-link'))).toBe('~/literal.bin');
-        expect((await readdir(join(destinationRoot, 'tree', deepPath))).sort()).toEqual(names);
+        expect((await readdir(join(destinationRoot, 'tree', 'bulk'))).sort()).toEqual(names);
       }
       if (isTree) {
         expect(captureBoundary.written).toHaveBeenCalledOnce();
-        if (isLarge) expect(manifestSize).toBeGreaterThan(defaultBudget);
+        if (isLarge) expect(manifestSize).toBeGreaterThan(inMemoryBudget);
         const manifestPath = captureBoundary.written.mock.lastCall![0];
         await vi.waitFor(async () => {
           await expect(stat(manifestPath)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -575,11 +585,13 @@ describe('headless prepared filesystem client', () => {
           state: 'succeeded', actionId: 'daemon.filesystem.copy' });
       }
     } finally {
-      fetchBoundary.mockRestore();
       try { await lifecycle.stop(); }
       finally {
         try { await nativeChannel?.dispose(); }
-        finally { await rm(directory, { recursive: true, force: true }); }
+        finally {
+          try { await rm(directory, { recursive: true, force: true }); }
+          finally { fixtureFinished.resolve(); }
+        }
       }
     }
   });
