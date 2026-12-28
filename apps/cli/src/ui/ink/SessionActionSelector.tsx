@@ -249,7 +249,7 @@ export function SessionActionSelector(props: Readonly<{
   onCancel: () => void;
   onProbe?: (sessionId: string) => Promise<{ reachable: boolean; reason?: string }>;
 }>): React.ReactElement {
-  const initialRows = useMemo(() => props.rows.slice(0, 200), [props.rows]);
+  const initialRows = props.rows;
   const [rows, setRows] = useState<ReadonlyArray<SessionActionSelectorRow>>(initialRows);
   const [selectedIndex, setSelectedIndex] = useState<number>(() => resolveInitialSelectedIndex(initialRows));
   const [blockedSelectionMessage, setBlockedSelectionMessage] = useState<string | null>(null);
