@@ -776,7 +776,7 @@ it('selects Chat from a retained Computer Details destination without replacing 
     } finally { await screen.unmount(); Object.assign(Platform, { OS: platform }); }
 });
 
-it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned', 'empty', 'file-tree', 'file-recent'] as const)('keeps the Session tab route when opening phone Details through %s', async (entry) => {
+it.each(['tabs', 'terminal', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned', 'empty', 'file-tree', 'file-recent'] as const)('keeps the Session tab route when opening phone Details through %s', async (entry) => {
     // Owner ruling 2026-10-31: the cockpit's Tabs button opens or focuses the chosen Details page as its own rail tab;
     // the Session tab keeps its identity and route, so at wide it still shows its cockpit. A phone web workspace.
     const { Platform } = await import('react-native');
@@ -876,20 +876,21 @@ it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned
         if (props.tabId === sessionTabId) pane = scope;
         return null;
     }
-    const screen = await fixture.render(<MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
+    const page = (destinationVersion = 0) => <MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
         <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
             workspace = navigation;
             const selected = selectedTab();
             if (!sessionTabId) sessionTabId = selected.id;
             const href = hrefForDestinationRef(catalog, selected.target)!;
             const pathname = new URL(href, 'https://happier.test').pathname;
-            return <DestinationInstanceHost key={selected.id} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
+            return <DestinationInstanceHost key={`${selected.id}:${destinationVersion}`} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
                 navigation={navigation.navigationForTab(selected.id)}>
                 <Probe tabId={selected.id} /><WorkspaceDestinationBody target={selected.target} pathname={pathname}
                     renderSession={() => <SessionDestinationBody />} renderSessionDetails={() => <SessionDetailsDestinationBody />} />
             </DestinationInstanceHost>;
         }}</WorkspaceProvider><MobileBottomChromeHost />
-    </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>);
+    </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>;
+    const screen = await fixture.render(page());
     const measure = async () => act(async () => {
         for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
             invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } });
@@ -913,6 +914,40 @@ it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned
     try {
         await settle();
         const originalTarget = workspace.state.tabs[sessionTabId].target;
+        if (entry === 'terminal') {
+            const { dispatchSessionTerminalWorkspaceCommand, openSessionTerminalInDetailsForScope } =
+                await import('@/components/sessions/terminal/sessionTerminalWorkspaceRuntime');
+            const { SessionTerminalSurface } = await import('@/components/sessions/panes/surfaces/SessionTerminalSurface');
+            const sourceScopeId = createSessionPaneScopeId('s1', fixture.home.id, sessionTabId);
+            const terminalId = 'build-shell';
+            await act(async () => {
+                dispatchSessionTerminalWorkspaceCommand(sourceScopeId, {
+                    type: 'open', terminal: { id: terminalId, target: { kind: 'workspace_shell' } },
+                });
+                openSessionTerminalInDetailsForScope(sourceScopeId, terminalId);
+                pane!.closeDetails();
+            });
+            await screen.pressByTestIdAsync('session-cockpit-tab-chat');
+            await settle();
+            await pressTabs();
+            const opened = selectedTab();
+            expect(opened.target.kind).toBe('sessionDetails');
+            expect(parseSessionPaneUrlState(opened.target.params)?.details).toMatchObject({
+                kind: 'terminal', terminalInstanceId: terminalId, terminalPaneInstanceKey: sessionTabId,
+            });
+            const showsSourceTerminal = () => screen.findAllByType(SessionTerminalSurface).some(node =>
+                node.props.terminalInstanceId === terminalId && node.props.terminalWorkspaceScopeId === sourceScopeId);
+            expect(showsSourceTerminal()).toBe(true);
+            await screen.update(fixture.wrap(page(1)));
+            await settle();
+            expect(selectedTab().id).toBe(opened.id);
+            expect(showsSourceTerminal()).toBe(true);
+            await act(async () => workspace.phone!.closeTab(opened.id));
+            await settle();
+            expect(selectedTab().id).toBe(sessionTabId);
+            expect(workspace.state.tabs[sessionTabId].target).toEqual(originalTarget);
+            return;
+        }
         if (entry === 'file-tree' || entry === 'file-recent') {
             if (entry === 'file-recent') await pressTabs();
             const sessionTarget = workspace.state.tabs[sessionTabId].target;

@@ -411,11 +411,13 @@ export function SessionCockpitPanePresentationBoundary(props: React.PropsWithChi
         if (intent.pane === 'details') {
             // Every linkable Details page opened on a phone uses the same rail owner, whether opened from
             // the Session, another Details page, or the Tabs button. It owns reuse and close-to-source.
-            const href = buildSessionDetailsTabHref({ sessionId: props.sessionId, serverId: props.serverId, tab: intent.tab });
+            const href = buildSessionDetailsTabHref({
+                sessionId: props.sessionId, serverId: props.serverId, tab: intent.tab, sourcePaneScopeId: intent.scopeId,
+            });
             const phone = workspacePhone.current;
             if (href && phone) return phone.openHref(href, 'preview') ? 'ownTab' : undefined;
             if (intent.fromDetails) return;
-            const query = buildActiveDetailsRouteParams([intent.tab], intent.tab.key);
+            const query = buildActiveDetailsRouteParams([intent.tab], intent.tab.key, undefined, intent.scopeId);
             if (query.details) {
                 // Publish the accepted target before switching scenes. Waiting
                 // for pane hydration lets the outer chrome emit an empty URL.
