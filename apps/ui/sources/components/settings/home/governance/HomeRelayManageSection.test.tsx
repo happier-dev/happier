@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { MachineReachabilityInspectInputV1Schema, MachineReachabilityInspectResultV1Schema, MachineReachabilityPlanV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MachineReachabilityConfigureInputV1Schema, MachineReachabilityInspectInputV1Schema, MachineReachabilityInspectResultV1Schema, MachineReachabilityPlanV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { RelayAccessTaskSnapshotV1 } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -34,6 +34,7 @@ let serverId: string;
 const funnel: AccessProviderSelectionV1 = { provider: { kind: 'builtin', id: 'tailscaleFunnel' }, config: {}, credentialRefs: [] };
 let current: AccessProviderSelectionV1 | null = funnel;
 const reviewed: unknown[] = [];
+const configured: unknown[] = [];
 
 let refusal = 'tailscale_root_slot_conflict';
 let status: RelayAccessTaskSnapshotV1['status'];
@@ -42,6 +43,7 @@ beforeEach(async () => {
     current = funnel;
     status = { state: 'needs_auth', shareUrl: null, details: { approvalUrl: 'https://login.example.test/authorize' } };
     reviewed.length = 0;
+    configured.length = 0;
     serverId = await homes.addHome({ name: 'Relay Home', serverUrl: 'https://relay-home.test',
         serverIdentityId: 'srv_relay_home', accountId: 'relay-owner', currentAccount: true });
     const row = { ...createPlainMachineRowFixture({ id: 'relay-host', accountId: 'relay-owner' }), installationId: 'installation-a',
@@ -77,9 +79,12 @@ beforeEach(async () => {
         return { body: { v: 1, actionId: inspectId, requestId: envelope.requestId,
             execution: { ok: true, result: { ...result, ...(plan ? { plan } : {}) } } } };
     } });
-    homes.answer(serverId, `/v1/actions/${configureId}`, { select: body => ({
-        body: { v: 1, actionId: configureId, requestId: readEnvelope(body).requestId, execution: { ok: false,
-            errorCode: refusal, error: refusal, effectAttempted: false } } }) });
+    homes.answer(serverId, `/v1/actions/${configureId}`, { select: body => {
+        const envelope = readEnvelope(body);
+        configured.push(MachineReachabilityConfigureInputV1Schema.parse(envelope.input).change);
+        return { body: { v: 1, actionId: configureId, requestId: envelope.requestId, execution: { ok: false,
+            errorCode: refusal, error: refusal, effectAttempted: false } } };
+    } });
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); storage.setState(baseline, true); });
 
@@ -134,13 +139,23 @@ async function chooseProvider(id: string) {
     return screen;
 }
 
-it('asks for a provider address in its own field and reviews exactly that', async () => {
+it('cancels the reviewed provider address on edit and configures only the newly reviewed address', async () => {
     current = null;
     const screen = await chooseProvider('lan');
     await act(async () => { screen.changeTextByTestId('home-relay-config:url', ' https://home.example.test/ '); });
     await screen.pressByTestIdAsync('home-relay-review');
-    await vi.waitFor(() => expect(reviewed).toMatchObject([{ kind: 'homeRelay', selection: {
-        provider: { kind: 'builtin', id: 'lan' }, config: { url: 'https://home.example.test' }, credentialRefs: [] } }]), { timeout: 5000 });
+    await vi.waitFor(() => expect(screen.findByTestId('home-relay-apply')).not.toBeNull(), { timeout: 5000 });
+    expect(reviewed).toMatchObject([{ kind: 'homeRelay', selection: {
+        provider: { kind: 'builtin', id: 'lan' }, config: { url: 'https://home.example.test' }, credentialRefs: [] } }]);
+
+    await act(async () => { screen.changeTextByTestId('home-relay-config:url', 'https://new.example.test'); });
+    expect(screen.findByTestId('home-relay-apply')).toBeNull();
+
+    await screen.pressByTestIdAsync('home-relay-review');
+    await vi.waitFor(() => expect(screen.findByTestId('home-relay-apply')).not.toBeNull(), { timeout: 5000 });
+    await screen.pressByTestIdAsync('home-relay-apply');
+    await vi.waitFor(() => expect(configured).toMatchObject([{ kind: 'homeRelay', selection: {
+        provider: { kind: 'builtin', id: 'lan' }, config: { url: 'https://new.example.test' }, credentialRefs: [] } }]), { timeout: 5000 });
     await screen.unmount();
 });
 
