@@ -337,21 +337,23 @@ export function useDocumentPublicLinkController(input: Readonly<{
     }, [apply, audience, cloudDestination, cloudHosted, isCurrent, request, subject]);
     /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
     const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
-        const current = publication.current;
-        if (!current) return;
+        const active = publication.current;
+        if (!active) return;
         if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
-        ++revision.current;
+        const writing = ++revision.current;
+        const current = () => isCurrent() && writing === revision.current;
         try {
-            const value = await request('artifact.public_link.update', { artifactId: current.subject.id, shareId: current.id,
+            const value = await request('artifact.public_link.update', { artifactId: active.subject.id, shareId: active.id,
                 ...settings, ...(cloudDestination ? { cloudDestination } : {}) });
             if (value === null || !isCurrent()) return;
             const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
             if (issued.current?.shareId === publicShare.id) {
                 issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt };
             }
+            if (!current()) return;
             apply(publicShare);
         } catch (error) {
-            if (isCurrent() && isPublicLinkGone(error)) {
+            if (current() && isPublicLinkGone(error)) {
                 setGone(true);
                 await refreshRef.current();
             }

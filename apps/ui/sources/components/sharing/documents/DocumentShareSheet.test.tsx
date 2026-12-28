@@ -136,6 +136,7 @@ const host = vi.hoisted(() => ({
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     siblingPreviewShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
+    publicUpdateGate: null as Promise<void> | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
     previewReadRequests: 0,
     countPreviewReads: false,
@@ -457,7 +458,9 @@ async function serveHome(): Promise<void> {
                     if (host.publicUpdateError) return Response.json({ error: host.publicUpdateError }, { status: 409 });
                     const { artifactId: _artifactId, ...settings } = request.body as Record<string, unknown>;
                     host.publicShare = { ...host.publicShare!, ...settings, updatedAt: host.publicShare!.updatedAt + 1 };
-                    return Response.json({ publicShare: host.publicShare });
+                    const response = Response.json({ publicShare: host.publicShare });
+                    if (host.publicUpdateGate) await host.publicUpdateGate;
+                    return response;
                 }
                 if (request.method === 'DELETE') {
                     const refusal = signed ? host.signedInDeleteError : host.publicDeleteError;
@@ -2553,6 +2556,35 @@ describe('DocumentShareSheet', () => {
         }, 2, {});
     });
 
+    it('keeps the selected Work link when the previous link settings update answers late', async () => {
+        await withCheckoutWorkLink({}, { commentMode: 'open' }, async screen => {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+            const newer = screen.findByTestId(picker)?.props.accessibilityLabel;
+            await screen.pressByTestIdAsync(picker);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+            await screen.pressByTestIdAsync(picker + ':wf-1');
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).not.toBe(newer));
+
+            const response = createDeferred<void>();
+            host.publicUpdateGate = response.promise;
+            try {
+                await screen.pressByTestIdAsync('document-share-public-link-comments:view_only');
+                await waitForHomeGovernance(() => expect(host.publicShare?.commentMode).toBe('view_only'));
+                await screen.pressByTestIdAsync(picker);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':preview-1')).not.toBeNull());
+                await screen.pressByTestIdAsync(picker + ':preview-1');
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer));
+                await act(async () => { response.resolve(); });
+                await flushHookEffects();
+                expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer);
+            } finally {
+                host.publicUpdateGate = null;
+                response.resolve();
+            }
+        }, 2, {});
+    });
+
     it('checks for the oldest of 100 preview links in one request', async () => {
         await withCheckoutWorkLink({}, { expiresAt: Date.now() - 1 }, async screen => {
             await waitForHomeGovernance(() => {
@@ -3168,6 +3200,44 @@ describe('DocumentShareSheet', () => {
         expect(hook.getCurrent().publicationGone).toBe(true);
         expect(hook.getCurrent().publication).toBeNull();
         expect(hook.getCurrent().shareUrl).toBeNull();
+    });
+
+    it.each([false, true])('late answer of a left link: the kept address and the chosen link stay right (gone: %s)', async gone => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
+        host.publicShare = { id: 'share-a', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null, useCount: 0,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        host.siblingPreviewShare = { ...host.publicShare, id: 'share-b', subject: { kind: 'artifact', id: 'visual' } };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        let listGate: Promise<void> | null = null;
+        const subject = { key: 'work-1', prepare: async () => 'wf-1',
+            list: async () => { await listGate; return [{ artifactId: 'wf-1' }, { artifactId: 'visual' }]; } };
+        const hook = await renderHook(() => useDocumentPublicLinkController({ scope, subject, enabled: true, canManage: true }));
+        await settle();
+        await act(async () => { await hook.getCurrent().selectDesignLink('wf-1'); });
+        const creating = hook.getCurrent().create();
+        await act(async () => { await creating; });
+        const issued = hook.getCurrent().shareUrl;
+        expect(issued).toMatch(/#k=/);
+        const gate = createDeferred<void>();
+        listGate = gate.promise;
+        if (gone) host.publicUpdateError = 'public_share_not_found';
+        let updating!: Promise<unknown>;
+        let selecting!: Promise<void>;
+        await act(async () => {
+            updating = hook.getCurrent().updateComments({ commentMode: 'view_only' }).then(() => 'saved', () => 'refused');
+            selecting = hook.getCurrent().selectDesignLink('visual');
+            await updating;
+        });
+        expect(await updating).toBe(gone ? 'refused' : 'saved');
+        await act(async () => { gate.resolve(); await selecting; });
+        await settle();
+        expect(hook.getCurrent().publication?.id).toBe('share-b');
+        expect(hook.getCurrent().loading).toBe(false);
+        expect(hook.getCurrent().publicationGone).toBe(false);
+        await act(async () => { await hook.getCurrent().selectDesignLink('wf-1'); });
+        if (!gone) expect(hook.getCurrent().publication?.commentMode).toBe('view_only');
+        expect(hook.getCurrent().shareUrl).toBe(issued);
+        await hook.unmount();
     });
 
     it('uses the frozen Work revision for the label and private-edit count on Home and Cloud', async () => {
