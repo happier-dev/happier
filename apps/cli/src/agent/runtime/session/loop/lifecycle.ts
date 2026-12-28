@@ -1117,9 +1117,18 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       } catch (error) {
         transcriptProjectionError = error;
       }
-      if (projectionTurnId && projectionResult?.projected && projectionResult.withdrawnAssistantMessageSeqs?.length) {
+      if (projectionTurnId && message.kind === 'transcript-message-retracted' && projectionResult?.projected) {
+        const withdrawnSequences = projectionResult.withdrawnAssistantMessageSeqs ?? [];
         const sequences = readTurnTranscriptState(projectionTurnId).assistantMessageSeqs;
-        for (const sequence of projectionResult.withdrawnAssistantMessageSeqs) sequences.delete(sequence);
+        for (const sequence of withdrawnSequences) sequences.delete(sequence);
+
+        const snapshots = params.session.getTurnAssistantTextSnapshotStore?.();
+        const snapshot = snapshots?.getCurrentTurnSnapshot();
+        if (snapshot && (snapshot.seq === null
+          ? snapshot.localId !== null && message.messageIds.includes(snapshot.localId)
+          : withdrawnSequences.includes(snapshot.seq))) {
+          snapshots?.clearSnapshot({ turnToken: snapshot.turnToken, reason: 'clear' });
+        }
       }
       if (projectionTurnId && projectionResult?.projected && projectionResult.terminalSourceMessage) {
         readTurnTranscriptState(projectionTurnId).terminalSourceMessage = projectionResult.terminalSourceMessage;
