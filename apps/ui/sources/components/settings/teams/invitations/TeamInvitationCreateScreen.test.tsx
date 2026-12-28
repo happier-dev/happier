@@ -267,13 +267,13 @@ describe('TeamInvitationCreateScreen', () => {
         expect(titles.at(-1)).toBe('teams.invitations.inviteTitle(team=Platform)');
     });
 
-    it('starts only one invitation creation when activated twice before the busy state renders', async () => {
+    it('issues one invitation and shows its role after the draft role changes', async () => {
         let releaseCreate = (): void => {};
         const respondAfter = new Promise<void>((resolve) => { releaseCreate = resolve; });
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATION_CREATE_PATH, {
             body: {
-                invitation: teamInvitationRowFixture(),
+                invitation: teamInvitationRowFixture({ role: 'member' }),
                 joinUrl: 'https://home-a.example/join/token-1',
             },
             respondAfter,
@@ -287,7 +287,14 @@ describe('TeamInvitationCreateScreen', () => {
         });
 
         await vi.waitFor(() => expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(INVITATION_CREATE_PATH)[0]?.input).toMatchObject({ role: 'member' });
+        await screen.pressByTestIdAsync('team-invite-role:guest');
+        expect(screen.findByTestId('team-invite-role:guest')?.props.accessibilityState).toMatchObject({ checked: true });
+
         await act(async () => releaseCreate());
+        await waitForTestId(screen, 'team-invite-copy-link');
+        expect(screen.getTextContent()).toContain('teams.invitations.linkNotice(role=teams.role.member)');
+        expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);
     });
 
     it('exposes delivery and role choices as labeled radio groups with checked state', async () => {

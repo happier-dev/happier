@@ -328,7 +328,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
 
     const body = issued ? (
         <TeamInvitationReadyBody
-            role={role}
+            role={issued.invitation.role}
             joinUrl={issued.joinUrl}
             emailBound={emailBound}
             linkUnavailable={linkUnavailable}
