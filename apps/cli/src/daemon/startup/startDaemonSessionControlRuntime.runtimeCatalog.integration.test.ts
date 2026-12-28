@@ -701,6 +701,10 @@ const getActiveAccountSettingsSnapshotMock = vi.hoisted(() => vi.fn<
         settingsSecretsReadKeys: readonly Uint8Array[];
     }> | null
 >(() => null));
+type FetchSessionByIdMockRequest = Pick<
+    Parameters<typeof import('@/session/transport/http/sessionsHttp').fetchSessionById>[0],
+    'token' | 'sessionId'
+>;
 type FetchSessionByIdCompatMockResult = {
     id: string;
     metadata: string;
@@ -710,7 +714,7 @@ type FetchSessionByIdCompatMockResult = {
     ownerMetadata?: SessionOwnerMetadataEnvelopeV1 | null;
     dataEncryptionKey?: string | null;
 } | null;
-const fetchSessionByIdMock = vi.hoisted(() => vi.fn(async (): Promise<{ id: string; encryptionMode: string } | null> => ({
+const fetchSessionByIdMock = vi.hoisted(() => vi.fn<(request: FetchSessionByIdMockRequest) => Promise<{ id: string; encryptionMode: string } | null>>(async () => ({
     id: 'sess-runtime',
     encryptionMode: 'plain',
 })));
@@ -734,7 +738,7 @@ const fetchSessionsPageMock = vi.hoisted(() => vi.fn(async () => ({
     nextCursor: null,
     hasNext: false,
 })));
-const fetchSessionByIdCompatMock = vi.hoisted(() => vi.fn<(request: Readonly<{ token: string }>) => Promise<FetchSessionByIdCompatMockResult>>(async () => ({
+const fetchSessionByIdCompatMock = vi.hoisted(() => vi.fn<(request: FetchSessionByIdMockRequest) => Promise<FetchSessionByIdCompatMockResult>>(async () => ({
     id: 'sess-gemini-connected',
     metadata: '{}',
     metadataVersion: 1,
