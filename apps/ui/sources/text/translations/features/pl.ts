@@ -23637,6 +23637,19 @@ const Domain_workflowBuiltinTranslations = (() => {
 type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBuiltinTranslations;
 
 const pl: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "Kontynuuj aż do ukończenia", "goal-met": "Jeśli cel został osiągnięty" },
+        'builtin:review-and-converge': { "review-composition": "Wykonaj wybrane kroki przeglądu" },
+        'builtin:plan-with-a-panel': { planners: "Zaplanuj z panelem", "participant-planners": "Zaplanuj z wybranymi uczestnikami", synthesis: "Połącz ustalenia w plan" },
+        'builtin:open-a-pull-request': { "second-opinion": "Poproś o drugą opinię", "second-opinion-disagreed": "Jeśli druga opinia jest inna", "open-pr": "Otwórz pull request" },
+        'builtin:fresh-opinions': { opinions: "Każdy odpowiada samodzielnie", outcomes: "Zbierz odpowiedzi", synthesize: "Podsumuj odpowiedzi" },
+        'builtin:parallel-implementations': { implementations: "Zaimplementuj niezależnie", compare: "Porównaj implementacje i wybierz" },
+        'builtin:answer-and-review': { answer: "Odpowiedz na pytanie", reviewed: "Sprawdź odpowiedź" },
+        'builtin:debate': { rounds: "Przedyskutuj pytanie" },
+        'builtin:repository-review': { "review-composition": "Przeprowadź przegląd według wybranych kroków" },
+        'builtin:review-pull-request': { "resolve-pr": "Znajdź pull request w PR-ach i zgłoszeniach", "observe-pr": "Odczytaj najnowszy commit pull requesta", "quick-prepare": "Przygotuj wybrany pull request", "quick-review": "Szybki przegląd" },
+    },
+    previewInputs: { automationId: "ID automatyzacji", instructions: "Instrukcje" },
     keepGoing: { title: 'Kontynuuj do skutku', description: 'Działa, aż cel zostanie osiągnięty' },
     reviewAndConverge: { title: 'Przejrzyj i uzgodnij', description: 'Przeglądaj, aż recenzenci się zgodzą', apply: 'Zastosuj', verifyAndFix: 'Sprawdź i napraw', verifyOnly: 'Tylko sprawdź', rounds: 'Rundy przed zatrzymaniem', inputs: { engines: "Recenzenci", reviewSession: "Sesja do przeglądu", useJudge: "Niech sędzia rozstrzyga spory", focus: "Na czym się skupić", then: "Po przeglądzie", thenReport: "Zgłoś ustalenia", thenFix: "Popraw zaakceptowane ustalenia" } },
     planWithAPanel: { title: "Panel", description: 'Kilku agentów planuje obok siebie, a plan czeka na twój przegląd.', inputs: { request: 'Prośba', requestPlaceholder: 'Co ma zaplanować panel?', engines: 'Planujący' } },

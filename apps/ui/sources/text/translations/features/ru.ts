@@ -23648,6 +23648,19 @@ const Domain_workflowBuiltinTranslations = (() => {
 type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBuiltinTranslations;
 
 const ru: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "Продолжать до завершения", "goal-met": "Если цель достигнута" },
+        'builtin:review-and-converge': { "review-composition": "Выполнить выбранные шаги проверки" },
+        'builtin:plan-with-a-panel': { planners: "Составить план с группой", "participant-planners": "Составить план с выбранными участниками", synthesis: "Свести предложения в план" },
+        'builtin:open-a-pull-request': { "second-opinion": "Запросить второе мнение", "second-opinion-disagreed": "Если второе мнение расходится с первым", "open-pr": "Открыть запрос на слияние" },
+        'builtin:fresh-opinions': { opinions: "Каждый отвечает самостоятельно", outcomes: "Собрать ответы", synthesize: "Кратко изложить ответы" },
+        'builtin:parallel-implementations': { implementations: "Реализовать независимо", compare: "Сравнить реализации и выбрать" },
+        'builtin:answer-and-review': { answer: "Ответить на вопрос", reviewed: "Проверить ответ" },
+        'builtin:debate': { rounds: "Обсудить вопрос" },
+        'builtin:repository-review': { "review-composition": "Провести проверку по выбранным шагам" },
+        'builtin:review-pull-request': { "resolve-pr": "Найти запрос на слияние в разделе запросов и задач", "observe-pr": "Прочитать последний коммит запроса на слияние", "quick-prepare": "Подготовить выбранный запрос на слияние", "quick-review": "Быстрая проверка" },
+    },
+    previewInputs: { automationId: "ID автоматизации", instructions: "Инструкции" },
     keepGoing: { title: 'Продолжать до готовности', description: 'Продолжает, пока цель не достигнута' },
     reviewAndConverge: { title: 'Проверить и свести', description: 'Проверять, пока рецензенты не согласятся', apply: 'Применить', verifyAndFix: 'Проверить и исправить', verifyOnly: 'Только проверить', rounds: 'Раунды до остановки', inputs: { engines: "Рецензенты", reviewSession: "Сессия для проверки", useJudge: "Пусть судья разрешает споры", focus: "На чём сосредоточиться", then: "После проверки", thenReport: "Передать замечания", thenFix: "Исправить принятые замечания" } },
     planWithAPanel: { title: "Панель", description: 'Несколько агентов планируют параллельно, затем план ждёт вашей проверки.', inputs: { request: 'Запрос', requestPlaceholder: 'Что должна спланировать панель?', engines: 'Планировщики' } },

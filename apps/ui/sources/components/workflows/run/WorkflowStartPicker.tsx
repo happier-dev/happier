@@ -22,7 +22,12 @@ import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from '..
 import { useRepositoryWorkflowCatalog } from '../library/useRepositoryWorkflowCatalog';
 import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, resolveWorkflowProblemPresentation, resolveWorkflowRepositoryCheckoutProblem } from '../presentation/workflowProblemPresentation';
-import { listWorkflowPersonInputs, resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
+import {
+    listWorkflowPersonInputs,
+    resolveWorkflowBuiltinPreviewInputTitle,
+    resolveWorkflowBuiltinPreviewStepName,
+    resolveWorkflowInputTitle,
+} from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
 import { formatTriggerSetSummary } from '../triggers/formatTriggerSummary';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -62,10 +67,11 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** The highlighted pattern itself: what it does, the steps it takes, and what it asks for. */
-function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelection }>) {
+function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelection; builtinId?: BuiltinWorkflowIdV1 }>) {
     const { definition } = props.selection;
+    const { builtinId } = props;
     const inputs = listWorkflowPersonInputs(definition.inputs)
-        .map(resolveWorkflowInputTitle);
+        .map(builtinId === undefined ? resolveWorkflowInputTitle : resolveWorkflowBuiltinPreviewInputTitle);
     return <ScrollView testID={`workflow-start-preview:${props.selection.id}`} contentContainerStyle={styles.preview}>
         <View style={styles.previewHead}>
             <Text style={styles.previewTitle}>{props.selection.name}</Text>
@@ -75,7 +81,10 @@ function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelectio
             <Text style={styles.previewLabel}>{t('workflows.tabs.steps')}</Text>
             {definition.blocks.map((block, index) => <View key={block.id} style={styles.previewStep}>
                 <Text style={styles.previewOrdinal}>{index + 1}</Text>
-                <Text style={styles.previewStepName}>{workflowBlockReferenceLabel(block, t('workflows.start.workflow'))}</Text>
+                <Text style={styles.previewStepName}>
+                    {(builtinId === undefined ? undefined : resolveWorkflowBuiltinPreviewStepName(builtinId, block))
+                        ?? workflowBlockReferenceLabel(block, t('workflows.start.workflow'))}
+                </Text>
             </View>)}
         </View>}
         {inputs.length === 0 ? <Text style={styles.previewMeta}>{t('workflows.start.noInputs')}</Text> : <View style={styles.previewSection}>
@@ -212,11 +221,10 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
         id: entry.workflow, name: entry.title, description: entry.description ?? '', definition: entry.definition,
         source: { kind: 'catalog', workflow: entry.workflow, pluginVersion: entry.version },
     })), [library.pluginWorkflows]);
-    const asks = React.useCallback((definition: WorkflowDefinitionV1) => {
+    const asks = React.useCallback((definition: WorkflowDefinitionV1, title = resolveWorkflowInputTitle) => {
         const asked = listWorkflowPersonInputs(definition.inputs);
         return asked.length === 0 ? t('workflows.start.noInputs')
-            : t('workflows.start.asksFor', { names: asked
-                .map(resolveWorkflowInputTitle).join(', ') });
+            : t('workflows.start.asksFor', { names: asked.map(title).join(', ') });
     }, []);
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'workflow-start-picker', inputPlaceholder: t('workflows.start.search'),
@@ -230,9 +238,9 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 // An unavailable pattern says why in place of what it does; the reason is the line that matters here.
                 id: entry.id, label: entry.name,
                 icon: builtin ? <WorkflowBuiltinMark icon={builtin.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} /> : undefined,
-                subtitle: needsSession ? t('workflows.start.needsSession') : entry.description || asks(entry.definition),
+                subtitle: needsSession ? t('workflows.start.needsSession') : entry.description || asks(entry.definition, resolveWorkflowBuiltinPreviewInputTitle),
                 testID: `workflow-choice:${entry.id}`,
-                detailContent: () => <WorkflowStartPreview selection={entry} />,
+                detailContent: () => <WorkflowStartPreview selection={entry} builtinId={builtin?.id} />,
                 disabled: needsSession,
             }; }) },
             { kind: 'dynamic', id: 'library', title: t('workflows.start.library'),

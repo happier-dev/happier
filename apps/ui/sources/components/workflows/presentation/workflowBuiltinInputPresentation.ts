@@ -1,4 +1,5 @@
 import { getTranslationValue } from '@/text';
+import type { BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
 import {
@@ -7,17 +8,35 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
     workflowInputTitle,
+    type WorkflowBlock,
     type WorkflowInputDefinition,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { formatWorkflowFieldLabel } from './workflowValuePresentation';
+
+function readWorkflowTranslation(key: string): string | undefined {
+    const translation = getTranslationValue(key);
+    return typeof translation === 'string' ? translation : undefined;
+}
+
 export function resolveWorkflowInputCopy(text: PluginLocalizedStringV2): string {
     if (typeof text === 'string') return text;
-    const translation = getTranslationValue(text.key);
-    return resolvePluginLocalizedStringV2Text(text, typeof translation === 'string' ? translation : undefined);
+    return resolvePluginLocalizedStringV2Text(text, readWorkflowTranslation(text.key));
 }
 
 export function resolveWorkflowInputTitle(input: WorkflowInputDefinition): string {
     return workflowInputTitle(input, resolveWorkflowInputCopy);
+}
+
+export function resolveWorkflowBuiltinPreviewStepName(builtinId: BuiltinWorkflowIdV1, block: WorkflowBlock): string | undefined {
+    return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${block.id}`);
+}
+
+export function resolveWorkflowBuiltinPreviewInputTitle(input: WorkflowInputDefinition): string {
+    if (input.presentation?.title !== undefined) return resolveWorkflowInputTitle(input);
+    const key = input.name === 'reviewers' ? 'workflows.builtins.reviewAndConverge.inputs.engines'
+        : `workflows.builtins.previewInputs.${input.name}`;
+    return readWorkflowTranslation(key) ?? formatWorkflowFieldLabel(input.name, resolveWorkflowInputTitle(input));
 }
 
 /**

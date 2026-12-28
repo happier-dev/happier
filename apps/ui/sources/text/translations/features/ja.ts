@@ -23545,6 +23545,19 @@ const Domain_workflowBuiltinTranslations = (() => {
 type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBuiltinTranslations;
 
 const ja: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "完了するまで続ける", "goal-met": "目標を達成した場合" },
+        'builtin:review-and-converge': { "review-composition": "選択したレビュー手順を実行する" },
+        'builtin:plan-with-a-panel': { planners: "パネルで計画を立てる", "participant-planners": "選択した参加者と計画を立てる", synthesis: "計画をまとめる" },
+        'builtin:open-a-pull-request': { "second-opinion": "別の意見を求める", "second-opinion-disagreed": "別の意見と一致しない場合", "open-pr": "プルリクエストを開く" },
+        'builtin:fresh-opinions': { opinions: "全員が個別に回答する", outcomes: "回答を集める", synthesize: "回答を要約する" },
+        'builtin:parallel-implementations': { implementations: "個別に実装する", compare: "実装を比較して選ぶ" },
+        'builtin:answer-and-review': { answer: "質問に答える", reviewed: "回答をレビューする" },
+        'builtin:debate': { rounds: "質問について議論する" },
+        'builtin:repository-review': { "review-composition": "選択した手順でレビューする" },
+        'builtin:review-pull-request': { "resolve-pr": "PRとIssueからプルリクエストを探す", "observe-pr": "プルリクエストの先頭コミットを読み取る", "quick-prepare": "選択したプルリクエストを準備する", "quick-review": "クイックレビュー" },
+    },
+    previewInputs: { automationId: "自動化ID", instructions: "指示" },
     keepGoing: { title: '完了まで続ける', description: '目標を達成するまで続けます' },
     reviewAndConverge: { title: 'レビューして収束', description: 'レビュアーが合意するまでレビュー', apply: '適用', verifyAndFix: '検証して修正', verifyOnly: '検証のみ', rounds: '停止までのラウンド数', inputs: { engines: "レビュアー", reviewSession: "レビューするセッション", useJudge: "意見が割れたら審判に判定してもらう", focus: "重点を置く点", then: "レビューの後", thenReport: "指摘を報告", thenFix: "承認された指摘を修正" } },
     planWithAPanel: { title: "パネル", description: '複数のエージェントが並行して計画し、計画はあなたのレビューを待ちます。', inputs: { request: '依頼内容', requestPlaceholder: 'パネルに何を計画させますか？', engines: '計画するエージェント' } },

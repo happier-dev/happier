@@ -5,6 +5,19 @@ export type WorkflowBuiltinTranslations = typeof en;
 
 
 export const en = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "Keep going until done", "goal-met": "If the goal is met" },
+        'builtin:review-and-converge': { "review-composition": "Run the selected Review steps" },
+        'builtin:plan-with-a-panel': { planners: "Plan with a panel", "participant-planners": "Plan with the selected participants", synthesis: "Synthesize the plan" },
+        'builtin:open-a-pull-request': { "second-opinion": "Ask for a second opinion", "second-opinion-disagreed": "If the second opinion disagrees", "open-pr": "Open a pull request" },
+        'builtin:fresh-opinions': { opinions: "Everyone answers on their own", outcomes: "Collect the answers", synthesize: "Sum up the answers" },
+        'builtin:parallel-implementations': { implementations: "Implement independently", compare: "Compare implementations and choose" },
+        'builtin:answer-and-review': { answer: "Answer the question", reviewed: "Review the answer" },
+        'builtin:debate': { rounds: "Debate the question" },
+        'builtin:repository-review': { "review-composition": "Review with the selected steps" },
+        'builtin:review-pull-request': { "resolve-pr": "Find the pull request in PRs & Issues", "observe-pr": "Read the pull request head", "quick-prepare": "Prepare the selected pull request", "quick-review": "Quick review" },
+    },
+    previewInputs: { automationId: "Automation ID", instructions: "Instructions" },
     keepGoing: { title: BUILTIN_WORKFLOW_TITLES_V1['builtin:keep-going'], description: 'Continues until the goal is met' },
     reviewAndConverge: { title: BUILTIN_WORKFLOW_TITLES_V1['builtin:review-and-converge'], description: 'Review until the reviewers agree', apply: 'Apply', verifyAndFix: 'Verify and fix', verifyOnly: 'Verify only', rounds: 'Rounds before stopping', inputs: { engines: 'Reviewers', reviewSession: 'Session to review', useJudge: 'Let a judge settle disputes', focus: 'What to focus on', then: 'After the review', thenReport: 'Report findings', thenFix: 'Fix accepted findings' } },
     planWithAPanel: { title: BUILTIN_WORKFLOW_TITLES_V1['builtin:plan-with-a-panel'], description: 'Several agents plan side by side, then the plan waits for your review.', inputs: { request: 'Request', requestPlaceholder: 'What should the panel plan?', engines: 'Planners' } },

@@ -23684,6 +23684,19 @@ type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBu
 const en = Shared_workflowBuiltinTranslations.en;
 
 const fr: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "Continuer jusqu’à la fin", "goal-met": "Si l’objectif est atteint" },
+        'builtin:review-and-converge': { "review-composition": "Exécuter les étapes de revue sélectionnées" },
+        'builtin:plan-with-a-panel': { planners: "Planifier avec un groupe", "participant-planners": "Planifier avec les participants sélectionnés", synthesis: "Synthétiser le plan" },
+        'builtin:open-a-pull-request': { "second-opinion": "Demander un deuxième avis", "second-opinion-disagreed": "Si le deuxième avis diverge", "open-pr": "Ouvrir une pull request" },
+        'builtin:fresh-opinions': { opinions: "Chacun répond de son côté", outcomes: "Recueillir les réponses", synthesize: "Résumer les réponses" },
+        'builtin:parallel-implementations': { implementations: "Implémenter indépendamment", compare: "Comparer les implémentations et choisir" },
+        'builtin:answer-and-review': { answer: "Répondre à la question", reviewed: "Relire la réponse" },
+        'builtin:debate': { rounds: "Débattre de la question" },
+        'builtin:repository-review': { "review-composition": "Effectuer la revue avec les étapes sélectionnées" },
+        'builtin:review-pull-request': { "resolve-pr": "Trouver la pull request dans PR et tickets", "observe-pr": "Lire le commit de tête de la pull request", "quick-prepare": "Préparer la pull request sélectionnée", "quick-review": "Revue rapide" },
+    },
+    previewInputs: { automationId: "ID d’automatisation", instructions: "Instructions" },
     keepGoing: { title: 'Continuer jusqu’au bout', description: 'Continue jusqu’à atteindre l’objectif' },
     reviewAndConverge: { title: 'Relire et converger', description: 'Réviser jusqu’à l’accord des relecteurs', apply: 'Appliquer', verifyAndFix: 'Vérifier et corriger', verifyOnly: 'Vérifier uniquement', rounds: 'Tours avant l’arrêt', inputs: { engines: "Relecteurs", reviewSession: "Session à relire", useJudge: "Laisser un juge trancher les désaccords", focus: "Sur quoi se concentrer", then: "Après la relecture", thenReport: "Signaler les constats", thenFix: "Corriger les constats acceptés" } },
     planWithAPanel: { title: "Panel", description: 'Plusieurs agents planifient côte à côte, puis le plan attend ta relecture.', inputs: { request: 'Demande', requestPlaceholder: 'Que doit planifier le panel ?', engines: 'Planificateurs' } },

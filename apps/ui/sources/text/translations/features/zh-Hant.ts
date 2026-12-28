@@ -23506,6 +23506,19 @@ const Domain_workflowBuiltinTranslations = (() => {
 type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBuiltinTranslations;
 
 const zhHant: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "繼續直到完成", "goal-met": "如果已達成目標" },
+        'builtin:review-and-converge': { "review-composition": "執行選取的審查步驟" },
+        'builtin:plan-with-a-panel': { planners: "和小組一起規劃", "participant-planners": "和選取的參與者一起規劃", synthesis: "彙整成計畫" },
+        'builtin:open-a-pull-request': { "second-opinion": "徵求第二意見", "second-opinion-disagreed": "如果第二意見不同", "open-pr": "開啟提取請求" },
+        'builtin:fresh-opinions': { opinions: "各自獨立回答", outcomes: "收集答案", synthesize: "摘要答案" },
+        'builtin:parallel-implementations': { implementations: "獨立實作", compare: "比較實作並選擇" },
+        'builtin:answer-and-review': { answer: "回答問題", reviewed: "審查答案" },
+        'builtin:debate': { rounds: "辯論這個問題" },
+        'builtin:repository-review': { "review-composition": "使用選取的步驟進行審查" },
+        'builtin:review-pull-request': { "resolve-pr": "在提取請求和議題中尋找提取請求", "observe-pr": "讀取提取請求的最新提交", "quick-prepare": "準備選取的提取請求", "quick-review": "快速審查" },
+    },
+    previewInputs: { automationId: "自動化 ID", instructions: "指示" },
     keepGoing: { title: '持續直到完成', description: '持續進行，直到達成目標' },
     reviewAndConverge: { title: '審查並收斂', description: '審查直到審閱者達成共識', apply: '套用', verifyAndFix: '驗證並修復', verifyOnly: '僅驗證', rounds: '停止前的輪數', inputs: { engines: "審閱者", reviewSession: "要審查的工作階段", useJudge: "由裁判解決分歧", focus: "關注重點", then: "審查之後", thenReport: "回報發現", thenFix: "修復已接受的發現" } },
     planWithAPanel: { title: "規劃小組", description: '多個代理並行規劃，然後計畫等待你的審查。', inputs: { request: '請求', requestPlaceholder: '小組應規劃什麼？', engines: '規劃者' } },

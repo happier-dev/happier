@@ -146,9 +146,16 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
-vi.mock('@/text', async () => {
+const workflowPickerLocale = vi.hoisted(() => ({ german: false }));
+vi.mock('@/text', async (importOriginal) => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock();
+  const real = await importOriginal<typeof import('@/text')>();
+  const mock = createTextModuleMock();
+  return {
+    ...mock,
+    getTranslationValue: (key: string) => workflowPickerLocale.german ? real.getTranslationValue(key, 'de') : mock.getTranslationValue(key),
+    tLoose: (key: string) => workflowPickerLocale.german ? String(real.getTranslationValue(key, 'de') ?? key) : mock.tLoose(key),
+  };
 });
 
 let previousState = storage.getState();
@@ -588,6 +595,32 @@ describe('WorkflowStartPicker plugin workflows', () => {
       ]),
     );
   });
+  it('shows German step and input names in the highlighted Review and Converge template', async () => {
+    const locale = await vi.importActual<typeof import('@/text')>('@/text');
+    await locale.preloadTranslations('de');
+    workflowPickerLocale.german = true;
+    try {
+      const picker = await renderScreen(
+        <WorkflowStartPicker onSelectReference={() => {}} onRequestClose={() => {}} maxHeight={600} />,
+      );
+      await act(async () => {
+        picker.findByTestId('selection-list')?.props.onLayout?.({
+          nativeEvent: { layout: { width: 900, height: 600, x: 0, y: 0 } },
+        });
+      });
+      const preview = picker.findByTestId('workflow-start-preview:builtin:review-and-converge');
+      expect(preview).not.toBeNull();
+      const copy = preview ? picker.getTextContent(preview) : '';
+      expect(copy).toContain('Prüfen & angleichen');
+      expect(copy).toContain('Die ausgewählten Prüfschritte ausführen');
+      expect(copy).toContain('Prüfende');
+      expect(copy).not.toContain('Run the selected Review steps');
+      expect(copy).not.toContain('Reviewers');
+    } finally {
+      workflowPickerLocale.german = false;
+    }
+  });
+
   it('says why a built-in cannot start here instead of only greying it', async () => {
     const screen = await renderScreen(
       <WorkflowStartPicker onSelect={() => {}} onRequestClose={() => {}} maxHeight={600} />,

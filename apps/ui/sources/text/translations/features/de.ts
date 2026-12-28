@@ -23124,6 +23124,19 @@ const Domain_workflowBuiltinTranslations = (() => {
 type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBuiltinTranslations;
 
 const de: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "Weitermachen bis fertig", "goal-met": "Wenn das Ziel erreicht ist" },
+        'builtin:review-and-converge': { "review-composition": "Die ausgewählten Prüfschritte ausführen" },
+        'builtin:plan-with-a-panel': { planners: "Mit einem Gremium planen", "participant-planners": "Mit den ausgewählten Teilnehmenden planen", synthesis: "Den Plan zusammenführen" },
+        'builtin:open-a-pull-request': { "second-opinion": "Eine zweite Meinung einholen", "second-opinion-disagreed": "Wenn die zweite Meinung abweicht", "open-pr": "Pull-Request öffnen" },
+        'builtin:fresh-opinions': { opinions: "Alle antworten unabhängig", outcomes: "Antworten sammeln", synthesize: "Antworten zusammenfassen" },
+        'builtin:parallel-implementations': { implementations: "Unabhängig implementieren", compare: "Implementierungen vergleichen und auswählen" },
+        'builtin:answer-and-review': { answer: "Die Frage beantworten", reviewed: "Die Antwort prüfen" },
+        'builtin:debate': { rounds: "Die Frage diskutieren" },
+        'builtin:repository-review': { "review-composition": "Mit den ausgewählten Schritten prüfen" },
+        'builtin:review-pull-request': { "resolve-pr": "Den Pull-Request in Pull-Requests & Issues finden", "observe-pr": "Den Head des Pull-Requests lesen", "quick-prepare": "Den ausgewählten Pull-Request vorbereiten", "quick-review": "Schnellprüfung" },
+    },
+    previewInputs: { automationId: "Automatisierungs-ID", instructions: "Anweisungen" },
     keepGoing: { title: 'Weitermachen bis fertig', description: 'Läuft weiter, bis das Ziel erreicht ist' },
     reviewAndConverge: { title: 'Prüfen & angleichen', description: 'Prüfen, bis die Prüfer sich einig sind', apply: 'Anwenden', verifyAndFix: 'Prüfen und beheben', verifyOnly: 'Nur prüfen', rounds: 'Runden bis zum Stopp', inputs: { engines: "Prüfende Agenten", reviewSession: "Zu prüfende Session", useJudge: "Streitfälle von einem Schiedsrichter klären lassen", focus: "Worauf der Fokus liegt", then: "Nach der Prüfung", thenReport: "Befunde melden", thenFix: "Akzeptierte Befunde beheben" } },
     planWithAPanel: { title: "Gremium", description: 'Mehrere Agenten planen nebeneinander, dann wartet der Plan auf deine Prüfung.', inputs: { request: 'Anfrage', requestPlaceholder: 'Was soll das Gremium planen?', engines: 'Planende Agenten' } },

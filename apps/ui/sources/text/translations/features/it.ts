@@ -23609,6 +23609,19 @@ const Domain_workflowBuiltinTranslations = (() => {
 type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBuiltinTranslations;
 
 const it: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "Continua fino al termine", "goal-met": "Se l’obiettivo è raggiunto" },
+        'builtin:review-and-converge': { "review-composition": "Esegui i passaggi di revisione selezionati" },
+        'builtin:plan-with-a-panel': { planners: "Pianifica con un gruppo", "participant-planners": "Pianifica con i partecipanti selezionati", synthesis: "Sintetizza il piano" },
+        'builtin:open-a-pull-request': { "second-opinion": "Chiedi un secondo parere", "second-opinion-disagreed": "Se il secondo parere è diverso", "open-pr": "Apri una pull request" },
+        'builtin:fresh-opinions': { opinions: "Ognuno risponde per conto proprio", outcomes: "Raccogli le risposte", synthesize: "Riassumi le risposte" },
+        'builtin:parallel-implementations': { implementations: "Implementa in modo indipendente", compare: "Confronta le implementazioni e scegli" },
+        'builtin:answer-and-review': { answer: "Rispondi alla domanda", reviewed: "Rivedi la risposta" },
+        'builtin:debate': { rounds: "Discuti la domanda" },
+        'builtin:repository-review': { "review-composition": "Rivedi con i passaggi selezionati" },
+        'builtin:review-pull-request': { "resolve-pr": "Trova la pull request in PR e issue", "observe-pr": "Leggi il commit di testa della pull request", "quick-prepare": "Prepara la pull request selezionata", "quick-review": "Revisione rapida" },
+    },
+    previewInputs: { automationId: "ID automazione", instructions: "Istruzioni" },
     keepGoing: { title: 'Continua fino alla fine', description: 'Continua finché l’obiettivo non è raggiunto' },
     reviewAndConverge: { title: 'Revisiona e converge', description: 'Rivedi finché i revisori non sono d’accordo', apply: 'Applica', verifyAndFix: 'Verifica e correggi', verifyOnly: 'Solo verifica', rounds: 'Cicli prima di fermarsi', inputs: { engines: "Revisori", reviewSession: "Sessione da revisionare", useJudge: "Lascia che un giudice risolva i disaccordi", focus: "Su cosa concentrarsi", then: "Dopo la revisione", thenReport: "Segnala i rilievi", thenFix: "Correggi i rilievi accettati" } },
     planWithAPanel: { title: "Panel", description: 'Più agenti pianificano affiancati, poi il piano attende la tua revisione.', inputs: { request: 'Richiesta', requestPlaceholder: 'Cosa deve pianificare il panel?', engines: 'Pianificatori' } },

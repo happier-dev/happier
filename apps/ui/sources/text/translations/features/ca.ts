@@ -23624,6 +23624,19 @@ type WorkflowBuiltinTranslations = Shared_workflowBuiltinTranslations.WorkflowBu
 const en = Shared_workflowBuiltinTranslations.en;
 
 const ca: WorkflowBuiltinTranslations = {
+    previewSteps: {
+        'builtin:keep-going': { turns: "Continua fins a acabar", "goal-met": "Si s’assoleix l’objectiu" },
+        'builtin:review-and-converge': { "review-composition": "Executa els passos de revisió seleccionats" },
+        'builtin:plan-with-a-panel': { planners: "Planifica amb un grup", "participant-planners": "Planifica amb els participants seleccionats", synthesis: "Sintetitza el pla" },
+        'builtin:open-a-pull-request': { "second-opinion": "Demana una segona opinió", "second-opinion-disagreed": "Si la segona opinió no hi està d’acord", "open-pr": "Obre una sol·licitud de canvis" },
+        'builtin:fresh-opinions': { opinions: "Tothom respon pel seu compte", outcomes: "Recull les respostes", synthesize: "Resumeix les respostes" },
+        'builtin:parallel-implementations': { implementations: "Implementa de manera independent", compare: "Compara les implementacions i tria" },
+        'builtin:answer-and-review': { answer: "Respon la pregunta", reviewed: "Revisa la resposta" },
+        'builtin:debate': { rounds: "Debat la pregunta" },
+        'builtin:repository-review': { "review-composition": "Revisa amb els passos seleccionats" },
+        'builtin:review-pull-request': { "resolve-pr": "Troba la sol·licitud de canvis a Sol·licituds i incidències", "observe-pr": "Llegeix el commit de capçalera de la sol·licitud de canvis", "quick-prepare": "Prepara la sol·licitud de canvis seleccionada", "quick-review": "Revisió ràpida" },
+    },
+    previewInputs: { automationId: "ID de l’automatització", instructions: "Instruccions" },
     keepGoing: { title: 'Continua fins acabar', description: 'Continua fins que s’assoleix l’objectiu' },
     reviewAndConverge: { title: 'Revisa i convergeix', description: 'Revisa fins que els revisors hi estiguin d’acord', apply: 'Aplica', verifyAndFix: 'Verifica i corregeix', verifyOnly: 'Només verifica', rounds: 'Rondes abans d’aturar-se', inputs: { engines: "Revisors", reviewSession: "Sessió a revisar", useJudge: "Deixa que un jutge resolgui les disputes", focus: "En què centrar-se", then: "Després de la revisió", thenReport: "Informa de les troballes", thenFix: "Corregeix les troballes acceptades" } },
     planWithAPanel: { title: "Panell", description: 'Diversos agents planifiquen en paral·lel i el pla espera la teva revisió.', inputs: { request: 'Petició', requestPlaceholder: 'Què ha de planificar el panell?', engines: 'Planificadors' } },
