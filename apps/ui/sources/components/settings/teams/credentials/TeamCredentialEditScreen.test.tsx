@@ -1424,6 +1424,21 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(screen.getTextContent()).not.toContain(t('teams.credentials.edit.conflict'));
     });
 
+    it.each([
+        { placement: null, reason: 'Runs through: Not chosen' },
+        { placement: { kind: 'machine', machineId: 'machine-broker' }, reason: 'can’t be reached right now' },
+    ] as const)('says why a shared credential can’t run through Happier yet ($reason)', async ({ placement, reason }) => {
+        const { screen, serverId } = await renderEditor({ section: 'access', resourceOverrides: { brokerPlacement: placement } });
+        harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { status: 409, body: { error: 'broker_unavailable' } });
+
+        await screen.pressByTestIdAsync('team-credential-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(reason));
+        expect(routerBack).not.toHaveBeenCalled();
+    });
+
     it('shows a focused Access save refusal, which the full editor’s name group could never render', async () => {
         const { screen, serverId } = await renderEditor({ section: 'access' });
         harness.answer(serverId, CREDENTIAL_UPDATE_PATH, {

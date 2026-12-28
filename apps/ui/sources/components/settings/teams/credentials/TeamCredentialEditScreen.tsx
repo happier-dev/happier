@@ -634,7 +634,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         busy={busy}
                     />
                     {requestPolicySupport.status !== 'ready' ? <ItemGroup description={requestPolicySupport.error
-                        ? credentialFailureMessage(requestPolicySupport.error)
+                        ? credentialFailureMessage(requestPolicySupport.error, brokerPlacement)
                         : undefined}>
                     <Item
                         testID={requestPolicySupport.status === 'error'
@@ -763,7 +763,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                     onApprovalSucceeded: finishSave,
                                     onApprovalFailed: (code) => {
                                         if (currentTargetKey.current !== requestedTargetKey) return;
-                                        refused(code, credentialApprovalFailureMessage(code));
+                                        refused(code, credentialApprovalFailureMessage(code, brokerPlacement));
                                     },
                                 },
                             });
@@ -774,7 +774,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                             }
                             // The Home named this refusal; the screen shows
                             // the recovery that refusal actually implies.
-                            refused(outcome.failure.code, credentialFailureMessage(outcome.failure));
+                            refused(outcome.failure.code, credentialFailureMessage(outcome.failure, brokerPlacement));
                         } catch (cause) {
                             if (currentTargetKey.current !== requestedTargetKey) return;
                             if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration);

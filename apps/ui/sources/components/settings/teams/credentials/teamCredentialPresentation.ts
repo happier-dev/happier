@@ -511,7 +511,11 @@ export function credentialExternalApiFailureLabel(failure: Pick<HomeDomainFailur
     return credentialExternalApiUnavailableLabel(refusal.success ? refusal.data.externalApiUnavailableReason ?? 'feature_disabled' : 'feature_disabled');
 }
 
-export function credentialFailureMessage(failure: HomeDomainFailure<string>): string | null {
+export function credentialFailureMessage(
+    failure: HomeDomainFailure<string>,
+    /** Where the refused change was to run; `null` when nobody has chosen a machine. */
+    brokerPlacement?: TeamCredentialBrokerPlacementV1 | null,
+): string | null {
     const reconnect = teamCredentialReconnectPresentation(failure.code);
     if (reconnect) return reconnect.message;
     switch (failure.code) {
@@ -536,6 +540,7 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
         case 'model_not_allowed':
             return t('session.pendingMessages.admissionRejected.modelNotGranted');
         case 'broker_unavailable':
+            if (brokerPlacement === null) return `${t('teams.credentials.detail.brokerLabel')}: ${t('teams.credentials.detail.brokerNotChosen')}`;
             return t('teams.credentials.errors.brokerUnavailable');
         case 'source_owner_required':
             return t('teams.credentials.errors.sourceOwnerRequired');
@@ -595,8 +600,10 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
  * code arriving late, so it reads in exactly the same words it would have had
  * the approval not been required.
  */
-export function credentialApprovalFailureMessage(code: string): string | null {
-    return credentialFailureMessage({ kind: 'unknown', retryable: false, code });
+export function credentialApprovalFailureMessage(
+    code: string, brokerPlacement?: TeamCredentialBrokerPlacementV1 | null,
+): string | null {
+    return credentialFailureMessage({ kind: 'unknown', retryable: false, code }, brokerPlacement);
 }
 
 /** Ending a share: when the sharer's own list can't be updated, the share stays. */
