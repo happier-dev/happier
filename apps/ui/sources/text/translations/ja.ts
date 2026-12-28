@@ -22368,7 +22368,7 @@ settingsSession: {
       restoreCheck: "バックアップを確認",
       restoreConfirm: "データを置き換え",
       restoreRestored: ({ name }: { name: string }) => `${name} のデータを復元しました`,
-      restoreRolledBack: "復元が完了しなかったため、データは元の状態に戻されました",
+      restoreRolledBack: "復元は完了しませんでした。アプリは復元前のデータを使用しています。",
       restoreUnknown: "データが置き換えられたかどうか Happier で確認できませんでした",
       restoreNotActivated: "復元に失敗しました。データは変更されていません。",
       restoreCheckWriters: "データに書き込むサービスが稼働しているか確認してください。",

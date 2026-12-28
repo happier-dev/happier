@@ -22267,7 +22267,7 @@ settingsSession: {
       restoreCheck: "Sprawdź kopię",
       restoreConfirm: "Zastąp dane",
       restoreRestored: ({ name }: { name: string }) => `Dane ${name} zostały przywrócone`,
-      restoreRolledBack: "Przywracanie nie zakończyło się, więc dane wróciły do poprzedniego stanu",
+      restoreRolledBack: "Przywracanie nie zakończyło się. Aplikacja używa danych sprzed przywracania.",
       restoreUnknown: "Happier nie mógł potwierdzić, czy dane zostały zastąpione",
       restoreNotActivated: "Przywracanie nie powiodło się. Twoje dane nie uległy zmianie.",
       restoreCheckWriters: "Sprawdź, czy usługi zapisujące dane są uruchomione.",

@@ -22331,7 +22331,7 @@ settingsSession: {
       restoreCheck: "Vérifier la sauvegarde",
       restoreConfirm: "Remplacer les données",
       restoreRestored: ({ name }: { name: string }) => `Les données de ${name} sont restaurées`,
-      restoreRolledBack: "La restauration n’a pas abouti, les données ont donc été remises en l’état",
+      restoreRolledBack: "La restauration n’a pas abouti. L’application utilise les données d’avant la restauration.",
       restoreUnknown: "Happier n’a pas pu confirmer si les données ont été remplacées",
       restoreNotActivated: "La restauration a échoué. Vos données sont intactes.",
       restoreCheckWriters: "Vérifiez que les services qui écrivent dans vos données sont en cours d’exécution.",

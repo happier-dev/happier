@@ -24875,7 +24875,7 @@ const enProjects = {
       restoreCheck: "Check backup",
       restoreConfirm: "Replace data",
       restoreRestored: ({ name }: { name: string }) => `${name}’s data is restored`,
-      restoreRolledBack: "The restore didn’t finish, so the data was put back as it was",
+      restoreRolledBack: "The restore didn’t finish. The app uses its data from before the restore.",
       restoreUnknown: "Happier couldn’t confirm whether the data was replaced",
       restoreNotActivated: "Restore failed. Your data is unchanged.",
       restoreCheckWriters: "Check that the services that write to your data are running.",

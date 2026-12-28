@@ -22079,7 +22079,7 @@ settingsSession: {
       restoreCheck: "检查备份",
       restoreConfirm: "替换数据",
       restoreRestored: ({ name }: { name: string }) => `${name} 的数据已恢复`,
-      restoreRolledBack: "恢复未完成，数据已还原为原样",
+      restoreRolledBack: "恢复未完成。应用正在使用恢复前的数据。",
       restoreUnknown: "Happier 无法确认数据是否已被替换",
       restoreNotActivated: "恢复失败。你的数据没有发生变化。",
       restoreCheckWriters: "请检查向数据写入的服务是否正在运行。",

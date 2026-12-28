@@ -22454,7 +22454,7 @@ settingsSession: {
       restoreCheck: "Verifica backup",
       restoreConfirm: "Sostituisci dati",
       restoreRestored: ({ name }: { name: string }) => `I dati di ${name} sono ripristinati`,
-      restoreRolledBack: "Il ripristino non è terminato, quindi i dati sono tornati com’erano",
+      restoreRolledBack: "Il ripristino non è terminato. L’app usa i dati di prima del ripristino.",
       restoreUnknown: "Happier non è riuscito a confermare se i dati sono stati sostituiti",
       restoreNotActivated: "Il ripristino non è riuscito. I tuoi dati sono invariati.",
       restoreCheckWriters: "Verifica che i servizi che scrivono nei tuoi dati siano in esecuzione.",

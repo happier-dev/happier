@@ -22564,7 +22564,7 @@ settingsSession: {
       restoreCheck: "Backup prüfen",
       restoreConfirm: "Daten ersetzen",
       restoreRestored: ({ name }: { name: string }) => `Die Daten von ${name} sind wiederhergestellt`,
-      restoreRolledBack: "Die Wiederherstellung wurde nicht abgeschlossen, daher wurden die Daten zurückgesetzt",
+      restoreRolledBack: "Die Wiederherstellung wurde nicht abgeschlossen. Die App verwendet die Daten von vor der Wiederherstellung.",
       restoreUnknown: "Happier konnte nicht bestätigen, ob die Daten ersetzt wurden",
       restoreNotActivated: "Die Wiederherstellung ist fehlgeschlagen. Deine Daten sind unverändert.",
       restoreCheckWriters: "Prüfe, ob die Dienste laufen, die in den Datenbestand schreiben.",

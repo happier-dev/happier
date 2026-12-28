@@ -22549,7 +22549,7 @@ settingsSession: {
       restoreCheck: "Verificar backup",
       restoreConfirm: "Substituir dados",
       restoreRestored: ({ name }: { name: string }) => `Os dados de ${name} foram restaurados`,
-      restoreRolledBack: "O restauro não terminou, por isso os dados voltaram ao que eram",
+      restoreRolledBack: "O restauro não terminou. A aplicação usa os dados de antes do restauro.",
       restoreUnknown: "O Happier não conseguiu confirmar se os dados foram substituídos",
       restoreNotActivated: "A restauração falhou. Seus dados não foram alterados.",
       restoreCheckWriters: "Confira se os serviços que gravam seus dados estão em execução.",
