@@ -618,7 +618,7 @@ describe('AgentStateRequestStore', () => {
                 await publish('tool-approval', { toolName: 'Write' }),
             ];
             let release!: (applied: boolean) => void;
-            const answer = store.withRunRequestApplication(applying, () => new Promise(resolve => { release = resolve; }));
+            const answer = store.withRequestApplication(applying, store.captureRequestApplication(applying)!, () => new Promise(resolve => { release = resolve; }));
             try {
                 await store.cancelRunRequests(runId, { occurrenceId, turnId });
                 expect(Object.keys(session.agentState.requests!).sort()).toEqual([applying, ...retained].sort());
@@ -829,6 +829,47 @@ describe('AgentStateRequestStore', () => {
         await pending;
         expect(session.agentState.completedRequests?.['live-question'])
             .toMatchObject({ status: 'canceled', reason: 'Session archived' });
+        store.dispose();
+    });
+
+    it.each(['accepted', 'refused'] as const)('settles an already dispatched answer across Archive when the native application is %s', async outcome => {
+        class ArchivingSession extends FakeSession {
+            archivedAt: number | null = null;
+            getArchivedAtSnapshot() { return this.archivedAt; }
+        }
+        const session = new ArchivingSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Test]' });
+        const owner = new PermissionRequestCoordinator<string>({ store });
+        const pending = owner.requestDecision({ requestId: 'live-question', toolName: 'AskUserQuestion',
+            toolInput: {}, createdAt: 1 }).catch(() => null);
+        const context = owner.getResponseContext('live-question')!;
+        let admit!: () => void;
+        const dispatched = new Promise<void>(resolve => { admit = resolve; });
+        const nativeRefusal = new Error('The native application refused the answer');
+        let acknowledge!: () => void;
+        const acknowledgement = new Promise<void>(resolve => { acknowledge = resolve; });
+        const completed = owner.completeResponse({ context, completion: { result: 'answer',
+            completedRequest: { status: 'approved', decision: 'approved' } },
+            acknowledgeDecisionApplication: async () => {
+                admit();
+                await acknowledgement;
+                if (outcome === 'refused') throw nativeRefusal;
+            } });
+        await dispatched;
+
+        session.archivedAt = 42;
+        await store.reconcileSessionArchive();
+        const whileApplying = session.agentState.requests?.['live-question'];
+        acknowledge();
+        if (outcome === 'accepted') await expect(completed).resolves.toBe(true);
+        else await expect(completed).rejects.toBe(nativeRefusal);
+        expect(whileApplying).toBeDefined();
+        expect(session.agentState.completedRequests?.['live-question'])
+            .toMatchObject(outcome === 'accepted'
+                ? { status: 'approved', decision: 'approved' }
+                : { status: 'canceled', reason: 'Session archived' });
+        if (outcome === 'refused') await owner.cancelAll('Session archived');
+        await pending;
         store.dispose();
     });
 

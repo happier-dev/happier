@@ -128,7 +128,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         owner?: PermissionRequestOwner | null;
     }>): void | Promise<void>;
     captureRequestApplication?(requestId: string, expected?: AgentStateOutstandingRequest): AgentStateRequestApplication | null;
-    withRunRequestApplication?(requestId: string, apply: () => Promise<boolean>): Promise<boolean>;
+    withRequestApplication?(requestId: string, application: AgentStateRequestApplication, apply: () => Promise<boolean>): Promise<boolean>;
     readAppliedCompletion?(params: AgentStateRequestCompletion): AppliedRequestCompletion | null;
     recoverAppliedCompletions?(): Promise<void>;
     completeRequest(params: Readonly<{
@@ -826,8 +826,8 @@ export class PermissionRequestCoordinator<TResult> {
                         // The stored grants are masked; the raw completion takes the same stored form.
                         && entry.withAdmittingSession(() => isSameAgentStateCompletedGrant(completed, expected));
                 };
-                return application && this.store.withRunRequestApplication
-                    ? await entry.withAdmittingSession(() => this.store.withRunRequestApplication!(entry.requestId, applyAndPersist))
+                return application && this.store.withRequestApplication
+                    ? await entry.withAdmittingSession(() => this.store.withRequestApplication!(entry.requestId, application, applyAndPersist))
                     : await applyAndPersist();
             });
             entry.completionPersistence = completionPersistence;
@@ -872,8 +872,8 @@ export class PermissionRequestCoordinator<TResult> {
             });
             return persisted !== false;
         };
-        return application && this.store.withRunRequestApplication
-            ? await this.store.withRunRequestApplication(context.requestId, applyAndPersist)
+        return application && this.store.withRequestApplication
+            ? await this.store.withRequestApplication(context.requestId, application, applyAndPersist)
             : await applyAndPersist();
     }
 

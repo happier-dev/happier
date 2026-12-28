@@ -539,7 +539,10 @@ export class AgentStateRequestStore {
         cancel: () => void;
     }>>();
     private unsubscribeHomeSaving: (() => void) | null = null;
-    private readonly applyingRunResponses = new Map<string, { retirement?: RunRequestRetirement }>();
+    private readonly applyingResponses = new Map<string, {
+        application: AgentStateRequestApplication;
+        retirement?: RunRequestRetirement | { archive: () => Promise<unknown> };
+    }>();
     private appliedCompletionOwner: AgentStateRequestStore = this;
     private appliedCompletions = new Map<string, RetainedAppliedCompletion>();
     private target: AgentStateRequestPersistenceOwner;
@@ -664,11 +667,13 @@ export class AgentStateRequestStore {
             if (this.session !== session) return;
             const cancelledTurnIds = new Set(projection?.turns.filter(turn => turn.status === 'cancelled').map(turn => turn.turnId));
             if (cancelledTurnIds.size > 0) await this.cancelRequests({ cancelledTurnIds,
-                reason: 'Question turn cancelled', decision: 'abort', requestIds: [] });
+                reason: 'Question turn cancelled', decision: 'abort', requestIds: [], archive: true });
             return;
         }
         if (this.archiveCleanup) return await this.archiveCleanup;
-        const cleanup = this.cancelAllRequests({ reason: 'Session archived', decision: 'abort', requestIds: [] }).then(() => undefined);
+        const cleanup = this.cancelSessionRequests({
+            reason: 'Session archived', decision: 'abort', requestIds: [], archive: true,
+        }).then(() => undefined);
         this.archiveCleanup = cleanup;
         try { await cleanup; }
         finally { if (this.archiveCleanup === cleanup) this.archiveCleanup = null; }
@@ -689,21 +694,28 @@ export class AgentStateRequestStore {
     }
 
     /** An in-flight native answer owns the request until it is saved or the application fails. */
-    async withRunRequestApplication(requestId: string, apply: () => Promise<boolean>): Promise<boolean> {
+    async withRequestApplication(requestId: string, application: AgentStateRequestApplication, apply: () => Promise<boolean>): Promise<boolean> {
         const runId = readRunScopedExecutionPermissionRequestIdentity(requestId)?.runId;
-        if (!runId) return await apply();
-        if (this.applyingRunResponses.has(requestId)) return false;
-        const applying: { retirement?: RunRequestRetirement } = {};
-        this.applyingRunResponses.set(requestId, applying);
+        if (!runId && !isStoredQuestion(application.pending)) return await apply();
+        const scopeId = this.target.scopeId;
+        if (this.applyingResponses.has(requestId)) return false;
+        const applying: NonNullable<ReturnType<typeof this.applyingResponses.get>> = { application };
+        this.applyingResponses.set(requestId, applying);
         let completed = false;
         try {
             completed = await apply();
             return completed;
         } finally {
-            this.applyingRunResponses.delete(requestId);
-            if (applying.retirement && !completed) await this.cancelRunRequests(runId, applying.retirement.turn).catch(() => {
-                logger.warnLocalFile(`${this.logPrefix} Run request settlement failed`, { runId });
-            });
+            this.applyingResponses.delete(requestId);
+            const retirement = applying.retirement;
+            if (retirement && !completed && this.target.scopeId === scopeId) {
+                try {
+                    if ('archive' in retirement) await retirement.archive();
+                    else if (runId) await this.cancelRunRequests(runId, retirement.turn);
+                } catch {
+                    logger.warnLocalFile(`${this.logPrefix} Request retirement after native application failed`, { requestId });
+                }
+            }
         }
     }
 
@@ -1308,7 +1320,7 @@ export class AgentStateRequestStore {
                 if (dispatch) {
                     // This target owns the native application. Refusal leaves the same
                     // outstanding occurrence answerable; only a positive ACK completes it.
-                    return await this.withRunRequestApplication(params.requestId, async () =>
+                    return await this.withRequestApplication(params.requestId, application, async () =>
                         await apply(dispatch) === true
                         && await this.completeRequest({ ...acknowledged, applicationAcknowledged: application }));
                 }
@@ -1398,7 +1410,7 @@ export class AgentStateRequestStore {
             && !matchesOutstandingRequestOccurrence(existingEntry, params.expectedQuestionOccurrence)) {
             return { state: currentState };
         }
-        if (this.isSessionArchived() && params.status !== 'canceled'
+        if (this.isSessionArchived() && !params.applicationAcknowledged && params.status !== 'canceled'
             && (existingEntry ? isStoredQuestion(existingEntry)
                 : params.fallback && isAgentStructuredQuestionRequest(params.fallback))) {
             return { state: currentState };
@@ -1653,6 +1665,10 @@ export class AgentStateRequestStore {
         decision?: string;
         requestIds: readonly string[];
     }>): Promise<readonly AgentStateRequestCancellation[]> {
+        return await this.cancelSessionRequests(params);
+    }
+
+    private async cancelSessionRequests(params: Parameters<AgentStateRequestStore['cancelRequests']>[0]): Promise<readonly AgentStateRequestCancellation[]> {
         const canceled = await this.cancelRequests(params);
         if (!params.preserveQuestions && this.session?.clearQuestionWaitTurn) {
             // The completed occurrence retains the exact source Turn after a host
@@ -1711,12 +1727,25 @@ export class AgentStateRequestStore {
         turnId?: string;
         source?: string;
         cancelledTurnIds?: ReadonlySet<string>;
+        archive?: true;
+        expectedApplication?: { requestId: string; application: AgentStateRequestApplication };
         observedRetirement?: true;
     }>): Promise<readonly AgentStateRequestCancellation[]> {
         const completedRequestsById = new Map<string, AgentStateRequestCancellation>();
         const isSelected = (id: string, entry: Readonly<Record<string, unknown>>) => {
-            if (params.cancelledTurnIds) return typeof entry.turnId === 'string'
-                && params.cancelledTurnIds.has(entry.turnId) && isStoredQuestion(entry);
+            if (params.expectedApplication && (params.expectedApplication.requestId !== id
+                || !pendingIdentityEquals(entry, params.expectedApplication.application.pending))) return false;
+            if (params.cancelledTurnIds && (typeof entry.turnId !== 'string'
+                || !params.cancelledTurnIds.has(entry.turnId) || !isStoredQuestion(entry))) return false;
+            const candidate = this.applyingResponses.get(id);
+            const applying = candidate && pendingIdentityEquals(entry, candidate.application.pending) ? candidate : undefined;
+            if (params.archive && applying && isStoredQuestion(entry)) {
+                applying.retirement ??= { archive: () => {
+                    const exact = { ...params, expectedApplication: { requestId: id, application: applying.application } };
+                    return exact.cancelledTurnIds ? this.cancelRequests(exact) : this.cancelSessionRequests(exact);
+                } };
+                return false;
+            }
             if (params.scope === 'foreground' && readRunScopedExecutionPermissionRequestIdentity(id)) return false;
             if (typeof params.scope === 'object') {
                 const identity = readRunScopedExecutionPermissionRequestIdentity(id);
@@ -1726,8 +1755,9 @@ export class AgentStateRequestStore {
                     || !isStoredQuestion(entry))) return false;
                 // Provider delivery can end the turn or Run before its answer is saved. Its
                 // completion owns this row until it either saves or releases it.
-                const applying = this.applyingRunResponses.get(id);
-                if (applying && (!turn || !applying.retirement)) applying.retirement = { turn };
+                if (applying && (!applying.retirement || (!turn && !('archive' in applying.retirement)))) {
+                    applying.retirement = { turn };
+                }
                 return !applying && !this.appliedCompletions.has(id);
             }
             if (params.preserveQuestions && isDurableAgentStructuredQuestionRequest(readStoredQuestionClassification(entry))) return false;

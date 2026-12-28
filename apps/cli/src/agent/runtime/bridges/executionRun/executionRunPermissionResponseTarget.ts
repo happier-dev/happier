@@ -21,7 +21,7 @@ export type ExecutionRunPermissionRequestStore = Readonly<
   & Partial<Pick<AgentStateRequestStore,
     'rebindPersistenceTargetFrom' | 'listOutstandingRequests' | 'readOutstandingRequest'
     | 'publishRequestAndWait' | 'completeRequest' | 'retireCompletedRequestsForTurn' | 'cancelRunRequests'
-    | 'captureRequestApplication' | 'withRunRequestApplication' | 'readAppliedCompletion' | 'recoverAppliedCompletions' | 'subscribeToRunRequestChanges'
+    | 'captureRequestApplication' | 'withRequestApplication' | 'readAppliedCompletion' | 'recoverAppliedCompletions' | 'subscribeToRunRequestChanges'
     | 'hasPermissionResponseClaim'>>
 >;
 
@@ -46,8 +46,8 @@ export function observeExecutionRunPermissionStore(
   return {
     ...(store.hasPermissionResponseClaim ? { hasPermissionResponseClaim: (id) => store.hasPermissionResponseClaim!(id) } : {}),
     ...(store.captureRequestApplication ? { captureRequestApplication: (id) => store.captureRequestApplication!(id) } : {}),
-    ...(store.withRunRequestApplication ? {
-      withRunRequestApplication: (id, apply) => store.withRunRequestApplication!(id, apply),
+    ...(store.withRequestApplication ? {
+      withRequestApplication: (id, application, apply) => store.withRequestApplication!(id, application, apply),
     } : {}),
     ...(store.readAppliedCompletion ? { readAppliedCompletion: (params) => store.readAppliedCompletion!(params) } : {}),
     ...(store.recoverAppliedCompletions ? { recoverAppliedCompletions: () => store.recoverAppliedCompletions!() } : {}),
