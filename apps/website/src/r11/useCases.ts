@@ -1018,7 +1018,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureLabel: 'Remote workspaces',
                 shot: {
                     kind: 'lab',
-                    id: 'remote-workspaces/back-review',
+                    id: 'remote-workspaces/back-review-2',
                     size: [2880, 1880],
                     crop: [580, 96, 1720, 1690],
                     mcrop: [610, 260, 1010, 760],
