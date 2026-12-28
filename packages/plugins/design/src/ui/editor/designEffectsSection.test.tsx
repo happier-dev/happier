@@ -226,6 +226,33 @@ describe('Inspector v2 Effects', () => {
     });
   });
 
+  it('retains an uneditable filter shadow when adding a box shadow and editing a pixel shadow', () => {
+    const seed = launchCard();
+    const uneditable = 'drop-shadow(0 0.5rem 8px #000)';
+    const work = editDesignWorkLayers(seed, 'slide', [{
+      op: 'set_styles', nodeId: 'glass',
+      styles: { filter: null, 'box-shadow': null },
+    }, {
+      op: 'set_stylesheet',
+      stylesheet: `div { filter: contrast(112%) ${uneditable} drop-shadow(2px 3px 4px #123) }`,
+    }], 2).work;
+
+    const { container, onEdit, render } = mount(work, 'glass');
+    click(byLabel(container, 'Add effect'));
+    click(menuItem('Drop shadow'));
+    const added = editDesignWorkLayers(work, 'slide', onEdit.mock.calls.at(-1)![1], 3).work;
+    const styles = inlineDesignCascade(added.frames.slide!).get('glass')!;
+    expect(styles['box-shadow']).toBeTruthy();
+    expect(styles.filter).toBe(`contrast(112%) ${uneditable} drop-shadow(2px 3px 4px #123)`);
+
+    render(added);
+    click(byLabel(container, 'Edit drop shadow 2'));
+    commit(byLabel(document, 'Shadow Y') as HTMLInputElement, '9');
+    const edited = editDesignWorkLayers(added, 'slide', onEdit.mock.calls.at(-1)![1], 4).work;
+    expect(inlineDesignCascade(edited.frames.slide!).get('glass')?.filter)
+      .toBe(`contrast(112%) ${uneditable} drop-shadow(2px 9px 4px #123)`);
+  });
+
   it('the shadow editor writes X / Y / Blur / Spread and an ink token', () => {
     const { container, onEdit } = mount(launchCard(), 'glass');
     click(byLabel(container, 'Edit drop shadow 1'));

@@ -292,17 +292,18 @@ export const designFilterAdjusted = (parts: readonly DesignFilterPart[]) =>
   });
 
 /** The Follow shape shadows: `drop-shadow()` parts read as shadows. */
+function editableDropShadow(part: DesignFilterPart): DesignShadow | undefined {
+  const shadow = part.name === 'drop-shadow' ? parseShadow(part.args) : undefined;
+  return shadow && !shadow.inset ? shadow : undefined;
+}
+
 export const designDropShadows = (parts: readonly DesignFilterPart[]) =>
-  parts.flatMap((part) => {
-    const shadow =
-      part.name === 'drop-shadow' ? parseShadow(part.args) : undefined;
-    return shadow && !shadow.inset ? [shadow] : [];
-  });
+  parts.flatMap((part) => editableDropShadow(part) ?? []);
 export const withDesignDropShadows = (
   parts: readonly DesignFilterPart[],
   shadows: readonly DesignShadow[],
 ) => [
-  ...parts.filter((part) => part.name !== 'drop-shadow'),
+  ...parts.filter((part) => !editableDropShadow(part)),
   ...shadows.map((shadow) => ({
     name: 'drop-shadow',
     args: serializeDesignShadow({ ...shadow, inset: false }, false),
