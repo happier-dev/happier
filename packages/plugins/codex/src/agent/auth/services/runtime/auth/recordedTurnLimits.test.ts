@@ -22,8 +22,7 @@ const recorded = [
   ['stream organization_spend_limit_exceeded', 'organizationSpendLimitExceeded', orgCap, 'account'],
   ['429 rate_limit_exceeded', { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
     'exceeded retry limit, last status: 429 Too Many Requests', 'rate_limit'],
-  ['stream rate_limit_exceeded', 'rateLimitExceeded',
-    'rate limit exceeded: SERVER TEXT rate_limit_exceeded', 'account'],
+  ['stream quota in a rate-limit error', 'rateLimitExceeded', "You've hit your usage limit.", 'account'],
   ['429 usage_not_included', 'usageLimitExceeded', upgrade, 'upgrade'],
   ['stream usage_not_included', 'usageLimitExceeded', upgrade, 'upgrade'],
   ['402 billing', { httpConnectionFailed: { httpStatusCode: 402 } },
@@ -54,6 +53,22 @@ it.each(recorded)('reads native Codex refusal %s', (_label, codexErrorInfo, mess
   expect(readCodexAppServerFailureCause(turn)).toMatchObject(outcome === 'upgrade'
     ? { failureReason: 'unclassified_provider_error', providerErrorMessage: message }
     : { failureReason: outcome });
+});
+
+it.each([
+  ['rate limit exceeded: Rate limit reached for gpt-5.5 in organization org-x on tokens per min (TPM): Limit 30000, Used 22999, Requested 12528. Please try again in 11.054s.', 11_054],
+  ['rate limit exceeded: Rate limit reached for gpt-5.5 on requests per min (RPM): Limit 500, Used 500, Requested 1. Please try again in 120ms.', 120],
+  ['rate limit exceeded: Rate limit reached for requests', null],
+] as const)('waits on the same account for the short pause %s', (message, retryAfterMs) => {
+  const turn = createCodexAppServerTurnFailure({
+    turnRateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 2_000_000_000 } },
+    value: { turn: { status: 'failed', error: { codexErrorInfo: 'rateLimitExceeded', message, additionalDetails: null, misalignment: null } } },
+    authContext: { profileId: 'work', groupId: 'pool' },
+  });
+  expect(turn).toMatchObject({
+    runtimeAuthClassification: { kind: 'temporary_throttle', limitCategory: 'rate_limit', retryAfterMs, resetsAtMs: null },
+  });
+  expect(turn).not.toMatchObject({ runtimeAuthClassification: { quotaScope: 'account' } });
 });
 
 it.each([

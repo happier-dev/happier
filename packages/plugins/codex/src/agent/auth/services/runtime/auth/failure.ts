@@ -173,6 +173,13 @@ function containsTemporaryThrottleMessage(text: string): boolean {
     && /\bnot\s+your\s+usage\s+limit\b/iu.test(text);
 }
 
+/** Codex keeps OpenAI's sentence, but drops the retry header, when a rate limit arrives inside the answer. */
+function readRateLimitSentencePauseMs(text: string): number | null {
+  const match = /\btry\s+again\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s)\b/iu.exec(text);
+  if (!match) return null;
+  return Math.ceil(Number(match[1]) * (match[2]?.toLowerCase() === 'ms' ? 1 : 1000));
+}
+
 function containsStableUsageLimitMessage(text: string): boolean {
   return /\byou(?:['\u2019]ve|\s+have)\s+hit\s+your\s+usage\s+limit\b/iu.test(text)
     && /\btry\s+again\s+at\b/iu.test(text);
@@ -338,12 +345,22 @@ export function classifyCodexConnectedServiceAuthFailure(
     });
   }
 
+  // This enum is a short pause of the vendor unless its sentence names a usage limit.
+  if (input.providerErrorPath && codexErrorInfo === 'rateLimitExceeded' && !/\busage\s+limit\b/iu.test(text)) {
+    return buildClassification(input, {
+      kind: 'temporary_throttle',
+      limitCategory: 'rate_limit',
+      retryAfterMs: readRetryAfterMs(record) ?? readRateLimitSentencePauseMs(text),
+      source: 'structured_provider_error',
+    });
+  }
+
   // The native enum also carries a plan admission refusal. Keep its explanation
   // on the failed turn instead of scheduling a quota reset that cannot occur.
   if (codexErrorInfo === 'usageLimitExceeded'
     && readString(record?.message)?.startsWith('To use Codex with your ChatGPT plan, upgrade to Plus:')) return null;
 
-  // Native spend enums and stream rate-limit errors refer to the installed credential.
+  // Native spend enums and an unqualified usage limit refer to the installed credential.
   const spendLimit = readCodexSpendLimitCode(codexErrorInfo) !== undefined;
   const nativeCredentialLimit = spendLimit
     || (codexErrorInfo === 'rateLimitExceeded' && !/\busage\s+limit\s+for\b/iu.test(text))

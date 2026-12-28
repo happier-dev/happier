@@ -368,7 +368,7 @@ describe('Codex provider failure previews', () => {
     ['apiKeySpendLimitExceeded', 'Your API key has reached its spend limit.', true],
     ['projectSpendLimitExceeded', 'Your API project has reached its spend limit.', true],
     ['organizationSpendLimitExceeded', 'Your API organization has reached its spend limit.', true],
-    ['rateLimitExceeded', 'Rate limit exceeded.', false],
+    ['rateLimitExceeded', "You've hit your usage limit.", false],
     ['usageLimitExceeded', "You've hit your usage limit.", false],
   ] as const;
 
@@ -400,6 +400,20 @@ describe('Codex provider failure previews', () => {
           expect(prepareTranscriptMessageBody(failure).text).toContain(expected);
           expect(JSON.stringify(failure.meta)).not.toContain(message);
         }
+      } finally { await conversation.dispose(); }
+    }));
+
+    it('does not call a short vendor pause a used-up account', () => withCodexEngine(async engine => {
+      const conversation = await start(engine, 'First message');
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await engine.vendor.replay!([failed({
+          codexErrorInfo: 'rateLimitExceeded', additionalDetails: null, misalignment: null,
+          message: 'rate limit exceeded: Rate limit reached for gpt-5.5 on tokens per min (TPM): Limit 30000, Used 22999, Requested 12528. Please try again in 11.054s.',
+        })]);
+        const outcome = await conversation.outcome();
+        expect(outcome).toMatchObject({ status: 'failed', reason: expect.stringMatching(/rate limit/iu) });
+        expect(outcome.reason).not.toContain('Usage limit reached');
       } finally { await conversation.dispose(); }
     }));
 
