@@ -528,7 +528,7 @@ export async function writeSettings(settings: Settings): Promise<void> {
 export async function updateSettings(
   updater: (current: Settings) => Settings | Promise<Settings>
 ): Promise<Settings> {
-  const { findHappyProcessByPid } = await import('@/daemon/doctor');
+  const { classifyProcessByPid } = await import('@/daemon/processInspection');
 
   const isTransientSettingsRenameError = (error: unknown): boolean => {
     const code = typeof error === 'object' && error !== null && 'code' in error
@@ -572,6 +572,7 @@ export async function updateSettings(
   const tmpFile = configuration.settingsFile + '.tmp';
   let fileHandle;
   let attempts = 0;
+  let lastOwnerPid: number | null = null;
 
   const parseSettingsLockOwnerPid = (raw: string): number | null => {
     const trimmed = raw.trim();
@@ -601,27 +602,20 @@ export async function updateSettings(
 
         try {
           const lockContents = await readFile(lockFile, 'utf8');
-          const ownerPid = parseSettingsLockOwnerPid(lockContents);
-          if (ownerPid !== null) {
-            if (!isPidPresent(ownerPid)) {
+          lastOwnerPid = parseSettingsLockOwnerPid(lockContents);
+          if (lastOwnerPid !== null) {
+            // A container restarts its main program with the same PID, so a lock with our own PID from before we started is left over.
+            const leftByPredecessor = lastOwnerPid === process.pid
+              && (await stat(lockFile)).mtimeMs < Date.now() - process.uptime() * 1000;
+            if (leftByPredecessor || !isPidPresent(lastOwnerPid) || (await classifyProcessByPid(lastOwnerPid)).kind === 'not_happy') {
               await unlink(lockFile).catch(() => { });
-              continue;
             }
-
-            const ownerProcess = await findHappyProcessByPid(ownerPid).catch(() => null);
-            if (!ownerProcess) {
-              await unlink(lockFile).catch(() => { });
-              continue;
-            }
-          }
-
-          const stats = await stat(lockFile);
-          if (lockContents.trim().length === 0 && Date.now() - stats.mtimeMs > EMPTY_LOCK_GRACE_MS) {
-            await unlink(lockFile).catch(() => { });
             continue;
           }
 
-          if (Date.now() - stats.mtimeMs > STALE_LOCK_TIMEOUT_MS) {
+          const stats = await stat(lockFile);
+          const staleAfterMs = lockContents.trim().length === 0 ? EMPTY_LOCK_GRACE_MS : STALE_LOCK_TIMEOUT_MS;
+          if (Date.now() - stats.mtimeMs > staleAfterMs) {
             await unlink(lockFile).catch(() => { });
           }
         } catch { }
@@ -632,7 +626,8 @@ export async function updateSettings(
   }
 
   if (!fileHandle) {
-    throw new Error(`Failed to acquire settings lock after ${MAX_LOCK_ATTEMPTS * LOCK_RETRY_INTERVAL_MS / 1000} seconds`);
+    const owner = lastOwnerPid === null ? '' : ` (last observed owner PID ${lastOwnerPid})`;
+    throw new Error(`Failed to acquire settings lock after ${PERSISTENCE_LOCK_TIMEOUT_MS / 1000} seconds: ${lockFile}${owner}`);
   }
 
   try {

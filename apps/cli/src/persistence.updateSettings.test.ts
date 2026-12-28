@@ -271,14 +271,17 @@ describe('updateSettings', () => {
     }
   });
 
-  it('breaks an empty settings lock left behind before the owner pid was written', async () => {
+  it.each([
+    ['empty', '', 5_000],
+    ['partial', '{"pid":', 11_000],
+  ])('breaks a stale %s settings lock left behind without an owner pid', async (_kind, contents, ageMs) => {
     const { configuration } = await import('@/configuration');
     const { updateSettings } = await import('@/persistence');
 
     const lockFile = `${configuration.settingsFile}.lock`;
-    await writeFile(lockFile, '', 'utf8');
+    await writeFile(lockFile, contents, 'utf8');
 
-    const staleTime = new Date(Date.now() - 5_000);
+    const staleTime = new Date(Date.now() - ageMs);
     await utimes(lockFile, staleTime, staleTime);
 
     const startedAt = Date.now();
