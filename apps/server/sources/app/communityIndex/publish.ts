@@ -15,7 +15,6 @@ import {
     type CommunityIndexPublishInputV1,
     type CommunityIndexRepublishInputV1,
     type CommunityIndexVersionInputV1,
-    type RegistryKindV1,
 } from '@happier-dev/protocol/registries';
 
 import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
