@@ -5,6 +5,7 @@ import { buildStackHarnessEnv } from './fake_bin_harness.mjs';
 import { runNodeCaptureSync } from './run_node_capture.mjs';
 import { resolveStackScriptPath } from './stack_root.mjs';
 import { createTempFixtureSync } from './temp_fixture.mjs';
+import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 
 export function createSyncLoggedCommandHarness(t, {
   prefix,
@@ -26,7 +27,8 @@ export function createSyncLoggedCommandHarness(t, {
 
   function runCommand(args, { extraEnv: localExtraEnv = {} } = {}) {
     const env = buildStackHarnessEnv({
-      baseEnv: process.env,
+      // The command must not find the Stacks and Homes of whoever runs the test.
+      baseEnv: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
       binDirs,
       extraEnv: {
         [logEnvVar]: logPath,

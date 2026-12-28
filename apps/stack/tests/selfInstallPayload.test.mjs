@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { sanitizeStackTestRunnerEnv } from '../scripts/utils/test/test_env.mjs';
+
 test('hstack self __install-payload installs an extracted hstack payload into the first-party runtime layout', () => {
   const testsDir = dirname(fileURLToPath(import.meta.url));
   const stackRoot = dirname(testsDir);
@@ -25,7 +27,8 @@ test('hstack self __install-payload installs an extracted hstack payload into th
     {
       cwd: stackRoot,
       env: {
-        ...process.env,
+        // Without this it installs into the Home of whoever runs the test.
+        ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: tmp }),
         HAPPIER_HOME_DIR: happyHomeDir,
       },
       encoding: 'utf8',
