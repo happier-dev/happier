@@ -25,7 +25,7 @@ export function CollectionSpacesSettingsList(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     return <SettingsReorderList testID="collection-spaces-settings" items={props.spaces} reorder={props.reorder}
-        header={props.header} retainedId={props.editingId} wrapItems={props.wrapSpaces} overlay={props.overlay}
+        header={props.header} retainedId={props.editingId} wrapHeader={props.wrapSpaces} overlay={props.overlay}
         renderRow={(space, renderHandle) => <View ref={space.id === props.editingId ? props.anchorRef : undefined} collapsable={false}>
             <Item testID={`collection-spaces-settings:${space.id}`} title={space.name}
                 leftElement={<View style={LEADING_STYLE}>
