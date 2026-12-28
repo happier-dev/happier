@@ -49,7 +49,7 @@ describe('happier hardware keyboard shortcuts local Expo module config', () => {
         expect(swift).toMatch(/UIKeyboardHIDUsage.keyboardDownArrow:[\s\S]*?return "ArrowDown"/);
         expect(android).toContain('KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"');
         expect(android).toContain('KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"');
-        expect(android).toContain('val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt)');
+        expect(android).toContain('val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt, isEditableTarget)');
         expect(android).toMatch(/!shouldEmit\([^)]*\) && !consumed\) return false/);
     });
     it('leaves marked iOS text to the original responder before emitting or consuming any shortcut', () => {

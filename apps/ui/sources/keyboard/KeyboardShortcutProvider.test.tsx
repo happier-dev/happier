@@ -1302,6 +1302,27 @@ describe('KeyboardShortcutProvider', () => {
         expect(openCommandPalette).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a rebound Sessions letter available only outside editable focus on Android', async () => {
+        testState.platformOS = 'android';
+        const openSessions = vi.fn();
+        storage.setState({ settings: { ...storage.getState().settings,
+            keyboardShortcutOverridesV1: { 'app.destination:sessions': [{ binding: 'J' }] },
+        } });
+        await renderScreen(
+            <KeyboardShortcutProvider handlers={{ 'app.destination:sessions': openSessions }}><Child /></KeyboardShortcutProvider>,
+        );
+
+        const signature = 'j|shift=false|ctrl=false|meta=false|alt=false';
+        expect(nativeKeyboardState.consumableSignatures).toContain(`outsideEditable:${signature}`);
+        expect(nativeKeyboardState.consumableSignatures).not.toContain(signature);
+        const event = { key: 'j', code: 'KeyJ', repeat: false, target: 'activity',
+            modifiers: { shift: false, ctrl: false, meta: false, alt: false } };
+        await act(async () => emitNativeKeyboardEvent({ ...event, isEditableTarget: true }));
+        expect(openSessions).not.toHaveBeenCalled();
+        await act(async () => emitNativeKeyboardEvent({ ...event, isEditableTarget: false }));
+        expect(openSessions).toHaveBeenCalledOnce();
+    });
+
     it('routes native Cmd+G and Shift+Cmd+G from the focused Find field using the registered commands', async () => {
         testState.platformOS = 'ios';
         const steps: number[] = [];
@@ -1377,8 +1398,8 @@ describe('KeyboardShortcutProvider', () => {
         );
 
         const signatures = [
-            'F6|shift=false|ctrl=false|meta=false|alt=false',
-            'F6|shift=true|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=false|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=true|ctrl=false|meta=false|alt=false',
             'Escape|shift=true|ctrl=false|meta=false|alt=false',
             'Enter|shift=false|ctrl=false|meta=true|alt=false',
             'k|shift=false|ctrl=false|meta=true|alt=false',
@@ -1401,8 +1422,8 @@ describe('KeyboardShortcutProvider', () => {
         expect(nativeKeyboardState.enabled).toBe(true);
         expect(nativeKeyboardState.listeners.size).toBe(1);
         expect(nativeKeyboardState.consumableSignatures).toEqual([
-            'F6|shift=false|ctrl=false|meta=false|alt=false',
-            'F6|shift=true|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=false|ctrl=false|meta=false|alt=false',
+            'outsideEditable:F6|shift=true|ctrl=false|meta=false|alt=false',
             'Enter|shift=false|ctrl=false|meta=true|alt=false',
         ]);
         await screen.unmount();

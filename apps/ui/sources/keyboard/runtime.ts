@@ -299,7 +299,8 @@ export function resolveNativeHardwareKeyboardConsumableEventSignatures(
                 rule.nativeConsumable === true || command.defaultBinding?.nativeConsumable === true,
             );
             if (signature) {
-                signatures.add(signature);
+                // The native responder knows whether the target is editable at key time.
+                signatures.add(rule.allowInEditable === true ? signature : `outsideEditable:${signature}`);
             }
         }
     }

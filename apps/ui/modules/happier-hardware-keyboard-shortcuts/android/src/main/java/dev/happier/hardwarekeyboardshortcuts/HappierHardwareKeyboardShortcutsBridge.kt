@@ -54,7 +54,7 @@ object HappierHardwareKeyboardShortcutsBridge {
     // Activity.currentFocus is the canonical focused native View. ReactEditText
     // reports itself as a text editor through this platform API.
     val isEditableTarget = focusedView?.onCheckIsTextEditor() == true
-    val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt)
+    val consumed = module.shouldConsumeHardwareKey(key, shift, ctrl, meta, alt, isEditableTarget)
     // Focused input keys (plain Return and arrows) are admitted by the same
     // provider configuration that decides whether Android consumes them.
     // Unmodified/Shift-only printable characters typed into an editable target

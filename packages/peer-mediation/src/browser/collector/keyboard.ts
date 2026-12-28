@@ -7,10 +7,11 @@ export const INJECTED_BROWSER_KEYBOARD_RUNTIME = `
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       var key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       var signature = key + '|shift=' + event.shiftKey + '|ctrl=' + event.ctrlKey + '|meta=' + event.metaKey + '|alt=' + event.altKey;
-      if (signatures.indexOf(signature) === -1) return;
       var target = event.target;
       var editable = Boolean(target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)
         || (target.closest && target.closest('[contenteditable="true"], [role="textbox"]'))));
+      if (signatures.indexOf(signature) === -1
+        && (editable || signatures.indexOf('outsideEditable:' + signature) === -1)) return;
       publish({ key: event.key, code: event.code, repeat: event.repeat,
         isEditableTarget: editable, modifiers: { shift: event.shiftKey, ctrl: event.ctrlKey, meta: event.metaKey, alt: event.altKey } });
       event.preventDefault();
