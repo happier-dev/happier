@@ -275,8 +275,12 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
                 read_exists: readRow !== null && readRow !== undefined,
             }];
         }
-        if (!_query.includes('WITH viewer_account AS') && _query.includes('INNER JOIN "Account" owner_acc') && _query.includes('grant_agg."grants" AS "grants"')) {
-            const sessionIds = Array.isArray(accountIds) ? accountIds.filter((id): id is string => typeof id === "string") : [];
+        if (typeof accountIds === "string" && _query.includes('follow_agg."followCandidates" AS "followCandidates"')) {
+            // These fixtures supply the mutation context through the Prisma Session row.
+            return undefined;
+        }
+        if (Array.isArray(accountIds) && _query.includes('INNER JOIN "Account" owner_acc') && _query.includes('grant_agg."grants" AS "grants"')) {
+            const sessionIds = accountIds.filter((id): id is string => typeof id === "string");
             const queriedAccountIds = Array.isArray(otherBindings[0])
                 ? otherBindings[0].filter((id): id is string => typeof id === "string") : [];
             const rows: ReturnType<typeof toPostgresSessionAccessRawRow>[] = [];
