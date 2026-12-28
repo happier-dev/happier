@@ -303,11 +303,14 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
         read = () => { throw new TypeError('Failed to fetch'); };
         const harness = createTranscriptJumpHostTestHarness();
         const hook = await harness.render({ jumpToSeq: 50 });
-        await vi.waitFor(() => expect(initialReads).toHaveLength(1));
-        await flushHookEffects();
-        await hook.rerender(harness.props({ jumpToSeq: 50, committedMessagesCount: 2, listContentHeight: 1100 }));
+        // Both HTTP attempts belong to the initial route read.
         await vi.waitFor(() => expect(initialReads).toHaveLength(2));
+        await flushHookEffects();
         expect(harness.settledRoutes).toEqual([]);
+        read = () => { harness.rows.current = [row(50)]; return Response.json(transcriptJumpPage(50)); };
+        await hook.rerender(harness.props({ jumpToSeq: 50, committedMessagesCount: 2, listContentHeight: 1100 }));
+        await vi.waitFor(() => expect(harness.settledRoutes).toEqual(['s1']));
+        expect(initialReads).toHaveLength(3);
         await hook.unmount();
     });
 
