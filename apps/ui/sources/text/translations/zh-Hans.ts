@@ -4043,6 +4043,7 @@ export const zhHans: TranslationStructure = {
         blockedRevisionUnknown: ({ forge }: { forge: string }) => `${forge} 报告最新提交后才能发布。`,
         blockedReviewMoved: '该拉取请求有新的提交。发布此结论前，请先评审当前提交。',
         blockedReviewHeadUnknown: '确认评审对应的提交后才能发布。',
+        blockedReviewRoundUnavailable: '此轮审查尚未准备好发布。',
         blockedSelectionUnavailable: '有一个已勾选的发现无法再发布。请重新检查这些发现。',
         blockedNothingToPublish: '选择评审类型或勾选一个发现以发布。',
         blockedNoFindingChecked: '至少勾选一个发现以发布。',

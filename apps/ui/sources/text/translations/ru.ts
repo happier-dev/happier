@@ -4084,6 +4084,7 @@ export const ru: TranslationStructure = {
         blockedRevisionUnknown: ({ forge }: { forge: string }) => `Публикация ждёт, пока ${forge} сообщит последний коммит.`,
         blockedReviewMoved: 'В pull request появились новые коммиты. Проверьте текущий коммит, прежде чем публиковать этот вердикт.',
         blockedReviewHeadUnknown: 'Публикация ждёт подтверждения коммита этого ревью.',
+        blockedReviewRoundUnavailable: 'Этот раунд проверки пока нельзя опубликовать.',
         blockedSelectionUnavailable: 'Отмеченное замечание больше нельзя опубликовать. Проверьте замечания ещё раз.',
         blockedNothingToPublish: 'Выберите тип ревью или отметьте замечание для публикации.',
         blockedNoFindingChecked: 'Отметьте хотя бы одно замечание для публикации.',

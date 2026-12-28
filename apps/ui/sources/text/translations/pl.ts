@@ -4081,6 +4081,7 @@ export const pl: TranslationStructure = {
         blockedRevisionUnknown: ({ forge }: { forge: string }) => `Publikacja czeka, aż ${forge} poda najnowszy commit.`,
         blockedReviewMoved: 'Pull request ma nowe commity. Przejrzyj bieżący commit, zanim opublikujesz ten werdykt.',
         blockedReviewHeadUnknown: 'Publikacja czeka na potwierdzenie commita tego przeglądu.',
+        blockedReviewRoundUnavailable: 'Ta runda przeglądu nie jest jeszcze gotowa do publikacji.',
         blockedSelectionUnavailable: 'Zaznaczonej uwagi nie można już opublikować. Sprawdź uwagi ponownie.',
         blockedNothingToPublish: 'Wybierz typ przeglądu lub zaznacz uwagę do opublikowania.',
         blockedNoFindingChecked: 'Zaznacz co najmniej jedną uwagę do opublikowania.',

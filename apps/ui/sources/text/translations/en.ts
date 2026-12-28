@@ -3504,6 +3504,7 @@ const enUi = {
       blockedRevisionUnknown: ({ forge }: { forge: string }) => `Publishing waits until ${forge} reports the latest commit.`,
       blockedReviewMoved: 'The pull request has new commits. Review the current commit before publishing this verdict.',
       blockedReviewHeadUnknown: 'Publishing waits until the review’s commit can be verified.',
+      blockedReviewRoundUnavailable: 'This review round is not ready to publish.',
       blockedSelectionUnavailable: 'A checked finding is no longer open for publishing. Check the findings again.',
       blockedNothingToPublish: 'Choose a review type or check a finding to publish.',
       blockedNoFindingChecked: 'Check at least one finding to publish.',

@@ -2246,6 +2246,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         blockedRevisionUnknown: ({ forge }: { forge: string }) => `${forge} 回報最新提交後才能發布。`,
         blockedReviewMoved: '此拉取請求有新的提交。發布此結論前，請先審查目前的提交。',
         blockedReviewHeadUnknown: '確認審查對應的提交後才能發布。',
+        blockedReviewRoundUnavailable: '這輪審查尚未準備好發布。',
         blockedSelectionUnavailable: '有一個已勾選的發現無法再發布。請重新檢查這些發現。',
         blockedNothingToPublish: '選擇審查類型或勾選一個發現以發布。',
         blockedNoFindingChecked: '至少勾選一個發現以發布。',

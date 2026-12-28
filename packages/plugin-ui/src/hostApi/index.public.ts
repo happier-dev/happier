@@ -249,7 +249,7 @@ type ReviewPublicationEvidence = Readonly<{ supportedVerdicts: readonly Publicat
   | Readonly<{ status: 'current'; roundOrdinal: number; reviewedHead: string; blockedReason?: undefined;
       quality?: ReviewPrRoundQualityV1; range?: ScmRevisionRangeV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }>
   | Readonly<{ status: 'moved'; roundOrdinal: number; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; range?: undefined; walkthrough?: undefined }>
-  | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown' | 'selectionUnavailable';
+  | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown' | 'reviewRoundUnavailable' | 'selectionUnavailable';
       quality?: undefined; range?: undefined; walkthrough?: undefined }>
 );
 
@@ -344,6 +344,9 @@ export function useHappierReviewPublicationPreview(
     const errorCode = outcome?.errorCode;
     if (errorCode === 'review_publication_head_moved' && roundOrdinal !== undefined && reviewedHead) {
       return { status: 'moved', roundOrdinal, reviewedHead, blockedReason: 'reviewMoved', supportedVerdicts, errorCode };
+    }
+    if (errorCode === 'review_publication_round_unavailable' && reviewedHead) {
+      return { status: 'unknown', roundOrdinal, reviewedHead, supportedVerdicts, blockedReason: 'reviewRoundUnavailable', errorCode };
     }
     if (errorCode === 'review_publication_selection_unavailable') {
       return { status: 'unknown', roundOrdinal, reviewedHead, supportedVerdicts, blockedReason: 'selectionUnavailable', errorCode };

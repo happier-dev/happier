@@ -4221,6 +4221,7 @@ export const ja: TranslationStructure = {
         blockedRevisionUnknown: ({ forge }: { forge: string }) => `${forge} が最新のコミットを報告するまで公開できません。`,
         blockedReviewMoved: 'プルリクエストに新しいコミットがあります。この判定を公開する前に、現在のコミットをレビューしてください。',
         blockedReviewHeadUnknown: 'レビューのコミットを確認できるまで公開できません。',
+        blockedReviewRoundUnavailable: 'このレビューラウンドはまだ公開できません。',
         blockedSelectionUnavailable: '選択した指摘の一つは、もう公開できません。指摘をもう一度確認してください。',
         blockedNothingToPublish: '公開するには、レビューの種類を選ぶか、指摘を選択してください。',
         blockedNoFindingChecked: '公開するには、指摘を 1 件以上選択してください。',

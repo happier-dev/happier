@@ -4060,6 +4060,7 @@ export const it: TranslationStructure = {
         blockedRevisionUnknown: ({ forge }: { forge: string }) => `Per pubblicare bisogna attendere che ${forge} indichi l’ultimo commit.`,
         blockedReviewMoved: 'La pull request ha nuovi commit. Esamina il commit attuale prima di pubblicare questo verdetto.',
         blockedReviewHeadUnknown: 'Per pubblicare bisogna attendere che il commit della revisione possa essere verificato.',
+        blockedReviewRoundUnavailable: 'Questo ciclo di revisione non è ancora pronto per la pubblicazione.',
         blockedSelectionUnavailable: 'Un problema selezionato non può più essere pubblicato. Controlla di nuovo i problemi.',
         blockedNothingToPublish: 'Scegli un tipo di revisione o seleziona un problema da pubblicare.',
         blockedNoFindingChecked: 'Seleziona almeno un problema da pubblicare.',
