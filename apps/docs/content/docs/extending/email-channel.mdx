@@ -165,6 +165,9 @@ untrusted content, even when their forwarder is trusted.
   headers after a mismatch or trusts headers inside forwarded/attached mail.
 
 Setup saves only the value for the selected sender-check strategy.
+Saving the same effective setup again keeps the existing connection and its
+revision, even if the form omits an inactive sender-check value or a blank
+Resend receiving address.
 Configure these values from your receiving server's actual headers, not a domain
 guess or wildcard. That server must protect the markers from sender forgery.
 Missing, malformed or failing evidence refuses admission. For an address in the

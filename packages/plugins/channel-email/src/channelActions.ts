@@ -139,7 +139,8 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   }
   return ConversationProviderSetupOutcomeV1Schema.parse({
     v: 1, credentialRef, providerConnectionKey: `email:${mailbox}`, providerConfigVersion: 1,
-    providerConfig: config, integrationPrincipal: { id: mailbox, label: mailbox },
+    providerConfig: config, canonicalSetupInput: { ...config, credentialRef },
+    integrationPrincipal: { id: mailbox, label: mailbox },
     ...(config.resendInbound ? {
       supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
       overlapSafety: 'safe', replayContinuity: 'none',

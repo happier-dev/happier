@@ -14269,6 +14269,15 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed Channels provider setup result can include the
+optional `canonicalSetupInput`. Channels stores that provider-owned input for
+Retest and uses the versioned provider configuration to compare equivalent
+saves, including connections written before normalization. Providers that omit
+it retain their existing setup-input behavior. The bundled Email producer and
+Channels reader ship together because earlier strict development readers
+reject the field. The stored row schema, role version and released 0.2
+contracts keep their existing shapes.
+
 In unreleased 0.3, the closed Triage source kind can declare `versionedEdits`.
 Jira uses it to forward the existing optional `expectedVersion` to its
 closed Connected Account Edit Action. The exact Get uses the existing optional

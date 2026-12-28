@@ -1079,6 +1079,7 @@ function readTransferImmutableConnectionIdentity(current: ConversationConnection
 function isRequestedTransferAlreadyCurrent(input: Readonly<{
   current: ConversationConnectionUpdateRow;
   transferInput: ConversationConnectionTransferInputV1;
+  setup: ConversationProviderSetupResultV1;
 }>): boolean {
   const transport = own(input.current.payload, 'transport');
   return input.current.lifecycle.deletionState === 'none'
@@ -1087,7 +1088,10 @@ function isRequestedTransferAlreadyCurrent(input: Readonly<{
       persisted: input.current.providerContributionSelection,
       requested: input.transferInput.providerSelection,
     })
-    && pluginJsonValuesEqual(input.current.providerSetupInput, input.transferInput.providerSetupInput)
+    && (input.setup.canonicalSetupInput === undefined
+      ? pluginJsonValuesEqual(input.current.providerSetupInput, input.transferInput.providerSetupInput)
+      : own(input.current.payload, 'providerConfigVersion') === input.setup.providerConfigVersion
+        && pluginJsonValuesEqual(own(input.current.payload, 'providerConfig'), input.setup.providerConfig))
     && own(input.current.payload, 'credentialRef') !== undefined
     && pluginJsonValuesEqual(
       own(input.current.payload, 'credentialRef')!,
@@ -2064,7 +2068,7 @@ function connectionRows(input: Readonly<{
       providerContributionSelection: {
         contributionId: input.createInput.providerSelection.contributor.contributionId,
       },
-      providerSetupInput: input.createInput.providerSetupInput,
+      providerSetupInput: input.setup.canonicalSetupInput ?? input.createInput.providerSetupInput,
       credentialRef: input.createInput.credentialRef,
       transportOrigin: input.transportOrigin,
       transport,
@@ -5999,6 +6003,7 @@ function transferConnectionValue(input: Readonly<{
     sharedEndpointInputModes: _oldSharedEndpointInputModes,
     ...payloadWithoutPairingTemplate
   } = input.current.payload;
+  const providerSetupInput = input.prepared.setup.canonicalSetupInput ?? input.transferInput.providerSetupInput;
   const replacementCurrent: ConversationConnectionUpdateRow = {
     ...input.current,
     payload: {
@@ -6007,7 +6012,7 @@ function transferConnectionValue(input: Readonly<{
       providerContributionSelection: {
         contributionId: input.transferInput.providerSelection.contributor.contributionId,
       },
-      providerSetupInput: input.transferInput.providerSetupInput,
+      providerSetupInput,
       credentialRef: input.transferInput.credentialRef,
       transportOrigin: getConversationConnectionTransportOrigin(input.prepared.transportOrigin),
       transport: input.webhookEndpoint === undefined
@@ -6042,7 +6047,7 @@ function transferConnectionValue(input: Readonly<{
     providerContributionSelection: {
       contributionId: input.transferInput.providerSelection.contributor.contributionId,
     },
-    providerSetupInput: input.transferInput.providerSetupInput,
+    providerSetupInput,
     transportOrigin: getConversationConnectionTransportOrigin(input.prepared.transportOrigin),
   };
   return withConversationConnectionLifecycle({
@@ -6201,7 +6206,7 @@ async function transferPreparedConversationConnection(input: Readonly<{
   const startsAtRequestedRevision = current.configurationRevision === transferInput.expectedRevision;
   assertTransferImmutableConnectionIdentity({ current: incumbent, setup: prepared.setup });
   const authorityChangedDuringSetup = incumbent.lifecycle.authorityEpoch !== current.lifecycle.authorityEpoch;
-  if (!authorityChangedDuringSetup && isRequestedTransferAlreadyCurrent({ current: incumbent, transferInput })
+  if (!authorityChangedDuringSetup && isRequestedTransferAlreadyCurrent({ current: incumbent, transferInput, setup: prepared.setup })
     && areConversationConnectionTransportOriginsEqual(incumbent.transportOrigin, getConversationConnectionTransportOrigin(prepared.transportOrigin))) {
     if (transferInput.selectedTransport === 'durablePush') {
       const continuation = transferInput.endpointContinuation;
