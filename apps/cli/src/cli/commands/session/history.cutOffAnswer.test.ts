@@ -1,6 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import { parseActionCliCommandInput } from '@/cli/actions/parseCommandInput';
 import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const sessionId = 'c1234567890123456789012345';
@@ -84,18 +87,26 @@ describe('happier session history after the Session process died mid-answer', ()
     expect(lines[1]).not.toMatch(/cancelled|cut off/i);
   });
 
-  it('names the message that may have reached the Agent and what the person can choose', async () => {
+  it.skipIf(process.platform === 'win32')('names the message that may have reached the Agent and what the person can choose', async () => {
     const uncertain = (localId: string, canSendAsNew: boolean) => ({ localId, status: 'queued', createdAt: 50, recovery: { canSendAsNew },
       deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } });
     const lines = await readHistory([row(1, 'user', 'Tell me a story'), row(2, 'agent', 'Once upon a')], [], {
-      waiting: [uncertain('unsure', true), uncertain('awaited', false), { localId: 'behind', status: 'queued', createdAt: 60 }] });
+      waiting: [uncertain('phase 1', true), uncertain('phase 2', false), { localId: 'behind', status: 'queued', createdAt: 60 }] });
 
-    const [unsure, awaited, ...others] = lines.filter(line => line.includes('--local-id'));
+    const [first, second, ...others] = lines.filter(line => line.includes('--local-id'));
     expect(others).toEqual([]);
-    const command = (name: string, localId: string) => `happier session pending ${name} --session-id ${sessionId} --local-id ${localId}`;
-    for (const name of ['mark-handled', 'dismiss', 'send-as-new']) expect(unsure).toContain(command(name, 'unsure'));
-    for (const name of ['mark-handled', 'dismiss']) expect(awaited).toContain(command(name, 'awaited'));
-    expect(awaited).not.toContain('send-as-new');
+    const readCommands = (entry: string, localId: string) => entry.split('\n').filter(line => line.includes('--local-id')).map(line => {
+      const command = line.slice(line.indexOf(':') + 1).trim();
+      const shell = spawnSync('/bin/sh', ['-c', `happier() { printf '%s\\0' "$@"; }; ${command}`], { encoding: 'utf8' });
+      expect(shell.status).toBe(0);
+      const argv = shell.stdout.split('\0').slice(0, -1);
+      const selected = findCompiledActionCliCommand(argv);
+      if (!selected) throw new Error('The printed History command did not select a CLI command');
+      expect(parseActionCliCommandInput(selected, argv)).toMatchObject({ ok: true, callerOverlay: { sessionId, localId } });
+      return selected.path.at(-1);
+    });
+    expect(readCommands(first, 'phase 1')).toEqual(['send-as-new', 'mark-handled', 'dismiss']);
+    expect(readCommands(second, 'phase 2')).toEqual(['mark-handled', 'dismiss']);
   });
 
   it('gives scripts the reason beside the words', async () => {
