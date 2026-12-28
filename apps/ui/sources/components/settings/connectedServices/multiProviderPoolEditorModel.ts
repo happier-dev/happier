@@ -1,3 +1,4 @@
+import type { ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { MultiProviderPoolLegV1, MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { formatProviderReasoningEffortLevelLabel, ProviderReasoningEffortLevelV1Schema } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -47,12 +48,14 @@ export type MultiProviderPoolLegUsage = Readonly<{
 export function projectMultiProviderPoolLegUsage(input: Readonly<{
     members: readonly MultiProviderPoolLegMemberInput[];
     activeAccountId: string | null;
+    quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1;
     now: number;
 }>): MultiProviderPoolLegUsage {
     const { usage } = projectPoolUsage({
         members: input.members.map(member => ({ accountId: member.accountId, enabled: member.enabled, credentialStatus: member.credentialStatus,
             snapshot: member.quota?.snapshot ?? null, failed: member.quota?.failed })),
         now: input.now,
+        quotaLimitSelection: input.quotaLimitSelection,
     });
     const { room } = usage;
     return {

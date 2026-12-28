@@ -106,6 +106,7 @@ function useMultiProviderPoolLegUsage(
         for (const { key, sheet, pool } of legPools) {
             byGroup[key] = projectMultiProviderPoolLegUsage({
                 activeAccountId: pool.activeConnectedAccountId,
+                quotaLimitSelection: pool.policy.quotaLimitSelection,
                 now,
                 members: pool.members.flatMap(member => {
                     if (!('connectedAccountId' in member)) return [];
