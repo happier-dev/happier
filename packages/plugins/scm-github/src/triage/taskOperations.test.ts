@@ -24,6 +24,8 @@ const instance = {
 
 describe('registered GitHub task writes at the provider HTTP boundary', () => {
   it('creates once, edits with native membership deltas, transitions and returns strict fresh observations', async () => {
+    const createdLabel = ` ${'界'.repeat(43)} `;
+    const addedLabel = ` ${'文'.repeat(43)} `;
     let issue: Record<string, unknown> = { ...GITHUB_ISSUE_RESPONSE, repository_url: `https://api.github.com/repos/${route}`, html_url: `https://github.com/${route}/issues/${issueNumber}`, title: 'Before', body: 'Before body', assignees: [{ login: 'old-owner' }], labels: [{ name: 'old-label' }] };
     const transport = createStubGithubTransport({ respond: (request) => {
       const pathname = new URL(request.url).pathname.toLowerCase();
@@ -53,8 +55,8 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
         issue = { ...issue, labels: [...issue.labels as { name: string }[], ...(body?.labels as string[]).map((name) => ({ name }))] };
         return { status: 200, body: issue.labels };
       }
-      if (pathname.endsWith('/labels/old-label')) {
-        issue = { ...issue, labels: (issue.labels as { name: string }[]).filter(({ name }) => name !== 'old-label') };
+      if (pathname.includes('/labels/') && decodeURIComponent(pathname.split('/').at(-1)!) === createdLabel) {
+        issue = { ...issue, labels: (issue.labels as { name: string }[]).filter(({ name }) => name !== createdLabel) };
         return { status: 200, body: issue.labels };
       }
       return undefined;
@@ -70,10 +72,11 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       const createdRaw = await plugin.invokeAction('github/issue/create', {
         v: 1, instance: { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
           selection: { kind: 'selected', unitIds: [route] } }) } },
-        kindId: 'issue', fields: { title: 'Created task', body: 'Details', scopeId: 'Octo-Org/Example-App', assigneeIds: ['old-owner'], labelIds: ['old-label'] },
+        kindId: 'issue', fields: { title: 'Created task', body: 'Details', scopeId: 'Octo-Org/Example-App', assigneeIds: ['old-owner'], labelIds: [createdLabel] },
       });
       const created = TriageTaskWriteResultV1Schema.parse(createdRaw);
       expect(created).toMatchObject({ kind: 'applied', observation: { kind: 'present', snapshot: { title: 'Created task', scopeUnitId: route } } });
+      expect(issue.labels).toEqual([{ name: createdLabel }]);
       const beforeRefusal = transport.requests.length;
       expect(await plugin.invokeAction('github/issue/create', { v: 1, instance, kindId: 'issue',
         placeId: 'octo-org/other-app', fields: { title: 'Must not create', scopeId: route },
@@ -81,11 +84,11 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       expect(transport.requests).toHaveLength(beforeRefusal);
       const edited = TriageTaskWriteResultV1Schema.parse(await plugin.invokeAction('github/issue/edit', {
         v: 1, instance, localRef, lastKnownLocator: locator,
-        fields: { title: 'Updated task', body: 'Changed', assigneeIds: ['new-owner'], labelIds: ['new-label'] },
+        fields: { title: 'Updated task', body: 'Changed', assigneeIds: ['new-owner'], labelIds: [addedLabel] },
       }));
       expect(edited).toMatchObject({ kind: 'applied', observation: { kind: 'present', snapshot: { title: 'Updated task' } } });
       expect(issue.assignees).toEqual([{ login: 'concurrent-owner' }, { login: 'new-owner' }]);
-      expect(issue.labels).toEqual([{ name: 'concurrent-label' }, { name: 'new-label' }]);
+      expect(issue.labels).toEqual([{ name: 'concurrent-label' }, { name: addedLabel }]);
       const beforeTransition = transport.requests.length;
       expect(await plugin.invokeAction('github/issue/transition', {
         v: 1, instance, localRef, lastKnownLocator: locator, transitionId: 'not_planned',

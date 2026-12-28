@@ -732,7 +732,7 @@ function readGithubIssueFacts(raw: Readonly<Record<string, unknown>>): GithubIss
     // GitHub publishes a label as an object with a `name`, and the same field as a
     // bare string on some legacy payloads. Both are read, because a delta that
     // silently saw no labels would report every removal as already satisfied.
-    labels: readNamedMembers(raw.labels, 'name'),
+    labels: readGithubNamedMembers(raw.labels, 'name', 'membership') ?? Object.freeze([]),
     assignees: readNamedMembers(raw.assignees, 'login'),
     milestoneNumber: metadata.milestoneNumber,
     issueType: metadata.issueType,

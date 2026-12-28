@@ -16,6 +16,8 @@ import { TriageTaskVersionV1Schema } from './listSourceSchemas.js';
 export { TriageTaskVersionV1Schema } from './listSourceSchemas.js';
 
 export const TriageAssigneeIdsV1Schema = defineProtocolArray(TriageIdentifierV1ProtocolSchema);
+// Some sources address labels by their exact name. The source and Action envelope own its size.
+const taskLabelValue = defineProtocolString({ minLength: 1, pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 });
 
 // These are write inputs, not bounded row-display projections. The containing
 // Action envelope and each provider's validation own document/field budgets.
@@ -23,7 +25,7 @@ const taskFields = {
     title: defineProtocolString({ minLength: 1 }).optional(),
     body: defineProtocolString().optional(),
     assigneeIds: TriageAssigneeIdsV1Schema.optional(),
-    labelIds: defineProtocolArray(TriageIdentifierV1ProtocolSchema).optional(),
+    labelIds: defineProtocolArray(taskLabelValue).optional(),
     // A scope may be a provider route (GitHub owner/repository is up to 140
     // bytes), not an entity id. Its provider and the Action envelope own size.
     scopeId: defineProtocolString({ minLength: 1, pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 }).optional(),
@@ -36,18 +38,17 @@ const taskFields = {
 } as const;
 export const TriageTaskFieldsV1Schema = defineProtocolObject(taskFields, { policy: 'closed' });
 export type TriageTaskFieldsV1 = ReturnType<typeof TriageTaskFieldsV1Schema.parse>;
-const taskFieldChoice = defineProtocolObject({
-    id: TriageIdentifierV1ProtocolSchema,
-    label: defineProtocolString({ minLength: 1, pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 }),
-}, { policy: 'closed' });
+const taskFieldChoiceLabel = defineProtocolString({ minLength: 1, pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 });
+const assigneeChoice = defineProtocolObject({ id: TriageIdentifierV1ProtocolSchema, label: taskFieldChoiceLabel }, { policy: 'closed' });
+const labelChoice = defineProtocolObject({ id: taskLabelValue, label: taskFieldChoiceLabel }, { policy: 'closed' });
 /**
  * What a task's name-valued fields can be set to, from the source's own directory, for the exact read that asked.
  * A present list is complete; an omitted field means the source has no directory for it or could not read one, so
  * the field keeps typed names.
  */
 export const TriageTaskFieldChoicesV1Schema = defineProtocolObject({
-    assigneeIds: defineProtocolArray(taskFieldChoice).optional(),
-    labelIds: defineProtocolArray(taskFieldChoice).optional(),
+    assigneeIds: defineProtocolArray(assigneeChoice).optional(),
+    labelIds: defineProtocolArray(labelChoice).optional(),
 }, { policy: 'closed' });
 export type TriageTaskFieldChoicesV1 = ReturnType<typeof TriageTaskFieldChoicesV1Schema.parse>;
 export const TriageTaskCreateFieldsV1Schema = defineProtocolObject({

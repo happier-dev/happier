@@ -203,22 +203,25 @@ describe('GitHub triage get', () => {
     expect(oversized.observation).not.toHaveProperty('detailData');
   });
 
-  it('offers the repository directory as choices on an exact issue read that asks, and only then', async () => {
+  it.each([[[]], [[` ${'界'.repeat(43)} `]]])('keeps the requested label directory and assigned label names on exact reads (%j)', async (assigned) => {
+    const name = ` ${'界'.repeat(43)} `;
     const respond = (request: RecordedGithubRequest): StubHttpResponse | undefined => {
       if (request.url.endsWith('/issues/7')) {
-        return { status: 200, body: { ...GITHUB_ISSUE_RESPONSE,
+        return { status: 200, body: { ...GITHUB_ISSUE_RESPONSE, labels: assigned.map(label => ({ name: label })),
           repository_url: `https://api.github.com/repos/${ROUTING_TOKEN}`,
           html_url: `https://github.com/${ROUTING_TOKEN}/issues/7` } };
       }
       if (request.url.endsWith('/parent')) return { status: 404, body: {} };
       if (request.url.endsWith('/sub_issues') || request.url.endsWith('/blocked_by')) return { status: 200, body: [] };
       if (request.url.includes('/assignees?')) return { status: 200, body: [{ login: 'ada' }, { login: 'grace' }] };
-      if (request.url.includes('/labels?')) return { status: 200, body: [{ name: 'bug' }] };
+      if (request.url.includes('/labels?')) return { status: 200, body: [{ name }] };
       return undefined;
     };
     const plain = await runGet({ localRef: ISSUE_REF, respond });
     expect(plain.transport.requests.filter(request => request.url.includes('/assignees?') || request.url.includes('/labels?'))).toHaveLength(0);
     expect(plain.observation).not.toHaveProperty('taskFieldChoices');
+    expect(TriageGetResultV1Schema.parse(toTriageGetResult(plain.observation, createTriageSourceV1Fixture().configuredInstance)))
+      .toMatchObject({ taskFields: { labelIds: assigned } });
 
     const transport = createStubGithubTransport({ respond });
     const client = await createTestGithubApiClient(transport);
@@ -229,9 +232,9 @@ describe('GitHub triage get', () => {
     expect(observation.kind).toBe('present');
     if (observation.kind !== 'present') return;
     const result = toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance);
-    expect(result).toMatchObject({ taskFieldChoices: {
+    expect(TriageGetResultV1Schema.parse(result)).toMatchObject({ taskFields: { labelIds: assigned }, taskFieldChoices: {
       assigneeIds: [{ id: 'ada', label: 'ada' }, { id: 'grace', label: 'grace' }],
-      labelIds: [{ id: 'bug', label: 'bug' }],
+      labelIds: [{ id: name, label: name }],
     } });
     expect(toTriageObservation(observation)).not.toHaveProperty('taskFieldChoices');
   });
