@@ -177,11 +177,9 @@ export async function authorizeMemorySearchResult(params: Readonly<{
     }
 }
 
-/** Authorizes a retained daemon window against the caller's current Session projection. */
-export async function authorizeMemorySessionRange<TAuthority>(params: Readonly<{
+/** The last message of a Session the caller may read now, or null when they may not read it. */
+export async function readVisibleMemorySessionEnd<TAuthority>(params: Readonly<{
     target: MemorySearchSessionTargetV1;
-    seqFrom: number;
-    seqTo: number;
     authority: TAuthority;
     accountLifetime: Readonly<{
         isCurrent(): boolean;
@@ -195,7 +193,7 @@ export async function authorizeMemorySessionRange<TAuthority>(params: Readonly<{
         }>,
     ) => Promise<MemorySearchSessionRead>;
     signal?: AbortSignal;
-}>): Promise<boolean> {
+}>): Promise<number | null> {
     let visibleThroughSeq: number | null = null;
     const authorized = await hydrateMemorySearchSessionTargets({
         targets: [params.target],
@@ -217,10 +215,7 @@ export async function authorizeMemorySessionRange<TAuthority>(params: Readonly<{
         concurrencyLimit: 1,
         ...(params.signal ? { signal: params.signal } : {}),
     });
-    return authorized.length === 1
-        && visibleThroughSeq !== null
-        && params.seqFrom <= visibleThroughSeq
-        && params.seqTo <= visibleThroughSeq;
+    return authorized.length === 1 ? visibleThroughSeq : null;
 }
 
 /**

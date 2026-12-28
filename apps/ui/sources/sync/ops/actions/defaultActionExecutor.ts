@@ -502,11 +502,11 @@ import { projectSessionCreationTargetPreparationFailureV1 } from '@happier-dev/p
 import { createUiSessionSpawnNewDirectoryApprovalPreflight, dispatchSessionSpawnNewWithManagerPreparation, joinPendingSessionSpawn } from './sessionSpawnNewAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
-  authorizeMemorySessionRange,
   authorizeMemorySearchResult,
   captureMemorySearchSessionReadAuthority,
   readMemorySearchSessionForServerScope,
   readMemorySearchSessionHydrationConcurrencyLimit,
+  readVisibleMemorySessionEnd,
 } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -6748,32 +6748,32 @@ function deferActionPort<T>(create: () => T): () => T {
         accountId: accountLifetime.scope.accountId,
       });
       try {
-        const authorized = await authorizeMemorySessionRange({
+        const visibleSessionEnd = await readVisibleMemorySessionEnd({
           target: {
             sessionKey: `${accountLifetime.scope.accountId}:${exactServerId}:${sessionId}`,
             serverId: exactServerId,
             accountId: accountLifetime.scope.accountId,
             sessionId,
           },
-          seqFrom,
-          seqTo,
           authority,
           accountLifetime,
           readSessionForServerScope: readMemorySearchSessionForServerScope,
           ...(signal ? { signal } : {}),
         });
-        if (!authorized) {
+        if (visibleSessionEnd === null) {
           throw Object.assign(new Error('Memory window is outside the current Session projection.'), {
             code: 'not_authenticated' as const,
           });
         }
+        // The window ends with the last message this caller may see.
+        if (seqFrom > visibleSessionEnd) return { v: 1, snippets: [], citations: [] };
         return await actionMachineRpc<MemoryWindowV1, MemoryWindowRequestV1>({
           machineId,
           serverId: exactServerId,
           accountId: accountLifetime.scope.accountId,
           preferScoped: true,
           method: RPC_METHODS.DAEMON_MEMORY_GET_WINDOW,
-          payload: { v: 1, sessionId, seqFrom, seqTo },
+          payload: { v: 1, sessionId, seqFrom, seqTo: Math.min(seqTo, visibleSessionEnd) },
           ...(signal ? { signal } : {}),
         });
       } finally {

@@ -965,7 +965,7 @@ describe('createCliActionDeps memory bindings', () => {
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
 
-  it('rejects a memory window crossing the caller-visible Session ceiling before daemon RPC', async () => {
+  it('ends a memory window at the last message the caller may see', async () => {
     const credentials = {
       token: 'token',
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
@@ -982,11 +982,15 @@ describe('createCliActionDeps memory bindings', () => {
     await expect(deps.daemonMemoryGetWindow({
       machineId: 'machine-1',
       sessionId: 'shared-session',
-      seqFrom: 4,
-      seqTo: 6,
+      seqFrom: 6,
+      seqTo: 9,
       serverId: null,
-    })).rejects.toMatchObject({ code: 'not_authenticated' });
+    })).resolves.toEqual({ v: 1, snippets: [], citations: [] });
     expect(callMachineRpc).not.toHaveBeenCalled();
+
+    callMachineRpc.mockResolvedValueOnce({ v: 1, snippets: [], citations: [] });
+    await deps.daemonMemoryGetWindow({ machineId: 'machine-1', sessionId: 'shared-session', seqFrom: 4, seqTo: 6, serverId: null });
+    expect(callMachineRpc.mock.calls.map(([call]) => call.request)).toEqual([{ v: 1, sessionId: 'shared-session', seqFrom: 4, seqTo: 5 }]);
   });
 
   it('routes the three canonical memory actions through the authenticated machine RPC owner', async () => {
