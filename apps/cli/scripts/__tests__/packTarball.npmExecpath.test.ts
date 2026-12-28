@@ -1,5 +1,5 @@
 import fs, { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,6 +14,8 @@ import { createTempDirSync } from '../../src/testkit/fs/tempDir';
 import { assertCliManagedRuntimeTarballPublication } from '../../../../scripts/pipeline/npm/cli-managed-runtime-tarball.mjs';
 import { readCliDistBuildManifest } from '../finalizeDist.mjs';
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
+import { digestBuildInputRecordManifest, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '@happier-dev/cli-common/packageBuildOutputTargets';
+import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH, readGeneratedPluginCompiledAccountResourceIdsSync } from '../../src/plugins/install/ui/generatedArtifacts';
 import { packTarball as packTarballImpl, projectNpmPackageContents, resolveCliPackManagedRuntimeStaging } from '../packTarball.mjs';
 
 const { getCliRuntimeAssetArchiveManifest } = createRequire(import.meta.url)('../unpack-tools.cjs');
@@ -94,11 +96,13 @@ function createArtifactWorkspaceManifestAdmissionAttempt({
   packageFiles = {},
   publishFromSource = false,
   onPackSnapshot,
+  runNpmPack = false,
 }: Readonly<{
   manifests: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   packageFiles?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   publishFromSource?: boolean;
   onPackSnapshot?: (snapshotRoot: string) => void;
+  runNpmPack?: boolean;
 }>) {
   const repoRoot = createTempDirSync('happier-cli-prepublication-artifact-admission-repo-');
   const packageRoot = join(repoRoot, 'apps', 'cli');
@@ -109,6 +113,7 @@ function createArtifactWorkspaceManifestAdmissionAttempt({
     name: '@happier-dev/cli',
     version: '0.2.10',
     files: ['package-dist', 'package-dist/**', 'package.json'],
+    ...(runNpmPack ? { dependencies: Object.fromEntries(Object.entries(manifests).map(([name, manifest]) => [name, manifest.version])) } : {}),
     bundledDependencies: Object.keys(manifests),
   })}\n`, 'utf8');
 
@@ -146,7 +151,7 @@ function createArtifactWorkspaceManifestAdmissionAttempt({
       repoRoot,
       destDir,
       bundleWorkspaceDeps,
-      spawnSync: spawn,
+      spawnSync: runNpmPack ? spawnSync : spawn,
       env: {},
     }),
   };
@@ -1335,6 +1340,37 @@ describe('packTarball (npmExecpath)', () => {
     });
     await expect(result).resolves.toMatchObject({ tarballName: 'artifact.tgz' });
     expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it('ships the compiled Account Resource declaration in the npm tarball', async () => {
+    const name = '@happier-dev/plugins-relay-fixture';
+    const pluginId = 'fixture.account-relay';
+    const manifest = {
+      schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Relay', runtime: { apiVersion: 1 },
+      contributes: { resources: [{
+        id: 'target-options', source: 'dynamic', kind: 'config', scope: 'global', contentType: 'application/json',
+        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+      }] },
+    };
+    const record = { version: 2, manifest, manifestDigest: digestBuildInputRecordManifest(manifest) };
+    const recordPath = `${GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH}/${WORKSPACE_PACKAGE_BUILD_INPUT_RECORD}`;
+    const { result } = createArtifactWorkspaceManifestAdmissionAttempt({
+      manifests: { [name]: { name, version: '1.0.0', files: ['dist', '.happier-plugin', 'package.json'] } },
+      packageFiles: { [name]: {
+        '.happier-plugin/plugin.json': JSON.stringify(manifest),
+        'dist/index.js': 'export {};',
+        [recordPath]: JSON.stringify({ ...record, packageName: name, outputs: ['dist/index.js'] }),
+      } },
+      publishFromSource: true,
+      runNpmPack: true,
+    });
+    const { tarballPath } = await result;
+    const installedRoot = createTempDirSync('happier-cli-pack-account-resource-');
+    execFileSync('tar', ['-xf', tarballPath, '-C', installedRoot]);
+    const pluginRoot = join(installedRoot, 'package', 'node_modules', name);
+    expect(existsSync(join(pluginRoot, 'dist/index.js'))).toBe(true);
+    expect(readGeneratedPluginCompiledAccountResourceIdsSync(pluginRoot, pluginId, 'bundled')).toEqual(['target-options']);
+    expect(JSON.parse(readFileSync(join(pluginRoot, recordPath), 'utf8'))).toEqual(record);
   });
 
   it('carries one copy of the build and names it in the package', async () => {

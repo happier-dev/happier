@@ -17,7 +17,9 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fixNodePtyPackageSpawnHelperPermissions } from '../../nodePtySpawnHelperPermissions.cjs';
+import { PLUGIN_UI_DIST_DIRECTORY, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../packageBuildOutputTargets.mjs';
 import { projectDuplicateRuntimePackages } from './projectDuplicateRuntimePackages.js';
+import { PROCESS_CUSTODY_TARGET_ARCHES, resolveProcessCustodyRuntimeExecutableName, resolveProcessCustodyTargetExecutableRelativePath } from './stageProcessCustodyRuntime.js';
 import type { BinaryTarget } from './targets.js';
 import { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } from '../workspaces/index.js';
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
@@ -236,28 +238,8 @@ async function projectNativePackages(directory: string, target: BinaryTarget, no
   }));
 }
 
-async function projectRuntimeMetadata(
-  directory: string,
-  options: Readonly<{ removeCommonJs: boolean; removeDeclarations: boolean }>,
-): Promise<void> {
-  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
-  for (const entry of entries) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      await projectRuntimeMetadata(path, options);
-    } else if (entry.isFile() && (/(?:\.d\.[cm]?ts\.map|\.tsbuildinfo)$/.test(entry.name)
-      || (options.removeDeclarations && /\.d\.[cm]?ts$/.test(entry.name))
-      || (options.removeCommonJs && entry.name.endsWith('.cjs')))) {
-      await rm(path);
-    }
-  }
-}
-
 /** The CLI runs a plugin's built files. Its source serves only a checkout, except files its manifest names as resources. */
-async function projectBundledPluginPackage(packageRoot: string): Promise<void> {
+async function projectBundledPluginPackage(packageRoot: string): Promise<string | undefined> {
   const resources = new Set(readBundledPluginPackageResourceRelativePaths(packageRoot).map((path) => resolve(packageRoot, path)));
   for (const entry of await readdir(packageRoot, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.[cm]?tsx?$/.test(entry.name)) continue;
@@ -266,7 +248,11 @@ async function projectBundledPluginPackage(packageRoot: string): Promise<void> {
   }
   const manifestPath = join(packageRoot, BUNDLED_PLUGIN_MANIFEST_RELATIVE_PATH);
   if (!existsSync(manifestPath)) return; // A library shared by plugins has none.
-  await writeFile(manifestPath, JSON.stringify(JSON.parse(await readFile(manifestPath, 'utf8'))), 'utf8');
+  const manifest: { contributes?: { resources?: readonly { execution?: { target?: string } }[] } } = JSON.parse(await readFile(manifestPath, 'utf8'));
+  await writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
+  if (manifest.contributes?.resources?.some(({ execution }) => execution?.target === 'account')) {
+    return join(packageRoot, 'dist', PLUGIN_UI_DIST_DIRECTORY, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD);
+  }
 }
 
 /** The one choice of what an installed CLI carries, for our installer and for the npm package. */
@@ -275,20 +261,40 @@ export async function projectRuntimePackageContents(
   options: Readonly<{ pruneDependencyDeclarations?: boolean }> = {},
 ): Promise<void> {
   await projectDuplicateRuntimePackages(payloadDir);
-  await projectRuntimeMetadata(join(payloadDir, 'package-dist'), {
-    removeCommonJs: true,
-    removeDeclarations: true,
-  });
-  // Declarations remain available to SDK/plugin authors and executable
-  // source maps remain available to Bun and Node diagnostics. Only declaration
-  // navigation maps and incremental compiler state are runtime-inert.
-  await projectRuntimeMetadata(join(payloadDir, 'node_modules'), {
-    removeCommonJs: false,
-    removeDeclarations: options.pruneDependencyDeclarations === true,
-  });
   const internalPackages = join(payloadDir, 'node_modules', '@happier-dev');
+  const accountResourceRecords = new Set<string>();
   for (const { name } of await readDirectories(internalPackages)) {
-    if (name.startsWith('plugins-')) await projectBundledPluginPackage(join(internalPackages, name));
+    if (!name.startsWith('plugins-')) continue;
+    const record = await projectBundledPluginPackage(join(internalPackages, name));
+    if (record) accountResourceRecords.add(record);
+  }
+
+  for (const entry of await readdir(payloadDir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const segments = relative(payloadDir, file).split(sep);
+    if (entry.name === WORKSPACE_PACKAGE_BUILD_INPUT_RECORD) {
+      const owner = segments.lastIndexOf('node_modules');
+      if (owner >= 0 && segments[owner + 1] !== '@happier-dev') continue;
+      if (accountResourceRecords.has(file)) {
+        // The Account Resource reader verifies the digest against the original manifest.
+        const { version, manifest, manifestDigest } = JSON.parse(await readFile(file, 'utf8'));
+        await writeFile(file, JSON.stringify({ version, manifest, manifestDigest }), 'utf8');
+      } else {
+        await rm(file);
+      }
+      continue;
+    }
+
+    const cliBuild = segments[0] === 'package-dist';
+    const dependencies = segments[0] === 'node_modules';
+    // Installed runtimes use the emitted code. Keep the declarations used by SDK/plugin authors.
+    if (entry.name.endsWith('.map')
+      || ((cliBuild || dependencies) && entry.name.endsWith('.tsbuildinfo'))
+      || ((cliBuild || (dependencies && options.pruneDependencyDeclarations)) && /\.d\.[cm]?ts$/.test(entry.name))
+      || (cliBuild && entry.name.endsWith('.cjs'))) {
+      await rm(file);
+    }
   }
 }
 
@@ -475,8 +481,28 @@ async function breakHardlink(path: string): Promise<void> {
   }
 }
 
-async function projectCliRuntimeTools(payloadDir: string, target: BinaryTarget): Promise<void> {
+async function projectCliRuntimeAssets(payloadDir: string, target: BinaryTarget): Promise<void> {
+  if (target.os !== 'darwin') {
+    await rm(join(payloadDir, 'assets', 'ios'), { recursive: true, force: true });
+  }
+
   const unpackedToolsDir = join(payloadDir, 'tools', 'unpacked');
+  const guestArch = target.os === 'linux' ? PROCESS_CUSTODY_TARGET_ARCHES.find(arch => arch === target.arch) : undefined;
+  if (guestArch) {
+    const host = join(unpackedToolsDir, resolveProcessCustodyRuntimeExecutableName(target));
+    const guest = join(payloadDir, resolveProcessCustodyTargetExecutableRelativePath(guestArch));
+    const entries = await Promise.all([stat(host), stat(guest)]).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (entries) {
+      const [hostStats, guestStats] = entries;
+      if (hostStats.isFile() && guestStats.isFile() && hostStats.mode === guestStats.mode && hostStats.size === guestStats.size) {
+        const [hostBytes, guestBytes] = await Promise.all([readFile(host), readFile(guest)]);
+        if (hostBytes.equals(guestBytes)) await rm(guest);
+      }
+    }
+  }
   await rm(join(unpackedToolsDir, 'ripgrep.node'), { force: true });
   if (target.os === 'windows') {
     await rm(join(unpackedToolsDir, 'zellij.exe'), { force: true });
@@ -654,7 +680,7 @@ export async function finalizeRuntimeArtifactPayload(
   if (target) {
     await projectRuntimePackageContents(payloadDir, options);
     await projectNativePackages(join(payloadDir, 'node_modules'), target, join(payloadDir, 'node_modules'));
-    await projectCliRuntimeTools(payloadDir, target);
+    await projectCliRuntimeAssets(payloadDir, target);
     await projectPublicSdkGovernanceFiles(payloadDir);
   }
 }

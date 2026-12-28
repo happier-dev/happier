@@ -2105,6 +2105,15 @@ Linux CLI artifacts retain the Sharp builds for both glibc and musl. When the
 POSIX esbuild command is a byte- and mode-identical copy of its target esbuild
 executable, the finalizer points the command in the package manifest at that
 executable and ships one copy. The Windows command shim remains available.
+CLI archives ship iOS simulator support files only for macOS. A Linux archive uses
+its host custody executable for same-architecture guests when both staged
+executables have identical bytes and permissions. The other Linux architecture
+has its own guest executable.
+
+CLI archives and npm packages omit external source maps and first-party build
+input records. The bundled plugin records needed to advertise compiled Account
+Resources keep their version, manifest and manifest digest.
+
 Other daemon cross-target pairs still require a matching native computer; missing cross prerequisites
 are reported before the build starts.
 Transfer archives are staging files, not retained runtime artifacts. Downloaded
