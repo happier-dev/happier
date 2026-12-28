@@ -9,6 +9,8 @@ import type { RpcActionExecutorContext } from './_actionDispatchAdapter';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { MachineProcessesStartAgainResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { TrashRestoreResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineGuardKeepRunningInputV1Schema,
   MachineGuardSessionCeilingSetInputV1Schema,
   type MachineGuardSessionCeilingSetResultV1 } from '@happier-dev/protocol/actions/specs/machineGuard';
@@ -147,6 +149,20 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
       const { status, reasonCode, failureCause } = DaemonLocalServiceLauncherStartResponseV1Schema.parse(output.data);
       if (status !== 'succeeded' && reasonCode) {
         return { ...failure(reasonCode), details: { status, reasonCode }, ...(failureCause ? { failureCause } : {}) };
+      }
+    }
+    if (wayBack.actionId === 'machines.storage.trash.restore') {
+      const restore = TrashRestoreResultV1Schema.parse(output.data);
+      const declined = restore.outcomes.find(outcome => outcome.status !== 'restored');
+      // Trash writes the same Activity receipt after the native restore, including on reconciliation.
+      return declined ? { ...failure(declined.reason?.code ?? 'operation_failed'), details: declined } : restore;
+    }
+    if (wayBack.actionId === 'machines.processes.startAgain') {
+      const restart = MachineProcessesStartAgainResultV1Schema.parse(output.data);
+      if (restart.status === 'already_wakes_on_next_message') return restart;
+      if (restart.status !== 'started') {
+        const { failureCause } = restart.serviceStart?.response ?? {};
+        return { ...failure(restart.reasonCode ?? restart.status), details: restart, ...(failureCause ? { failureCause } : {}) };
       }
     }
     await options.activity.markUndone({ id: randomUUID(), at: (options.nowMs ?? Date.now)(), ref: entry!.id,

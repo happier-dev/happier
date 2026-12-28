@@ -64,7 +64,8 @@ async function execute(input: MachineGuardReadInput, actionId: MachineGuardActio
         machineId: input.machineId, ...(input.serverId ? { serverId: input.serverId } : {}), ...extra,
     }, { surface: 'ui', ...(input.serverId ? { serverId: input.serverId } : {}),
         ...(input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
-    if (!outcome.ok) throw createRpcCallError({ error: outcome.error, errorCode: outcome.errorCode, failureCause: outcome.failureCause });
+    // The front door already received an Action failure. Carry its owner details through the read projection.
+    if (!outcome.ok) throw Object.assign(createRpcCallError(outcome), outcome);
     return outcome.result;
 }
 

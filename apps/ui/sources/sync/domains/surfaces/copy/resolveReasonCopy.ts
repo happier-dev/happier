@@ -178,6 +178,7 @@ const BROWSER_REASON_KEYS = {
     external_url_policy_denied: 'browserShell.unavailable.externalUrlPolicyDenied',
     external_url_unavailable: 'browserShell.unavailable.externalUrlUnavailable',
     simulator_preview_unavailable: 'browserShell.unavailable.simulatorPreviewUnavailable',
+    adapter_unavailable: 'browserShell.unavailable.sidecarRuntimeUnavailable',
     sidecar_runtime_unavailable: 'browserShell.unavailable.sidecarRuntimeUnavailable',
     streamed_browser_unavailable: 'browserShell.unavailable.streamedBrowserUnavailable',
     managed_package_missing: 'browserShell.unavailable.managedPackageMissing',
@@ -197,7 +198,7 @@ const BROWSER_REASON_KEYS = {
     destination_port_not_allowed: 'browserShell.unavailable.previewPortNotAllowed',
 } as const satisfies Record<
     BrowserAdapterUnavailableReasonCode | 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'browser_profile_missing' | 'hosted_plugin_security_policy_blocked' | 'invalid_url' | 'owner_disconnected'
-    | 'browser_context_annotation_iframe_capture_unavailable' | 'browser_context_annotation_capture_unavailable'
+    | 'browser_context_annotation_iframe_capture_unavailable' | 'browser_context_annotation_capture_unavailable' | 'adapter_unavailable'
     | BrowserPreviewRefusalReasonCode,
     BrowserMessageKey
 >;

@@ -1,18 +1,36 @@
 import * as React from 'react';
 import type { MachineGuardActivityRowV1, MachineGuardActivityWayBackV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 
+import { MachineProcessesStartAgainResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { StorageReasonV1Schema } from '@happier-dev/protocol/storage/storageV1';
+
+import { storageReasonLabel } from '@/components/machines/storage/storageReasonPresentation';
 import { Modal } from '@/modal';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readActionExecutionFailureRecord, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { machineGuardStore } from '@/sync/domains/machines/guard/machineGuardStore';
 import { undoMachineGuardActivityViaAction } from '@/sync/domains/machines/guard/machineGuardRpc';
 import { useMachineDaemonReadTarget } from '@/sync/domains/machines/useMachineDaemonReadTarget';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 
 import { isGuardRestoration } from './guardActivityPresentation';
 
 export function reportGuardWayBackFailure(outcome: unknown): void {
-    Modal.alert(t('machineGuard.activity.title'),
-        resolveActionExecutionErrorMessage(outcome, t('machineGuard.activity.wayBackFailed')));
+    const details = readActionExecutionFailureRecord(outcome)?.details;
+    const storageReason = StorageReasonV1Schema.safeParse(
+        details && typeof details === 'object' && 'reason' in details ? details.reason : undefined,
+    );
+    const restart = MachineProcessesStartAgainResultV1Schema.safeParse(details);
+    const serviceFailure = restart.success ? restart.data.serviceStart?.response : undefined;
+    const message = storageReason.success ? storageReasonLabel(storageReason.data)
+        : serviceFailure?.reasonCode ? resolveReasonCopy({
+            kind: 'localServiceAction', reasonCode: serviceFailure.reasonCode,
+            prerequisite: serviceFailure.prerequisite, establishmentFailure: serviceFailure.establishmentFailure,
+        }).body
+        : restart.success && restart.data.reasonCode === 'adapter_unavailable'
+            ? resolveReasonCopy({ kind: 'browserFrame', reasonCode: restart.data.reasonCode }).body
+            : resolveActionExecutionErrorMessage(outcome, t('machineGuard.activity.wayBackFailed'));
+    Modal.alert(t('machineGuard.activity.title'), message);
 }
 
 /**

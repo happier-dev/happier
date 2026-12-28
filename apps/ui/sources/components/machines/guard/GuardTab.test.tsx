@@ -720,6 +720,66 @@ describe('GuardTab', () => {
         await act(async () => { await vi.waitFor(() => expect(undo).toEqual(['e3'])); });
     });
 
+    it.each([
+        {
+            name: 'Trash', kind: 'trash_moved', rule: 'approved_proposal', subject: { kind: 'trash', items: 1 },
+            wayBack: { label: 'undo', actionId: 'machines.storage.trash.restore', input: { machineId: 'machine', entryIds: ['trashed-cache'] } },
+            refusal: { ok: false, errorCode: 'destination_occupied', error: 'destination_occupied',
+                details: { entryId: 'trashed-cache', status: 'refused', reason: { code: 'destination_occupied' } } },
+            reason: t('machineStorage.reasons.destination_occupied'),
+            success: { outcomes: [{ entryId: 'trashed-cache', status: 'restored' }] },
+        },
+        {
+            name: 'process', kind: 'stopped_left_behind', rule: 'left_behind', subject: { kind: 'processes', count: 1 },
+            wayBack: { label: 'start_again', actionId: 'machines.processes.startAgain', input: { machineId: 'machine', ref: 'browser-process' } },
+            refusal: { ok: false, errorCode: 'adapter_unavailable', error: 'adapter_unavailable',
+                details: { status: 'refused', reasonCode: 'adapter_unavailable' } },
+            reason: t('browserShell.unavailable.sidecarRuntimeUnavailable'),
+            success: { status: 'started' },
+        },
+    ] satisfies Array<Readonly<{
+        name: string;
+        kind: MachineGuardActivityRowV1['kind'];
+        rule: MachineGuardActivityRowV1['rule'];
+        subject: MachineGuardActivityRowV1['subject'];
+        wayBack: NonNullable<MachineGuardActivityRowV1['wayBack']>[number];
+        refusal: object;
+        reason: string;
+        success: object;
+    }>>)('shows the $name refusal and leaves the control available until restoration completes', async fixture => {
+        const receipt: MachineGuardActivityRowV1 = {
+            v: 1, id: 'restore-retry', at: Date.now() - 60_000, kind: fixture.kind, rule: fixture.rule, outcome: 'done',
+            subject: fixture.subject, attribution: { kind: 'unknown' },
+            wayBack: [fixture.wayBack],
+        };
+        let undoneAt: number | undefined;
+        let refused = true;
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const { screen } = await mount({ params: { id: 'guard', page: 'activity' }, rpc: method => {
+            if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return {
+                entries: [{ ...receipt, ...(undoneAt ? { undoneAt } : {}) }],
+                counts: { stopped: 0, cleanedUp: 1, needsLook: 0, others: 0 }, asOf: Date.now(),
+            };
+            if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO) {
+                if (refused) return fixture.refusal;
+                undoneAt = Date.now();
+                return fixture.success;
+            }
+            return undefined;
+        } });
+        const undo = `machine-activity-${receipt.id}-${fixture.wayBack.label}`;
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(undo)).not.toBeNull()); });
+        await act(async () => { screen.pressByTestId(undo); });
+        await act(async () => { await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith(
+            t('machineGuard.activity.title'), fixture.reason,
+        )); });
+        expect(screen.findByTestId(undo)).not.toBeNull();
+
+        refused = false;
+        await act(async () => { screen.pressByTestId(undo); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(undo)).toBeNull()); });
+    });
+
     it('lets somebody who only uses the computer resume their own Session, and offers nothing the computer would refuse', async () => {
         const resume = { v: 1, id: 'e1', at: Date.now() - 60_000, kind: 'stopped_session', rule: 'idle_sessions',
             subject: { kind: 'session', sessionId: 's-1', title: 'Review #2481' }, outcome: 'done',
