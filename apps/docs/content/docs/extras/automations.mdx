@@ -492,12 +492,12 @@ and reviews the committed fix before pushing the branch and opening a pull reque
 Save **Fix an incident** from the Workflow starters, then open the incident Task
 and select the saved Workflow from **Run a workflow**. The Task supplies its ID
 and owning Account. Choose a project, base branch, deployment Environment,
-reviewer, and the Session whose transcript to include. The Environment supplies
-the Project Source. The Run investigates in the same work Session it uses for
-the fix and gives the reviewer its findings alongside the selected transcript.
+and reviewer. The Environment supplies the Project Source. The Run starts a
+work Session for the investigation and fix. The reviewer gets the investigation
+findings and the transcript from that work Session.
 The handoff records the pull request and, when the Task has a supported linked
 error, the issue and deployment destination.
-For GitHub pull requests, **Watch CI** follows up in the selected Session
+For GitHub pull requests, **Watch CI** follows up in the work Session
 when a check fails or the deadline arrives. Leave the deadline blank for an
 open-ended watch, or enter a Unix timestamp in milliseconds.
 

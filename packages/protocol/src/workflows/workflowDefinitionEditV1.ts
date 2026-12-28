@@ -596,7 +596,8 @@ export function copyWorkflowBlocks(
       case 'input': return { ...ref, name: inputs.get(ref.name) ?? ref.name };
       case 'result':
       case 'loop_trailing_count': return result(ref);
-      case 'workspace': return { ...ref, producer: producer(ref.producer) };
+      case 'workspace':
+      case 'session': return { ...ref, producer: producer(ref.producer) };
       default: return ref;
     }
   };

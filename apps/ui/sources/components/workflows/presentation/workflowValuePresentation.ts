@@ -99,6 +99,9 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             });
         case 'step_failure':
             return `${t('workflows.input.failedStep')} · ${formatWorkflowStepFailureField(reference.field)}`;
+        case 'session':
+            return withPath(`${t('workflows.events.session')} · ${producerLabel(reference.producer)}`,
+                reference.field === undefined ? [] : [reference.field]);
         case 'workspace':
             return `${t('workflows.workspace.title')} · ${producerLabel(reference.producer)} · ${formatWorkflowWorkspaceFieldLabel(reference.field)}`;
         case 'item':

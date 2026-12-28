@@ -759,7 +759,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(caller?.sessionAgentSpawnPolicyV1);
     if (authority && 'ok' in authority) return { ok: false, code: authority.errorCode, details: authority.details };
     if (!authority || !policy.success) return { ok: false, code: 'target_unavailable' };
-    if (authority.caller.kind === 'originless') return { ok: false, code: 'run_access_denied' };
+    // A Run reaches the triggers of the Sessions it works in. Having started from a Session isn't enough.
+    if (authority.caller.kind === 'originless' && !authority.caller.workSessionIds?.includes(sessionId)) return { ok: false, code: 'run_access_denied' };
     const admitted = admitAgentStartV1(policy.data, { kind: 'session_target', targetSessionId: sessionId }, authority);
     if (!admitted.ok) return { ok: false, code: admitted.refusal.code, details: admitted.refusal };
     return { ok: true, admission: { authority } };

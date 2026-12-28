@@ -6,6 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import type { WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import {
@@ -26,6 +27,20 @@ export function describeWorkflowCallerLimits({ callerLimits }: Pick<WorkflowAcce
   const limits = [...(workspaceWrites ? ['may not change files'] : []),
     ...(onlyTools ? [onlyTools.length ? `may use only these tools: ${onlyTools.join(', ')}` : 'may not use tools'] : [])];
   return limits.length ? `The Run that started this Workflow ${limits.join(' and ')}. This step has the same limits.` : undefined;
+}
+
+/** The Session a finished step worked in. */
+export function readStepWorkSessionId(step: Pick<WorkflowProgressEnvelopeV1, 'execution'> & Readonly<{ lifecycle: WorkflowInvocationLifecycleV1 }>): string | undefined {
+  const { lifecycle, execution } = step;
+  return lifecycle === 'completed' && (execution?.kind === 'session' || execution?.kind === 'session_ready') ? execution.sessionId : undefined;
+}
+
+/** A Run's finished steps as it stored them, never what an input, a result or an Agent says about them. */
+type ReadWorkflowRunFinishedSteps = () => Promise<readonly (Parameters<typeof readStepWorkSessionId>[0] & Readonly<{ runId: string }>)[]>;
+
+/** The Sessions this Run works in: a step of it finished there. A row taken over from an earlier Run keeps that Run's id. */
+async function readRunWorkSessionIds(runId: string, readFinishedSteps: ReadWorkflowRunFinishedSteps): Promise<readonly string[]> {
+  return [...new Set((await readFinishedSteps()).flatMap(step => step.runId === runId ? readStepWorkSessionId(step) ?? [] : []))];
 }
 
 /** Host-private context from an accepted Workflow execution, never Action input. */
@@ -235,7 +250,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
     ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }) };
   const policy = input.phase === 'approval_replay'
-    ? await input.resolveContext(executionContext) : buildWorkflowActionContext(executionContext);
+    ? await input.resolveContext({ ...executionContext, readFinishedSteps: admission.readFinishedSteps }) : buildWorkflowActionContext(executionContext);
   const reviewVerification = input.phase === 'approval_replay'
     ? readAcceptedReviewVerification(structure.leaf, execution.input) : undefined;
   return {
@@ -297,6 +312,7 @@ export function createWorkflowActionContextResolver(
   role?: import('@happier-dev/protocol').WorkflowMaterializedLeafV1['role'];
   inputRoles?: import('@happier-dev/protocol').WorkflowMaterializedLeafV1['inputRoles'];
   minSettingsVersion?: number | null;
+  readFinishedSteps?: ReadWorkflowRunFinishedSteps;
   signal?: AbortSignal;
 }>) => Promise<ActionExecutorContext> {
   const materializerBySignal = new WeakMap<
@@ -370,6 +386,7 @@ export function createWorkflowActionContextResolver(
         ...requesterHttpHost, authorization: root, target: root.binding.target, rootAdmitted: true, signal,
       }) : null;
     const { callerLimits } = execution.authorization;
+    const { runId, readFinishedSteps } = execution;
     return { ...context, ...requester,
       ...(requesterHttpAuthorization ? { externalActionExecutionAuthorization: requesterHttpAuthorization } : {}),
       ...(requester?.machineAdmission && !context.runtimeAccountId
@@ -388,7 +405,8 @@ export function createWorkflowActionContextResolver(
         baseline: { machineId: execution.workspace.machineId, directory: execution.workspace.directory },
         ...(execution.authorization.machineDriveReach ? { machineDriveReach: execution.authorization.machineDriveReach } : {}),
         ...(execution.authorization.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: execution.authorization.machineDriveReachCallerMachineId } : {}),
-        ledSubtreeSessionIds: [], roles: { ...execution.inputRoles,
+        ledSubtreeSessionIds: [], ...(readFinishedSteps ? { readRunWorkSessionIds: () => readRunWorkSessionIds(runId, readFinishedSteps) } : {}),
+        roles: { ...execution.inputRoles,
           ...(execution.role ? { [execution.role.roleId]: execution.role } : {}) },
         callerPermissionCeiling: execution.authorization.admittedPermissionCeiling,
         workDepthLimit: current.workDepthLimit, allowLists: current.allowLists } };

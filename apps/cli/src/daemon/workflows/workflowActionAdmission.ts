@@ -1,10 +1,11 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
-  type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+  type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -261,6 +262,9 @@ export type WorkflowActionAdmission = Readonly<{
   openInvocation(value: unknown): WorkflowInvocationBindingRowV1 | undefined;
   readInvocation(id: string): Promise<WorkflowInvocationBindingRowV1 | undefined>;
   readActionInvocation(phase: 'prepare' | 'dispatch' | 'approval_replay'): Promise<WorkflowInvocationBindingRowV1 | undefined>;
+  /** Only a Run read back from Home; a running coordinator has its own rows. */
+  readFinishedSteps?(): Promise<readonly Readonly<{ runId: string; lifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
+    execution?: WorkflowProgressEnvelopeV1['execution'] }>[]>;
 }>;
 
 /** Credentialed ingress and approval replay share the Account mode/material owner. */
@@ -390,7 +394,24 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       const row = openInvocationWithRow(detail, index.data);
       return row?.progress.logicalInvocationRecordId === logicalInvocationId && row.progress.blockKind === 'action' ? row : undefined;
     };
+    const readFinishedSteps = async () => {
+      const steps: WorkflowInvocationBindingRowV1[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = record(await params.storage.execute({ operation: 'invocations.list', runId, lifecycles: ['completed'],
+          progressEnvelopes: true, ...(cursor ? { cursor } : {}), pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, options));
+        const envelopes = record(page.progressEnvelopesByInvocationId);
+        for (const value of Array.isArray(page.invocations) ? page.invocations : []) {
+          const index = WorkflowRunInvocationIndexV1Schema.parse(value);
+          // Home leaves out an envelope that no longer fits the page.
+          const step = openInvocationWithRow({ contentEnvelope: envelopes[index.id] }, index) ?? await readInvocation(index.id);
+          if (step) steps.push(step);
+        }
+        cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+      } while (cursor);
+      return steps.map(({ index, progress }) => ({ runId: index.runId, lifecycle: index.lifecycle, execution: progress.execution }));
+    };
     return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,
-      openInvocation, readInvocation, readActionInvocation };
+      openInvocation, readInvocation, readActionInvocation, readFinishedSteps };
   };
 }

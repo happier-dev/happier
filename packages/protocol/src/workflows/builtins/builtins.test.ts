@@ -23,7 +23,6 @@ import { resolveWorkflowRunStartInputsV1 } from '../workflowStartPreparationV1.j
 const incidentInputs = {
   taskId: 'incident', ownerAccountId: 'task-owner',
   environment: { serverId: 'home', environmentId: 'production' },
-  sourceSession: { serverId: 'home', sessionId: 'follow-up' },
   base: 'main', reviewEngine: 'review-engine',
 };
 
@@ -260,7 +259,10 @@ describe('built-in workflow catalog', () => {
     const sourceSession = { serverId: 'home', sessionId: 'incident-session' };
     expect(ReviewStartInputSchema.parse({ reviewers: reviewers.value, sourceSession, instructions: 'Challenge the diagnosis' }))
       .toMatchObject({ sourceSession, reviewers: [{ kind: 'engine', engineId: 'review-engine', includeSessionTranscript: true }] });
-    expect(review.input.sourceSession).toEqual({ kind: 'input', name: 'sourceSession' });
+    expect(review.input.sourceSession).toEqual({ kind: 'session',
+      producer: { blockId: 'acquire-work-session', scope: { kind: 'outer', levels: 1 } },
+    });
+    expect(example.definition.inputs.map(input => input.name)).not.toContain('sourceSession');
     expect(leaves.find(block => block.id === 'open-pr')).toMatchObject({
       kind: 'action', actionId: 'scm.pullRequest.openOrReuse', input: {
         cwd: { kind: 'workspace', producer: { blockId: 'fix' }, field: 'directory' },
@@ -301,7 +303,9 @@ describe('built-in workflow catalog', () => {
     expect(watch.onlyWhen?.kind === 'all' && watch.onlyWhen.conditions).toContainEqual(
       scheduledAt === undefined ? { kind: 'not', condition: deadlineProvided } : deadlineProvided);
     expect(watch.input).toMatchObject({
-      lifetimeSession: { kind: 'object', fields: { sessionId: { kind: 'input', name: 'sourceSession', path: ['sessionId'] } } },
+      lifetimeSession: { kind: 'object', fields: { sessionId: {
+        kind: 'session', field: 'sessionId', producer: { blockId: 'acquire-work-session', scope: { kind: 'outer', levels: 1 } },
+      } } },
     });
     expect(watch.input.trigger.input).toEqual([
       resultReference('open-pr', ['pullRequest', 'provider', 'nameWithOwner']),

@@ -3795,6 +3795,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (waitsForCapacity()) await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
       } : undefined;
     const coordinator = createWorkflowCoordinator({
+      serverId: params.execution.serverId,
       cannotBeContinued,
       ...(takeStartCapacity ? { takeStartCapacity } : {}),
       ...(settleActionObservation ? {

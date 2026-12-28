@@ -1615,9 +1615,10 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const composer = hook.getCurrent().composerProps!;
     expect(composer.inputs.map(input => input.name)).not.toContain('taskId');
     expect(composer.inputs.map(input => input.name)).not.toContain('ownerAccountId');
+    expect(composer.inputs.map(input => input.name)).not.toContain('sourceSession');
     await act(async () => {
       composer.onRun({ base: 'main', environment: { serverId: 'home', environmentId: 'production' },
-        sourceSession: { serverId: 'home', sessionId: 'review-session' }, reviewEngine: 'reviewer' });
+        reviewEngine: 'reviewer' });
       await vi.waitFor(() => expect(starts()).toHaveLength(1));
     });
     expect(starts()[0]?.input).toMatchObject({ subject,

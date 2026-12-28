@@ -27,6 +27,7 @@ export type WorkflowInputResolutionErrorCode =
   | 'invalid_condition'
   | 'invalid_input'
   | 'missing_required_input'
+  | 'target_unavailable'
   | 'workflow_session_context_unavailable'
   | 'workflow_discussion_context_unavailable'
   | 'workflow_input_too_large'
@@ -152,6 +153,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
   resolveWorkspace: (
     producer: WorkflowAuthoredProducerRef,
   ) => Promise<Readonly<{ directory: string; checkoutRootPath: string }>>;
+  resolveProducerSession?: (producer: WorkflowAuthoredProducerRef) => Promise<Readonly<{ serverId: string; sessionId: string }>>;
   resolveLoopTrailingCount?: (
     reference: Extract<WorkflowValueReference, { kind: 'loop_trailing_count' }>,
   ) => Promise<number>;
@@ -272,6 +274,11 @@ export async function resolveWorkflowValueReference(
     case 'workspace': {
       const workspace = await runtime.resolveWorkspace(reference.producer);
       return workspace[reference.field];
+    }
+    case 'session': {
+      if (!runtime.resolveProducerSession) throw new WorkflowInputResolutionError('target_unavailable');
+      const session = await runtime.resolveProducerSession(reference.producer);
+      return reference.field === 'sessionId' ? session.sessionId : session;
     }
     case 'loop_trailing_count': {
       if (!runtime.resolveLoopTrailingCount) throw new WorkflowInputResolutionError('invalid_reference_scope');

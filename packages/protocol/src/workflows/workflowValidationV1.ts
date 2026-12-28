@@ -456,7 +456,7 @@ function validateValueReference(
   reference: WorkflowValueReference,
   path: string,
   blockId: string | undefined,
-  options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean; conversationProducer?: boolean }>,
+  options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean; allowProducerSession?: boolean; conversationProducer?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
     state.issues.push(issue('invalid_reference_scope', path, 'Optional results require an Agent input, an entire Action field, or an observation fingerprint.', blockId));
@@ -551,7 +551,13 @@ function validateValueReference(
       return;
     }
     case 'result':
-    case 'workspace': {
+    case 'workspace':
+    case 'session': {
+      if (reference.kind === 'session' && !options?.allowProducerSession) {
+        state.issues.push(issue('invalid_reference_scope', path,
+          'A producer Session is available only in Action input bindings.', blockId));
+        return;
+      }
       const scope = reference.producer.scope;
       if (scope.kind === 'item') {
         validateValueReference(state, scope.index, joinPath(path, 'producer', 'scope', 'index'), blockId);
@@ -586,7 +592,7 @@ function validateValueReference(
         return;
       }
       const sourcePosition = producerPositionsByLevel.get(resolved.level)?.get(reference.producer.blockId);
-      if (options?.conversationProducer) {
+      if (options?.conversationProducer || reference.kind === 'session') {
         const producer = evaluator ?? (sourcePosition === undefined ? undefined : resolved.level.blocks[sourcePosition]);
         if (reference.producer.blockId === blockId) {
           state.issues.push(issue('invalid_reference_scope', joinPath(path, 'producer', 'blockId'),
@@ -596,6 +602,12 @@ function validateValueReference(
         if (producer?.kind !== 'step') {
           state.issues.push(issue('invalid_reference_scope', joinPath(path, 'producer', 'blockId'),
             'Bind Action or Workflow inputs directly; a Session conversation belongs to an Agent step.', blockId));
+          return;
+        }
+        if (reference.kind === 'session'
+          && (producer.execution?.conversation ?? state.workflowDefaults.conversation)?.kind !== 'fresh') {
+          state.issues.push(issue('invalid_reference_scope', joinPath(path, 'producer', 'blockId'),
+            'Choose an Agent step that starts a fresh Session in this Run.', blockId));
           return;
         }
       }
@@ -870,7 +882,7 @@ function validateNonAgentLeaf(
           joinPath(path, 'input', field, ...(key === null ? [] : [binding.kind === 'object' ? 'fields' : 'items', key])), leaf.id,
           { allowOptionalResult: leaf.kind === 'action' && key === null,
             allowSessionContext: leaf.kind === 'action', allowStructuredTriggerEvent: leaf.kind === 'action',
-            allowMetricSeriesRange: leaf.kind === 'action' });
+            allowMetricSeriesRange: leaf.kind === 'action', allowProducerSession: leaf.kind === 'action' });
       }
     });
   }
@@ -887,7 +899,8 @@ function validateActionTextBinding(
   binding.input.forEach((reference, index) => {
     if (reference.kind === 'origin_session_id') return;
     const issueCount = state.issues.length;
-    validateValueReference(state, reference, joinPath(path, 'input', index), blockId, { allowSessionContext: true });
+    validateValueReference(state, reference, joinPath(path, 'input', index), blockId,
+      { allowSessionContext: true, allowProducerSession: true });
     const bindingIssue = state.issues[issueCount];
     if (bindingIssue) invalidBindings.set(index, bindingIssue);
   });

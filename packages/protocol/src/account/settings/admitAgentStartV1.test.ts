@@ -316,6 +316,9 @@ describe('admitAgentStartV1', () => {
     const originless: AgentStartContextV1 = { ...baseline, caller: { kind: 'originless', runId: 'workflow-run', runDepth: 2 }, baseline: { machineId: 'machine', directory: '/workspace' }, ledSubtreeSessionIds: [] };
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, spawn({ agentTarget: target }), originless)).toMatchObject({ ok: true, stamped: { workDepth: 3 } });
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId: 'worker' }, originless)).toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
+    const working: AgentStartContextV1 = { ...originless, caller: { kind: 'originless', runId: 'workflow-run', runDepth: 2, workSessionIds: ['worker'] } };
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId: 'worker' }, working)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId: 'other' }, working)).toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
     const withOrigin: AgentStartContextV1 = { ...originless, caller: { ...originless.caller, kind: 'originless', runId: 'workflow-run', runDepth: 2, runOriginSessionId: 'lead' }, ledSubtreeSessionIds: ['worker'] };
     for (const targetSessionId of ['lead', 'worker']) expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'session_target', targetSessionId }, withOrigin)).toMatchObject({ ok: true });
     expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowModelOverride: false }, spawn({ modelSelection }), originless)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'modelSelection' } });

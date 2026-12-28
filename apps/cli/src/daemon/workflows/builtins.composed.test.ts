@@ -190,6 +190,8 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
 
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 type Fixtures = {
+  onInvocationCommitted?: (row: ReturnType<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['list']>[number]) => void;
+  workSessionId?: string;
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
   emptyReviewComparison?: boolean;
   reviewCreateFailure?: ActionExecuteFailure;
@@ -665,7 +667,13 @@ function harness(fixtures: Fixtures = {}) {
     prepareConversation: async (params) => {
       sessionStep = params;
       if (usesFreshModelConversation(params)) return freshConversations.prepare(params);
-      const sessionId = params.execution.conversation?.kind === 'existing_session' ? params.execution.conversation.sessionId : 'origin';
+      const conversation = fixtures.workSessionId ? params.conversationBinding ?? params.execution.conversation : params.execution.conversation;
+      const producer = fixtures.workSessionId && conversation?.kind === 'from_step'
+        ? await params.producerBinding?.resolve(conversation.producer) : undefined;
+      const execution = producer?.execution;
+      const sessionId = execution?.kind === 'session' || execution?.kind === 'session_ready' ? execution.sessionId
+        : conversation?.kind === 'existing_session' ? conversation.sessionId
+          : conversation?.kind === 'fresh' && fixtures.workSessionId ? fixtures.workSessionId : 'origin';
       sessionTargets.push(sessionId);
       sessionSteps.set(sessionId, params);
       return { kind: 'workflow_session_conversation', existing: { sessionId, ...workspace },
@@ -709,7 +717,15 @@ function harness(fixtures: Fixtures = {}) {
   };
   const { readRunControl } = fixtures;
   const coordinator = () => createWorkflowCoordinator({
-    store: readRunControl ? {
+    serverId: fixtures.serverId ?? 'home',
+    store: fixtures.onInvocationCommitted ? {
+      ...store,
+      commitFact: async (params) => {
+        const row = await store.commitFact(params);
+        fixtures.onInvocationCommitted?.(row);
+        return row;
+      },
+    } : readRunControl ? {
       ...store,
       readControl: readRunControl,
       confirmReviewHolds: async request => ({
@@ -781,9 +797,9 @@ function harness(fixtures: Fixtures = {}) {
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
       .then(({ reviewRound }) => reviewRound),
-    runAccepted: async (snapshot: Awaited<ReturnType<typeof accepted>>, origin = true, runId = 'builtin-run') => {
+    runAccepted: async (snapshot: Awaited<ReturnType<typeof accepted>>, origin = true, runId = 'builtin-run', signal?: AbortSignal) => {
       retainSnapshot(runId, snapshot);
-      return coordinator().run({ ...openRetainedSnapshot(runId), runId, ...(origin ? { originSessionId: 'origin' } : {}) });
+      return coordinator().run({ ...openRetainedSnapshot(runId), runId, signal, ...(origin ? { originSessionId: 'origin' } : {}) });
     },
     run: async (definition: WorkflowDefinitionV1, evidence: Record<string, WorkflowJsonValue> = {}, origin = true, runId = 'builtin-run') => {
       store = createInMemoryWorkflowCoordinatorStore();
@@ -808,11 +824,23 @@ function harness(fixtures: Fixtures = {}) {
 }
 
 describe('built-ins through accepted materialization and native leaf adapters', () => {
-  it.each([{ ready: false, linked: true }, { ready: true, linked: false }, { ready: true, linked: true }])(
-    'settles an incident Task with ready=$ready and linked issue=$linked', async ({ ready, linked }) => {
+  it.each([
+    { ready: false, linked: true, environmentRefused: false, restart: false },
+    { ready: true, linked: false, environmentRefused: false, restart: false },
+    { ready: true, linked: true, environmentRefused: false, restart: false },
+    { ready: true, linked: true, environmentRefused: false, restart: true },
+    { ready: true, linked: true, environmentRefused: true, restart: false },
+  ])('handles an incident Task with ready=$ready, linked issue=$linked, Environment refusal=$environmentRefused, restart=$restart',
+    async ({ ready, linked, environmentRefused, restart }) => {
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-an-incident');
     if (!starter) throw new Error('Expected the incident starter');
     const transitions: ReturnType<typeof InternalTaskTransitionInputSchema.parse>[] = [];
+    const transcriptReads: string[] = [];
+    const watches: unknown[] = [];
+    const workSessionId = 'incident-work-session';
+    const workMarker = 'The work Session found a stale deployment.';
+    const otherMarker = 'The other Session was preparing release notes.';
+    const interruption = new AbortController();
     const scope = { serverId: 'home', accountId: 'owner' };
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: scope.serverId, projectSourceId: 'source' });
     const taskEntry = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
@@ -824,6 +852,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       InternalTaskSnapshotSchema.parse({ id: 'incident', title: 'The incident Task',
         done: false, createdAt: 1, updatedAt: 1, version, state });
     const h = harness({
+      workSessionId,
+      onInvocationCommitted: row => {
+        if (restart && row.blockId === 'investigate' && row.lifecycle === 'completed') interruption.abort();
+      },
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'tasks.internal.transition': ['agent'], 'scm.remote.push': ['agent'],
         'scm.pullRequest.openOrReuse': ['agent'], 'workflow.trigger.add': ['agent'],
@@ -833,7 +865,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       deploymentAction: async (id, input) => {
         expect(id).toBe(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1);
         expect(input).toMatchObject({ serverId: scope.serverId, environmentId: environment.id });
-        return { ok: true, environment, targetLinks: [] };
+        return environmentRefused ? { ok: false, error: 'deployment_access_denied' }
+          : { ok: true, environment, targetLinks: [] };
       },
       contributedActions: [originAction],
       invokeContributedAction: async ({ action, input }) => {
@@ -857,24 +890,46 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         return { status: 'applied', scope, todo: task(17 + transitions.length,
           transition.state === 'started' ? 'started' : ready ? 'ready_for_review' : 'unstarted') };
       },
-      sessionTranscriptGet: async ({ sessionId }) => ({
-        ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
-        diagnostics: { rawRowsScanned: 0, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
-      }),
+      sessionTranscriptGet: async ({ sessionId }) => {
+        transcriptReads.push(sessionId);
+        return { ok: true, sessionId, items: [{ id: 'm1', createdAt: 1, kind: 'text',
+          semanticRole: 'assistant', role: 'assistant', text: sessionId === workSessionId ? workMarker : otherMarker }],
+          nextCursor: null, hasMore: false,
+          diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } };
+      },
       session: id => id === 'fix' ? { ready, branch: 'feature', title: 'Fix the incident', body: 'Details' } : 'Findings',
-      workflowAction: async ({ actionId }) => {
+      workflowAction: async ({ actionId, input }) => {
         if (actionId !== 'workflow.trigger.add') throw new Error(`Unexpected Workflow Action: ${actionId}`);
+        watches.push(input);
         return { set: { automationId: 'origin-automation', revision: 1, enabled: true, health: 'available', triggers: [] } };
       },
     });
 
-    const result = await h.run(starter.definition, { taskId: 'incident', ownerAccountId: 'owner', taskEntry,
+    const snapshot = await accepted(starter.definition, { taskId: 'incident', ownerAccountId: 'owner', taskEntry,
       environment: { serverId: scope.serverId, environmentId: environment.id },
-      sourceSession: { serverId: 'home', sessionId: 'origin' },
-      base: 'main', reviewEngine: engine });
+      base: 'main', reviewEngine: engine }, false, false, { contributedActions: [originAction] });
+    const start = () => h.runAccepted(snapshot, false, 'builtin-run', interruption.signal);
+    if (restart) {
+      await expect(start()).rejects.toThrow('runtime_interrupted');
+      expect(h.sessionInputs).toContainEqual(expect.objectContaining({ stepId: 'investigate', sessionId: workSessionId }));
+      expect(transcriptReads).toEqual([]);
+      expect(watches).toEqual([]);
+    }
+    const result = restart ? await h.runRetained('builtin-run') : await start();
+    if (environmentRefused) {
+      expect(result).toMatchObject({ state: 'failed', reason: 'deployment_access_denied' });
+      expect(transitions).toEqual([]);
+      expect(h.sessionTargets).toEqual([]);
+      return;
+    }
     expect(h.sessionInputs.map(({ stepId }) => stepId), JSON.stringify({ result, transitions,
       invocations: h.store.list().map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })),
     })).toContain('fix');
+    expect(transcriptReads).toEqual([workSessionId]);
+    const reviewerRequest = h.launches.find(({ request }) => request.intent === 'review')?.request;
+    expect(reviewerRequest?.instructions).toEqual(expect.stringContaining(workMarker));
+    expect(reviewerRequest?.instructions).not.toContain(otherMarker);
+    expect(watches).toEqual(ready ? [expect.objectContaining({ lifetimeSession: { sessionId: workSessionId } })] : []);
     expect(transitions.map(({ claim }) => claim)).toEqual([{ kind: 'take' }, ready ? {
       kind: 'result', finish: { kind: 'leave_in_review', prRef: { url: 'https://example.test/pr/1' },
         ...(linked ? { sentryIssueId: 'sentry-issue', deployTo: { environmentId: environment.id, projectSourceId: environment.projectSourceId } } : {}) },

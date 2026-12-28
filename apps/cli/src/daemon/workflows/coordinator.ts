@@ -35,6 +35,7 @@ import { isSessionAttentionResponseActionId, matchesSessionAttentionTriggerTarge
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { readStepWorkSessionId } from './workflowActionContext';
 import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
 import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscussionCreation';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
@@ -407,6 +408,8 @@ export type WorkflowActionExecutor = Readonly<{
     startReviewedProfile?: WorkflowStartReviewedProfile;
     role?: WorkflowMaterializedLeafV1['role'];
     inputRoles?: WorkflowMaterializedLeafV1['inputRoles'];
+    /** The Run's own finished steps; an Action step alone names Sessions through them. */
+    readFinishedSteps?: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
   observeRun: (run: ActionCompletionRun, params: Readonly<{ workspace: WorkflowWorkspaceDescriptorV1;
     signal?: AbortSignal }>) => Promise<ExecutionRunTerminalObservation>;
@@ -733,6 +736,12 @@ async function readInvocationResultPath(
     return selectWorkflowResultPath(outcome, path.slice(1), missingPathCode);
   }
   return selectWorkflowResultPath(await readInvocationResult(record, store, frame, sessionContext), path, missingPathCode);
+}
+
+async function resolveCompletedProducerSession(binding: WorkflowProducerBinding, producer: WorkflowAuthoredProducerRef) {
+  const row = await binding.resolve(producer);
+  const sessionId = row && readStepWorkSessionId(row);
+  return row && sessionId !== undefined ? { row, sessionId } : undefined;
 }
 
 function createResolutionRuntime(
@@ -1151,6 +1160,7 @@ class WorkflowReviewHolds {
 }
 
 type WorkflowCoordinatorDependencies = Readonly<{
+  serverId?: string;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   store: WorkflowCoordinatorStore;
   /** Origin-owned context readers. Their content is retained in the existing invocation input. */
@@ -3474,7 +3484,17 @@ async function executeActionBlock(
         ? context.automationCause.evidence.scheduledFor
         : (await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 })))?.acceptedAtMs
       : undefined;
-    const runtime = { ...createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
+    const resolution = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+    const runtime = { ...resolution,
+      resolveProducerSession: async (producer: WorkflowAuthoredProducerRef) => {
+        const session = await resolveCompletedProducerSession(resolution.producerBinding, producer);
+        const { serverId } = context.deps;
+        if (!serverId || !session) throw new WorkflowInputResolutionError('target_unavailable');
+        if (frame.resultContext.seed?.isSeeded(session.row.recordId)) {
+          throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');
+        }
+        return { serverId, sessionId: session.sessionId };
+      },
       ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs,
         // The alert that reads this series decides how far back it must reach, exactly as Backtest does.
         metricSeriesSeasonalities: listWorkflowMetricSeriesSeasonalities(workflowDefinitionInvocationBlocksV1(context.authoredDefinition), leaf.id) }) };
@@ -3505,6 +3525,7 @@ async function executeActionBlock(
           binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, field) : undefined);
       } catch (error) {
         if (!(error instanceof WorkflowInputResolutionError)) throw error;
+        if (error.code === 'target_unavailable') return await fail(error.code);
         const missingValue = (binding.kind === 'trigger_event' || binding.kind === 'input') && error.code === 'missing_reference';
         const missingOptionalResult = binding.kind === 'result' && binding.optional
           && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run');
@@ -3581,12 +3602,8 @@ async function executeActionBlock(
     const conversation = leaf.execution?.conversation;
     let actionSessionId: string | undefined;
     if (conversation?.kind === 'from_step') {
-      const producer = await runtime.producerBinding.resolve(conversation.producer);
-      const execution = producer?.execution;
-      if (producer?.lifecycle !== 'completed' || (execution?.kind !== 'session' && execution?.kind !== 'session_ready')) {
-        return await fail('target_unavailable');
-      }
-      actionSessionId = execution.sessionId;
+      actionSessionId = (await resolveCompletedProducerSession(runtime.producerBinding, conversation.producer))?.sessionId;
+      if (actionSessionId === undefined) return await fail('target_unavailable');
     }
     const recordApprovalHold = async (approval: ActionApprovalRequestCreatedResult) => {
       if (row?.execution?.kind !== 'action') throw new Error('workflow_invocation_fact_conflict');
@@ -3599,6 +3616,7 @@ async function executeActionBlock(
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
       startReviewedProfile: context.startReviewedProfiles?.get(leaf.id),
+      readFinishedSteps: async () => context.deps.store.listByLifecycle({ runId: context.runId, lifecycles: ['completed'] }),
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
       ...(context.origin ? { origin: context.origin } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),

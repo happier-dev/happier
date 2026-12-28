@@ -123,7 +123,9 @@ export type AgentStartRequestV1 =
 export type AgentStartCallerV1 =
   | AgentStartSessionCallerV1
   | Readonly<{ kind: 'host' }>
-  | Readonly<{ kind: 'originless'; runId: string; runDepth: number; runOriginSessionId?: string }>;
+  | Readonly<{ kind: 'originless'; runId: string; runDepth: number; runOriginSessionId?: string;
+    /** The Sessions this Run works in, filled in when a target is decided. */
+    workSessionIds?: readonly string[] }>;
 
 /** Host caller depth projection shared by admission and authenticated Session witnesses. */
 export function readAgentStartCallerWorkDepthV1(caller: AgentStartCallerV1): number {
@@ -146,6 +148,8 @@ export type AgentStartContextV1 = Readonly<{
   callerLimits?: AgentStartCallerLimitsV1;
   baseline: AgentStartBaselineV1;
   ledSubtreeSessionIds: readonly string[];
+  /** Host-only: reads the Sessions this Run works in from its own finished steps. Without it there are none. */
+  readRunWorkSessionIds?: () => Promise<readonly string[]>;
   workDepthLimit: number;
   /** Current branch roster supplied by the same Session metadata read as its baseline. */
   crew?: import('../../prompts/roles/sessionRolesSnapshot.js').SessionCrewRosterV1;
@@ -277,7 +281,8 @@ export function admitAgentStartV1(
   if (targetSessionId !== undefined && context.initiator !== 'user') {
     const ownSessionId = context.caller.kind === 'session' ? context.caller.sessionId
       : context.caller.kind === 'originless' ? context.caller.runOriginSessionId : undefined;
-    if (!ownSessionId || (targetSessionId !== ownSessionId && !context.ledSubtreeSessionIds.includes(targetSessionId))) {
+    const runWorksThere = context.caller.kind === 'originless' && context.caller.workSessionIds?.includes(targetSessionId);
+    if (!runWorksThere && (!ownSessionId || (targetSessionId !== ownSessionId && !context.ledSubtreeSessionIds.includes(targetSessionId)))) {
       return refuse({ code: 'subtree_denied' });
     }
   }

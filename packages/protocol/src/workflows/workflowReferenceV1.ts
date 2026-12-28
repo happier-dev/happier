@@ -154,6 +154,13 @@ export const WorkflowAuthoredWorkspaceReferenceSchema = lazyZodSchema(() => z.st
 }));
 export type WorkflowAuthoredWorkspaceReference = z.infer<typeof WorkflowAuthoredWorkspaceReferenceSchema>;
 
+const WorkflowAuthoredSessionReferenceSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('session'),
+  producer: WorkflowAuthoredProducerRefSchema,
+  field: z.optional(z.literal('sessionId')),
+}));
+type WorkflowAuthoredSessionReference = z.infer<typeof WorkflowAuthoredSessionReferenceSchema>;
+
 /** Count consecutive matching results in the nearest loop's committed history. */
 export const WorkflowLoopTrailingCountReferenceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('loop_trailing_count'),
@@ -193,6 +200,7 @@ export type WorkflowValueReference =
   | Readonly<{ kind: 'input'; name: string; path?: (string | number)[] }>
   | WorkflowAuthoredResultReference
   | WorkflowAuthoredWorkspaceReference
+  | WorkflowAuthoredSessionReference
   | WorkflowLoopTrailingCountReference
   | Readonly<{ kind: 'discussion_context'; scope: 'addressing_message' | 'so_far' }>
   | Readonly<{ kind: 'session_context'; recentTurns: number }>
@@ -226,6 +234,7 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
   z.strictObject({ kind: z.literal('step_failure'), field: z.enum(WORKFLOW_STEP_FAILURE_FIELDS) }),
   WorkflowAuthoredResultReferenceSchema,
   WorkflowAuthoredWorkspaceReferenceSchema,
+  WorkflowAuthoredSessionReferenceSchema,
   WorkflowLoopTrailingCountReferenceSchema,
   z.strictObject({ kind: z.literal('discussion_context'), scope: z.enum(['addressing_message', 'so_far']) }),
   z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()) }),

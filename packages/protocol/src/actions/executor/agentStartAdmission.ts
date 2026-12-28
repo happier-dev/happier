@@ -1167,6 +1167,8 @@ export async function resolveActionAgentStartContextV1(deps: Pick<ActionExecutor
     }
     if (!resolved || targetSessionId === undefined)
         return resolved;
+    if (resolved.caller.kind === 'originless' && resolved.readRunWorkSessionIds)
+        resolved = { ...resolved, caller: { ...resolved.caller, workSessionIds: await resolved.readRunWorkSessionIds() } };
     const origin = resolved.caller.kind === 'session' ? resolved.caller.sessionId
       : resolved.caller.kind === 'originless' ? resolved.caller.runOriginSessionId : undefined;
     const targets = (typeof targetSessionId === 'string' ? [targetSessionId] : targetSessionId).filter(id => id !== origin);

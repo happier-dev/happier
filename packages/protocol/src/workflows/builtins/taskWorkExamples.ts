@@ -30,6 +30,7 @@ const workScope = { kind: 'outer', levels: 1 } as const;
 const settlementScope = { kind: 'outer', levels: 2 } as const;
 const acquiredWorkSession = { blockId: 'acquire-work-session', scope: { kind: 'current' } } as const;
 const workSession = { ...acquiredWorkSession, scope: workScope };
+const incidentWorkSession = { kind: 'session', producer: workSession } as const;
 const scopedPr = (scope?: WorkflowReferenceScope) =>
   result('work', ['open-pr', 'pullRequest', 'url'], scope);
 const task = result('take-task', ['todo'], workScope);
@@ -180,7 +181,7 @@ const watchIncidentCi = (withDeadline: boolean): WorkflowActionLeafV1 => ({
     withDeadline ? watchDeadlineProvided : { kind: 'not', condition: watchDeadlineProvided },
   ] },
   input: {
-    lifetimeSession: { kind: 'object', fields: { sessionId: input('sourceSession', ['sessionId']) } },
+    lifetimeSession: { kind: 'object', fields: { sessionId: { ...incidentWorkSession, field: 'sessionId' } } },
     target: literal({ kind: 'inline', definition: incidentCiFollowUp }),
     inputs: { kind: 'object', fields: { prUrl: result('open-pr', ['pullRequest', 'url']) } },
     trigger: { kind: 'text', document: {
@@ -261,7 +262,8 @@ const incidentTaskWork = taskWork({ taskId: input('taskId'), ownerAccountId: inp
     [task], true),
     execution: { ...fix.execution, permissionMode: 'read-only' } },
   { ...incidentReview, onlyWhen: { kind: 'exists', value: result('investigate') },
-    input: { ...incidentReview.input, scope: literal('repository'), sourceSession: input('sourceSession') } },
+    execution: { conversation: { kind: 'from_step', producer: workSession } },
+    input: { ...incidentReview.input, scope: literal('repository'), sourceSession: incidentWorkSession } },
   { ...fix, input: [task, result('investigate'), result('review')], onlyWhen: reviewCompleted },
   publish,
   openPr,
@@ -278,8 +280,6 @@ export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
     { name: 'environment', valueType: 'json', multiple: false, required: true,
       optionsSourceId: DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1,
       presentation: { title: { key: 'plugins.telemetry.text.environment', fallback: 'Environment' } } },
-    { name: 'sourceSession', valueType: 'json', required: true, inputType: { hostType: 'session' },
-      defaultFrom: 'origin_session', description: 'The Session whose transcript the reviewer checks and where CI follows up.' },
     { name: 'watchCiDeadlineMs', valueType: 'number', required: false,
       description: 'The CI watch deadline in Unix milliseconds.' },
     ...reviewInputs(REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1),

@@ -12818,6 +12818,10 @@ admit other trigger reads or writes. Such a Run's own `workflow.trigger.add` ste
 may also pass on the Session saved in the trigger that started it: the same input
 of the same saved Workflow, while that trigger is unchanged. The computer's reach
 still applies, and an Agent inside a step has no such path.
+An Action step may also target a Session in which an Agent step of the same Run has
+finished: its triggers, goal, Roles and notes. The Run's own finished steps name these
+Sessions, for the first attempt and after an approval; an input, a result or Agent text
+can't add one, and rows taken over by "Run again" don't count.
 
 Session PR-comment and CI-failed definitions use native `prComment` / `ciFailed`
 arms, not generic plugin Events. Their private PR selection uses the existing
