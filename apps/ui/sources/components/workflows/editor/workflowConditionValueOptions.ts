@@ -8,7 +8,7 @@ import {
   projectWorkflowBlockResultFields,
   type WorkflowResultField,
 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { canWorkflowBlockProduceWorkspaceV1, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { collectWorkflowTriggerEventReferencesV1, readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -472,8 +472,8 @@ export function listWorkflowConditionValueOptions(
       );
   }
   for (const producer of producers) {
-    if (producer.unavailableReason !== undefined || producer.isBranch || producer.scope.kind === 'previous_iteration')
-      continue;
+    if (producer.unavailableReason !== undefined || producer.scope.kind === 'previous_iteration'
+      || !canWorkflowBlockProduceWorkspaceV1(blocksById.get(producer.blockId))) continue;
     const source = { blockId: producer.blockId, scope: producer.scope };
     pushWithFacts(
       workspace,

@@ -718,6 +718,35 @@ describe('workflow definition normalization', () => {
 });
 
 describe('workflow reference scopes', () => {
+  it('accepts a Wait answer as a result and rejects its use as a folder source', () => {
+    const producer = { blockId: 'source', scope: { kind: 'current' } };
+    const wait = { kind: 'wait', id: 'source', document: { text: 'Reply', references: [], attachments: [] }, result: { kind: 'text' } };
+    const validate = (source: unknown, consumer: Record<string, unknown>) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [source, textStep('read', 'Read', consumer)],
+    });
+    const input = [{ kind: 'result', producer, path: [] }];
+    const workspace = { kind: 'from_step', producer };
+    expect(validate(wait, { input }).issues).toEqual([]);
+    expect(validate(textStep('source', 'Reply'), { input, execution: { workspace } }).issues).toEqual([]);
+    expect(validate(wait, { input, execution: { workspace } }).issues).toContainEqual(expect.objectContaining({
+      code: 'missing_reference', path: '/blocks/1/execution/workspace',
+    }));
+  });
+
+  it('rejects a structural folder source and preserves a guard checking for an absent folder', () => {
+    const group = { kind: 'group', id: 'source', body: [textStep('work', 'Work')] };
+    const folder = { kind: 'workspace', producer: { blockId: 'source', scope: { kind: 'current' } }, field: 'directory' };
+    const validate = (consumer: Record<string, unknown>) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [group, textStep('read', 'Read', consumer)],
+    });
+    expect(validate({ onlyWhen: { kind: 'exists', value: folder } }).issues).toEqual([]);
+    expect(validate({ input: [folder] }).issues).toContainEqual(expect.objectContaining({
+      code: 'missing_reference', path: '/blocks/1/input/0',
+    }));
+  });
+
   const linear: unknown = {
     version: 1,
     inputs: [{ name: 'topic', valueType: 'string', required: true, description: 'Subject to analyze' }],

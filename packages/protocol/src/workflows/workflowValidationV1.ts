@@ -19,6 +19,7 @@ import {
   workflowGroupInvocationBlocksV1,
   workflowProducerMayNotHaveRunV1,
   workflowRootHandlerStartV1,
+  canWorkflowBlockProduceWorkspaceV1,
   type WorkflowActionFieldBindingV1,
   type WorkflowBlock,
   type WorkflowEvaluatorLeafV1,
@@ -598,8 +599,12 @@ function validateValueReference(
         return;
       }
       const sourcePosition = producerPositionsByLevel.get(resolved.level)?.get(reference.producer.blockId);
+      const producer = evaluator ?? (sourcePosition === undefined ? undefined : resolved.level.blocks[sourcePosition]);
+      if (reference.kind === 'workspace' && !options?.allowUnrunProducer && !canWorkflowBlockProduceWorkspaceV1(producer)) {
+        state.issues.push(issue('missing_reference', path, `"${reference.producer.blockId}" does not provide a workspace.`, blockId));
+        return;
+      }
       if (options?.conversationProducer || reference.kind === 'session') {
-        const producer = evaluator ?? (sourcePosition === undefined ? undefined : resolved.level.blocks[sourcePosition]);
         if (reference.producer.blockId === blockId) {
           state.issues.push(issue('invalid_reference_scope', joinPath(path, 'producer', 'blockId'),
             `"${blockId}" does not complete before this block in the selected scope.`, blockId));
@@ -777,7 +782,7 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     if (producer !== null) {
       validateValueReference(
         state,
-        { kind: 'result', producer, path: [] },
+        step.kind === 'wait' ? { kind: 'result', producer, path: [] } : { kind: 'workspace', producer, field: 'directory' },
         joinPath(path, 'execution', 'workspace'),
         step.id,
       );

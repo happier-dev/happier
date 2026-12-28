@@ -163,8 +163,16 @@ describe('workflow prompt reference scope', () => {
 
     // FIN-DESIGN-ACCEPT-5 J: a step's folders read as tokens ("Find · Folder"), never as a possessive.
     it('names each workspace source by its step and field, the way the reference token reads them', () => {
-        const draft = createWorkflowEditorDraft({ draftId: 'folders', name: 'Fix', blocks: [step('find'), step('check')] });
-        const workspace = listWorkflowConditionValueOptions(draft, 'check').filter(option => option.reference.kind === 'workspace');
+        const draft = createWorkflowEditorDraft({ draftId: 'folders', name: 'Fix', blocks: [
+            step('find'),
+            { kind: 'wait', id: 'answer', document: { text: 'Reply', references: [], attachments: [] }, result: { kind: 'text' } },
+            step('check'),
+        ] });
+        const options = listWorkflowConditionValueOptions(draft, 'check');
+        expect(options).toContainEqual(expect.objectContaining({
+            reference: { kind: 'result', producer: { blockId: 'answer', scope: { kind: 'current' } }, path: [] },
+        }));
+        const workspace = options.filter(option => option.reference.kind === 'workspace');
         expect(workspace.map(option => formatWorkflowValueOptionLabel(option))).toEqual([
             'find · workflows.input.workspaceFolder',
             'find · workflows.workspace.projectCheckout',

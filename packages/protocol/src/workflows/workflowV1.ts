@@ -693,6 +693,11 @@ export type WorkflowBlock =
     runWhen?: WorkflowRunWhenV1;
   }>;
 
+/** Whether a block kind can publish an invocation workspace descriptor. */
+export function canWorkflowBlockProduceWorkspaceV1(block: Pick<WorkflowBlock, 'kind'> | undefined): boolean {
+  return block?.kind === 'step' || block?.kind === 'action' || block?.kind === 'code' || block?.kind === 'workflow';
+}
+
 export const WorkflowEvaluateRepetitionFieldsSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('evaluate'),
   maxIterations: WorkflowMaxIterationsV1Schema,
