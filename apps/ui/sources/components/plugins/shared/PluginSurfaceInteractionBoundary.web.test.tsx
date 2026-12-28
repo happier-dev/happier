@@ -169,6 +169,25 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.getTextContent()).toContain('rows');
     });
 
+    it('keeps the unavailable Machine line clear of the control the host places over a canvas page', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceMachineRecoveryContext } = await import('./pluginSurfaceInteractionAvailability');
+        const { PluginPageCanvasChromeContext } = await import('@/components/plugins/pages/pluginPageNavigationContext');
+        const element = (headerEndInsetPx?: number) => (
+            <PluginPageCanvasChromeContext.Provider value={headerEndInsetPx === undefined ? null : { headerEndInsetPx }}>
+                <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: { label: t('common.retry'), onPress: vi.fn() } }}>
+                    <PluginSurfaceInteractionBoundary surfaceId="canvas" snapshotTitle="Design" enabled hasContent>
+                        <React.Fragment />
+                    </PluginSurfaceInteractionBoundary>
+                </PluginSurfaceMachineRecoveryContext.Provider>
+            </PluginPageCanvasChromeContext.Provider>
+        );
+        const screen = await renderScreen(element(52));
+        expect(screen.findByTestId('plugin-surface-machine-line:canvas')?.props.style).toMatchObject({ marginRight: 52 });
+        await screen.update(element());
+        expect(screen.findByTestId('plugin-surface-machine-line:canvas')?.props.style).toBeUndefined();
+    });
+
     it('does not call a still-usable page read-only while its Machine is unreachable', async () => {
         // J39 p339: Connect on PRs & Issues works with the Machine offline (Connected Accounts belong to the
         // Account), so the line names what waits for the Machine instead of a read-only mode that isn't there.

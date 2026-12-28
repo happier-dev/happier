@@ -437,6 +437,13 @@ describe('DesignCanvasEditor', () => {
     } finally {
       await none.unmount();
     }
+    // A phone on its side gets the Studio band, under the same host control.
+    const wide = await mount({ work: createPricingWork(), chrome: 'studio', headerEndInsetPx: 52 });
+    try {
+      expect(wide.container.querySelector<HTMLElement>('.dce-studio')!.style.getPropertyValue('--dce-ttop-end')).toBe('52px');
+    } finally {
+      await wide.unmount();
+    }
   });
 
   it('names a repo-backed Work\u2019s checkout by Project and folder, with its save and Commit, in the band and the phone strip', async () => {

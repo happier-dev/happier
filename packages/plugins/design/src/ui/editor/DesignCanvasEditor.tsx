@@ -284,7 +284,7 @@ export type DesignCanvasEditorProps = Readonly<{
    * asks the host to open its Machine picker at the chip's rect (desktop) or as a sheet (phone).
    */
   pageMachine?: Readonly<{ label: string; note?: string; open(anchor?: DesignChipAnchor): void }>;
-  /** Room the phone pill header keeps at its trailing end for a control the host places over it (`context().page.headerEndInsetPx`). */
+  /** Room the header keeps at its trailing end for a control the host places over it (`context().page.headerEndInsetPx`). */
   headerEndInsetPx?: number;
   /** People in the room, from the pushed presence snapshot (`watchPresence`); never polled. */
   presence?: readonly DesignPresenceViewer[];
@@ -1856,12 +1856,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     </div>) : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
-  const touchHeaderInset = props.headerEndInsetPx
+  const headerEndInset = props.headerEndInsetPx
     ? ({ '--dce-ttop-end': `${props.headerEndInsetPx}px` } as CSSProperties)
     : undefined;
   if (chrome === 'touch' && filling && !mainPageOpen) {
     return (
-      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} style={touchHeaderInset}>
+      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} style={headerEndInset}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS} />
         <DesignFill draft={fillDraft} work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
@@ -1924,7 +1924,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     }
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} data-main-page={mainPageOpen || undefined}
-        style={touchHeaderInset}>
+        style={headerEndInset}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
         <DesignTouchTopBar title={props.title} onBack={props.onBack} backLabel={props.backLabel} onShare={shareNow && (() => shareNow())}
           onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
@@ -2078,7 +2078,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   </> : null;
 
   return (
-    <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus && !mainPageOpen ? 'on' : undefined} data-appearance={props.appearance}>
+    <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus && !mainPageOpen ? 'on' : undefined} data-appearance={props.appearance} style={headerEndInset}>
       <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
       {mainPageOpen ? null : figmaInput}
       {studio && (!focus || mainPageOpen) ? (

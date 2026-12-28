@@ -372,6 +372,25 @@ describe('PluginSurfaceInteractionBoundary.native', () => {
         expect(screen.findByTestId('plugin-surface-offline-summary:surface-native-connecting')).toBeNull();
         expect(screen.findByTestId('plugin-surface-offline-state:surface-native-connecting')).toBeNull();
     });
+
+    it('keeps the unavailable Machine line clear of the control the host places over a canvas page', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.native');
+        const { PluginSurfaceMachineRecoveryContext } = await import('./pluginSurfaceInteractionAvailability');
+        const { PluginPageCanvasChromeContext } = await import('@/components/plugins/pages/pluginPageNavigationContext');
+        const element = (headerEndInsetPx?: number) => (
+            <PluginPageCanvasChromeContext.Provider value={headerEndInsetPx === undefined ? null : { headerEndInsetPx }}>
+                <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: { label: t('common.retry'), onPress: vi.fn() } }}>
+                    <PluginSurfaceInteractionBoundary surfaceId="canvas" snapshotTitle="Design" enabled hasContent>
+                        <React.Fragment />
+                    </PluginSurfaceInteractionBoundary>
+                </PluginSurfaceMachineRecoveryContext.Provider>
+            </PluginPageCanvasChromeContext.Provider>
+        );
+        const screen = await renderScreen(element(52));
+        expect(screen.findByTestId('plugin-surface-machine-line:canvas')?.props.style).toMatchObject({ marginRight: 52 });
+        await screen.update(element());
+        expect(screen.findByTestId('plugin-surface-machine-line:canvas')?.props.style).toBeUndefined();
+    });
 });
 
 function hasInaccessibleAncestor(node: ReactTestInstance): boolean {

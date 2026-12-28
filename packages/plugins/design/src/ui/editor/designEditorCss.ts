@@ -141,7 +141,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 
 /* header band (Studio): title, linked Session, presence, Share, Export / Code */
 .dce-studio{container-type:inline-size}
-.dce-band{height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px 0 10px;border-bottom:1px solid var(--dce-divider);min-width:0;overflow:hidden}
+.dce-band{height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 calc(12px + var(--dce-ttop-end,0px)) 0 10px;border-bottom:1px solid var(--dce-divider);min-width:0;overflow:hidden}
 .dce-band .sp{flex:1}
 .dce-band .dce-btn{flex:none}
 .dce-band>.dce-crumbw:has(>.dce-band-more){display:none}
