@@ -176,31 +176,36 @@ it.each([
       serverIdentity: { serverIdentityId: 'srv_discussion_home' },
     }) }),
   })));
-  const activeReply = { ...admittedRequest,
-    request: { ...admittedRequest.request, replyTarget: { kind: 'message' as const, messageId: addressing.messageId } },
-    replyReturn: { serverId: 'foreign-home', requestLocalId: 'foreign-input', acceptedTurnId: 'foreign-turn' } };
+  const observingReply = { ...admittedRequest,
+    request: { ...admittedRequest.request, replyTarget: { kind: 'message' as const, messageId: addressing.messageId } } };
+  const denied = { v: 1, ok: false, error: 'discussion_post_denied' };
+  const publish = (request: unknown) =>
+    client.rpcHandlerManager.invokeLocal('discussion.agentPost.v1', { request, witness: currentWitness });
   publications.length = 0;
-  expect(await client.rpcHandlerManager.invokeLocal('discussion.agentPost.v1', { request: activeReply, witness: currentWitness }))
-    .toMatchObject({ ok: true });
-  expect(publications[0]).toMatchObject({ replyReturn: { serverId: 'srv_discussion_home', requestLocalId: witness.inputId, acceptedTurnId: witness.turnId } });
-  expect(publications[0]).toMatchObject({ request: { localId: deriveSessionMessageReplyReturnLocalIdV1({
+  expect(await publish({ ...observingReply,
+    replyReturn: { serverId: 'foreign-home', requestLocalId: 'foreign-input', acceptedTurnId: 'foreign-turn' } })).toEqual(denied);
+  expect(publications).toHaveLength(0);
+
+  expect(await publish(observingReply)).toMatchObject({ ok: true });
+  expect(publications[0]).not.toHaveProperty('replyReturn');
+  expect(publications[0]).toMatchObject({ request: { localId: admittedRequest.request.localId } });
+
+  const localId = deriveSessionMessageReplyReturnLocalIdV1({
     sessionId, localId: witness.inputId, acceptedTurnId: witness.turnId,
-  }) } });
+  });
+  const replyReturn = { serverId: 'srv_discussion_home', requestLocalId: witness.inputId, acceptedTurnId: witness.turnId };
+  const activeReply = { ...observingReply, request: { ...observingReply.request, localId }, replyReturn };
+  publications.length = 0;
+  expect(await publish(activeReply)).toMatchObject({ ok: true });
+  expect(publications[0]).toMatchObject({ replyReturn, request: { localId } });
+  publications.length = 0;
   for (const mismatch of [
     { ...activeReply, discussionId: 'other-discussion' },
     { ...activeReply, request: { ...activeReply.request, replyTarget: { kind: 'message', messageId: 'other-parent' } } },
-  ]) {
-    publications.length = 0;
-    expect(await client.rpcHandlerManager.invokeLocal('discussion.agentPost.v1', { request: mismatch, witness: currentWitness }))
-      .toMatchObject({ ok: true });
-    expect(publications[0]).not.toHaveProperty('replyReturn');
-    expect(publications[0]).toMatchObject({ request: { localId: admittedRequest.request.localId } });
-  }
+  ]) expect(await publish(mismatch)).toEqual(denied);
   currentWitness = { ...witness, discussionAddressing: { ...addressing, participantSessionId: 'foreign-participant' } };
-  publications.length = 0;
-  expect(await client.rpcHandlerManager.invokeLocal('discussion.agentPost.v1', { request: activeReply, witness: currentWitness }))
-    .toMatchObject({ ok: true });
-  expect(publications[0]).not.toHaveProperty('replyReturn');
+  expect(await publish(activeReply)).toEqual(denied);
+  expect(publications).toHaveLength(0);
   currentWitness = witness;
   publications.length = 0;
   const execute = createDaemonSessionAccountActionExecutor({

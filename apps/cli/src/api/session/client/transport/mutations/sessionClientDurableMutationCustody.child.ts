@@ -346,7 +346,7 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
     const { createRequesterSessionAccountContextCustody } = await import('@/daemon/sessionEncryption/requesterSessionAccountContextCustody');
     const { releaseUnretainedRequesterSessionRuntimeContext } = await import('@/daemon/sessionEncryption/requesterSessionRuntimeContextLifetime');
     const { requesterActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
-    const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol');
+    const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
     const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
     const { readSessionMetadataViews } = await import('@/session/transport/encryption/sessionEncryptionContext');
     const { buildRecoveryIntentFromUsageLimitIssue } = await import('@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent');
