@@ -97,6 +97,57 @@ it('keeps captured historical Review A names with no individual state or timing 
   }
 });
 
+it('recovers Activity reads while keeping loaded events and adding each later decision once', async () => {
+  const reviewId = 'paged-review-activity';
+  const { buildReviewCommentFixture, storePlainReviewCommentFixture } = await import('@/dev/testkit/fixtures/reviewComments');
+  const first = buildReviewCommentFixture({ id: 'first-comment', reviewId, roundOrdinal: 1, createdAt: 5, updatedAt: 5 });
+  const later = buildReviewCommentFixture({ id: 'later-comment', reviewId, roundOrdinal: 1, createdAt: 6, updatedAt: 7,
+    finding: { id: 'later-finding', title: 'Later finding', summary: 'A retained finding.', category: 'correctness', severity: 'high' },
+    reviewTriageStatus: 'accept', transitions: [{ transitionId: 'later-decision', fromState: 'open', toState: 'open',
+      transitionedBy: { kind: 'user', userId: 'alice' }, transitionedAt: 7, reviewTriageStatus: 'accept' }] });
+  const pages: { cursor: string | null; ok: boolean }[] = [];
+  let serveFirstPage = false;
+  let serveNextPage = false;
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname !== '/v1/reviews/comments') return Response.json({}, { status: 404 });
+    const cursor = searchParams.get('cursor');
+    const ok = cursor ? serveNextPage : serveFirstPage;
+    pages.push({ cursor, ok });
+    if (!ok) return Response.json({ error: 'unavailable' }, { status: 503 });
+    return Response.json(cursor ? { items: [storePlainReviewCommentFixture(later)], cursor: null }
+      : { items: [storePlainReviewCommentFixture(first)], cursor: 'next' });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Review activity', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Review activity' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 3, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const more = 'review-findings-load-more-comments';
+  try {
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('activity'));
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:comments-retry')).not.toBeNull());
+    const retained = 'review-activity:round:1:end';
+    serveFirstPage = true;
+    await screen.pressByTestIdAsync('review-detail:comments-retry');
+    await vi.waitFor(() => expect(screen.findByTestId(more)).not.toBeNull());
+    await screen.pressByTestIdAsync(more);
+    await vi.waitFor(() => expect(screen.findHostByTestId(more)?.props.accessibilityLabel).toBe(t('common.retry')));
+    expect(screen.findHostByTestId(retained)).not.toBeNull();
+    serveNextPage = true;
+    await screen.pressByTestIdAsync(more);
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-activity:transition:later-decision')).not.toBeNull());
+    expect(screen.findHostByTestId(retained)).not.toBeNull();
+    expect(pages).toContainEqual({ cursor: null, ok: false });
+    expect(pages).toContainEqual({ cursor: 'next', ok: false });
+    expect(pages.filter(page => page.ok).map(page => page.cursor)).toEqual([null, 'next']);
+  } finally { await screen.unmount(); }
+});
+
 it('uses the same persisted reviewer results on the round, Runs, notice and Activity despite running execution markers, and opens each reviewer\'s own Run', async () => {
   // Stored output captured from the real P02 round start/settlement producer; no internal reader is mocked.
   const reviewId = 'sealed-review';

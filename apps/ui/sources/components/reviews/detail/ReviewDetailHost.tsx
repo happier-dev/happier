@@ -1127,6 +1127,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const overviewLeads = findings.rows.length === 0 && comments.status !== 'idle' && comments.status !== 'loading';
   const findingsEmptyLine = <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
     title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} />;
+  const commentReadControls = <>
+    {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
+      action={{ label: t('common.retry'), testID: 'review-detail:comments-retry', onPress: () => void comments.refresh().catch(() => undefined) }} /> : null}
+    {comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
+      label={t(comments.loadingMore ? 'common.loading' : comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')}
+      onPress={() => void comments.loadMore().catch(() => undefined)} /> : null}
+  </>;
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
@@ -1171,11 +1178,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           return <SurfaceStateCard key={comment.id} testID={testID} kind="warning" size="line" title={title}
             {...(words ? { reason: words } : {})} {...(action ? { action } : {})} />;
         })}
-        {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
-          action={{ label: t('common.retry'), onPress: () => void comments.refresh() }} /> : null}
-        {comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
-          label={t(comments.loadingMore ? 'common.loading' : comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')}
-          onPress={() => void comments.loadMore()} /> : null}
+        {commentReadControls}
         {!embedded && canEdit && selecting && !comments.cursor ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         {questionRunsLoading
           ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
@@ -1372,6 +1375,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       {activeTab === 'activity' ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewActivityLoading />
           : <ReviewActivityFeed events={activityEvents} viewerAccountId={scope?.accountId ?? null} names={names} />}
+        {commentReadControls}
       </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
