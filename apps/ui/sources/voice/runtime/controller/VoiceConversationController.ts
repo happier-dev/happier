@@ -667,7 +667,7 @@ export function createVoiceConversationController(
   ): Promise<void> => {
     if (!owns(attempt) || attempt.terminalSettled) return Promise.resolve();
     if (attempt.reconnectPromise) return attempt.reconnectPromise;
-    if (attempt.activeToolResponseIds.size > 0) {
+    if (attempt.activeToolResponseIds.size > 0 || attempt.untoldResults.size > 0) {
       return settleReconnectFailure(attempt, 'voice_tool_result_delivery_unrecoverable');
     }
 
@@ -1027,8 +1027,9 @@ export function createVoiceConversationController(
           } else if (event.type === 'assistant_output_started' && attempt.outputStoppedByPerson) {
             continue;
           }
-          if (event.type === 'assistant_output_started' && event.responseId) attempt.responseInputs.get(event.responseId)?.followUp?.noteTold();
           if (event.type === 'assistant_output_started') {
+            const responseId = event.responseId ?? attempt.replyIdForReadout;
+            if (responseId) attempt.responseInputs.get(responseId)?.followUp?.noteTold();
             if (attempt.replySign !== 'response') {
               // It was only a pause: the same reply goes on.
               if (attempt.playingReadout) attempt.decisionLedger.takeBackReadoutFinished(attempt.playingReadout, true);

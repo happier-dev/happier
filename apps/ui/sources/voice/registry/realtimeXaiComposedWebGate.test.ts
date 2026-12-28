@@ -229,6 +229,9 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       )?.conversationId).toBe('conv-stable-tool'));
       environment.machineInventoryRequest = inventoryRequest;
       first.emit('message', { data: JSON.stringify({
+        type: 'response.created', event_id: 'stable-tool-created', response: { id: 'stable-tool-response' },
+      }) });
+      first.emit('message', { data: JSON.stringify({
         type: 'response.function_call_arguments.done', event_id: 'stable-tool-arguments', response_id: 'stable-tool-response',
         call_id: 'stable-tool-call', name: 'listMachines', arguments: JSON.stringify({ refresh: true }),
       }) });
@@ -237,17 +240,9 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       }) });
       const failure = await waitForTestEvent(composed.runtime.adapter.subscribe!, composed.runtime.adapter.getSnapshot,
         snapshot => !snapshot.canStop && snapshot.errorCode !== undefined);
-      expect(failure.errorRecoveryAction).toBe('retry');
-      if (transportLoss === 'buffer_full') {
-        expect(failure).toMatchObject({ status: 'error', errorCode: 'voice_tool_result_delivery_unrecoverable' });
-      } else {
-        expect(failure).toMatchObject({
-          status: 'disconnected',
-          errorCode: 'provider_error',
-          errorMessage: 'provider_response_invalid',
-          errorFailureCause: { phase: 'xai.websocket.close', nativeErrorCode: '1006' },
-        });
-      }
+      expect(failure).toMatchObject({
+        status: 'error', errorCode: 'voice_tool_result_delivery_unrecoverable', errorRecoveryAction: 'retry',
+      });
       expect(FakeWebSocket.instances).toHaveLength(1);
       await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
