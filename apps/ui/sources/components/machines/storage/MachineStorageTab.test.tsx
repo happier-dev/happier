@@ -6,7 +6,7 @@ import type { DiskScanStateV1, HappierStorageSummaryV1, MachineStorageCategoryLi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { DiskScanStateV1Schema, HappierStorageSummaryV1Schema, MachineStorageScanStartInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
@@ -1834,22 +1834,32 @@ describe('MachineStorageTab', () => {
         await act(async () => { await vi.waitFor(() => expect(page.screen.findByTestId('machine-storage-pile-review')).not.toBeNull()); });
     });
 
-    it('shows the fresh Worktree verdict and refusal when the sizing list is unchanged', async () => {
+    it('shows Worktree check progress, connection failures and the fresh verdict on the row', async () => {
         const row: StorageItemV1 = { itemId: 'stale-worktree', kind: 'worktree', categoryId: 'worktrees',
             title: 'worktree', path: '/repo/.dev/worktree/worktree', evidence: ['scm_registered_worktree'],
             size: size(GB), verdict: 'check', reason: { code: 'facts_unavailable' }, collectable: false };
         let isMissing = true;
+        const pending = createDeferred<never>();
+        let checks = 0;
         const { screen } = await mount({ id: 'storage', page: 'worktrees' }, {}, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST) return { revision: 1, items: [row] };
             if (rpc.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return undefined;
+            if (++checks === 1) return pending.promise;
             const ref = { itemId: row.itemId, path: row.path };
             return { items: isMissing ? [] : [{ ref: resolved(ref), expect: 'current', verdict: 'safe',
                 reason: { code: 'merged_clean' }, size: row.size, absorbs: [] }],
                 staying: isMissing ? [{ item: ref, reason: { code: 'missing' } }] : [],
                 countedOnceBytes: 0, totalFreesBytes: 0, trashVolumes: [] };
         });
-        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-worktree-stale-worktree-check')).not.toBeNull());
-        await screen.pressByTestIdAsync('machine-storage-worktree-stale-worktree-check');
+        const check = 'machine-storage-worktree-stale-worktree-check';
+        await vi.waitFor(() => expect(screen.findByTestId(check)).not.toBeNull());
+        await act(async () => { screen.pressByTestId(check); });
+        expect.soft(screen.getTextContent()).toContain(t('machineVitals.checking'));
+        await act(async () => { screen.findByTestId(check)?.props.onPress?.(); });
+        expect.soft(checks).toBe(1);
+        await act(async () => { pending.reject(new RpcError('Disconnected', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE)); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.startUnavailable.notAnswering', { machine: 'leeroy-mbp' })));
+        await screen.pressByTestIdAsync(check);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.reasons.missing')));
         isMissing = false;
         await screen.pressByTestIdAsync('machine-storage-worktree-stale-worktree-check');
@@ -1910,6 +1920,10 @@ describe('MachineStorageTab', () => {
         expect(text).toContain('Keep · changed files');
         expect(text).toContain('Check now');
         expect(text).toContain('happier');
+        await screen.pressByTestIdAsync('machine-storage-worktrees-filter:keep');
+        expect.soft(Boolean(screen.findByTestId('machine-storage-worktree-wt-check'))).toBe(false);
+        expect(screen.findByTestId('machine-storage-worktree-wt-keep')).not.toBeNull();
+        await screen.pressByTestIdAsync('machine-storage-worktrees-filter:all');
         // The group action names the Safe sweep, leaving Caution to an explicit row tick.
         expect(text).toContain(t('machineStorage.worktrees.collectAll', { count: 2 }));
         const pileSets = () => calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET);

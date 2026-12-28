@@ -1,5 +1,6 @@
 import type { HappierStorageCategoryIdV1, HappierStorageSummaryV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { isRpcMachineAdmissionUnavailable, MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageState } from '@/sync/domains/machines/storage/machineStorageStore';
@@ -62,13 +63,21 @@ export function selectStorageTabView(input: Readonly<{
 }
 
 /** Human recovery stays separate from the daemon's secret-free diagnostic fields. */
-export function describeStorageFailure(failure: Omit<MachineStorageFailure, 'ok'> | undefined, options?: Readonly<{ closedCopyOnly?: boolean }>) {
+export function describeStorageFailure(failure: Omit<MachineStorageFailure, 'ok'> | undefined, options?: Readonly<{ closedCopyOnly?: boolean; machine?: string }>) {
     const cause = failure?.failureCause;
+    const code = failure?.errorCode;
+    const notAnswering = code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE || code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
+        || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE
+        || code === MACHINE_RPC_TIMEOUT_ERROR_CODE || isRpcMachineAdmissionUnavailable(code, cause);
     return {
         ...(failure?.reason === 'permission_denied' ? {
             reason: `${t('machineStorage.states.permissionDeniedReason')} ${t('machineStorage.states.permissionDeniedRemedy')}`,
         } : failure?.reason === 'policy_unavailable' ? {
             reason: t('machineStorage.states.policyUnavailableReason'),
+        } : options?.machine && failure?.reason === 'older_happier' ? {
+            reason: t('machineStorage.states.notReported', { machine: options.machine }),
+        } : options?.machine && notAnswering ? {
+            reason: t('machineDetailPage.startUnavailable.notAnswering', { machine: options.machine }),
         } : !options?.closedCopyOnly && failure?.error ? { reason: failure.error } : {}),
         diagnosticCode: failure?.errorCode,
         diagnosticDetail: cause ? [cause.phase, cause.errorClass, cause.errorCode, cause.httpStatus].filter(value => value !== null).join(' · ') : undefined,

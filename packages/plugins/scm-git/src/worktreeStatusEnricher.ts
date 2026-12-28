@@ -241,10 +241,10 @@ async function readBranchFacts(
     const ownConfig = await Promise.all(reads.map(({ facts, identity }) => readBranchConfig(facts.path, identity)));
     const sharedReads = reads.filter((_, index) => !ownConfig[index]);
     const readUpstreams = (path: string, branchRefs: readonly string[]) => (branchRefs.length === 0 ? null
-        : run(path, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ...branchRefs]).then(result =>
+        : run(path, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)%00%(upstream:remotename)', ...branchRefs]).then(result =>
             (result.success ? new Map(result.stdout.split('\n').filter(Boolean).map(line => {
-                const [ref = '', upstream = '', track = ''] = line.split('\0');
-                return [ref, { upstream, track }] as const;
+                const [ref = '', upstream = '', track = '', remote = ''] = line.split('\0');
+                return [ref, { upstream, track, remote }] as const;
             })) : null)));
     const branchRefsOf = (group: readonly IdentifiedWorktreeRead[]) =>
         [...new Set(group.flatMap(({ identity }) => identity.branchName ? [`refs/heads/${identity.branchName}`] : []))];
@@ -259,11 +259,11 @@ async function readBranchFacts(
         const { facts, identity } = read;
         const upstreamByRef = ownConfig[index] ? own[index] : shared;
         if (identity.branchName && !upstreamByRef) continue;
-        const { upstream = '', track = '' } = (identity.branchName && upstreamByRef?.get(`refs/heads/${identity.branchName}`)) || {};
+        const { upstream = '', track = '', remote = '' } = (identity.branchName && upstreamByRef?.get(`refs/heads/${identity.branchName}`)) || {};
         facts.upstream = upstream || null;
         facts.upstreamGone = track.includes('[gone]');
         const ahead = upstream ? parseAheadFromUpstreamTrack(track) : null;
-        if (!upstream || facts.upstreamGone) withoutUpstream.push(read);
+        if (!upstream || !remote || remote === '.' || facts.upstreamGone) withoutUpstream.push(read);
         else if (ahead === null) unknownTrack.push(read);
         else facts.ahead = ahead;
     }

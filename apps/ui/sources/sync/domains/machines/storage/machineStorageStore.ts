@@ -591,10 +591,10 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             summaries.invalidate(input);
         },
         checkPile,
-        async checkListItem(input: MachineStorageItemsInput, item: StorageItemV1): Promise<void> {
+        async checkListItem(input: MachineStorageItemsInput, item: StorageItemV1): Promise<MachineStorageFailure | undefined> {
             const response = await checkPile({ machineId: input.machineId, serverId: input.serverId,
                 expectedAccountId: input.expectedAccountId, refs: [toStorageItemRef(item)] });
-            if (!response.ok) return;
+            if (!response.ok) return response;
             const checked = response.value.items.find(entry => entry.ref.itemId === item.itemId);
             const staying = response.value.staying.find(entry => entry.item.itemId === item.itemId);
             const reason = staying?.reason ?? checked?.reason;

@@ -59,6 +59,14 @@ export function isStorageItemVisible(
     return scope?.sessionIds === undefined || item.sessionId !== undefined && scope.sessionIds.has(item.sessionId);
 }
 
+// Git common directories are catalogued for protection but do not represent checkouts.
+export function isListedStorageItem(
+    item: Pick<StorageCleanupItem, 'requesterAccountId' | 'sessionId' | 'retirementKind'>,
+    scope?: Parameters<typeof isStorageItemVisible>[1],
+): boolean {
+    return item.retirementKind !== 'common' && isStorageItemVisible(item, scope);
+}
+
 function assertStorageItemVisible(item: StorageCleanupItem, actor: StorageOperationActor): void {
     if (!isStorageItemVisible(item, actor)) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
 }
@@ -121,7 +129,7 @@ export function createStorageOperations(input: Readonly<{
     const assertActive = () => { if (disposed) throw Object.assign(new Error('Storage owner retired'), { name: 'AbortError' }); };
     const contains = storagePathContains;
     const worktreeItems = (items: readonly SizedItem[], actor: StorageOperationActor) => items
-        .filter(item => item.categoryId === 'worktrees' && isStorageItemVisible(item, actor));
+        .filter(item => item.categoryId === 'worktrees' && isListedStorageItem(item, actor));
     function retirementChildren(item: Pick<StorageCleanupItem, 'path' | 'retirementKind'>,
         discovered: readonly StorageCategoryItem[], actor: StorageOperationActor) {
         const children = discovered.filter(child => !canonicalAbsolutePathsEqual(item.path, child.path) && contains(item.path, child.path));

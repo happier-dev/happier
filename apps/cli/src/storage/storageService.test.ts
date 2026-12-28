@@ -1954,6 +1954,9 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         try {
             await service.refresh();
             const worktrees = await service.worktreesList({ machineId: 'machine' }, { actor });
+            expect.soft(worktrees.items.map(item => item.path)).not.toContain(join(repo, '.git'));
+            const category = await service.categoryList('worktrees', { actor });
+            expect.soft(category.items.map(item => item.path)).not.toContain(join(repo, '.git'));
             const verdicts = Object.fromEntries(worktrees.items
                 .filter(item => checkoutPaths.includes(item.path))
                 .map(item => [item.path, [item.verdict, item.reason.code]]));
@@ -2015,6 +2018,23 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 expect.objectContaining({ itemId: id(retainable), status: 'deleted' }),
                 expect.objectContaining({ itemId: id(hasSubmodules), status: 'deleted' }),
             ]));
+            const published = checkoutPath('published');
+            await git(repo, 'worktree', 'add', '-b', 'published', published);
+            await git(published, 'commit', '--allow-empty', '-m', 'Published branch tip');
+            await git(published, 'push', '-u', 'origin', 'published');
+            await git(repo, 'remote', 'set-head', 'origin', '-d');
+            checkoutPaths.push(published);
+            await service.refresh();
+            const publishedRow = (await service.worktreesList({ machineId: 'machine' }, { actor })).items
+                .find(item => item.path === published)!;
+            expect.soft(publishedRow).toMatchObject({ verdict: 'safe', reason: { code: 'clean_pushed' } });
+            const fresh = await service.itemsCheck([publishedRow], { actor });
+            expect(fresh.items).toMatchObject([{ verdict: 'safe', reason: { code: 'clean_pushed' } }]);
+
+            await git(repo, 'remote', 'remove', 'origin');
+            await git(published, 'branch', '--set-upstream-to', 'main');
+            const unpublished = await service.itemsCheck([publishedRow], { actor });
+            expect(unpublished.items).toMatchObject([{ verdict: 'keep', reason: { code: 'unpushed_commits' } }]);
         } finally { service.dispose(); }
     });
 

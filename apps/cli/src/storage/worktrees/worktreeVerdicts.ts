@@ -10,6 +10,11 @@ export type WorktreeVerdictFacts = Readonly<{
     draft: 'present' | 'absent' | 'unknown';
     pullRequest: 'open' | 'none' | 'unknown';
 }>;
+
+const unavailable = (cause: string): StorageCategoryVerdict => ({
+    ...check, reason: { code: 'facts_unavailable', detail: { cause } },
+});
+
 /** Keep reasons outrank incomplete evidence; unknown evidence never establishes Can delete. */
 export function worktreeVerdict(facts: WorktreeVerdictFacts): StorageCategoryVerdict {
     const keep = (code: 'main_checkout' | 'in_use' | 'changed_files' | 'unpushed_commits' | 'unsaved_edits' | 'open_pr', count?: number): StorageCategoryVerdict => {
@@ -18,17 +23,22 @@ export function worktreeVerdict(facts: WorktreeVerdictFacts): StorageCategoryVer
     };
     if (facts.isMain) return keep('main_checkout');
     if (facts.inUse === true) return keep('in_use');
-    if (facts.isOrphan) return facts.inUse === 'unknown' ? check
+    if (facts.isOrphan) return facts.inUse === 'unknown' ? unavailable('worktree_use_unavailable')
         : { verdict: 'caution', collectable: true, reason: { code: 'not_rebuildable', detail: { kind: 'orphan' } } };
     if ((facts.scm?.changeCount ?? 0) > 0) return keep('changed_files', facts.scm?.changeCount);
+    // A squash or rebase merge leaves the branch ahead although its work is in the default branch.
     const mergedByPatchId = facts.scm?.mergedIntoDefault === true && facts.scm?.mergedByPatchId === true;
     if ((facts.scm?.ahead ?? 0) > 0 && !mergedByPatchId) return keep('unpushed_commits', facts.scm?.ahead);
     if (facts.draft === 'present') return keep('unsaved_edits');
     if (facts.pullRequest === 'open') return keep('open_pr');
     const scm = facts.scm;
-    if (facts.inUse === 'unknown' || facts.draft === 'unknown' || facts.pullRequest === 'unknown'
-        || !scm || scm.changeCount === undefined || scm.ahead === undefined || scm.upstream === undefined
-        || scm.upstreamGone === undefined || scm.mergedIntoDefault === undefined || !scm.headOid) return check;
+    if (facts.inUse === 'unknown') return unavailable('worktree_use_unavailable');
+    if (facts.draft === 'unknown') return unavailable('worktree_draft_unavailable');
+    if (facts.pullRequest === 'unknown') return unavailable('worktree_pull_request_unavailable');
+    if (!scm || scm.changeCount === undefined || scm.ahead === undefined || scm.upstream === undefined
+        || scm.upstreamGone === undefined || !scm.headOid) return unavailable('worktree_git_unavailable');
+    // Ahead is measured against a remote upstream or against remote refs. A default branch
+    // can refine the reason to "merged"; it is unnecessary when every commit is published.
     const code = scm.mergedIntoDefault ? 'merged_clean' : scm.upstreamGone ? 'branch_gone' : 'clean_pushed';
     return {
         verdict: 'safe',

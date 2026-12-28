@@ -6,7 +6,7 @@ import { measureNativeDisk, type NativeDiskMeasurement } from './measure/nativeD
 import type { ActivityLog } from '@/daemon/guard/activityLog';
 import type { MachineStoragePolicyV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
-import { createStorageOperations, isStorageItemVisible, readPrivateCapturePaths } from './storageOperations';
+import { createStorageOperations, isListedStorageItem, isStorageItemVisible, readPrivateCapturePaths } from './storageOperations';
 import type { StorageProtectionFacts } from './protection/protectedPaths';
 import { compareStorageSuggestions, readStorageScanHints, resolveStorageScanShortcuts, storageCandidateRepositoryFacts, type CompletedStorageSuggestionScan } from './suggestions/recognizers';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
@@ -328,7 +328,7 @@ export function createStorageService(deps: StorageServiceDeps) {
         });
         const summaryItems = nextItems.filter(item => isStorageItemVisible(item));
         const categories = catalog.categoryIds.map(categoryId => {
-            const members = summaryItems.filter(item => item.categoryId === categoryId);
+            const members = nextItems.filter(item => item.categoryId === categoryId && isListedStorageItem(item));
             const eligible = members.filter(canGo);
             // Hard links across two collectable items are reclaimable only as their union.
             const eligibleMeasurement = unionById.get(`category:${categoryId}`);
@@ -345,7 +345,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             }));
             // Compare only when the catalog is measured, never on scan progress arrivals.
             const unchanged = previous && isDeepStrictEqual({ ...previous, revision: undefined }, { ...facts, revision: undefined })
-                && isDeepStrictEqual(detailItems(items.filter(item => item.categoryId === categoryId && isStorageItemVisible(item))), detailItems(members))
+                && isDeepStrictEqual(detailItems(items.filter(item => item.categoryId === categoryId && isListedStorageItem(item))), detailItems(members))
                 && (categoryId !== 'trash' || isDeepStrictEqual(sizedTrashEntries, trashEntries));
             return { ...facts, revision: unchanged ? previous.revision : measuredRevision };
         });
@@ -690,7 +690,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             assertActive(options.signal);
             requirePolicy();
             const current = { revision, sizedAt: cached?.sizedAt ?? 0, incomplete: cached?.incomplete };
-            const visible = items.filter(item => item.categoryId === categoryId && isStorageItemVisible(item, options.actor ?? options));
+            const visible = items.filter(item => item.categoryId === categoryId && isListedStorageItem(item, options.actor ?? options));
             const groups = new Map<StorageCategoryGroupV1['id'], StorageCategoryGroupV1>();
             for (const item of visible) {
                 if (!item.categoryGroup) continue;
