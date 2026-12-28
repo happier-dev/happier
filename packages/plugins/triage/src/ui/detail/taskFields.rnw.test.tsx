@@ -5,6 +5,9 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { getJiraEntry } from '../../../../jira/src/source/operations.js';
+import { transitionJiraIssue } from '../../../../jira/src/source/writes.js';
+import { host as jiraHost, instance as jiraInstance, issue as jiraIssue, ref as jiraRef } from '../../../../jira/src/source/jiraHttp.test-support.js';
 import { Button, defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
@@ -16,7 +19,7 @@ import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PR
   type TriageTaskCapabilitiesV1, type TriageTaskFieldV1, type TriageTaskFieldsV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { testkitEntryRef, testkitObservation } from '../../corpus/testkit/observations.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
-import { TriageCreateTaskActionInputV1Schema, TriageEditTaskActionInputV1Schema } from '../../actions/tasksProtocol.js';
+import { TriageCreateTaskActionInputV1Schema, TriageEditTaskActionInputV1Schema, TriageTransitionTaskActionInputV1Schema } from '../../actions/tasksProtocol.js';
 import { TriageListEntriesInputV1Schema } from '../../actions/listEntriesProtocol.js';
 import type { TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
@@ -938,6 +941,14 @@ it('keeps message context and an optional Session link through create, and shows
   expect(saved).toHaveLength(1);
 });
 
+type NativeTaskTest = Readonly<{
+  entryRef: TriageEntryRefV1;
+  instance: typeof jiraInstance;
+  opening: Extract<Awaited<ReturnType<typeof getJiraEntry>>, { kind: 'present' }>;
+  read: () => ReturnType<typeof getJiraEntry>;
+  transition: (input: unknown) => ReturnType<typeof transitionJiraIssue>;
+}>;
+
 async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: boolean; truncated?: boolean; readFailed?: boolean;
   fields?: readonly TriageTaskFieldV1[]; values?: TriageTaskFieldsV1; transitions?: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
   nativeLabel?: string; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
@@ -945,6 +956,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   refuse?: boolean | string; viewerAccountId?: string; assigneeLabel?: string | null;
   peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
   internal?: true;
+  native?: NativeTaskTest;
   labelOutcome?: 'refused' | 'uncertain';
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   rereadFails?: boolean;
@@ -960,14 +972,17 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   notTask?: true;
   labelColors?: readonly Readonly<{ name: string; colorToken: string }>[] }> = {}) {
   const sourceFixture = createTriageSourceV1Fixture();
-  const configuredInstance = options.internal ? INTERNAL_TASK_SOURCE_RECORD_V1.value.configured : {
+  const configuredInstance = options.native?.instance ?? (options.internal ? INTERNAL_TASK_SOURCE_RECORD_V1.value.configured : {
     ...sourceFixture.configuredInstance,
     binding: options.accountData ? { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } : sourceFixture.configuredInstance.binding,
-  };
-  const entryRef = testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
-  const base = testkitObservation(options.internal ? { sourceInstanceId: configuredInstance.instance.sourceInstanceId } : {});
+  });
+  const entryRef = options.native?.entryRef ?? testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
+  const base = testkitObservation({ sourceInstanceId: configuredInstance.instance.sourceInstanceId });
+  const opening = options.native?.opening;
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
-  const observation = { ...base, outcome: { ...base.outcome, snapshot: { ...base.outcome.snapshot,
+  const observation = { ...base, outcome: { ...base.outcome, ...(opening ? {
+    locator: opening.locator, viewer: opening.viewer,
+  } : {}), snapshot: { ...(opening?.snapshot ?? base.outcome.snapshot),
     ...(options.version === undefined ? {} : { version: options.version }),
     ...(options.truncated ? { projectionTruncated: true as const } : {}),
     ...(options.assigneeLabel === undefined ? {} : { assigneeLabel: options.assigneeLabel }),
@@ -994,10 +1009,13 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   let sourceValues = initialValues;
   let sourceVersion = options.version;
   let refresh!: () => Promise<void>;
+  let setEditorVisible!: React.Dispatch<React.SetStateAction<boolean>>;
   await act(async () => {
     fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-edit', mountNonce: `edit-${mounted.length}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => {
+        const [editorVisible, setVisible] = React.useState(true);
+        setEditorVisible = setVisible;
         const detail = useTriagePostMutationRow(row, lanes);
         refresh = detail.completePostMutation;
         const [relationWindow, setWindow] = React.useState<Readonly<{ rows: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][]; loading: boolean }>>({
@@ -1005,6 +1023,10 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
           loading: options.relationRowsLoading === true,
         });
         setRelationWindow = setWindow;
+        if (!editorVisible) return options.native === undefined ? null : <TriageTaskRowStatusControl
+          address={{ entryRef, sourceInstanceId: observation.sourceInstanceId, lastKnownLocator: observation.outcome.locator }}
+          task={{ category: 'started', statusLabel: 'In progress', relations: null,
+            transitions: options.transitions ?? [] }} sourceName="Jira" onApplied={async () => undefined} />;
         const scoped = <TriageEditTaskScope row={detail.row ?? row} instance={configuredInstance} disabled={false}
           {...(options.reading ? { reading: true } : {})}
           taskFields={detail.exactRead?.taskFields} taskVersion={detail.exactRead?.taskVersion} taskFieldChoices={detail.exactRead?.taskFieldChoices} onApplied={async () => {
@@ -1042,6 +1064,13 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             reads++;
             if (options.readFailed) throw new Error('Source unavailable');
             const { entryRef: _entryRef, ...projected } = observation;
+            if (options.native) {
+              const current = await options.native.read();
+              if (current.kind !== 'present') return { kind: 'unavailable' };
+              return { kind: 'observed', entryRef, observation: toTriageWireObservation({ ...projected,
+                outcome: { ...projected.outcome, snapshot: current.snapshot, locator: current.locator, viewer: current.viewer } }),
+                taskFields: current.taskFields };
+            }
             return { kind: 'observed', entryRef, observation: toTriageWireObservation({ ...projected,
               outcome: { ...projected.outcome, snapshot: { ...projected.outcome.snapshot,
                 ...(sourceVersion === undefined ? {} : { version: sourceVersion }) } } }),
@@ -1054,7 +1083,10 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             if (options.labelOutcome) return { status: options.labelOutcome, reason: 'task_conflict' };
             return { status: 'applied', scope: (input as { scope: unknown }).scope, labelCatalog: [] };
           }
-          if (action === 'tasks/transition-v1') transitioned.push(input);
+          if (action === 'tasks/transition-v1') {
+            transitioned.push(input);
+            if (options.native) return options.native.transition(input);
+          }
           else {
             expect(action).toBe('tasks/edit-v1');
             const edit = TriageEditTaskActionInputV1Schema.parse(input);
@@ -1089,6 +1121,11 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   };
   return { fixture, saved, transitioned, colored, opened, notifications, sourceUrl: observation.outcome.locator.webUrl,
     rereads: () => rereads, reads: () => reads, entryRef, settleRelationRows, sourceValues: () => sourceValues,
+    showRow: () => act(async () => { setEditorVisible(false); }),
+    async reopen() {
+      await act(async () => { setEditorVisible(false); });
+      await act(async () => { setEditorVisible(true); });
+    },
     async changeNotesOnOtherDevice(body: string, refreshDetail = true) {
       sourceValues = { ...sourceValues, body };
       sourceVersion = (sourceVersion ?? 0) + 1;
@@ -1894,6 +1931,63 @@ it('gathers a native transition’s required input before one write, and Cancel 
   expect(transitioned[0]).toMatchObject({ transitionId: 'finish',
     fieldValues: [{ fieldId: 'resolution', value: 'Verified with the reporter' }] });
   expect(fixture.rawTaskWrites).toEqual([]);
+});
+
+it('reopens Jira status controls after observing the move with unresolved required input', async () => {
+  const posts: unknown[] = [];
+  let moved = false;
+  const h = jiraHost((url, body) => {
+    if (url.pathname.endsWith('/myself')) return { body: { accountId: 'person-1' } };
+    if (url.pathname.endsWith('/editmeta')) return { body: { fields: {} } };
+    if (url.pathname.endsWith('/transitions')) {
+      if (body !== undefined) { posts.push(body); return { status: 503, body: null }; }
+      return { body: { transitions: moved
+        ? [{ id: '32', name: 'Reopen issue', to: jiraIssue.fields.status }]
+        : [{ id: '31', name: 'Complete issue', to: { id: '5', name: 'Done', statusCategory: { key: 'done' } },
+          fields: { resolution: { name: 'Resolution', required: true, operations: ['set'],
+            schema: { type: 'resolution' }, allowedValues: [{ id: '1', name: 'Fixed' }] } } }] } };
+    }
+    return { body: { ...jiraIssue, fields: { ...jiraIssue.fields, ...(moved
+      ? { status: { id: '5', name: 'Done', statusCategory: { key: 'done' } } } : {}) } } };
+  });
+  const entryRef = { source: jiraInstance.instance.source, ...jiraRef };
+  const read = () => getJiraEntry({ v: 1, instance: jiraInstance, localRef: jiraRef }, h.context);
+  const opening = await read();
+  if (opening.kind !== 'present') throw new Error(JSON.stringify(opening));
+  const { fixture, reopen, showRow } = await mountEditor({ transitions: opening.snapshot.taskCapabilities?.transitions,
+    native: { entryRef, instance: jiraInstance, opening, read,
+      transition: (input) => {
+        const { transitionId, fieldValues } = TriageTransitionTaskActionInputV1Schema.parse(input);
+        return transitionJiraIssue({ v: 1, instance: jiraInstance, localRef: jiraRef, transitionId, fieldValues }, h.context);
+      } } });
+  const press = async (name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  };
+  await press('Change status, In progress');
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+    .find(node => node.textContent === 'Complete issue')!.click(); });
+  const resolution = document.querySelector<HTMLElement>('[aria-label^="Resolution"]');
+  expect(resolution, (document.body.textContent ?? '')).not.toBeNull();
+  await act(async () => { resolution!.click(); });
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="radio"]')]
+    .find(node => node.textContent === 'Fixed')!.click(); });
+  await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="form"] button')]
+    .find(node => node.textContent === 'Complete issue')!.click(); });
+  expect(posts).toEqual([{ transition: { id: '31' }, fields: { resolution: { id: '1' } } }]);
+
+  await reopen();
+  await press('Check again');
+  expect((await fixture.getByRole('button', { name: 'Change status, In progress' })).state?.disabled).toBe(true);
+  moved = true;
+  await press('Check again');
+  expect((await fixture.getByRole('button', { name: 'Change status, Done' })).state?.disabled).toBeFalsy();
+  expect(document.body.textContent).toContain('The status is confirmed. The submitted fields are unconfirmed.');
+  await press('Change status, Done');
+  expect(document.querySelector('[role="menuitemradio"]')?.textContent).toBe('Reopen issue');
+  await showRow();
+  await press('Change status, Done. The status is confirmed. The submitted fields are unconfirmed.');
+  expect(document.querySelector('[role="menuitemradio"]')?.textContent).toBe('Reopen issue');
+  expect(posts).toHaveLength(1);
 });
 
 it('does not report an unsettled commit when its authoritative reread fails', async () => {

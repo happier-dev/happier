@@ -70,6 +70,7 @@
   "plugins.triage.tasks.write.openInSource": "{source}で開く",
   "plugins.triage.tasks.write.uncertainCreate": "{source}でこのタスクが作成されている可能性があります。別のタスクを作成する前に確認してください。",
   "plugins.triage.tasks.write.uncertainEdit": "{source}で変更が保存されている可能性があります。再度保存する前に確認してください。",
+  "plugins.triage.tasks.write.transitionFieldsUnconfirmed": "ステータスを確認できました。送信したフィールドは未確認です。",
   "plugins.triage.tasks.write.uncertainMove": "{source}でこのタスクが{target}に移動されている可能性があります。再度移動する前に確認してください。",
   "plugins.triage.tasks.write.saving": "保存中…",
   "plugins.triage.tasks.write.unconfirmed": "未確認",

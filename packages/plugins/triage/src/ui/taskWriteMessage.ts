@@ -1,7 +1,7 @@
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 
-export type TaskWriteMessageContext = Readonly<{ sourceName?: string; operation: 'create' | 'edit'; target?: string | null }>;
+export type TaskWriteMessageContext = Readonly<{ sourceName?: string; operation: 'create' | 'edit'; target?: string | null; transitionObserved?: boolean }>;
 
 /** UI-only metadata already supplied by a write's producer; never inferred from its code. */
 export type TaskWritePresentationResult = TriageTaskWriteResultV1 & Readonly<{
@@ -10,6 +10,10 @@ export type TaskWritePresentationResult = TriageTaskWriteResultV1 & Readonly<{
   phase?: string;
   effectAttempted?: boolean;
 }>;
+
+export function taskTransitionFieldsUnconfirmed(text: PluginTranslate): string {
+  return text('plugins.triage.tasks.write.transitionFieldsUnconfirmed', 'The status is confirmed. The submitted fields are unconfirmed.');
+}
 
 export function isTaskVersionConflict(result: TriageTaskWriteResultV1 | null): boolean {
   return result?.kind === 'refused' && result.reason === 'task_version_conflict';
@@ -23,6 +27,8 @@ export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresent
     headline = text('plugins.triage.tasks.write.versionConflict', 'This task changed while you were editing.');
   } else if (result.kind === 'refused' && result.reason === 'jira/descriptionRequiresJira') {
     headline = text('plugins.triage.tasks.write.jiraRichNotes', 'Edit these Notes in Jira to preserve their formatting.');
+  } else if (result.kind === 'uncertain' && context?.transitionObserved === true) {
+    headline = taskTransitionFieldsUnconfirmed(text);
   } else if (result.kind === 'uncertain' && context?.sourceName !== undefined) {
     if (context.target != null) headline = text('plugins.triage.tasks.write.uncertainMove',
       '{source} may have moved this task to {target}. Check it before moving it again.', { source: context.sourceName, target: context.target });

@@ -70,6 +70,7 @@
   "plugins.triage.tasks.write.openInSource": "In {source} öffnen",
   "plugins.triage.tasks.write.uncertainCreate": "{source} hat diese Aufgabe möglicherweise erstellt. Prüfe dies, bevor du eine weitere erstellst.",
   "plugins.triage.tasks.write.uncertainEdit": "{source} hat deine Änderungen möglicherweise gespeichert. Prüfe dies vor einem erneuten Speichern.",
+  "plugins.triage.tasks.write.transitionFieldsUnconfirmed": "Der Status ist bestätigt. Die übermittelten Felder sind noch nicht bestätigt.",
   "plugins.triage.tasks.write.uncertainMove": "{source} hat diese Aufgabe möglicherweise nach {target} verschoben. Prüfe dies, bevor du sie erneut verschiebst.",
   "plugins.triage.tasks.write.saving": "Wird gespeichert…",
   "plugins.triage.tasks.write.unconfirmed": "Noch nicht bestätigt",

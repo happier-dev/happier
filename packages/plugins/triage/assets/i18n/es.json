@@ -70,6 +70,7 @@
   "plugins.triage.tasks.write.openInSource": "Abrir en {source}",
   "plugins.triage.tasks.write.uncertainCreate": "{source} puede haber creado esta tarea. Compruébalo antes de crear otra.",
   "plugins.triage.tasks.write.uncertainEdit": "{source} puede haber guardado tus cambios. Compruébalo antes de guardar de nuevo.",
+  "plugins.triage.tasks.write.transitionFieldsUnconfirmed": "Se ha confirmado el estado. Los campos enviados siguen sin confirmarse.",
   "plugins.triage.tasks.write.uncertainMove": "{source} puede haber movido esta tarea a {target}. Compruébalo antes de moverla de nuevo.",
   "plugins.triage.tasks.write.saving": "Guardando…",
   "plugins.triage.tasks.write.unconfirmed": "Aún sin confirmar",

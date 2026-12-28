@@ -5,7 +5,7 @@ import { usePluginHostApi, usePluginUiEphemeralSharedScope } from '@happier-dev/
 import type { PluginUiActionControlExecution, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { TriageTaskWriteResultV1Schema, type TriageTaskWriteResultV1, type TriageEntryRefV1,
-  type TriageEntryStateV1, type TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
+  type TriageEntryStateV1, type TriageTaskCapabilitiesV1, type TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema,
   TriageTransitionTaskActionInputV1Schema, TriageCreateTaskActionInputV1Schema,
@@ -36,12 +36,17 @@ type TaskAddress = Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: stri
 type TaskWriteAddress = TaskAddress | Readonly<{ draftId: string }>;
 type TaskLinkFailure = ReturnType<typeof triageTaskWriteInvocationFailureV1>;
 export type TaskEditRead = Readonly<{ fields: TriageTaskFieldsV1; version?: number }>;
+type TaskTransitionRead = Readonly<{
+  sourceInstanceId: string;
+  state: TriageEntryStateV1;
+  transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
+}>;
 type TaskWriteSnapshot = Readonly<{
   result: TriageTaskWriteResultV1 | null;
   busy: boolean;
   checking: boolean;
-  /** A fresh edit read permits replacement without claiming the preceding write succeeded. */
-  rebase: TaskEditRead | null;
+  /** A fresh read permits another decision while preserving the previous write's outcome. */
+  rebase: TaskEditRead | TaskTransitionRead | null;
   progress: string | null;
   sessionLink: 'linked' | 'failed' | 'unknown' | null;
   sessionLinkFailure: TaskLinkFailure | null;
@@ -90,8 +95,18 @@ function createTaskWriteOperation() {
       }
     },
     prepare(action: TaskAction, input: JsonValue, transition?: Readonly<{ label: string; state?: TriageEntryStateV1 }>) {
-      if (retired || snapshot.busy || snapshot.checking
-        || (snapshot.result?.kind === 'uncertain' && (action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 || snapshot.rebase === null))) return null;
+      if (retired || snapshot.busy || snapshot.checking) return null;
+      if (snapshot.result?.kind === 'uncertain') {
+        const { rebase } = snapshot;
+        if (rebase === null) return null;
+        if ('fields' in rebase) {
+          if (action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) return null;
+        } else {
+          if (action !== TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) return null;
+          const move = TriageTransitionTaskActionInputV1Schema.safeParse(input);
+          if (!move.success || move.data.sourceInstanceId !== rebase.sourceInstanceId) return null;
+        }
+      }
       intent = { action, input, ...(transition?.state === undefined ? {} : { state: transition.state }) };
       publish({ ...snapshot, result: null, busy: true, checking: false, rebase: null, progress: transition?.label ?? null });
       return { input };
@@ -224,12 +239,18 @@ function createTaskWriteOperation() {
           || result.observation.sourceInstanceId !== address.sourceInstanceId
           || result.observation.outcome.kind !== 'present') return false;
         const outcome = result.observation.outcome;
+        const stateMatches = transition?.success && intent.state !== undefined && Object.entries(intent.state).every(([field, value]) =>
+          pluginJsonValuesEqual(outcome.snapshot.state[field as keyof TriageEntryStateV1], value));
+        if (stateMatches && (transition.data.fieldValues?.length ?? 0) > 0) {
+          // The source confirmed the status. The submitted native field values remain unknown.
+          publish({ ...snapshot, rebase: { sourceInstanceId: address.sourceInstanceId, state: outcome.snapshot.state,
+            transitions: outcome.snapshot.taskCapabilities?.transitions ?? [] }, checking: false });
+          return false;
+        }
         const matches = edit?.success
           ? result.taskFields !== undefined && Object.keys(edit.data.fields).length > 0 && Object.entries(edit.data.fields).every(([field, value]) =>
             pluginJsonValuesEqual(result.taskFields?.[field as keyof TriageTaskFieldsV1], value))
-          // A state-only reread cannot prove that native required inputs were applied.
-          : transition?.success && (transition.data.fieldValues?.length ?? 0) === 0 && intent.state !== undefined && Object.entries(intent.state).every(([field, value]) =>
-            pluginJsonValuesEqual(outcome.snapshot.state[field as keyof TriageEntryStateV1], value));
+          : stateMatches;
         if (conflict || !matches) {
           if (edit?.success && result.taskFields !== undefined) {
             publish({ ...snapshot, rebase: { fields: result.taskFields, version: outcome.snapshot.version }, checking: false });
@@ -307,7 +328,11 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
   };
   // Action controls retain the controller that prepared the gesture, including its operation when selection moves.
   let preparedOwner: TaskWriteOperation | null = null;
-  return { ...snapshot,
+  const { rebase, ...write } = snapshot;
+  return { ...write,
+    rebase: rebase !== null && 'fields' in rebase ? rebase : null,
+    transitionRead: rebase !== null && 'state' in rebase && address !== undefined && 'entryRef' in address
+      && rebase.sourceInstanceId === address.sourceInstanceId ? rebase : null,
     prepare: (action: TaskAction, input: JsonValue, transition?: Readonly<{ label: string; state?: TriageEntryStateV1 }>) => {
       preparedOwner = operation();
       return preparedOwner?.prepare(action, input, transition) ?? null;
@@ -342,7 +367,8 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
           { v: 1, entryRef: address.entryRef })).status === 'applied';
       } catch { /* Read failure cannot resolve the preceding write. */ }
       if (resolved) void Promise.resolve().then(onApplied).catch(() => {});
-      return { applied: resolved, rebase: operation()?.snapshot().rebase ?? null };
+      const latest = operation()?.snapshot().rebase;
+      return { applied: resolved, rebase: latest != null && 'fields' in latest ? latest : null };
     },
   };
 }

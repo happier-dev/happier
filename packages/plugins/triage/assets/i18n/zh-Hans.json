@@ -70,6 +70,7 @@
   "plugins.triage.tasks.write.openInSource": "在{source}中打开",
   "plugins.triage.tasks.write.uncertainCreate": "{source}可能已创建此任务。创建另一个任务前请先确认。",
   "plugins.triage.tasks.write.uncertainEdit": "{source}可能已保存你的更改。再次保存前请先确认。",
+  "plugins.triage.tasks.write.transitionFieldsUnconfirmed": "状态已确认。提交的字段尚未确认。",
   "plugins.triage.tasks.write.uncertainMove": "{source}可能已将此任务移动到{target}。再次移动前请先确认。",
   "plugins.triage.tasks.write.saving": "正在保存…",
   "plugins.triage.tasks.write.unconfirmed": "尚未确认",

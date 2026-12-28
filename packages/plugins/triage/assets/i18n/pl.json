@@ -70,6 +70,7 @@
   "plugins.triage.tasks.write.openInSource": "Otwórz w {source}",
   "plugins.triage.tasks.write.uncertainCreate": "{source} mogło utworzyć to zadanie. Sprawdź przed utworzeniem kolejnego.",
   "plugins.triage.tasks.write.uncertainEdit": "{source} mogło zapisać zmiany. Sprawdź przed ponownym zapisem.",
+  "plugins.triage.tasks.write.transitionFieldsUnconfirmed": "Stan został potwierdzony. Przesłane pola nadal czekają na potwierdzenie.",
   "plugins.triage.tasks.write.uncertainMove": "{source} mogło przenieść to zadanie do {target}. Sprawdź przed ponownym przeniesieniem.",
   "plugins.triage.tasks.write.saving": "Zapisywanie…",
   "plugins.triage.tasks.write.unconfirmed": "Jeszcze nie potwierdzono",
