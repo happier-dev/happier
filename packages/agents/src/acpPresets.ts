@@ -58,7 +58,7 @@ export function createAcpToolNameInferencePreset(options?: Readonly<{
   return Object.freeze({
     preferLongestPattern: true,
     unknownToolNames: ['other', 'Unknown tool', 'unknown'],
-    hintInputFields: ['tool_name', 'toolName', 'name', 'title', 'description'],
+    hintInputFields: ['tool_name', 'toolName', 'name', 'title'],
     ...(options?.shellBridgeHint === true ? { shellBridgeHint: true } : {}),
     investigationToolIdPatterns: ['task'],
     investigationToolKinds: ['task'],

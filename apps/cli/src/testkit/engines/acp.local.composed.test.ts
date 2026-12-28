@@ -90,3 +90,27 @@ it('shows why a Grok hook blocked a message', () => withGrokEngine(async engine 
     expect(conversation.shown()).not.toContain(cancellation.cancellationContext.hook_name);
   } finally { await conversation.dispose(); }
 }));
+
+it.each(['Session', 'Run'] as const)('identifies Grok commands from their input in a %s', surface => withGrokEngine(async engine => {
+  const prompt = 'Run the tests and explain what the command does.';
+  const conversation = surface === 'Session'
+    ? await openSession(engine, prompt)
+    : await startRun(engine, prompt, { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    // The first observation has no kind. The description explains the command but does not name the tool.
+    const descriptions = ['Write a file', 'Run the tests in this thread', 'Show build details'];
+    await engine.vendor.replay!(descriptions.map((description, index) => ({
+      method: 'session/update', params: { sessionId: '$conversation', update: {
+        sessionUpdate: 'tool_call', toolCallId: `call_${index + 1}`, title: 'run_terminal_command',
+        rawInput: { command: 'npm test', description },
+      } },
+    })));
+    await vi.waitFor(() => expect(conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : [])
+      .filter(content => content.type === 'tool-call')).toHaveLength(descriptions.length), { timeout: 5_000 });
+    expect(conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : [])
+      .filter(content => content.type === 'tool-call').map(tool => tool.name)).toEqual(descriptions.map(() => 'Bash'));
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
+}));
