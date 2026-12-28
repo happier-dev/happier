@@ -708,6 +708,7 @@ export async function validateManagedPresetSnapshotRecipientsInTx(tx: Tx, row: S
 
 type AccountManagedMachinePresetEncryptionMigrationResult = Readonly<{
     status: 'applied' | 'migration_incomplete' | 'invalid_content' | 'home_computers_present';
+    presetWithComputerToDelete?: string;
 }>;
 
 type AccountManagedMachinePresetMigrationRows = Readonly<{
@@ -745,10 +746,17 @@ export async function readAccountManagedMachinePresetEncryptionMigrationInventor
 ): Promise<ManagedMachinePresetAccountEncryptionMigrationInventoryV1> {
     const rows = await readAccountManagedMachinePresetMigrationRowsInTx(tx, input.accountId);
     return ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema.parse({
-        presets: rows.presets.map((preset) => {
+        presets: await Promise.all(rows.presets.map(async (preset) => {
             const stored = readStoredPresetLaunch(preset);
+            let content = stored.content;
+            // Do this while the source is Plain so the App seals the cleared label.
+            if (content.t === 'plain' && content.v.controllerDisplayName !== undefined
+                && !await hasCurrentPersonalPresetCustodianInTx(tx, input.accountId, projectPreset(preset))) {
+                const { controllerDisplayName: _controllerDisplayName, ...privateContent } = content.v;
+                content = { t: 'plain', v: privateContent };
+            }
             const projection = projectManagedMachinePresetForRecipientV1({
-                content: stored.content,
+                content,
                 recipients: stored.recipients,
                 recipientAccountId: input.accountId,
             });
@@ -758,7 +766,7 @@ export async function readAccountManagedMachinePresetEncryptionMigrationInventor
                 contentEncryptionMode: stored.contentEncryptionMode,
                 ...projection,
             };
-        }),
+        })),
         snapshots: rows.snapshots.map((snapshot) => {
             if (snapshot.presetId === null) {
                 throw new Error('Managed preset snapshot is missing its source preset');
@@ -884,6 +892,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
     const presetSources = new Map<string, ManagedMachinePresetV1>();
     const presetRewrites: Array<Readonly<{
         row: StoredPreset;
+        controller: ManagedMachinePresetV1['controller'];
         targetLaunch: ReturnType<typeof storeOpaquePresetLaunch>;
     }>> = [];
 
@@ -904,8 +913,6 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             || source.owner.accountId !== input.accountId
             || source.contentEncryptionMode !== input.fromMode
             || !matchingPresetMigrationMode(source.contentEncryptionMode, source.content)
-            || (input.toMode === 'e2ee'
-                && !await hasCurrentPersonalPresetCustodianInTx(tx, input.accountId, source))
         ) {
             return { status: 'invalid_content' };
         }
@@ -920,7 +927,13 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
         ) {
             return { status: 'invalid_content' };
         }
-        const target = buildPresetMigrationReplacement(source, input.toMode, directiveItem.replacement);
+        const clearController = input.toMode === 'e2ee' && !await hasCurrentPersonalPresetCustodianInTx(tx, input.accountId, source);
+        if (clearController && source.contentEncryptionMode === 'e2ee') return { status: 'invalid_content' };
+        const target = buildPresetMigrationReplacement(
+            clearController ? { ...source, controller: undefined, controllerPoolId: undefined } : source,
+            input.toMode,
+            directiveItem.replacement,
+        );
         const targetRecipientEnvelopes = target === null
             ? null
             : readPresetRecipientEnvelopeRows(target.recipients);
@@ -942,7 +955,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             return { status: 'invalid_content' };
         }
         presetSources.set(row.id, source);
-        presetRewrites.push({ row, targetLaunch: storeOpaquePresetLaunch(target) });
+        presetRewrites.push({ row, controller: target.controller, targetLaunch: storeOpaquePresetLaunch(target) });
     }
 
     const snapshotRewrites: Array<Readonly<{
@@ -987,8 +1000,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             return { status: 'migration_incomplete' };
         }
         if (
-            (input.toMode === 'e2ee' && row.custodianAccountId !== input.accountId)
-            || stored.contentEncryptionMode !== input.fromMode
+            stored.contentEncryptionMode !== input.fromMode
             || !matchingPresetMigrationMode(stored.contentEncryptionMode, stored.content)
             || (stored.contentEncryptionMode === 'plain'
                 ? stored.recipients.length !== 0
@@ -999,6 +1011,11 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                 ))
         ) {
             return { status: 'invalid_content' };
+        }
+        if (input.toMode === 'e2ee' && row.custodianAccountId !== input.accountId && !isManagedMachineGoneForGood(row)) {
+            return sourcePreset.content.t === 'plain'
+                ? { status: 'invalid_content', presetWithComputerToDelete: sourcePreset.content.v.name }
+                : { status: 'invalid_content' };
         }
         const targetRecipientEnvelopes = readPresetRecipientEnvelopeRows(
             directiveItem.replacement.recipients,
@@ -1050,7 +1067,12 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                 revision: rewrite.row.revision,
                 launch: { equals: sourceLaunch },
             },
-            data: { name: '', setup: getActivePrismaRuntime().DbNull, launch: rewrite.targetLaunch, revision: { increment: 1 } },
+            data: {
+                name: '', setup: getActivePrismaRuntime().DbNull, launch: rewrite.targetLaunch,
+                controllerMachineId: rewrite.controller?.machineId ?? null,
+                controllerInstallationId: rewrite.controller?.installationId ?? null,
+                revision: { increment: 1 },
+            },
         });
         if (updated.count !== 1) return { status: 'migration_incomplete' };
     }
@@ -1061,7 +1083,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                 id: rewrite.row.id,
                 presetId: rewrite.row.presetId,
                 ...(input.toMode === 'e2ee'
-                    ? { custodianAccountId: input.accountId }
+                    ? { custodianAccountId: rewrite.row.custodianAccountId }
                     : {}),
                 launch: { equals: rewrite.sourceLaunch },
                 admittedInput: { equals: readManagedJsonEqualityOperand(rewrite.row.admittedInput) },

@@ -14640,6 +14640,7 @@ settingsSession: {
         encryptionNamedLinksBlock: ({ names }: { names: string }) => `以下項目仍有分享連結：${names}。`,
         encryptionPluginWebhooksPending: "請等候佇列中的外掛 Webhook 處理完畢，再試一次切換加密模式。",
         encryptionCloudComputersBlock: "變更帳戶加密之前，請先刪除由此 Home 付費的雲端電腦。Home 無法管理已加密的雲端電腦。",
+        encryptionPresetComputerBlocks: ({ name }: { name: string }) => `若要開啟加密，請先刪除使用「${name}」建立的電腦，然後再試一次。`,
         encryptionCloudDeleteTitle: "刪除你的雲端電腦？",
         encryptionCloudDeleteMessage: "此 Home 無法為加密帳戶管理雲端電腦。以下雲端電腦及其中的所有檔案都會被刪除。請先推送或下載你需要的內容。隨後你的帳戶將被加密。",
         encryptionCloudRunsStop: "雲端機器上的排程執行會停止，直到你重新允許。",

@@ -1686,7 +1686,10 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 headers: { 'content-type': 'application/json', 'x-test-user-id': account.id }, payload: request,
             });
             expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({ error: 'invalid-params' });
+            expect(response.json()).toEqual({
+                error: 'invalid-params',
+                presetWithComputerToDelete: 'Personal source cannot gain a foreign E2EE recipient',
+            });
             await expect(db.account.findUniqueOrThrow({ where: { id: account.id },
                 select: { encryptionMode: true } })).resolves.toEqual({ encryptionMode: 'plain' });
             await expect(db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId },

@@ -134,7 +134,9 @@ export async function migrateAccountEncryptionMode(
           code: err.reason,
         });
       }
-      const message = err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
+      const message = err.error === 'invalid-params' && err.presetWithComputerToDelete !== undefined
+        ? t('settingsAccount.encryptionPresetComputerBlocks', { name: err.presetWithComputerToDelete })
+        : err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
         : err.error === 'plaintext-only' ? t('settingsAccount.encryptionPlainOnlyHome')
         : err.error === 'plugin_webhooks_pending' ? t('settingsAccount.encryptionPluginWebhooksPending')
         : err.error === 'migration_too_large' && response.status === 413 ? t('settingsAccount.encryptionRequestTooLarge')

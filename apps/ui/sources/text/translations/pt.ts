@@ -17698,6 +17698,7 @@ settingsSession: {
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Estes itens ainda têm ligações de partilha: ${names}.`,
     encryptionPluginWebhooksPending: "Aguarde a conclusão dos webhooks de plugins na fila e tente mudar a criptografia novamente.",
     encryptionCloudComputersBlock: "Exclua os computadores na nuvem pagos por este Home antes de mudar a criptografia da sua conta. O Home não consegue cuidar de um computador criptografado.",
+    encryptionPresetComputerBlocks: ({ name }: { name: string }) => `Para ativar a criptografia, exclua primeiro o computador criado com a predefinição “${name}” e tente novamente.`,
     encryptionCloudDeleteTitle: "Excluir seus computadores na nuvem?",
     encryptionCloudDeleteMessage: "Este Home não consegue cuidar de um computador na nuvem para uma conta criptografada. Estes são excluídos com todos os arquivos. Antes, faça push ou baixe o que precisar. Depois disso, sua conta é criptografada.",
     encryptionCloudRunsStop: "As execuções agendadas em máquinas na nuvem param até você permiti-las novamente.",

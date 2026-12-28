@@ -17594,6 +17594,7 @@ settingsSession: {
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Estos elementos aún tienen enlaces para compartir: ${names}.`,
     encryptionPluginWebhooksPending: "Espera a que terminen los webhooks de plugins en cola y vuelve a intentar cambiar el cifrado.",
     encryptionCloudComputersBlock: "Elimina los ordenadores en la nube que paga este Home antes de cambiar el cifrado de tu cuenta. El Home no puede ocuparse de uno cifrado.",
+    encryptionPresetComputerBlocks: ({ name }: { name: string }) => `Para activar el cifrado, elimina primero el ordenador creado a partir de «${name}» y vuelve a intentarlo.`,
     encryptionCloudDeleteTitle: "¿Eliminar tus ordenadores en la nube?",
     encryptionCloudDeleteMessage: "Este Home no puede ocuparse de un ordenador en la nube para una cuenta cifrada. Estos se eliminan con todos sus archivos. Antes haz push o descarga lo que necesites. Después, tu cuenta se cifra.",
     encryptionCloudRunsStop: "Las ejecuciones programadas en máquinas en la nube se detienen hasta que vuelvas a permitirlas.",

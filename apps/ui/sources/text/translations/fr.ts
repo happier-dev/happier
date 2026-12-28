@@ -17449,6 +17449,7 @@ settingsSession: {
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Ces éléments ont encore des liens de partage : ${names}.`,
     encryptionPluginWebhooksPending: "Attendez la fin du traitement des webhooks de plugins en attente, puis réessayez de changer le chiffrement.",
     encryptionCloudComputersBlock: "Supprimez les ordinateurs cloud payés par ce Home avant de changer le chiffrement de votre compte. Un Home ne peut pas gérer un ordinateur chiffré.",
+    encryptionPresetComputerBlocks: ({ name }: { name: string }) => `Pour activer le chiffrement, supprimez d’abord l’ordinateur créé à partir de « ${name} », puis réessayez.`,
     encryptionCloudDeleteTitle: "Supprimer vos ordinateurs cloud ?",
     encryptionCloudDeleteMessage: "Ce Home ne peut pas s’occuper d’un ordinateur cloud pour un compte chiffré. Ceux-ci sont supprimés avec tous leurs fichiers. Faites d’abord un push ou téléchargez ce dont vous avez besoin. Votre compte est ensuite chiffré.",
     encryptionCloudRunsStop: "Les exécutions planifiées sur des machines cloud s’arrêtent jusqu’à ce que vous les autorisiez de nouveau.",

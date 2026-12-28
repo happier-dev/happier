@@ -374,6 +374,7 @@ class AccountEncryptionMigrationDomainRejectedError extends Error {
             | "migration_too_large"
             | "home_computers_present"
             | "unsupported_machine_kind",
+        readonly presetWithComputerToDelete?: string,
     ) {
         super(`Account encryption migration rejected by ${domain}: ${status}`);
         this.name = "AccountEncryptionMigrationDomainRejectedError";
@@ -2108,6 +2109,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     throw new AccountEncryptionMigrationDomainRejectedError(
                         'managed_machine_presets',
                         managedMachinePresetsMigration.status,
+                        managedMachinePresetsMigration.presetWithComputerToDelete,
                     );
                 }
 
@@ -2407,7 +2409,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     return reply.code(400).send({ error: "invalid-params", reason: error.status });
                 }
                 if (error.status === "invalid_content" || error.status === "unsupported_machine_kind") {
-                    return reply.code(400).send(refuseWithoutReason(request, error.message));
+                    return reply.code(400).send(error.presetWithComputerToDelete === undefined
+                        ? refuseWithoutReason(request, error.message)
+                        : { error: "invalid-params", presetWithComputerToDelete: error.presetWithComputerToDelete });
                 }
 
                 if (error.domain === "connected_services") {

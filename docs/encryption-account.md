@@ -1166,6 +1166,9 @@ saves can omit an unenrolled peer. Home still requires each ready recipient
 and the required author, Account owner and controller custodian for the
 applicable preset audience.
 
+When you turn on encryption, a personal preset managed from another Account's
+computer has its **Managed from** selection cleared.
+
 In the 0.3 alpha, Happier Cloud requires a Plain preset to launch a Machine.
 Hosted admission returns `hosted_launch_requires_plain_preset` for an E2EE
 preset. A person's own Machine can launch the encrypted preset as its keyholding

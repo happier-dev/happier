@@ -2302,6 +2302,89 @@ it('encrypts the Account without naming or deleting visible computers kept by an
     }, 'plain-created');
 });
 
+it.each(['no computer', 'deleted computer', 'live computer'] as const)('switches on encryption for a borrowed-controller preset with %s', async snapshot => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const controllerOwner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
+        const machine = await createEnrolledComputerFixture(controllerOwner.id);
+        const controller = { machineId: machine.id, installationId: machine.installationId! };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: controllerOwner.id, machineId: machine.id,
+            principal: { kind: 'account', accountId }, level: 'admin',
+        }))).toMatchObject({ kind: 'saved' });
+        const post = (path: string, input: object) => fixture.request(path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+        });
+        const target = { homeId, owner: { kind: 'account', accountId }, controller };
+        const { machinePresetActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+        const id = randomUUID();
+        const name = 'Build on the borrowed controller';
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const launch = { provider, schemaVersion: 1, name, choices: {} };
+        const content = { t: 'plain', v: { v: 1, name, launch, controllerDisplayName: 'Borrowed workbench' } };
+        const saved = await post(machinePresetActionEndpointPathV1('machines.presets.create'), {
+            ...target, id, contentEncryptionMode: 'plain', content, recipients: [],
+        });
+        expect(await saved.json()).toMatchObject({ kind: 'saved', preset: { ...target, id, content } });
+        const presetRow = () => db.managedMachinePreset.findUniqueOrThrow({ where: { id } });
+        const originalPreset = await presetRow();
+        const snapshotRow = snapshot === 'no computer' ? null : await db.managedMachine.create({ data: {
+            homeId, presetId: id, presetRevision: 0, custodianAccountId: controllerOwner.id,
+            controllerMachineId: machine.id, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: controllerOwner.id },
+            launch: { contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
+                v: 1, name, launch, ...(snapshot === 'live computer' ? { nativeResult: {
+                    kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'borrowed-box' } },
+                } } : {}),
+            } } },
+            ...(snapshot === 'live computer' ? { allocation: 'bound', desired: 'start' } : { allocation: 'confirmed-absent', desired: 'delete' }),
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } });
+        const accountMode = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId } })).encryptionMode;
+        const readForeignGrants = () => db.machineGrant.findMany({ where: { machineId: machine.id }, orderBy: { id: 'asc' } });
+        const foreignGrants = await readForeignGrants();
+        const { resolveMachinePresetForAcquireInTx } = await import('../../../../../server/sources/app/machines/managed/machinePresetService');
+        const readLaunchAdmission = () => inTx(tx => resolveMachinePresetForAcquireInTx(tx, { accountId, homeId, id }));
+        expect(await readLaunchAdmission()).toMatchObject({ kind: 'ready', custodianAccountId: controllerOwner.id, preset: { id, controller } });
+
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(machine);
+            expect(await readForeignGrants()).toEqual(foreignGrants);
+            if (snapshot === 'live computer' && snapshotRow) {
+                expect(migrations).toEqual([400]);
+                expect(await accountMode()).toBe('plain');
+                expect(await presetRow()).toEqual(originalPreset);
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: snapshotRow.id } })).toEqual(snapshotRow);
+                expect(alert.mock.calls.flat().join(' ')).toContain(`encryptionPresetComputerBlocks(name=${name})`);
+                return;
+            }
+
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            expect(await accountMode()).toBe('e2ee');
+            const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+            const reopened = await createMachinePresetCollectionClient(fixture.scope, homeId).read('machines.presets.get', { homeId, id });
+            expect(reopened).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: {
+                id, name, contentEncryptionMode: 'e2ee', launch,
+            } } });
+            if (reopened.kind !== 'succeeded' || reopened.value.kind !== 'found') throw new Error('Expected to reopen the converted preset');
+            expect(reopened.value.preset.controller).toBeUndefined();
+            expect(reopened.value.preset.controllerPoolId).toBeUndefined();
+            expect(reopened.value.preset.controllerDisplayName).toBeUndefined();
+            expect(await presetRow()).toMatchObject({ controllerMachineId: null, controllerInstallationId: null });
+            expect(await readLaunchAdmission()).toMatchObject({ kind: 'ready', custodianAccountId: accountId, preset: { id } });
+            if (snapshotRow) {
+                const converted = await db.managedMachine.findUniqueOrThrow({ where: { id: snapshotRow.id } });
+                expect(converted).toMatchObject({
+                    custodianAccountId: controllerOwner.id, desired: 'delete', allocation: 'confirmed-absent',
+                    launch: { contentEncryptionMode: 'e2ee', content: { t: 'encrypted' } },
+                });
+                expect(converted.launch).toHaveProperty('recipients', [expect.objectContaining({ accountId })]);
+            }
+        });
+    }, 'plain-created');
+});
+
 it('does not turn encryption on for a person who left the page before the cloud computers were gone', async () => {
     await withHomeComputer(async ({ press, screen, row, settle, mode }) => {
         const { work } = await press();

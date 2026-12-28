@@ -17880,6 +17880,7 @@ settingsSession: {
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `次の項目には共有リンクがあります：${names}。`,
     encryptionPluginWebhooksPending: "キューにあるプラグインの Webhook の処理が終わってから、暗号化の切り替えをもう一度お試しください。",
     encryptionCloudComputersBlock: "アカウントの暗号化を変更する前に、このHomeが支払っているクラウドコンピューターを削除してください。暗号化されたものはHomeで管理できません。",
+    encryptionPresetComputerBlocks: ({ name }: { name: string }) => `暗号化を有効にするには、まず「${name}」から作成したコンピューターを削除してから、もう一度お試しください。`,
     encryptionCloudDeleteTitle: "クラウドコンピューターを削除しますか？",
     encryptionCloudDeleteMessage: "この Home は、暗号化されたアカウントのクラウドコンピューターを管理できません。次のコンピューターは、中のファイルもすべて含めて削除されます。必要なものは先にプッシュまたはダウンロードしてください。その後、アカウントが暗号化されます。",
     encryptionCloudRunsStop: "クラウドマシンでのスケジュール実行は、もう一度許可するまで停止します。",

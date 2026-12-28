@@ -17113,6 +17113,7 @@ settingsSession: {
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `以下项目仍有分享链接：${names}。`,
     encryptionPluginWebhooksPending: "请等待队列中的插件 Webhook 处理完毕，然后重试切换加密模式。",
     encryptionCloudComputersBlock: "更改账户加密之前，请先删除由此 Home 付费的云电脑。Home 无法管理已加密的云电脑。",
+    encryptionPresetComputerBlocks: ({ name }: { name: string }) => `要开启加密，请先删除通过“${name}”创建的电脑，然后重试。`,
     encryptionCloudDeleteTitle: "删除你的云电脑？",
     encryptionCloudDeleteMessage: "此 Home 无法为加密账户管理云电脑。以下云电脑及其中的所有文件都会被删除。请先推送或下载你需要的内容。随后你的账户将被加密。",
     encryptionCloudRunsStop: "云端机器上的计划运行会停止，直到你重新允许。",

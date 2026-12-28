@@ -17818,6 +17818,7 @@ settingsSession: {
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Questi elementi hanno ancora link di condivisione: ${names}.`,
     encryptionPluginWebhooksPending: "Attendi che i webhook dei plugin in coda vengano elaborati, poi riprova a cambiare la crittografia.",
     encryptionCloudComputersBlock: "Elimina i computer cloud pagati da questo Home prima di cambiare la crittografia del tuo account. L’Home non può gestirne uno crittografato.",
+    encryptionPresetComputerBlocks: ({ name }: { name: string }) => `Per attivare la crittografia, elimina prima il computer creato da «${name}», poi riprova.`,
     encryptionCloudDeleteTitle: "Eliminare i tuoi computer cloud?",
     encryptionCloudDeleteMessage: "Questo Home non può occuparsi di un computer cloud per un account crittografato. Questi vengono eliminati con tutti i loro file. Prima fai il push o scarica ciò che ti serve. Poi il tuo account viene crittografato.",
     encryptionCloudRunsStop: "Le esecuzioni pianificate su macchine cloud si fermano finché non le consenti di nuovo.",

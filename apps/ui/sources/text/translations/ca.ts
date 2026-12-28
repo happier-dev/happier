@@ -16676,6 +16676,7 @@ settingsSession: {
         encryptionNamedLinksBlock: ({ names }: { names: string }) => `Aquests elements encara tenen enllaços per compartir: ${names}.`,
         encryptionPluginWebhooksPending: "Espera que s’acabin de processar els webhooks de connectors en cua i torna a provar de canviar el xifratge.",
         encryptionCloudComputersBlock: "Elimina els ordinadors al núvol que paga aquest Home abans de canviar el xifratge del teu compte. El Home no es pot ocupar d’un de xifrat.",
+        encryptionPresetComputerBlocks: ({ name }: { name: string }) => `Per activar el xifratge, elimina primer l’ordinador creat a partir de «${name}» i torna-ho a provar.`,
         encryptionCloudDeleteTitle: "Vols eliminar els teus ordinadors al núvol?",
         encryptionCloudDeleteMessage: "Aquest Home no pot ocupar-se d’un ordinador al núvol per a un compte xifrat. Aquests s’eliminen amb tots els fitxers. Abans, fes push o baixa el que necessitis. Després, el teu compte es xifra.",
         encryptionCloudRunsStop: "Les execucions programades en màquines al núvol s’aturen fins que les tornis a permetre.",

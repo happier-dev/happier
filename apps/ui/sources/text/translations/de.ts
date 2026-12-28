@@ -17671,6 +17671,7 @@ settingsSession: {
         encryptionNamedLinksBlock: ({ names }: { names: string }) => `Diese Elemente haben noch Freigabelinks: ${names}.`,
         encryptionPluginWebhooksPending: "Warte, bis die Plugin-Webhooks in der Warteschlange abgearbeitet sind, und versuche dann erneut, die Verschlüsselung zu wechseln.",
         encryptionCloudComputersBlock: "Lösche zuerst die Cloud-Computer, die dieses Home bezahlt, bevor du die Verschlüsselung deines Kontos änderst. Um einen verschlüsselten kann sich das Home nicht kümmern.",
+        encryptionPresetComputerBlocks: ({ name }: { name: string }) => `Um die Verschlüsselung zu aktivieren, lösche zuerst den Computer, der mit „${name}“ erstellt wurde, und versuche es erneut.`,
         encryptionCloudDeleteTitle: "Deine Cloud-Computer löschen?",
         encryptionCloudDeleteMessage: "Dieses Home kann sich nicht um einen Cloud-Computer für ein verschlüsseltes Konto kümmern. Diese werden mit allen Dateien darauf gelöscht. Pushe oder lade vorher herunter, was du brauchst. Danach wird dein Konto verschlüsselt.",
         encryptionCloudRunsStop: "Geplante Läufe auf Cloud-Rechnern stoppen, bis du sie wieder erlaubst.",

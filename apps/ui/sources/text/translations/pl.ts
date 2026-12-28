@@ -17420,6 +17420,7 @@ settingsSession: {
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Te elementy nadal mają linki udostępniania: ${names}.`,
     encryptionPluginWebhooksPending: "Poczekaj na przetworzenie webhooków wtyczek w kolejce, a następnie spróbuj ponownie zmienić szyfrowanie.",
     encryptionCloudComputersBlock: "Zanim zmienisz szyfrowanie konta, usuń komputery w chmurze opłacane przez ten Home. Home nie może zajmować się zaszyfrowanym komputerem.",
+    encryptionPresetComputerBlocks: ({ name }: { name: string }) => `Aby włączyć szyfrowanie, najpierw usuń komputer utworzony z ustawienia „${name}”, a potem spróbuj ponownie.`,
     encryptionCloudDeleteTitle: "Usunąć twoje komputery w chmurze?",
     encryptionCloudDeleteMessage: "Ten Home nie może zajmować się komputerem w chmurze dla zaszyfrowanego konta. Te komputery zostaną usunięte razem ze wszystkimi plikami. Najpierw wypchnij (push) lub pobierz to, czego potrzebujesz. Potem twoje konto zostanie zaszyfrowane.",
     encryptionCloudRunsStop: "Zaplanowane uruchomienia na maszynach w chmurze zatrzymają się, dopóki ponownie na nie nie zezwolisz.",

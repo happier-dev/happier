@@ -19757,6 +19757,7 @@ const enSettingsAccount = {
   encryptionNamedLinksBlock: ({ names }: { names: string }) => `These items still have sharing links: ${names}.`,
   encryptionPluginWebhooksPending: "Wait for the queued plugin webhooks to finish, then try switching encryption again.",
   encryptionCloudComputersBlock: "Delete the cloud computers this Home pays for before you change the encryption of your Account. A Home can’t look after an encrypted one.",
+  encryptionPresetComputerBlocks: ({ name }: { name: string }) => `To turn on encryption, delete the computer created from “${name}” first, then try again.`,
   encryptionCloudDeleteTitle: "Delete your cloud computers?",
   encryptionCloudDeleteMessage: "This Home can’t look after a cloud computer for an encrypted Account. These are deleted with all files on them. Push or download what you need first. After that, your Account is encrypted.",
   encryptionCloudRunsStop: "Scheduled runs on cloud machines stop until you allow them again.",

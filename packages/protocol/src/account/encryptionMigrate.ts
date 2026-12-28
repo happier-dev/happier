@@ -2418,6 +2418,7 @@ export const AccountEncryptionMigrateBadRequestResponseSchema =
     z.strictObject({
         error: z.literal('invalid-params'),
         reason: z.optional(AccountEncryptionMigrateInvalidParamsReasonSchema),
+        presetWithComputerToDelete: z.optional(z.string()),
       }),
     z.strictObject({ error: z.literal('connected_services_not_empty') }),
     z.strictObject({ error: z.literal('automations_not_empty') }),
