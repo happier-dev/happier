@@ -35,7 +35,6 @@ describe('Factory Droid UI projection source', () => {
     expect(DROID_UI_DESCRIPTOR.display).toMatchObject({
       nameKey: 'agentInput.agent.droid',
       subtitleKey: 'profiles.aiBackend.droidSubtitleExperimental',
-      localControl: true,
       picker: { cliGlyph: 'DR' },
     });
     for (const messages of Object.values(PACKAGED_UI_TRANSLATIONS)) {

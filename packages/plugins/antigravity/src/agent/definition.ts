@@ -32,11 +32,6 @@ export const AGENT_DEFINITION = Object.freeze({
       usageLimitRecovery: { checkNow: 'supported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },
-    localControl: {
-      supported: true,
-      topology: 'exclusive',
-      attachStrategy: 'terminal_host',
-    },
     // agy acp steers a running turn when another session/prompt arrives (CLI 1.5.0 notes; verified on 1.5.18).
     // agy 1.5.25 answers the first prompt with end_turn milliseconds after a steer arrives, but keeps
     // streaming that reply, then sends its usage_update; the steer's reply follows.

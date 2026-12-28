@@ -26,7 +26,6 @@ export const AGENT_DEFINITION = Object.freeze({
       sessionRollback: { conversation: 'unsupported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },
-    localControl: { supported: true, topology: 'exclusive', attachStrategy: 'terminal_host' },
     // Kimi Code receives Happier's tools as ACP MCP servers, which is exactly
     // what this Agent's runtime declaration promises with
     // `mcp: { policy: 'pass_through' }`. `shell_bridge` contradicted that: the

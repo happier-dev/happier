@@ -31,7 +31,6 @@ export const CODEBUDDY_UI_DESCRIPTOR = Object.freeze({
       uiVendorResumeIdLabelKey: 'sessionInfo.codebuddySessionId',
       uiVendorResumeIdCopiedKey: 'sessionInfo.codebuddySessionIdCopied',
     },
-    localControl: true,
     toolRendering: { hideUnknownToolsByDefault: false },
     picker: {
       iconName: 'code',

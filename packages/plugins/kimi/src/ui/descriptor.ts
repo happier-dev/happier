@@ -17,7 +17,6 @@ export const KIMI_UI_DESCRIPTOR = Object.freeze({
       uiVendorResumeIdLabelKey: 'sessionInfo.kimiSessionId',
       uiVendorResumeIdCopiedKey: 'sessionInfo.kimiSessionIdCopied',
     },
-    localControl: true,
     toolRendering: {
       hideUnknownToolsByDefault: true,
     },

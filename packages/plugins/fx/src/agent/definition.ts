@@ -18,7 +18,6 @@ export const AGENT_DEFINITION = Object.freeze({
       sessionRollback: { conversation: 'unsupported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },
-    localControl: { supported: true, topology: 'exclusive', attachStrategy: 'terminal_host' },
     runtimeInput: { inFlightSteerSupported: true, terminalPromptInjectionSupported: false },
     tools: { delivery: 'native_mcp', support: 'supported' },
   },

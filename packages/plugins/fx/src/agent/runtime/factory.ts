@@ -8,7 +8,6 @@ import { FX_SESSION_UPDATES, projectFxOutputDiagnostic } from '../acp/sessionUpd
 import { FX_PROMPT_USAGE } from '../acp/usage.js';
 import { FX_AUTH_STATUS_COMMAND, parseFxStatusCommand } from '../auth/status.js';
 import { FX_ACP_COMMAND } from '../preflight.js';
-import { FX_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { FX_NATIVE_KEY_PURPOSES, prepareFxConnectedAccount, hasFxConnectedAccount } from '../auth/connectedAccount.js';
 import { prepareOpenedFxTranscriptSource } from '../externalSessions/source.js';
 export { fxExternalSessionsContribution } from '../externalSessions/contribution.js';
@@ -116,7 +115,7 @@ function readFxLaunchPermissionMode(configuration: AgentSessionOpenRequest['conf
     message: 'FX cannot keep to this tool list. Use Ask with WebFetch in the list, or choose another Agent.' });
 }
 
-export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ surfaces: { terminal: FX_TERMINAL_CONTRIBUTION }, sessions: {
+export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ sessions: {
   open: createAcpConversationOpener(async (request, context) => {
     const permissionMode = readFxLaunchPermissionMode(request.configuration);
     await verifyProviderBinding(request, context);

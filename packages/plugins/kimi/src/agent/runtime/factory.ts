@@ -8,7 +8,6 @@ import { KIMI_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
 import { projectKimiTerminalEvidence } from '../acp/failures.js';
 import { projectKimiChildTasks, resolveKimiAgentToolName } from '../acp/childTasks.js';
-import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { KIMI_RENEWAL_SERVICE_ID, openKimiRenewedSignIn } from './renewedSignIn.js';
 import { KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV } from '../../connectedAccounts/service.js';
 export { kimiExternalSessionsContribution } from '../externalSessions/contribution.js';
@@ -80,7 +79,6 @@ function limitKimiTools({ configuration, launchEnvironment }: Pick<AgentSessionO
 }
 
 export const createKimiAgentRuntime: AgentRuntimeFactory = () => ({
-  surfaces: { terminal: KIMI_TERMINAL_CONTRIBUTION },
   sessions: { open: createAcpConversationOpener(async (request, context) => {
     const launchEnvironment = limitKimiTools(request);
     // Exec projects the selected home into the Agent's OS identity after the factory opens.

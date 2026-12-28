@@ -20,7 +20,7 @@ describe('Kimi plugin manifest', () => {
         runtime: expect.objectContaining({ kind: 'custom' }),
         primary: 'sessions',
         capabilities: expect.objectContaining({
-          surfaces: ['terminal', 'externalSessions'],
+          surfaces: ['externalSessions'],
           sessions: expect.objectContaining({
             open: ['create', 'resume', 'fork'],
             delivery: ['newTurn', 'followUp'],

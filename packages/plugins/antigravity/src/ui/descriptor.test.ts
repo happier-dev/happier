@@ -12,7 +12,6 @@ describe('Antigravity UI descriptor', () => {
       display: {
         nameKey: 'agentInput.agent.antigravity',
         connectedService: { serviceId: 'happier.agent.antigravity/antigravity-account' },
-        localControl: true,
       },
     });
     expect(ANTIGRAVITY_UI_DESCRIPTOR).not.toHaveProperty('settings');

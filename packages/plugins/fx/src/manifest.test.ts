@@ -40,10 +40,8 @@ describe('FX plugin manifest', () => {
     );
     expect(skills).toMatchObject({ delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' });
     expect(providerStateSharing).toMatchObject({ config: { supported: true }, state: { supported: true } });
-    // Terminal hosting is derived from `localControl.attachStrategy`, and tool
-    // delivery from the definition's tool facts — never restated by hand.
     expect(agent.capabilities).toMatchObject({
-      surfaces: ['terminal', 'externalSessions'],
+      surfaces: ['externalSessions'],
       tools: { delivery: 'native_mcp' },
     });
     expect(agent.capabilities).not.toHaveProperty('executionRuns');

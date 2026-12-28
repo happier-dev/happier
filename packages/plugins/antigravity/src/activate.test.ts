@@ -83,47 +83,4 @@ describe('Antigravity plugin activation', () => {
       await fixture.dispose();
     }
   });
-
-  it('launches the interactive Antigravity CLI as a surface separate from ACP sessions', async () => {
-    const fixture = await createPluginTestkit({
-      manifest: PLUGIN_MANIFEST,
-      module: { activate },
-    });
-    try {
-      const factory = fixture.registration('agents', 'antigravity')?.factory;
-      const runtime = await factory?.({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
-        agent: { id: 'antigravity' }, signal: new AbortController().signal });
-      const terminal = runtime?.surfaces?.terminal;
-      if (!terminal) throw new Error('Expected the Antigravity terminal surface.');
-
-      const launch = terminal.resolveLaunch({
-        metadata: {
-          runtimeDescriptorV1: {
-            v: 1,
-            agentId: 'antigravity',
-            agent: {
-              // A host ACP session id must never become an `agy --conversation` argument.
-              providerSessionId: 'acp-session-1',
-              agentExtra: {
-                owner: 'antigravity',
-                schemaId: 'antigravity.agentRuntimeDescriptorExtra',
-                v: 1,
-                runtimeHandle: { agyConversationId: 'agy-conversation-1' },
-              },
-            },
-          },
-        },
-        modelSelection: { modelId: 'Gemini 3.5 Flash (High)' },
-      } as never);
-
-      expect(launch.argv).toEqual([
-        '--conversation',
-        'agy-conversation-1',
-        '--model',
-        'Gemini 3.5 Flash (High)',
-      ]);
-    } finally {
-      await fixture.dispose();
-    }
-  });
 });

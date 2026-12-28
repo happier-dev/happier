@@ -29,7 +29,6 @@ import {
   ANTIGRAVITY_ADC_AUTH_ENV, ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV,
 } from '../install/cliRuntime.js';
 import { antigravityCliUpdateRequired, isAntigravityCliAtLeast, readAntigravityCliVersion } from '../install/cliReleases.js';
-import { createAntigravityNativeTerminalSurface } from '../terminal/nativeSurface.js';
 import { isSafeAntigravityConversationId, resolveAntigravityBrainDir } from '../cliPrint/conversationStore.js';
 
 export { antigravityExternalSessionsContribution } from '../cliPrint/externalSessions.js';
@@ -221,7 +220,6 @@ async function prepareAntigravityConversation(
 }
 
 export const createAntigravityAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({
-  surfaces: { terminal: createAntigravityNativeTerminalSurface() },
   sessions: {
     open: createAcpConversationOpener(prepareAntigravityConversation),
     ephemeralRunIsolation: createAntigravityEphemeralRunIsolation(

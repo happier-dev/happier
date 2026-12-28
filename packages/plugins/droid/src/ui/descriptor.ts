@@ -27,7 +27,7 @@ export const DROID_UI_DESCRIPTOR = Object.freeze({
     connectedService: { serviceId: null, labelKey: 'agentInput.agent.droid', connectRoute: null },
     flavorAliases: ['droid', 'factory', 'factory-droid'], permissions: { promptProtocol: 'codexDecision' },
     resume: { uiVendorResumeIdLabelKey: 'sessionInfo.droidSessionId', uiVendorResumeIdCopiedKey: 'sessionInfo.droidSessionIdCopied' },
-    localControl: true, toolRendering: { hideUnknownToolsByDefault: false },
+    toolRendering: { hideUnknownToolsByDefault: false },
     picker: { iconName: 'cpu', cliGlyph: 'DR', cliGlyphScale: 1, profileCompatibilityGlyphScale: 1, iconScale: 1.1 },
     avatarOverlay: { circleScale: 0.35, iconScaleRatio: 0.22 }, icon: { assetId: 'droid' },
   },

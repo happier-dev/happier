@@ -17,7 +17,6 @@ export const ANTIGRAVITY_UI_DESCRIPTOR = Object.freeze({
       uiVendorResumeIdLabelKey: null,
       uiVendorResumeIdCopiedKey: null,
     },
-    localControl: true,
     toolRendering: { hideUnknownToolsByDefault: false },
     picker: {
       iconName: 'rocket',

@@ -18,19 +18,13 @@ describe('activate', () => {
     }));
   });
 
-  it('binds the Droid ACP launch leaf and interactive terminal', async () => {
+  it('binds the Droid ACP launch leaf', async () => {
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
       const registration = activation.registration('agents', 'droid');
       expect(registration?.factory).toBeTypeOf('function');
       expect(registration?.sessionRunnerFactory).toMatchObject({ module: './agent/runtime/factory', export: 'createDroidAgentRuntime' });
       expect(registration).not.toHaveProperty('cliSessionCommand');
-      const runtime = await registration!.factory!({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'droid' }, signal: new AbortController().signal });
-      // The host appends `argv` after the Agent CLI executable it resolved, so
-      // the leaf contributes arguments only.
-      await expect(runtime.surfaces?.terminal?.resolveLaunch({
-        sessionId: 'session', cwd: '/workspace', metadata: {}, modelSelection: null,
-      })).resolves.toMatchObject({ argv: [] });
     } finally {
       await activation.dispose();
     }

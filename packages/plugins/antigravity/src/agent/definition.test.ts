@@ -35,11 +35,6 @@ describe('Antigravity agent definition', () => {
         sessionStorage: { direct: false, persisted: true },
         resume: { vendorResume: 'supported', vendorResumeIdField: 'antigravitySessionId' },
         handoff: { vendorStateTransfer: 'unsupported' },
-        localControl: {
-          supported: true,
-          topology: 'exclusive',
-          attachStrategy: 'terminal_host',
-        },
         // agy acp steers a running turn when a second session/prompt arrives.
         runtimeInput: { inFlightSteerSupported: true, terminalPromptInjectionSupported: false },
         tools: { delivery: 'native_mcp', support: 'experimental' },

@@ -62,7 +62,7 @@ describe('Devin plugin manifest', () => {
             },
           },
           capabilities: {
-            surfaces: expect.arrayContaining(['terminal', 'externalSessions']),
+            surfaces: ['externalSessions'],
             sessions: {
               open: ['create', 'resume'],
               delivery: ['newTurn', 'followUp'],

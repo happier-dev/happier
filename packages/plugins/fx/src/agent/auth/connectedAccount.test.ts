@@ -14,7 +14,6 @@ import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registr
 import { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { FX_PLUGIN } from '../../manifest.js';
 import { createFxAgentRuntime } from '../runtime/factory.js';
-import { FX_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { FX_NATIVE_AUTH_CODEC, prepareFxConnectedAccount } from './connectedAccount.js';
 
 const selectedConfiguration: AgentSessionConfigurationSnapshot = {
@@ -60,7 +59,7 @@ describe('FX connected-account native launch', () => {
     await expect(readFile(join(input.home, '.fx/chatgpt-auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each(['session', 'run', 'conversation', 'terminal'] as const)('returns typed model-pick guidance before credentials or native effects for a fresh selected-account %s', async lane => {
+  it.each(['session', 'run', 'conversation'] as const)('returns typed model-pick guidance before credentials or native effects for a fresh selected-account %s', async lane => {
     const input = await fixture();
     const open = vi.fn(async () => ({} as never));
     const signal = new AbortController().signal;
@@ -69,13 +68,9 @@ describe('FX connected-account native launch', () => {
     const context = { signal, protocols: { acp: { open, openExecutionRunConversationV1: open } } };
     const run: AgentExecutionRunOpenRequest = { ...request, kind: 'create', runId: 'default-refusal',
       profile: { pluginId: 'happier.agent.fx', localId: 'default' }, input: { text: 'Hello' } };
-    const opened = lane === 'terminal'
-      ? FX_TERMINAL_CONTRIBUTION.resolveLaunch({ ...request, sessionId: 'default-refusal', metadata: {}, modelSelection: null })
-      : lane === 'session'
-        ? runtime.sessions!.open({ ...request, kind: 'create', sessionId: 'default-refusal' }, context as unknown as AgentSessionRuntimeContext)
-        : lane === 'run'
-          ? (runtime.sessions?.open as AgentConversationOpener)(run, context as unknown as AgentExecutionRunRuntimeContextV1)
-          : (runtime.sessions?.open as AgentConversationOpener)(run, context as unknown as AgentExecutionRunRuntimeContextV1);
+    const opened = lane === 'session'
+      ? runtime.sessions!.open({ ...request, kind: 'create', sessionId: 'default-refusal' }, context as unknown as AgentSessionRuntimeContext)
+      : (runtime.sessions?.open as AgentConversationOpener)(run, context as unknown as AgentExecutionRunRuntimeContextV1);
     const failure = await Promise.resolve(opened).catch(error => sanitizeNativeAgentSessionBoundaryError(error, true));
     expect(readSessionPreparationFailureDiagnostic(failure).failureCause).toMatchObject({
       code: 'agent_startup_model_reconciliation_failed', phase: 'client_start',
@@ -117,8 +112,8 @@ describe('FX connected-account native launch', () => {
 
   it('does not adopt ambient FX_MODEL without a resolved model for the selected Account', async () => {
     const input = await fixture();
-    await expect(FX_TERMINAL_CONTRIBUTION.resolveLaunch({ sessionId: 'inherited-model', cwd: '/workspace', metadata: {}, modelSelection: null,
-      launchEnvironment: { ...input.launchEnvironment, values: { ...input.launchEnvironment.values, FX_MODEL: 'ambient-model' } },
+    await expect(prepareFxConnectedAccount({
+      ...input.launchEnvironment, values: { ...input.launchEnvironment.values, FX_MODEL: 'ambient-model' },
     })).rejects.toMatchObject({ code: 'agent_startup_model_reconciliation_failed',
       details: { failureCause: { failureReason: 'model_selection_required', retryable: false } } });
     expect(input.requests).toEqual([]);
@@ -143,26 +138,26 @@ describe('FX connected-account native launch', () => {
     } finally { await activation.dispose(); }
   });
 
-  it('launches terminal FX with qualified access-only auth in its prepared home', async () => {
+  it('prepares FX with qualified access-only auth in its native home', async () => {
     const input = await fixture();
     await mkdir(join(input.home, '.fx'), { mode: 0o755 });
-    const plan = await FX_TERMINAL_CONTRIBUTION.resolveLaunch({ sessionId: 'session', cwd: '/workspace', metadata: {}, modelSelection: null, configuration: selectedConfiguration, launchEnvironment: input.launchEnvironment });
+    const prepared = await prepareFxConnectedAccount(input.launchEnvironment, undefined, selectedConfiguration.model.value);
     const auth = JSON.parse(await readFile(join(input.home, '.fx/chatgpt-auth.json'), 'utf8'));
     expect(auth).toEqual({ version: 1, access_token: 'fixture-access', refresh_token: 'happier-host-managed-no-refresh', account_id: 'fixture-account', expires_at_ms: input.expiresAt });
     if (process.platform !== 'win32') expect((await stat(join(input.home, '.fx'))).mode & 0o777).toBe(0o700);
-    expect(plan.environment?.values).toMatchObject({ FX_PROVIDER: 'codex', FX_AUTH_MODE: 'local', FX_MODEL: 'gpt-selected' });
+    expect(prepared?.values).toMatchObject({ FX_PROVIDER: 'codex', FX_AUTH_MODE: 'local', FX_MODEL: 'gpt-selected' });
     expect(input.requests).toEqual([expect.objectContaining({ purpose: { consumer: { pluginId: 'happier.agent.fx', localId: 'fx' }, purpose: 'openai-codex' } })]);
   });
 
   it('refuses a native launch when the lease cannot establish its expiry', async () => {
     const input = await fixture(null);
-    await expect(FX_TERMINAL_CONTRIBUTION.resolveLaunch({ sessionId: 'session', cwd: '/workspace', metadata: {}, modelSelection: null, configuration: selectedConfiguration, launchEnvironment: input.launchEnvironment })).rejects.toMatchObject({ code: 'fx_connected_account_expiry_unavailable' });
+    await expect(prepareFxConnectedAccount(input.launchEnvironment, undefined, selectedConfiguration.model.value)).rejects.toMatchObject({ code: 'fx_connected_account_expiry_unavailable' });
     await expect(readFile(join(input.home, '.fx/chatgpt-auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('refuses non-Bearer material before writing native token auth', async () => {
     const input = await fixture(Date.now() + 3_600_000, 'Basic fixture');
-    await expect(FX_TERMINAL_CONTRIBUTION.resolveLaunch({ sessionId: 'session', cwd: '/workspace', metadata: {}, modelSelection: null, configuration: selectedConfiguration, launchEnvironment: input.launchEnvironment })).rejects.toMatchObject({ code: 'fx_connected_account_bearer_unavailable' });
+    await expect(prepareFxConnectedAccount(input.launchEnvironment, undefined, selectedConfiguration.model.value)).rejects.toMatchObject({ code: 'fx_connected_account_bearer_unavailable' });
     await expect(readFile(join(input.home, '.fx/chatgpt-auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

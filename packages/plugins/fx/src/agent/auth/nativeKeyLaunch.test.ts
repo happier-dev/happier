@@ -15,7 +15,6 @@ import {
   OPENAI_SELECTED_API_KEY_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { prepareFxConnectedAccount } from './connectedAccount.js';
-import { FX_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 
 const rows = [
   { runtime: createKimiConnectedAccountRuntime(), credentials: { accessToken: 'fake-kimi-key', credentialKind: 'token', apiKind: 'code', apiBase: 'https://api.kimi.ai/coding/v1' }, keys: [KIMI_SELECTED_CODE_API_KEY_ENV, KIMI_CODE_API_BASE_ENV], key: 'fake-kimi-key', base: 'https://api.kimi.ai/coding/v1' },
@@ -73,11 +72,12 @@ describe('FX selected native keys', () => {
       } as Parameters<ConnectedAccountRuntime['materialize']>[1];
       const material = await row.runtime.materialize({ kind: 'environment', keys: row.keys }, context);
       if (material.kind !== 'environment') throw new Error('Expected environment');
-      const plan = await FX_TERMINAL_CONTRIBUTION.resolveLaunch({ sessionId: 'selected', cwd: '/workspace', metadata: {}, modelSelection: null,
-        configuration: { model: { value: 'selected-model', updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
-        launchEnvironment: { values: { HOME: home, AI_GATEWAY_API_KEY: 'ambient', FX_MODEL: 'ambient', ...material.env }, unset: [] } });
-      expect(plan.environment?.values).toMatchObject({ FX_PROVIDER: 'happier', FX_MODEL: 'selected-model', HAPPIER_FX_PROVIDER_API_KEY: row.key });
-      expect(plan.environment?.values.AI_GATEWAY_API_KEY).toBeUndefined();
+      const prepared = await prepareFxConnectedAccount({
+        values: { HOME: home, AI_GATEWAY_API_KEY: 'ambient', FX_MODEL: 'ambient', ...material.env },
+        unset: [],
+      }, undefined, 'selected-model');
+      expect(prepared?.values).toMatchObject({ FX_PROVIDER: 'happier', FX_MODEL: 'selected-model', HAPPIER_FX_PROVIDER_API_KEY: row.key });
+      expect(prepared?.values.AI_GATEWAY_API_KEY).toBeUndefined();
       const settings = JSON.parse(await readFile(join(home, '.fx/settings.json'), 'utf8'));
       expect(settings).toMatchObject({ provider: 'happier', models: { happier: 'selected-model' }, theme: 'retained',
         providers: { happier: { protocol: 'openai-chat-completions', base_url: row.base, auth: { type: 'bearer', env: 'HAPPIER_FX_PROVIDER_API_KEY' } } } });
