@@ -75,7 +75,7 @@ const SHARE_SECRET = { lab: 'secrets/share-token', size: [2880, 1880], crop: [89
 const D6_SECRETS = { r11: 'secrets/d6-secrets', size: [2880, 1880], crop: [1370, 270, 1370, 1190], mcrop: [1396, 655, 772, 790] };
 const DETAIL_RECIP = { r11: 'secrets/crDetail-recip', size: [2880, 1880], crop: [1330, 50, 1370, 810] };
 const TEAM_USAGE = { real: 'team.credential-usage', crop: [806, 425, 1268, 1083] };
-const ACCOUNT_VIEW = { r11: 'providers/s2svc-account', size: [2880, 1880], crop: [1310, 50, 1390, 930] };
+const ACCOUNT_VIEW = { r11: 'providers/account', size: [2880, 1880], crop: [1310, 50, 1390, 930] };
 
 const { secrets, sharedSecrets, teamCredentials, apiTokens } = FEATURE_ACTION_COUNTS;
 
