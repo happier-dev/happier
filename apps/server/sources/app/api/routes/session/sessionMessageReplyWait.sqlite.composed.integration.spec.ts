@@ -166,12 +166,13 @@ describe('held settled reply wait', () => {
     });
 
     it('settles a live reply wait when Home shuts down with Socket.IO connected', async () => {
-        const open = openWaits();
         const { account, url } = await waitingInput('held-during-home-stop');
         const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         vi.stubEnv('PORT', '0');
+        vi.stubEnv('HAPPIER_SERVER_HOST', '127.0.0.1');
         const app = await startApi();
-        const client = connect(app.listeningOrigin, {
+        const origin = app.listeningOrigin;
+        const client = connect(origin, {
             path: '/v1/updates', transports: ['websocket'], auth: { token }, autoConnect: false, reconnection: false,
         });
         const agent = new Agent({ keepAlive: true });
@@ -182,26 +183,29 @@ describe('held settled reply wait', () => {
                 client.once('connect_error', reject);
                 client.connect();
             });
-            const held = new Promise((resolve) => {
-                get(`${app.listeningOrigin}${url}?wait=settled`, {
+            // Home startup subscribes its cloud publisher to the same reply-change stream.
+            const open = openWaits();
+            const held = new Promise<{ status: number | undefined; body: unknown } | { error: string }>(resolve => {
+                const completeWithError = (error: NodeJS.ErrnoException) => resolve({ error: error.code ?? error.message });
+                get(`${origin}${url}?wait=settled`, {
                     agent, headers: { authorization: `Bearer ${token}` },
                 }, async (response) => {
-                    const chunks = [];
-                    for await (const chunk of response) chunks.push(chunk);
-                    resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) });
-                }).on('error', () => resolve(null));
+                    try {
+                        const chunks = [];
+                        for await (const chunk of response) chunks.push(chunk);
+                        resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) });
+                    } catch (error) {
+                        if (error instanceof Error) completeWithError(error);
+                        else resolve({ error: String(error) });
+                    }
+                }).on('error', completeWithError);
             });
             await expectHeld(held, open);
 
-            let result: unknown;
-            let stopped = false;
-            void held.then(value => { result = value; });
-            shuttingDown = initiateShutdown('test').then(() => { stopped = true; });
-            await vi.waitFor(() => {
-                expect(result).toMatchObject({ status: 200, body: { settled: 'server_shutdown' } });
-                expect(client.connected).toBe(false);
-                expect(stopped).toBe(true);
-            });
+            const disconnected = new Promise<void>(resolve => { client.once('disconnect', () => resolve()); });
+            shuttingDown = initiateShutdown('test');
+            expect(await held).toMatchObject({ status: 200, body: { settled: 'server_shutdown' } });
+            await Promise.all([disconnected, shuttingDown]);
         } finally {
             client.close();
             agent.destroy();

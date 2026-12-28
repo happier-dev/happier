@@ -10,6 +10,10 @@ import {
     sessionFindMany,
 } from "./sessionRoutes.testkit";
 
+function isActivePageQuery({ orderBy }: { orderBy?: unknown }): boolean {
+    return Array.isArray(orderBy) && orderBy[0]?.lastActiveAt === "desc";
+}
+
 const STORED_OWNER_METADATA_ENVELOPE_V1 = JSON.stringify({
     t: "encrypted",
     c: "oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==",
@@ -28,12 +32,12 @@ describe("sessionRoutes v2 active sessions listing", () => {
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/active");
         await route.invoke({ query: {} });
 
-        expect(sessionFindMany.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ take: 500 }));
+        expect(sessionFindMany.mock.calls.find(([query]) => isActivePageQuery(query))?.[0]).toEqual(expect.objectContaining({ take: 500 }));
     });
 
     it("reuses the canonical v2 row contract and visibility while filtering to the active window", async () => {
         const now = new Date(1_000);
-        sessionFindMany.mockResolvedValueOnce([
+        const rows = [
             {
                 ...createSessionAccessProjectionRelations(),
                 id: "owned-active",
@@ -149,14 +153,15 @@ describe("sessionRoutes v2 active sessions listing", () => {
                     
                     
             },
-        ]).mockResolvedValue([]);
+        ];
+        sessionFindMany.mockImplementation(async query => isActivePageQuery(query) ? rows : []);
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/active");
         const { response: res } = await route.invoke({
             query: { limit: 2 },
         });
 
-        const firstQuery = sessionFindMany.mock.calls[0]?.[0];
+        const firstQuery = sessionFindMany.mock.calls.find(([query]) => isActivePageQuery(query))?.[0];
         expect(firstQuery).toEqual(
             expect.objectContaining({
                 orderBy: [
