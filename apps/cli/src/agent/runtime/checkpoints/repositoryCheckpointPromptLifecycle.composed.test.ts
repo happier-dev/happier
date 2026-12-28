@@ -115,6 +115,7 @@ function readCheckpointMeta(messages: readonly ACPMessageData[]): Record<string,
 describe('createRepositoryCheckpointPromptLifecycle', () => {
     it.each([
         'hand edits outside the turn',
+        'an independent process writing during the turn',
         'a hand edit to a turn file',
         'a recorded overlap',
         'an older checkpoint without attribution',
@@ -161,6 +162,13 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 ? attributionRegistry.begin({ repoRoot, intervalId: 'peer-session:peer-turn' })
                 : undefined;
             await writeFile(tracked, 'turn edit\n');
+            const independentWriter = scenario === 'an independent process writing during the turn';
+            const turnFileContents = independentWriter ? 'turn edit\nindependent edit\n' : 'turn edit\n';
+            if (independentWriter) {
+                await execFile(process.execPath, ['-e',
+                    'const fs = require("node:fs"); fs.appendFileSync(process.argv[1], "independent edit\\n"); fs.writeFileSync(process.argv[2], "independent edit\\n");',
+                    tracked, deleted]);
+            }
             await finish('rewound-turn', 4);
             if (peer) attributionRegistry.end(peer);
 
@@ -177,8 +185,8 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             await writeFile(neighbour, neighbourBytes);
             if (later) await finish('later-turn', 6);
             if (scenario === 'a later final checkpoint without retained evidence') await rm(evidencePath('later-turn'));
-            const trackedAfter = scenario === 'a hand edit to a turn file' ? 'hand edit to turn file\n' : 'turn edit\n';
-            await writeFile(tracked, trackedAfter);
+            const trackedAfter = scenario === 'a hand edit to a turn file' ? 'hand edit to turn file\n' : turnFileContents;
+            if (scenario === 'a hand edit to a turn file') await writeFile(tracked, trackedAfter);
             if (scenario === 'hand edits outside the turn') {
                 await rm(deleted);
                 await writeFile(untracked, neighbourBytes);
@@ -196,7 +204,15 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             expect(await readFile(neighbour)).toEqual(neighbourBytes);
             expect(result.backupCheckpointRef).toBeDefined();
             expect(await runGit(repoRoot, ['show', `${result.backupCheckpointRef}:tracked.txt`])).toBe(trackedAfter.trim());
-            if (scenario === 'hand edits outside the turn') {
+            if (independentWriter) {
+                expect(result).toMatchObject({
+                    status: 'applied', changedPaths: ['deleted.txt', 'tracked.txt'],
+                    receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'],
+                });
+                expect(await readFile(tracked, 'utf8')).toBe('initial\n');
+                expect(await readFile(deleted, 'utf8')).toBe('original deleted file\n');
+                expect(await runGit(repoRoot, ['show', `${result.backupCheckpointRef}:deleted.txt`])).toBe('independent edit');
+            } else if (scenario === 'hand edits outside the turn') {
                 expect(result).toMatchObject({
                     status: 'applied', changedPaths: ['tracked.txt'],
                     receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'],
