@@ -5489,7 +5489,6 @@
     "src/session/replay/fetchEncryptedTranscriptMessages.test.ts",
     "src/session/replay/hydrateReplayDialogFromForkChain.integration.test.ts",
     "src/session/replay/hydrateReplayDialogFromTranscript.integration.test.ts",
-    "src/session/replay/hydrateVoiceReplayDialogFromTranscript.integration.test.ts",
     "src/session/replay/readReplayTextLimitFromEnv.test.ts",
     "src/session/replay/replayCreationOwnership.test.ts",
     "src/session/replay/resolveContinueWithReplayBackendTarget.test.ts",

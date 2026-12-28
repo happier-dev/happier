@@ -20,7 +20,8 @@
     "src/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support.ts",
     "src/machines/transfer/finiteTransferEncryption.test.ts",
     "src/rpc/handlers/daemonMachineGuard.activityStore.test.ts",
-    "src/rpc/handlers/daemonMachineGuard.viewStore.test.ts"
+    "src/rpc/handlers/daemonMachineGuard.viewStore.test.ts",
+    "src/session/replay/hydrateVoiceReplayDialogFromTranscript.integration.test.ts"
   ],
   "include": [],
   "exclude": [],
