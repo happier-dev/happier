@@ -759,16 +759,34 @@ export async function acceptAccountSessionFollowOnceDeliveryInTx(tx: Tx, input: 
     return consumeAccountSessionFollowOnceInTx(tx, { ...input, accepted: true });
 }
 
-/** Existing explicit mark-read/settle clears accepted convenience attention only. */
+/** Explicit mark-read/settle clears only the fulfilled request it observed for each Session. */
+export async function clearFulfilledAccountSessionFollowOnceBatchInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    requests: readonly Readonly<{ sessionId: string; notifyOnce: string }>[];
+}>): Promise<boolean> {
+    const { accountId } = input;
+    const fulfilled = input.requests.filter(({ notifyOnce }) => parsePersistedPersonalFollowOnceV1(notifyOnce)?.state === 'fulfilled');
+    let cleared = 0;
+    for (const chunk of portableQueryChunks({ values: fulfilled, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const result = await tx.accountSessionFollow.updateMany({
+            where: { accountId, OR: [...chunk] },
+            data: { notifyOnce: null },
+        });
+        cleared += result.count;
+    }
+    if (cleared === 0) return false;
+    await markSessionFollowsChangedInTx(tx, { accountId });
+    return true;
+}
+
 export async function clearFulfilledAccountSessionFollowOnceInTx(tx: Tx, input: Readonly<{
     accountId: string; sessionId: string;
 }>): Promise<boolean> {
+    const { accountId, sessionId } = input;
     const row = await tx.accountSessionFollow.findUnique({ where: { accountId_sessionId: input }, select: { notifyOnce: true } });
-    if (parsePersistedPersonalFollowOnceV1(row?.notifyOnce)?.state !== 'fulfilled') return false;
-    const result = await tx.accountSessionFollow.updateMany({ where: { ...input, notifyOnce: row!.notifyOnce }, data: { notifyOnce: null } });
-    if (result.count !== 1) return false;
-    await markSessionFollowsChangedInTx(tx, input);
-    return true;
+    return row?.notifyOnce != null && await clearFulfilledAccountSessionFollowOnceBatchInTx(tx, {
+        accountId, requests: [{ sessionId, notifyOnce: row.notifyOnce }],
+    });
 }
 
 /** Atomically replaces one Home's durable Include in Voice membership. */

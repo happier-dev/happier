@@ -1,6 +1,6 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
-import { clearFulfilledAccountSessionFollowOnceInTx } from '@/app/session/follow/accountFollowService';
+import { clearFulfilledAccountSessionFollowOnceBatchInTx, clearFulfilledAccountSessionFollowOnceInTx } from '@/app/session/follow/accountFollowService';
 import { projectViewerReadStateV1, type ViewerReadStateV1 } from '@happier-dev/protocol/sessions';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1119,6 +1119,7 @@ export async function applyViewerMarkReadBatchInTx(
         }
     }
 
+    const requests: { sessionId: string; notifyOnce: string }[] = [];
     const toAdvance: Array<Readonly<{ sessionId: string; nextCursor: number }>> = [];
     for (const sid of allowedIds) {
         const session = rowById.get(sid)!;
@@ -1137,7 +1138,7 @@ export async function applyViewerMarkReadBatchInTx(
         }
         results.set(sid, { ok: true });
         if (followRow && followRow.notifyOnce !== null) {
-            await clearFulfilledAccountSessionFollowOnceInTx(tx, { accountId: params.accountId, sessionId: sid });
+            requests.push({ sessionId: sid, notifyOnce: followRow.notifyOnce });
         }
         const visibleSessionSeq = resolveVisibleSessionSeq(session);
         const currentCursor = Math.min(current.lastViewedSessionSeq, visibleSessionSeq);
@@ -1151,6 +1152,7 @@ export async function applyViewerMarkReadBatchInTx(
         }
     }
 
+    await clearFulfilledAccountSessionFollowOnceBatchInTx(tx, { accountId: params.accountId, requests });
     if (toAdvance.length === 0) return results;
 
     const advanced: Array<Readonly<{ sessionId: string; nextCursor: number }>> = [];
