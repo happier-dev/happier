@@ -46,6 +46,19 @@ export type ViewportAnchorCaptureAttempt = Readonly<{
     pending?: boolean;
 }>;
 
+function resolveSettledViewportState(
+    state: TranscriptViewportChangeState,
+    { anchor, fireTimeOffsetY }: ViewportAnchorCaptureAttempt,
+): TranscriptViewportChangeState | null {
+    if (fireTimeOffsetY === null) return null;
+    // Raw scroll frames opt out of persistence. A settled capture is the durable observation.
+    const { shouldPersistViewport: _frameOnly, ...settledState } = state;
+    if (fireTimeOffsetY !== undefined) settledState.offsetY = fireTimeOffsetY;
+    // Omitting an empty anchor preserves any previously persisted identity in sync.
+    if (anchor) settledState.anchor = anchor;
+    return settledState;
+}
+
 export type ScheduledViewportAnchorCapture = {
     captureAnchor: (
         onNativePhysicalComplete?: (attempt: ViewportAnchorCaptureAttempt) => void,
@@ -337,11 +350,7 @@ export function useTranscriptViewportAnchorCaptureHost(deps: ViewportAnchorCaptu
         const attempt = captureAnchor(options?.onNativePhysicalComplete);
         if (attempt.pending) return 'pending';
         const anchor = attempt.anchor;
-        const fireTimeState = attempt.fireTimeOffsetY === null
-            ? null
-            : typeof attempt.fireTimeOffsetY === 'number'
-                ? { ...state, offsetY: attempt.fireTimeOffsetY }
-                : state;
+        const fireTimeState = resolveSettledViewportState(state, attempt);
         recordCaptureOutcome(
             anchor ? 'anchor-captured' : 'anchor-capture-empty',
             anchor?.itemOffsetPx,
@@ -356,9 +365,7 @@ export function useTranscriptViewportAnchorCaptureHost(deps: ViewportAnchorCaptu
         // No live web geometry means there is no coherent identity+distance
         // observation to persist. Preserve the prior durable record.
         if (fireTimeState === null) return 'dropped';
-        // Additive persistence: an omitted anchor field preserves the stored identity in
-        // sync; an explicit null would clear a good anchor a previous capture persisted.
-        emit?.(anchor ? { ...fireTimeState, anchor } : { ...fireTimeState });
+        emit?.(fireTimeState);
         return 'emitted';
     }, [
         deps.currentSessionIdRef,
@@ -505,11 +512,7 @@ export function useTranscriptViewportAnchorCaptureHost(deps: ViewportAnchorCaptu
         }
         const flushAttempt = scheduled.captureAnchor();
         const anchor = flushAttempt.anchor;
-        const fireTimeState = flushAttempt.fireTimeOffsetY === null
-            ? null
-            : typeof flushAttempt.fireTimeOffsetY === 'number'
-                ? { ...scheduled.state, offsetY: flushAttempt.fireTimeOffsetY }
-                : scheduled.state;
+        const fireTimeState = resolveSettledViewportState(scheduled.state, flushAttempt);
         deps.recordViewportTelemetryEvent({
             type: 'anchor-capture',
             mode: 'user-unpinned',
@@ -522,16 +525,13 @@ export function useTranscriptViewportAnchorCaptureHost(deps: ViewportAnchorCaptu
         }, { sessionId: scheduled.sessionId });
         if (fireTimeState === null) return;
         const emit = scheduled.emit;
-        // Exit is final (no retry budget): persist additively so an empty capture keeps
-        // the previously stored identity instead of clearing it with an explicit null.
-        const nextState = anchor ? { ...fireTimeState, anchor } : { ...fireTimeState };
         if (options?.deferEmit === true) {
             queueMicrotask(() => {
-                emit?.(nextState);
+                emit?.(fireTimeState);
             });
             return;
         }
-        emit?.(nextState);
+        emit?.(fireTimeState);
     }, [
         deps.currentSessionIdRef,
         deps.recordViewportTelemetryEvent,

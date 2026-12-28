@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     chatListHarnessState, renderChatList, requireCapturedLegendListProps, resetChatListHarness,
     triggerLegendChatListInitialFill, triggerLegendChatListScroll, triggerLegendChatListWheel,
-    createChatListHarnessWebScroller, withChatListHarnessWebScrollerDom,
+    createChatListHarnessWebElement, createChatListHarnessWebScroller, withChatListHarnessWebScrollerDom,
 } from '@/dev/testkit/harness/chatListHarness';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -18,6 +18,7 @@ import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness'
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import type { ChatTranscriptListItem } from './chatListTypes';
 
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/harness/chatListHarness')).createChatListHarnessReactNativeMock({ platformOs: 'ios' }));
@@ -51,6 +52,8 @@ vi.mock('react-native-safe-area-context', async () => ({
 await initializeRealAppRuntimeForTests();
 const { sync } = await import('@/sync/sync');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { readPersistedSessionViewport } = await import('@/sync/domains/state/sessionViewportPersistence');
+const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ChatList } = await import('./ChatList');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 const { useTranscriptTargetWindowContinuationOwner } = await import('./viewport/window/useTranscriptTargetWindowContinuationOwner');
@@ -231,6 +234,9 @@ describe('ChatList target-window active live-tail gating', () => {
                     await screen.settle({ advanceTimersMs: 160, cycles: 1, turns: 1 });
                     sync.onSessionViewportChange(sessionId, { isPinned: false, offsetY: 400, shouldRestoreViewport: true, anchor });
                     expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: false, anchor });
+                    expect(readPersistedSessionViewport(sessionId, getActiveServerAccountScope())).toMatchObject({
+                        isPinned: false, offsetY: 400, anchor: { messageId: 'message-20', seq: 20 },
+                    });
                     expect(sync.getSessionTargetWindowState(sessionId)).toMatchObject({ hasMoreNewer: true });
 
                     await triggerLegendChatListWheel(500, { advanceTimersMs: 0, cycles: 1, turns: 1 });
@@ -269,6 +275,48 @@ describe('ChatList target-window active live-tail gating', () => {
                         }, { advanceTimersMs: 0, cycles: 1, turns: 1 });
                         expect(screen.findAllByTestId('transcript-jump-to-bottom')).toHaveLength(0);
                         expect(onViewportChange).not.toHaveBeenCalled();
+
+                        const scope = getActiveServerAccountScope();
+                        expect(readPersistedSessionViewport(sessionId, scope)).toBeNull();
+
+                        const distanceFromLiveTail = 420;
+                        const expectedSeq = newestSeq - 7;
+                        const messages = getStorage().getState().sessionMessages[sessionId]!.messagesById;
+                        const row = (liveList.data as readonly ChatTranscriptListItem[]).find(item =>
+                            item.kind === 'message' && messages[item.messageId]?.seq === expectedSeq);
+                        if (!row || row.kind !== 'message') throw new Error('Expected the older message in the live transcript');
+                        const itemElement = createChatListHarnessWebElement(
+                            `transcript-item-${row.id}`, { top: -20, bottom: 40 },
+                        );
+                        const messageElement = createChatListHarnessWebElement(
+                            `transcript-anchor-message-${row.messageId}`, { top: -20, bottom: 40 },
+                        );
+                        scroller.setQuerySelectorAll('[data-testid]', [itemElement, messageElement]);
+                        const scroll = scroller.scrollTop - distanceFromLiveTail;
+                        await triggerLegendChatListWheel(-distanceFromLiveTail, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+                        scroller.scrollTop = scroll;
+                        chatListHarnessState.legendListState = { ...chatListHarnessState.legendListState, scroll };
+                        await triggerLegendChatListScroll(scroll, {
+                            ...geometry,
+                            contentSize: { ...geometry.contentSize, height: scroller.scrollHeight },
+                            isTrusted: true,
+                        }, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+
+                        expect(screen.findByTestId('transcript-jump-to-bottom')).not.toBeNull();
+                        expect(readPersistedSessionViewport(sessionId, scope)).toBeNull();
+                        await screen.settle({
+                            advanceTimersMs: sync.getSyncTuning().transcriptViewportAnchorCaptureDebounceMs,
+                            cycles: 1,
+                            turns: 1,
+                        });
+                        const readingPosition = { isPinned: false, offsetY: distanceFromLiveTail, anchor: {
+                            messageId: `message-${expectedSeq}`, seq: expectedSeq, itemOffsetPx: -20,
+                        } };
+                        expect(sync.getSessionViewport(sessionId)).toMatchObject({
+                            ...readingPosition,
+                            anchor: { ...readingPosition.anchor, messageId: row.messageId },
+                        });
+                        expect(readPersistedSessionViewport(sessionId, scope)).toMatchObject(readingPosition);
                     }
                 } finally {
                     await screen.unmount();
