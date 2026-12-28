@@ -99,6 +99,7 @@ export type BundledPluginTranslationKey =
     | 'deepSec.options.concurrency.unset'
     | 'deepSec.options.count.description'
     | 'deepSec.options.count.title'
+    | 'deepSec.options.folder.unset'
     | 'deepSec.options.limit.description'
     | 'deepSec.options.limit.title'
     | 'deepSec.options.limit.unset'
@@ -4716,7 +4717,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.sending'
     | 'plugins.design.ui.sendingToThisSession'
     | 'plugins.design.ui.sends'
-    | 'plugins.design.ui.sentToSideChat'
     | 'plugins.design.ui.sentToYourSession'
     | 'plugins.design.ui.sepia'
     | 'plugins.design.ui.serif'
@@ -11946,6 +11946,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "deepSec.options.concurrency.unset",
   "deepSec.options.count.description",
   "deepSec.options.count.title",
+  "deepSec.options.folder.unset",
   "deepSec.options.limit.description",
   "deepSec.options.limit.title",
   "deepSec.options.limit.unset",
@@ -16563,7 +16564,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.sending",
   "plugins.design.ui.sendingToThisSession",
   "plugins.design.ui.sends",
-  "plugins.design.ui.sentToSideChat",
   "plugins.design.ui.sentToYourSession",
   "plugins.design.ui.sepia",
   "plugins.design.ui.serif",
