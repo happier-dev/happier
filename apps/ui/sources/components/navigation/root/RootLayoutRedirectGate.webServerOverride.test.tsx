@@ -257,6 +257,36 @@ describe('supplied Home admission before shell mount', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('selects the people-share Home from a native preview link and carries it into sign-in', async () => {
+        const address = 'https://preview-link-destination.test';
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'ios';
+        try {
+            await import('@/sync/syncEngine');
+            const profiles = await import('@/sync/domains/server/serverProfiles');
+            const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+            await upsertAndActivateServer({ serverUrl: 'https://retained.example.test', source: 'manual', scope: 'device' });
+            navigation.pathname = '/preview-link/exposure-1';
+            navigation.segments = ['(app)', 'preview-link', '[exposureId]'];
+            navigation.params = { exposureId: 'exposure-1', server: address };
+            runtimeFetch.mockImplementation(async url => Response.json(String(url).endsWith('/health')
+                ? { status: 'ok' } : createSignInServiceFeaturesResponse(address)));
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { WorkspaceRouteBody } = await import('@/app/(app)/preview-link/[exposureId]');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}><WorkspaceRouteBody /></InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(profiles.getActiveServerSnapshot().serverUrl).toBe(address));
+                await vi.waitFor(() => expect(screen.findByTestId('local-service-preview-landing-sign-in-cta')).not.toBeNull());
+                await screen.pressByTestIdAsync('local-service-preview-landing-sign-in-cta');
+                const route = new URL(String(navigation.replace.mock.calls.at(-1)?.[0]), 'https://app.test');
+                expect(JSON.parse(route.searchParams.get('onboardingDestination')!)).toEqual([
+                    '/preview-link/exposure-1', profiles.getActiveServerId(), false, null,
+                ]);
+            } finally { await screen.unmount(); }
+        } finally { Platform.OS = originalPlatform; }
+    });
+
     it('opens a native-issued link on the signed-in Home through the browser route', async () => {
         const { createArtifactPublicLinkActionsV1 } = await import('@happier-dev/protocol/actions');
         const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
