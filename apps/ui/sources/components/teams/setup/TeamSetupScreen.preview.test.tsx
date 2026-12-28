@@ -17,7 +17,7 @@ import {
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
-const router = vi.hoisted(() => ({ back: null as null | ((...args: unknown[]) => unknown) }));
+const router = vi.hoisted(() => ({ back: vi.fn(), replace: vi.fn(), canGoBack: true }));
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
@@ -25,8 +25,9 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 vi.mock('expo-router', async () => {
-  const mock = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
-  router.back = mock.spies.back;
+  const mock = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    router: { back: router.back, replace: router.replace, canGoBack: () => router.canGoBack },
+  });
   return mock.module;
 });
 // Only Home HTTP is scripted; the Team, Source and summary owners run as in production.
@@ -42,13 +43,16 @@ const { TeamSetupPlanProvider } = await import('./TeamSetupPlanProvider');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 beforeEach(async () => {
   await homes.reset();
+  router.back.mockReset();
+  router.replace.mockReset();
 });
 afterEach(async () => {
   standardCleanup();
   await homes.reset();
 });
 
-it('previews the member page from the same Team reads, with nothing to run and a way back', async () => {
+it.each([true, false])('previews the member page from the same Team reads, with nothing to run and a way back (page before it: %s)', async (canGoBack) => {
+  router.canGoBack = canGoBack;
   onTestFinished(await installRealActionExecutorModuleLoader());
   const serverId = await homes.addHome({
     name: 'Preview Home',
@@ -128,7 +132,8 @@ it('previews the member page from the same Team reads, with nothing to run and a
     // Nothing is searched without a Machine, so the page offers no clone search it cannot run.
     expect(screen.findByTestId('team-setup-find-clones')).toBeNull();
     await screen.pressByTestIdAsync('team-setup-preview-close');
-    expect(router.back).toHaveBeenCalledOnce();
+    expect(router.back).toHaveBeenCalledTimes(canGoBack ? 1 : 0);
+    expect(router.replace.mock.calls).toEqual(canGoBack ? [] : [[`/settings/teams/${homeId}/preview-team/new-members`]]);
   } finally {
     await screen.unmount();
   }

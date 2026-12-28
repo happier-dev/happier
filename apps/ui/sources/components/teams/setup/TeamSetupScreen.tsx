@@ -31,6 +31,7 @@ import {
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { TeamSection } from '@/components/settings/teams/TeamSection';
 import { teamPageHeaderMeta, type TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
+import { teamNewMembersPath } from '@/components/settings/teams/teamsRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -69,6 +70,7 @@ import {
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { buildTeamSetupPlan, type TeamSetupPlan, type TeamSetupRepository, type TeamSetupSessionTarget } from './teamSetupPlan';
@@ -520,7 +522,7 @@ function TeamSetupPlanPage(
       header={<TeamSetupHeader context={context} lead preview={props.preview}
         {...(run.kind === 'done' && run.completed ? { doneOn: machineName ?? null } : {})} />}
       preview={props.preview ? {
-        onClose: () => router.back(),
+        onClose: () => safeRouterBack({ router, fallbackHref: teamNewMembersPath(context.address) }),
         presetSetup: resources.previewPreset?.row?.setup,
         presetLoading: resources.previewPreset?.loading === true,
         presetUnavailable: !resources.previewPreset?.row ||
