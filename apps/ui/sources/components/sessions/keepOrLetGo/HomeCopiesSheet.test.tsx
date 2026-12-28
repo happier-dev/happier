@@ -324,7 +324,7 @@ it('keeps a copy when the computer can no longer read a piece of the conversatio
         onComputer = async ({ remoteSessionId, direction, cursor }) => remoteSessionId === 'remote-cut-off'
             // The reader had to stop here, and can't go on from here either.
             ? { ...page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')])), truncated: true }
-            : { ok: true, ...await pageClaudeExternalSessionTranscript({ source: { kind: 'claudeConfig', configDir, projectId: null }, env: {},
+            : { ok: true, ...await pageClaudeExternalSessionTranscript({ source: { kind: 'claudeConfig', configDir, projectId: null }, env: process.env,
                 providerSessionId: remoteSessionId, direction: direction === 'older' ? 'older' : 'newer', cursor, maxBytes: 1_000_000, maxItems: 3 }) };
         const screen = await renderFoot();
         await act(async () => { showHomeCopiesSheet(); });
