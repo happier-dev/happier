@@ -154,6 +154,10 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
           if (!(error instanceof AggregateError)) throw error;
           const refusal = readSourceRefusal(error.errors);
           if (refusal) throw sourceResourceReadError(refusal);
+          const placementRefusal = (error.errors as unknown[]).find(
+            (decline) => decline instanceof PluginError && decline.code === 'plugin_action_machine_required',
+          );
+          if (placementRefusal) throw placementRefusal;
         } finally {
           probeController.abort();
           context.signal.removeEventListener('abort', abortProbes);

@@ -23,7 +23,7 @@ async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
     requests: readonly ReturnType<typeof protocol.operations.resolveResource.declaration.input.schema.parse>[];
     seed: (index: number, lifecycle?: 'active' | 'retired', admitted?: boolean) => void;
     answer: (resolve: (input: ReturnType<typeof protocol.operations.resolveResource.declaration.input.schema.parse>, signal: AbortSignal) => Promise<TriageResolveResourceResultV1>) => void;
-}>) => Promise<void>) {
+}>) => Promise<void>, requiresMachine = false) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: mode });
     const configured = fixture.configuredInstance;
     const source = configured.instance.source;
@@ -43,6 +43,7 @@ async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
             inputSchema: protocol.operations.get.declaration.input.schema, resultSchema: protocol.operations.get.declaration.resultSchema,
             run: async () => { throw new Error('URL resolution must not get an invented identity'); } },
         resolve: { title: 'Resolve resource', surfaces: protocol.operations.resolveResource.declaration.surfaces,
+            ...(requiresMachine ? { execution: { target: 'daemon' as const } } : {}),
             inputSchema: protocol.operations.resolveResource.declaration.input.schema, resultSchema: protocol.operations.resolveResource.declaration.resultSchema,
             run: async (input, context) => {
                 expect(context.surface).toBe('plugin');
@@ -55,7 +56,10 @@ async function withSource(mode: 'plain' | 'e2ee', run: (input: Readonly<{
             get: protocol.operations.get.bind('get'), resolveResource: protocol.operations.resolveResource.bind('resolve') },
         surfaces: { detail: { renderer: 'detail' } },
     }) } } } });
-    const contributor = await createPluginTestkit({ manifest: definition.manifest, module: definition });
+    const contributor = await createPluginTestkit({
+        manifest: definition.manifest, module: definition,
+        ...(requiresMachine ? { resolveCurrentPluginMaterializationRef: () => null } : {}),
+    });
     let plugin!: PluginTestkit;
     // The SDK fixture owns real admitted handles and dispatch. Supply only the
     // descriptor semantics its host snapshot omits, plus Account persistence.
@@ -172,6 +176,19 @@ it('returns the same disconnected-source code and remedy to both URL callers', a
         }, { surface: 'agent' })).rejects.toMatchObject({ code: unavailable.code, message: unavailable.remedy });
         expect(requests.map(request => request.resource)).toEqual([resource, resource]);
     });
+});
+
+it('preserves a missing Machine for both URL entry points', async () => {
+    await withSource('plain', async ({ plugin, seed, requests }) => {
+        seed(1);
+        const refusal = { code: 'plugin_action_machine_required' };
+        await expect(plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'ui' }))
+            .rejects.toMatchObject(refusal);
+        await expect(plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, kind: 'pullRequestForSession', reference: resource.url, sessionId: 'session-a',
+        }, { surface: 'ui' })).rejects.toMatchObject(refusal);
+        expect(requests).toEqual([]);
+    }, true);
 });
 
 it('returns the exact provider refusal after an applicable connection declines the URL', async () => {
