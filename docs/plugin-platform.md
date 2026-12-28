@@ -4452,7 +4452,9 @@ the compiler graph and file digests before sealing the contents with the
 Account Artifact codec. The existing Home publication operation binds each
 link to the exact admitted release slot and verifies plaintext against that
 slot. The Account activation host opens and verifies hosted bytes before
-execution, including in encrypted Accounts.
+execution, including in encrypted Accounts. If the Home cannot read one of the
+requested plugins, the daemon can still publish eligible artifacts for the
+others. A malformed response stops the publication batch.
 
 Availability validates and normalizes declarations at claim/release publication.
 Its stored-declaration readers check the identifying envelope rather than

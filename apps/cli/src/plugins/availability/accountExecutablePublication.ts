@@ -26,6 +26,7 @@ export async function publishInstalledAccountExecutables(
     if (sources.length === 0) return;
     const reads = await readNamedAccountPluginIntentReads({
         ...binding, pluginIds: sources.map(source => source.release.ref.pluginId),
+        failedPluginIds: new Set<string>(),
         ...(hasResourceContentRoot(binding.credentials.encryption) ? { omitUiArchivesWithoutOwnerSeal: true } : {}),
     });
     const prepareEnvelope = createCredentialedAccountArtifactStore(binding.credentials).prepareStoredEnvelope;
