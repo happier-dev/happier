@@ -8,7 +8,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { readCommunityFollowingListings } from '@/sync/api/communityIndex/apiCommunityIndexFollowing';
+import { readCommunityFollowingListings, subscribeCommunityFollowingChanges } from '@/sync/api/communityIndex/apiCommunityIndexFollowing';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
@@ -62,11 +62,14 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
   const scope = useAccountSettingsScope();
   const { destinations } = useStorePublishDestinations(scope);
   const [reloadToken, setReloadToken] = React.useState(0);
+  const reload = React.useCallback(() => setReloadToken(token => token + 1), []);
   const [read, setRead] = React.useState<Readonly<{
     destinations: typeof destinations;
     state: FollowingState | null;
   }> | null>(null);
   const state = read && read.destinations === destinations ? read.state : { kind: 'loading' } as const;
+
+  React.useEffect(() => scope ? subscribeCommunityFollowingChanges(scope, reload) : undefined, [scope, reload]);
 
   React.useEffect(() => {
     if (!destinations.length) return;
@@ -103,7 +106,7 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
               title={t(state.kind === 'ready' ? 'promptLibrary.registriesStatus.unreachable' : 'capabilities.store.community.mine.loadFailed')}
               action={{
                 label: t('common.retry'),
-                onPress: () => setReloadToken((token) => token + 1),
+                onPress: reload,
               }}
             />
           ) : null}

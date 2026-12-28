@@ -4,6 +4,7 @@ import type { CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol
 import { CommunityIndexEngagementV1Schema, type CommunityIndexEngagementV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
+import { notifyCommunityFollowingChanged } from '@/sync/api/communityIndex/apiCommunityIndexFollowing';
 import { readStorePublisherActionRouting, type StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
@@ -67,6 +68,7 @@ export function useStoreListingEngagement(
             const result = await executeForPresentation(mutation.actionId, {
                 ...mutation.input, ...(engagement.destination ? { destination: engagement.destination } : {}),
             });
+            if (result?.ok && mutation.kind === 'follow' && scope) notifyCommunityFollowingChanged(scope);
             if (result && engagementIdentityRef.current === identity) {
                 presentActionExecutionResult(result);
                 if (result.ok) setEngagement(current => current?.identity === identity ? {
@@ -81,7 +83,7 @@ export function useStoreListingEngagement(
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
             }
         }
-    }, [engagement, engagementIdentity, executeForPresentation, ready]);
+    }, [engagement, engagementIdentity, executeForPresentation, ready, scope]);
     const viewerAccountId = engagement?.destination?.accountId ?? scope?.accountId;
     return React.useMemo(() => {
         if (!viewerAccountId || !slug || !engagement || engagement.identity !== engagementIdentity) return NO_ENGAGEMENT;

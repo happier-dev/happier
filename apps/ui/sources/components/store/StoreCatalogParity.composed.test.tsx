@@ -1788,6 +1788,7 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
     let engagement = { liked: false, following: false };
     let linkReads = 0;
     let mints = 0;
+    let homeOffline = false;
     const { fixture, serve } = await setup('asset-linked-engagement', 'asset', async (url, init) => {
         const { origin, pathname: path } = new URL(url);
         if (origin !== endpoint) return null;
@@ -1811,9 +1812,11 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
         if (path === `${prefix}/creators/creator-ana/follow`) engagement = { ...engagement, following: body.following };
         if (path === `${listingPath}/use`) expect(fixture.boundary.list()).toHaveLength(1);
         return Response.json({ recorded: true });
-    }, endpoint, [], false, true);
+    }, endpoint, [], true, true);
     const { buildAccountDirectoryLinkHttpPathV1 } = await import('@happier-dev/protocol/auth/accountDirectory');
     serve(async (path) => {
+        if (path === `${prefix}/following`) return homeOffline
+            ? new Response(null, { status: 503 }) : Response.json({ listings: [] });
         if (path !== buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) return null;
         linkReads++;
         return linked ? Response.json({ v: 1, issuerSubjectId: directoryAccountId }) : new Response(null, { status: 404 });
@@ -1828,16 +1831,23 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
     await setAccountServiceEndpoint({ url: endpoint, serverIdentityId, source: 'user' });
     await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: directoryToken });
     const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: slug, version: '2' } as const;
-    const open = () => renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    const { StoreFollowingSection } = await import('./community/StoreFollowingSection');
+    const open = () => renderScreen(<><StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />
+        {linked ? <StoreFollowingSection /> : null}</>);
     try {
         const screen = await open();
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset:primary')).not.toBeNull());
         await waitForHomeGovernance(() => expect(linkReads).toBeGreaterThan(0));
         if (linked) {
             await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.following.empty')).not.toBeNull());
+            homeOffline = true;
             await screen.pressByTestIdAsync('store.listing.like');
             await screen.pressByTestIdAsync('store.listing.follow');
-            await waitForHomeGovernance(() => expect(engagement).toEqual({ liked: true, following: true }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(true));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`store.following.row.${slug}`)).not.toBeNull());
+            expect(screen.findByTestId('store.following.error')).not.toBeNull();
+            expect(engagement).toEqual({ liked: true, following: true });
         } else {
             expect(screen.findByTestId('store.listing.like')).toBeNull();
             expect(screen.findByTestId('store.listing.follow')).toBeNull();
@@ -1855,12 +1865,17 @@ it.each([true, false])('opens and uses the connected Store with Home link presen
         }
         await screen.unmount();
         if (linked) {
-            const { StoreFollowingSection } = await import('./community/StoreFollowingSection');
-            const reopened = await renderScreen(<><StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />
-                <StoreFollowingSection /></>);
+            const reopened = await open();
             await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
             expect(reopened.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(true);
             await waitForHomeGovernance(() => expect(reopened.findByTestId(`store.following.row.${slug}`)).not.toBeNull());
+
+            await reopened.pressByTestIdAsync('store.listing.follow');
+            await waitForHomeGovernance(() => expect(reopened.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(false));
+            await waitForHomeGovernance(() => expect(reopened.findByTestId(`store.following.row.${slug}`)).toBeNull());
+            expect(reopened.findByTestId('store.following.error')).not.toBeNull();
+            expect(reopened.findByTestId('store.following.empty')).toBeNull();
+            expect(effects).toContainEqual({ path: `${prefix}/creators/creator-ana/follow`, body: { following: false } });
             await reopened.unmount();
         }
     } finally {

@@ -9,11 +9,26 @@ import {
   readStorePublishDestinationIndexUrl,
   type StorePublishDestination,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 
 export type CommunityIndexFollowingResult =
   | Readonly<{ ok: true; listings: readonly RegistryItemSummaryV1[]; incomplete?: true }>
   | Readonly<{ ok: false; code: 'failed' | 'sign_in_required' }>;
+
+const membershipListeners = new Set<(scope: ServerAccountScope) => void>();
+
+export function subscribeCommunityFollowingChanges(scope: ServerAccountScope, onChange: () => void): () => void {
+  const listener = (changed: ServerAccountScope) => {
+    if (areServerAccountScopesEqual(scope, changed)) onChange();
+  };
+  membershipListeners.add(listener);
+  return () => { membershipListeners.delete(listener); };
+}
+
+export function notifyCommunityFollowingChanged(scope: ServerAccountScope): void {
+  for (const listener of membershipListeners) listener(scope);
+}
 
 export async function readCommunityFollowingListings(
   destinations: readonly StorePublishDestination[],
