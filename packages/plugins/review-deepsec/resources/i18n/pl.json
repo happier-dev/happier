@@ -7,5 +7,7 @@
   "deepSec.options.thinkingLevel.description": "Ustaw intensywność rozumowania modelu podczas przeglądu.",
   "deepSec.options.thinkingLevel.unset": "xhigh (domyślne ustawienie DeepSec)",
   "deepSec.options.count.title": "Policz pliki",
-  "deepSec.options.count.description": "Zlicza pliki przed zastosowaniem limitu lub rozpoczęciem płatnej analizy."
+  "deepSec.options.count.description": "Zlicza pliki przed zastosowaniem limitu lub rozpoczęciem płatnej analizy.",
+  "deepSec.options.changedOnly.title": "Tylko pliki zmienione od ostatniego audytu",
+  "deepSec.options.changedOnly.description": "Zachowuje wyniki ukończone w poprzednim audycie z tym samym środowiskiem i modelem. DeepSec sprawdza nowe pliki i te, których wcześniej nie udało się sprawdzić."
 }

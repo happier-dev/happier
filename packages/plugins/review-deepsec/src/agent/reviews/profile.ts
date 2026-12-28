@@ -4,8 +4,6 @@ import { DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID } from './
 
 export const DEEPSEC_DEFAULT_CONCURRENCY = 5;
 
-export const DEEPSEC_AGENT_CLIS = ['claude', 'codex', 'both'] as const;
-
 const DEEPSEC_THINKING_LEVEL_OPTIONS = [
   { value: 'minimal', label: { key: 'bundledPlugins.reviewDeepsec.text.minimal', fallback: 'minimal' } },
   { value: 'low', label: { key: 'bundledPlugins.reviewDeepsec.text.low', fallback: 'low' } },
@@ -17,6 +15,11 @@ const DEEPSEC_THINKING_LEVEL_OPTIONS = [
 const deepSecCostConsentText = {
   title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: 'Accept DeepSec charges' },
   description: { key: 'bundledPlugins.reviewDeepsec.text.chargeAcknowledgement', fallback: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' },
+};
+
+const changedOnlyText = {
+  title: { key: 'deepSec.options.changedOnly.title', fallback: 'Only files changed since the last audit' },
+  description: { key: 'deepSec.options.changedOnly.description', fallback: 'Reuse completed files from the last audit with this runner and model. DeepSec still reviews new files and files it could not finish.' },
 };
 
 export type DeepSecReviewProfileKind = 'review' | 'repository_security_audit';
@@ -56,7 +59,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
         description: { key: 'deepSec.options.limit.description', fallback: 'Review at most this many files from the scan.' },
         unsetLabel: { key: 'deepSec.options.limit.unset', fallback: 'All files' },
         widget: 'integer' as const,
-      }] : []),
+      }, { path: 'changedOnly', ...changedOnlyText, widget: 'boolean' as const }] : []),
       ...(repositoryAudit ? [{ path: 'folder', title: { key: 'bundledPlugins.reviewDeepsec.text.folder', fallback: 'Folder' }, widget: 'text' as const }] : []),
       {
         path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,
@@ -71,6 +74,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       properties: {
         concurrency: { type: 'integer' as const, minimum: 1, title: 'Parallel batches', description: `Set how many batches DeepSec can investigate at once. Leave blank for ${DEEPSEC_DEFAULT_CONCURRENCY}.` },
         ...(repositoryAudit ? {
+          changedOnly: { type: 'boolean' as const, default: false, title: changedOnlyText.title.fallback, description: changedOnlyText.description.fallback },
           folder: { type: 'string' as const, minLength: 1, title: 'Folder' },
           limit: { type: 'integer' as const, minimum: 1, title: 'First N files', description: 'Review at most this many files from the scan. Leave blank to review all files.' },
         } : {}),

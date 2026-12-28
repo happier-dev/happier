@@ -17,7 +17,7 @@ import {
 
 import { parseDeepSecExport } from './exportOutput.js';
 import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
-import { DEEPSEC_AGENT_CLIS, DEEPSEC_DEFAULT_CONCURRENCY } from './profile.js';
+import { DEEPSEC_DEFAULT_CONCURRENCY } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
 import { normalizeDeepSecFindings, withDeepSecFindingKeys } from './findings.js';
 import {
@@ -28,7 +28,7 @@ import {
 } from './run.js';
 import { markdownCode } from './exportOutput.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
-import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
+import { prepareDeepSecModelAccess, resolveAgentCliReadiness, readDeepSecAgentCli, DeepSecProviderHarnessMismatchError, type DeepSecAgentCli } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { DeepSecPrerequisite } from './readiness.js';
 import { DEEPSEC_SCOPE_FAILED, preflightDeepSecReviewScope } from './scopePreflight.js';
@@ -44,13 +44,11 @@ type NormalizedDeepSecStart = Readonly<{
   thinkingLevel?: DeepSecThinkingLevel;
   concurrency: number;
   limit?: number;
+  changedOnly: boolean;
   folder?: string;
   projectId?: string;
   workspaceId?: string;
 }>;
-
-type DeepSecAgentCli = typeof DEEPSEC_AGENT_CLIS[number];
-
 
 function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -64,10 +62,6 @@ function readString(value: unknown): string | undefined {
 
 function readBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
-}
-
-function readAgentCli(value: unknown): DeepSecAgentCli | null {
-  return DEEPSEC_AGENT_CLIS.find(agentCli => agentCli === value) ?? null;
 }
 
 function readScmReviewScope(intentRecord: Record<string, unknown>): ReviewScmScopeV1 | null {
@@ -127,6 +121,7 @@ function normalizeDeepSecStart(params: Readonly<{
     concurrency: typeof engineConfig.concurrency === 'number' ? engineConfig.concurrency : DEEPSEC_DEFAULT_CONCURRENCY,
     limit: typeof engineConfig.limit === 'number' ? engineConfig.limit : undefined,
     folder: mode === 'repository_security_audit' ? readString(engineConfig.folder) : undefined,
+    changedOnly: mode === 'repository_security_audit' && engineConfig.changedOnly === true,
     ...(scmScope ? { scmScope } : {}),
     confirmedCostWarning:
       readBoolean(engineConfig.confirmedCostWarning)
@@ -136,7 +131,7 @@ function normalizeDeepSecStart(params: Readonly<{
       readString(engineConfig.preferredExecutablePath)
       ?? readString(engineConfig.executablePath)
       ?? null,
-    agentCli: readAgentCli(engineConfig.agentCli) ?? readAgentCli(reviewInput.agentCli) ?? null,
+    agentCli: readDeepSecAgentCli(engineConfig.agentCli) ?? readDeepSecAgentCli(reviewInput.agentCli) ?? null,
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(readString(reviewInput.projectId) ? { projectId: readString(reviewInput.projectId) } : {}),
     ...(readString(reviewInput.workspaceId) ? { workspaceId: readString(reviewInput.workspaceId) } : {}),
@@ -254,6 +249,14 @@ function createOutput(params: Readonly<{
   const limitedCoverage = params.runResult.limitedCoverage;
   const limitedCoverageNotice = limitedCoverage
     ? `DeepSec reviewed ${limitedCoverage.reviewed} of ${limitedCoverage.total} files from the scan.` : undefined;
+  const auditReuse = params.runResult.auditReuse;
+  const reuseNotice = auditReuse?.previous === 'missing'
+    ? 'No earlier audit was found. DeepSec considered all files in this scan.'
+    : auditReuse?.previous === 'unavailable'
+      ? 'DeepSec could not read previous audit results. It considered all files in this scan.'
+      : auditReuse
+        ? `DeepSec carried over ${auditReuse.retained} ${auditReuse.retained === 1 ? 'file' : 'files'} from the last audit.`
+        : undefined;
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,
@@ -269,7 +272,7 @@ function createOutput(params: Readonly<{
         : partialDiagnostics
           ? `DeepSec reported ${findingCount(count)} before it stopped early.`
           : `DeepSec reported ${findingCount(count)}.`),
-    overviewMarkdown: [overviewMarkdown, limitedCoverageNotice, coverageNotice, usageNotice].filter(Boolean).join('\n\n'),
+    overviewMarkdown: [overviewMarkdown, reuseNotice, limitedCoverageNotice, coverageNotice, usageNotice].filter(Boolean).join('\n\n'),
     findings: [...params.findings],
     questions: [],
     assumptions: [],
@@ -317,41 +320,6 @@ function createOutput(params: Readonly<{
       : {}),
   };
   return JSON.stringify(output);
-}
-
-function resolveAgentCliCandidates(agentCli: DeepSecAgentCli | null): readonly string[] {
-  if (agentCli === 'claude') return Object.freeze(['claude']);
-  if (agentCli === 'codex') return Object.freeze(['codex']);
-  return Object.freeze(['claude', 'codex']);
-}
-
-function readReadyAgentCli(readiness: Readonly<{ launchable: readonly Readonly<{ agentId: string }>[] }>): DeepSecAgentCli | null {
-  const readyAgentIds = new Set(readiness.launchable.map((entry) => entry.agentId));
-  const hasClaude = readyAgentIds.has('claude');
-  const hasCodex = readyAgentIds.has('codex');
-  if (hasClaude && hasCodex) return 'both';
-  if (hasClaude) return 'claude';
-  if (hasCodex) return 'codex';
-  return null;
-}
-
-async function resolveAgentCliReadiness(params: Readonly<{
-  context: AgentRuntimeContext;
-  configuredAgentCli: DeepSecAgentCli | null;
-  cwd: string;
-  projectId?: string;
-  workspaceId?: string;
-  signal: AbortSignal;
-}>): Promise<DeepSecAgentCli | null> {
-  const readiness = await params.context.services.exec.agentCli.checkReadiness({
-    candidates: resolveAgentCliCandidates(params.configuredAgentCli),
-    requirement: 'any',
-    cwd: params.cwd,
-    ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
-    signal: params.signal,
-  });
-  return readReadyAgentCli(readiness);
 }
 
 
@@ -444,6 +412,11 @@ function createRuntime(
         concurrency: startInput.concurrency,
         limit: startInput.limit,
         folder: startInput.folder,
+        changedOnly: startInput.changedOnly,
+        requesterAccountId: context.requesterAccount?.accountId,
+        auditStorage: context.services.availability('fs').status === 'available' ? context.services.fs : undefined,
+        onAuditStateFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
+          text: 'DeepSec could not save files for future audits. The review result is preserved.\n' }),
         agentCli: agentCli === 'both' ? 'codex' : agentCli ?? undefined,
         exec: context.services.exec,
         tempFiles: await createDeepSecTempFiles(),

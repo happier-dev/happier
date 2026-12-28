@@ -14,8 +14,11 @@ import { buildDeepSecCommand, DEEPSEC_REVIEW_PROJECT_ID, type DeepSecReviewMode,
 import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
-import { parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
+import { normalizeSafeOutputPath, parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
 import { readDeepSecCoverage } from './tempFiles.js';
+import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
+
+import { deepSecAuditStatePath, openDeepSecAuditState, selectDeepSecAuditFiles } from './auditState.js';
 import { DEEPSEC_SCOPE_FAILED } from './scopePreflight.js';
 
 export type DeepSecTempFileRequest = Readonly<{
@@ -56,6 +59,7 @@ export type DeepSecReviewRunResult = Readonly<{
   usageUnavailable?: DeepSecUsageUnavailable;
   incompletePaths?: readonly string[];
   scannedFileHashes?: ReadonlyMap<string, string>;
+  auditReuse?: Readonly<{ retained: number; previous: 'available' | 'missing' | 'unavailable' }>;
   limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
 }> & (
   | Readonly<{
@@ -110,6 +114,10 @@ export type RunDeepSecReviewParams = Readonly<{
   limit?: number;
   folder?: string;
   agentCli?: 'claude' | 'codex';
+  changedOnly?: boolean;
+  requesterAccountId?: string;
+  auditStorage?: Pick<FileSystemService, 'getPluginDataDirectory' | 'readFile'>;
+  onAuditStateFailure?: () => void;
   readiness?: Readonly<{
     toolRuntime?: DeepSecReadiness['toolRuntime'];
     agentCli?: 'claude' | 'codex' | 'both' | null;
@@ -308,7 +316,7 @@ async function prepareDeepSecCommandWorkspace(tempFiles: DeepSecTempFiles) {
 }
 
 export async function countDeepSecAuditCandidates(params: Pick<RunDeepSecReviewParams,
-  'cwd' | 'exec' | 'tempFiles' | 'folder' | 'preferredExecutablePath' | 'signal'
+  'cwd' | 'exec' | 'tempFiles' | 'folder' | 'preferredExecutablePath' | 'signal' | 'changedOnly' | 'auditStorage' | 'agentCli' | 'model' | 'requesterAccountId'
 >): Promise<number> {
   try {
     const grant = await resolveDeepSecExecutable({
@@ -329,11 +337,30 @@ export async function countDeepSecAuditCandidates(params: Pick<RunDeepSecReviewP
       const diagnostic = processFailureDiagnostic(result, 'scan');
       throw new PluginError({ code: diagnostic.code, message: diagnostic.message, diagnostics: [diagnostic] });
     }
-    const coverage = await readDeepSecCoverage(join(dataRoot, DEEPSEC_REVIEW_PROJECT_ID, 'files'), { folder: params.folder });
-    return coverage.candidateCount ?? 0;
+    const files = join(dataRoot, DEEPSEC_REVIEW_PROJECT_ID, 'files');
+    const previous = params.changedOnly ? await readPreviousAudit(params) : undefined;
+    const selection = await selectDeepSecAuditFiles({ directory: files, folder: params.folder, previous, signal: params.signal });
+    return selection.candidates - selection.retained;
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { /* Preserve the scan result or its failure. */ }
+  }
+}
+
+type DeepSecAuditScope = Pick<RunDeepSecReviewParams, 'cwd' | 'folder' | 'agentCli' | 'model' | 'signal' | 'auditStorage' | 'requesterAccountId'>;
+
+async function getAuditState(params: DeepSecAuditScope) {
+  const { auditStorage, agentCli, requesterAccountId } = params;
+  if (!auditStorage?.getPluginDataDirectory || !agentCli || !requesterAccountId) return undefined;
+  const folder = params.folder ? normalizeSafeOutputPath(params.folder) ?? undefined : undefined;
+  return openDeepSecAuditState(auditStorage, deepSecAuditStatePath({ ...params, folder, agentCli, requesterAccountId }), params.signal);
+}
+
+async function readPreviousAudit(params: DeepSecAuditScope) {
+  try { return await (await getAuditState(params))?.read(); }
+  catch {
+    params.signal?.throwIfAborted();
+    return undefined;
   }
 }
 
@@ -467,10 +494,34 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       return { ...observation, usageUnavailable: undefined };
     };
     const audit = params.mode === 'repository_security_audit';
+    const files = join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files');
+    const folder = params.folder ? normalizeSafeOutputPath(params.folder) ?? undefined : undefined;
+    const state = audit ? await getAuditState(params).catch(() => {
+      params.signal?.throwIfAborted();
+      params.onAuditStateFailure?.();
+      return undefined;
+    }) : undefined;
+    let auditReuse: DeepSecReviewRunResult['auditReuse'];
     if (audit && work?.phase !== 'continue') {
       const scanResult = await run(buildDeepSecCommand({ mode: params.mode, rootPath: params.cwd }));
       if (commandFailed(scanResult)) {
         return { status: 'failed', diagnostic: processFailureDiagnostic(scanResult, 'scan'), result: scanResult };
+      }
+      if (params.changedOnly) {
+        let previousStatus: NonNullable<DeepSecReviewRunResult['auditReuse']>['previous'] = state ? 'missing' : 'unavailable';
+        const previous = await state?.read().catch(() => {
+          params.signal?.throwIfAborted();
+          previousStatus = 'unavailable';
+          return undefined;
+        });
+        let retained = 0;
+        if (previous) {
+          previousStatus = 'available';
+          ({ retained } = await selectDeepSecAuditFiles({
+            directory: files, folder, previous, restore: params.tempFiles.writeText, signal: params.signal,
+          }));
+        }
+        auditReuse = { retained, previous: previousStatus };
       }
       await work?.markPrepared();
     }
@@ -509,11 +560,22 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         if (!blockedByOpenAi) throw error;
       }
     }
+    const checkpoint: Record<string, unknown>[] = [];
     const coverageRead = readDeepSecCoverage(
-      join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files'),
-      audit && params.limit !== undefined ? { folder: params.folder } : undefined,
+      files,
+      audit && (params.limit !== undefined || params.changedOnly) ? { folder, countIncomplete: params.changedOnly } : undefined,
       new Set(exportedEntries.filter(entry => entry.ruleId && entry.anchor.kind === 'line').map(entry => entry.anchor.filePath)),
+      state ? file => {
+        if (typeof file.filePath === 'string' && (!folder || file.filePath.startsWith(`${folder}/`))) {
+          checkpoint.push(file);
+        }
+      } : undefined,
     );
+    async function saveAudit(coverage: Awaited<typeof coverageRead>) {
+      if (!state || !params.auditStorage) return;
+      try { await state.save(checkpoint, new Set(coverage.incompletePaths), params.auditStorage); }
+      catch { if (!params.signal?.aborted) params.onAuditStateFailure?.(); }
+    }
     if (blockedByOpenAi) {
       const diagnostic = {
         code: 'deepsec_openai_security_refusal',
@@ -522,10 +584,12 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         remediation: { kind: 'openUrl' as const, url: 'https://help.openai.com/en/articles/20001259-daybreak-trusted-access-troubleshooting' },
       };
       // Optional coverage must not replace the typed refusal.
-      const coverage = await coverageRead.catch(() => ({}));
-      return { status: 'failed', diagnostic, result: processResult, exportedEntries, usageUnavailable, ...coverage };
+      const coverage = await coverageRead.catch(() => undefined);
+      if (coverage) await saveAudit(coverage);
+      return { status: 'failed', diagnostic, result: processResult, exportedEntries, usageUnavailable, auditReuse, ...coverage };
     }
     const coverage = await coverageRead;
+    await saveAudit(coverage);
     if (processFailed) {
       if (!audit && exportedEntries.length === 0) {
         return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable };
@@ -537,10 +601,11 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         result: processResult,
         exportedEntries,
         usageUnavailable,
+        auditReuse,
         ...coverage,
       };
     }
-    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable, ...coverage };
+    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable, auditReuse, ...coverage };
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { params.onCleanupFailure?.(); }

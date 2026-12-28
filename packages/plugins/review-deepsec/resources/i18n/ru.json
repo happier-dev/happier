@@ -7,5 +7,7 @@
   "deepSec.options.thinkingLevel.description": "Укажите глубину рассуждений модели при проверке.",
   "deepSec.options.thinkingLevel.unset": "xhigh (по умолчанию в DeepSec)",
   "deepSec.options.count.title": "Подсчитать файлы",
-  "deepSec.options.count.description": "Подсчитывает файлы до применения лимита или запуска платного анализа."
+  "deepSec.options.count.description": "Подсчитывает файлы до применения лимита или запуска платного анализа.",
+  "deepSec.options.changedOnly.title": "Только файлы, изменённые после последнего аудита",
+  "deepSec.options.changedOnly.description": "Сохраняет результаты завершённой проверки из последнего аудита с этим исполнителем и моделью. DeepSec проверяет новые файлы и файлы, проверку которых не удалось завершить."
 }

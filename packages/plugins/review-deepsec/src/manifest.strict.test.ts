@@ -14,6 +14,7 @@ describe('DeepSec strict plugin manifest', () => {
         ...(profile.id === 'repository-security-audit'
           ? [
             expect.objectContaining({ path: 'limit', widget: 'integer', unsetLabel: expect.objectContaining({ fallback: 'All files' }) }),
+            expect.objectContaining({ path: 'changedOnly', widget: 'boolean' }),
             { path: 'folder', title: expect.objectContaining({ fallback: 'Folder' }), widget: 'text' },
           ] : []), {
         path: 'thinkingLevel', title: expect.objectContaining({ fallback: 'Reasoning effort' }), widget: 'select',

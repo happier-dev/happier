@@ -7,5 +7,7 @@
   "deepSec.options.thinkingLevel.description": "Set how much reasoning the model uses during the review.",
   "deepSec.options.thinkingLevel.unset": "xhigh (DeepSec default)",
   "deepSec.options.count.title": "Count files",
-  "deepSec.options.count.description": "Count files before applying the file limit or starting a paid investigation."
+  "deepSec.options.count.description": "Count files before applying the file limit or starting a paid investigation.",
+  "deepSec.options.changedOnly.title": "Only files changed since the last audit",
+  "deepSec.options.changedOnly.description": "Reuse completed files from the last audit with this runner and model. DeepSec still reviews new files and files it could not finish."
 }

@@ -7,5 +7,7 @@
   "deepSec.options.thinkingLevel.description": "Indica cuánto razonamiento usa el modelo durante la revisión.",
   "deepSec.options.thinkingLevel.unset": "xhigh (valor predeterminado de DeepSec)",
   "deepSec.options.count.title": "Contar archivos",
-  "deepSec.options.count.description": "Cuenta los archivos antes de aplicar el límite o iniciar una investigación de pago."
+  "deepSec.options.count.description": "Cuenta los archivos antes de aplicar el límite o iniciar una investigación de pago.",
+  "deepSec.options.changedOnly.title": "Solo archivos modificados desde la última auditoría",
+  "deepSec.options.changedOnly.description": "Reutiliza los archivos completados en la última auditoría con este ejecutor y modelo. DeepSec revisa los archivos nuevos y los que no pudo terminar."
 }

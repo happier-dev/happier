@@ -1,7 +1,6 @@
-import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { buildAgentTargetKeyV2, type PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
-import { DEEPSEC_AGENT_CLIS } from './profile.js';
 import { buildDeepSecLaunchEnvironment, omitDeepSecProviderEnvironment, readDeepSecLaunchEnvironment,
   readDeepSecProviderLaunch, readDeepSecConnectedAccountLaunch, type DeepSecProviderRoute } from '../providerBinding.js';
 
@@ -18,7 +17,48 @@ const DEEPSEC_RUNNERS = [
 export const DEEPSEC_RUNNER_AGENTS = DEEPSEC_RUNNERS.map(runner => runner.declaration);
 const runnerNames = new Map(DEEPSEC_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
-type DeepSecAgentCli = typeof DEEPSEC_AGENT_CLIS[number];
+const DEEPSEC_AGENT_CLIS = ['claude', 'codex', 'both'] as const;
+export type DeepSecAgentCli = typeof DEEPSEC_AGENT_CLIS[number];
+
+export function readDeepSecAgentCli(value: unknown): DeepSecAgentCli | null {
+  return DEEPSEC_AGENT_CLIS.find(agentCli => agentCli === value) ?? null;
+}
+
+function resolveAgentCliCandidates(agentCli: DeepSecAgentCli | null): readonly string[] {
+  if (agentCli === 'claude') return Object.freeze(['claude']);
+  if (agentCli === 'codex') return Object.freeze(['codex']);
+  return Object.freeze(['claude', 'codex']);
+}
+
+function readReadyAgentCli(readiness: Readonly<{ launchable: readonly Readonly<{ agentId: string }>[] }>): DeepSecAgentCli | null {
+  const readyAgentIds = new Set(readiness.launchable.map((entry) => entry.agentId));
+  const hasClaude = readyAgentIds.has('claude');
+  const hasCodex = readyAgentIds.has('codex');
+  if (hasClaude && hasCodex) return 'both';
+  if (hasClaude) return 'claude';
+  if (hasCodex) return 'codex';
+  return null;
+}
+
+export async function resolveAgentCliReadiness(params: Readonly<{
+  context: Pick<AgentRuntimeContext, 'services'>;
+  configuredAgentCli: DeepSecAgentCli | null;
+  cwd: string;
+  projectId?: string;
+  workspaceId?: string;
+  signal: AbortSignal;
+}>): Promise<DeepSecAgentCli | null> {
+  const readiness = await params.context.services.exec.agentCli.checkReadiness({
+    candidates: resolveAgentCliCandidates(params.configuredAgentCli),
+    requirement: 'any',
+    cwd: params.cwd,
+    ...(params.projectId ? { projectId: params.projectId } : {}),
+    ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
+    signal: params.signal,
+  });
+  return readReadyAgentCli(readiness);
+}
+
 export class DeepSecProviderHarnessMismatchError extends Error {}
 
 type DeepSecModelAccess = Readonly<{

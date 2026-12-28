@@ -40,61 +40,71 @@ export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
   };
 }
 
+export async function* readDeepSecFileRecords(directory: string): AsyncGenerator<{
+  path: string; file: Record<string, unknown>;
+}> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) yield* readDeepSecFileRecords(path);
+    else if (entry.isFile() && entry.name.endsWith('.json')) {
+      try {
+        const file = record(JSON.parse(await readFile(path, 'utf8')));
+        if (file) yield { path, file };
+      } catch (error) {
+        // DeepSec's exporter also skips malformed native records.
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    }
+  }
+}
+
+export function latestDeepSecAnalysis(file: Record<string, unknown>) {
+  const history = file.analysisHistory;
+  return Array.isArray(history) ? history.map(record).filter(analysis => analysis && analysis.phase !== 'revalidate').at(-1) : undefined;
+}
+
 /** DeepSec stores the batch's coverage report on each analyzed file, even files with no findings. */
-export async function readDeepSecCoverage(directory: string, limitedScope?: Readonly<{ folder?: string }>,
-  findingPaths?: ReadonlySet<string>): Promise<{
+export async function readDeepSecCoverage(directory: string, limitedScope?: Readonly<{ folder?: string; countIncomplete?: boolean }>,
+  findingPaths?: ReadonlySet<string>, collect?: (file: Record<string, unknown>) => void): Promise<{
   scannedFileHashes?: ReadonlyMap<string, string>;
   incompletePaths?: readonly string[];
   limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
   candidateCount?: number;
 }> {
   let total = 0;
-  let reviewed = 0;
+  const analyzed = new Set<string>();
   const folder = limitedScope?.folder && normalizeSafeOutputPath(limitedScope.folder);
   const skippedPaths = new Set<string>();
   const scannedFileHashes = new Map<string, string>();
   let incomplete = false;
-  async function visit(path: string): Promise<void> {
-    const entries = await readdir(path, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
-    for (const entry of entries) {
-      const file = join(path, entry.name);
-      if (entry.isDirectory()) {
-        await visit(file);
-      } else if (entry.isFile() && entry.name.endsWith('.json')) {
-        let data: unknown;
-        try { data = JSON.parse(await readFile(file, 'utf8')); }
-        catch (error) {
-          // DeepSec's exporter also skips malformed native records.
-          if (error instanceof SyntaxError) continue;
-          throw error;
-        }
-        const fileRecord = record(data);
-        const filePath = fileRecord?.filePath;
-        if (typeof filePath === 'string' && findingPaths?.has(filePath) && typeof fileRecord?.fileHash === 'string') {
-          scannedFileHashes.set(filePath, fileRecord.fileHash);
-        }
-        if (limitedScope && typeof filePath === 'string' && (!folder || filePath.startsWith(`${folder}/`))) {
-          total += 1;
-          if (fileRecord?.status === 'analyzed') reviewed += 1;
-        }
-        const history = fileRecord?.analysisHistory;
-        if (!Array.isArray(history)) continue;
-        const latest = history.map(record).filter(analysis => analysis && analysis.phase !== 'revalidate').at(-1);
-        const refusal = record(latest?.refusal);
-        if (refusal?.refused === true) incomplete = true;
-        if (!Array.isArray(refusal?.skipped)) continue;
-        for (const entry of refusal.skipped) {
-          const filePath = record(entry)?.filePath;
-          const relative = typeof filePath === 'string' ? normalizeSafeOutputPath(filePath) : null;
-          if (relative) skippedPaths.add(relative);
-        }
+  for await (const { file } of readDeepSecFileRecords(directory)) {
+    collect?.(file);
+    const filePath = file.filePath;
+    if (typeof filePath === 'string' && findingPaths?.has(filePath) && typeof file.fileHash === 'string') {
+      scannedFileHashes.set(filePath, file.fileHash);
+    }
+    const refusal = record(latestDeepSecAnalysis(file)?.refusal);
+    if (limitedScope && typeof filePath === 'string' && (!folder || filePath.startsWith(`${folder}/`))) {
+      total += 1;
+      if (file.status === 'analyzed'
+        && !(limitedScope.countIncomplete && refusal?.refused === true && (!Array.isArray(refusal.skipped) || !refusal.skipped.length))) {
+        analyzed.add(filePath);
       }
     }
+    if (refusal?.refused === true) incomplete = true;
+    if (!Array.isArray(refusal?.skipped)) continue;
+    for (const entry of refusal.skipped) {
+      const filePath = record(entry)?.filePath;
+      const relative = typeof filePath === 'string' ? normalizeSafeOutputPath(filePath) : null;
+      if (relative) skippedPaths.add(relative);
+    }
   }
-  await visit(directory);
+  if (limitedScope?.countIncomplete) for (const path of skippedPaths) analyzed.delete(path);
+  const reviewed = analyzed.size;
   return {
     ...(incomplete || skippedPaths.size ? { incompletePaths: [...skippedPaths].sort() } : {}),
     ...(limitedScope ? { candidateCount: total } : {}),

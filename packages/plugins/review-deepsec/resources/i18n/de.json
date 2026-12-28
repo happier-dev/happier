@@ -7,5 +7,7 @@
   "deepSec.options.thinkingLevel.description": "Lege fest, wie viel Aufwand das Modell bei der Prüfung für Schlussfolgerungen einsetzt.",
   "deepSec.options.thinkingLevel.unset": "xhigh (DeepSec-Standard)",
   "deepSec.options.count.title": "Dateien zählen",
-  "deepSec.options.count.description": "Zählt die Dateien, bevor das Dateilimit angewendet oder eine kostenpflichtige Untersuchung gestartet wird."
+  "deepSec.options.count.description": "Zählt die Dateien, bevor das Dateilimit angewendet oder eine kostenpflichtige Untersuchung gestartet wird.",
+  "deepSec.options.changedOnly.title": "Nur seit der letzten Prüfung geänderte Dateien",
+  "deepSec.options.changedOnly.description": "Übernimmt abgeschlossene Dateien aus der letzten Prüfung mit diesem Runner und Modell. DeepSec prüft neue und zuvor nicht fertig geprüfte Dateien."
 }

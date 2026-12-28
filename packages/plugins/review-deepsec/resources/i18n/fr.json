@@ -7,5 +7,7 @@
   "deepSec.options.thinkingLevel.description": "Définissez le niveau de raisonnement du modèle pendant la revue.",
   "deepSec.options.thinkingLevel.unset": "xhigh (valeur par défaut de DeepSec)",
   "deepSec.options.count.title": "Compter les fichiers",
-  "deepSec.options.count.description": "Compte les fichiers avant d’appliquer la limite ou de lancer une investigation payante."
+  "deepSec.options.count.description": "Compte les fichiers avant d’appliquer la limite ou de lancer une investigation payante.",
+  "deepSec.options.changedOnly.title": "Uniquement les fichiers modifiés depuis le dernier audit",
+  "deepSec.options.changedOnly.description": "Réutilise les fichiers traités lors du dernier audit avec cet exécuteur et ce modèle. DeepSec examine les nouveaux fichiers et ceux dont l’analyse était incomplète."
 }

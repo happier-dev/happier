@@ -4,6 +4,21 @@ import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 
 import type { DeepSecExportFinding } from './exportOutput.js';
 
+/** DeepSec hashes UTF-8 text with CRLF normalized to LF and preserves the BOM. */
+export async function readMatchingDeepSecSource(fs: Pick<FileSystemService, 'readFile'>, filePath: string,
+  expectedHash: unknown, signal?: AbortSignal): Promise<string | undefined> {
+  if (typeof expectedHash !== 'string') return undefined;
+  try {
+    const bytes = await fs.readFile({ root: 'workspace', relativePath: filePath }, { signal });
+    const source = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes).replaceAll('\r\n', '\n');
+    return createHash('sha256').update(source).digest('hex') === expectedHash ? source : undefined;
+  } catch {
+    // An unavailable or unreadable source has no proven hash.
+    signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
 /** Read each named file via the host, matching the native scan before using its line anchors. */
 export async function withDeepSecFindingKeys(findings: readonly ReviewFinding[], hashes: ReadonlyMap<string, string>,
   fs: Pick<FileSystemService, 'readFile'>, signal: AbortSignal): Promise<readonly ReviewFinding[]> {
@@ -17,16 +32,8 @@ export async function withDeepSecFindingKeys(findings: readonly ReviewFinding[],
   }
   const keys = new Map<string, string>();
   for (const [filePath, entries] of findingsByPath) {
-    let source: string;
-    try {
-      const bytes = await fs.readFile({ root: 'workspace', relativePath: filePath }, { signal });
-      source = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes).replaceAll('\r\n', '\n');
-    } catch {
-      // An unavailable or unreadable source has no proven anchor.
-      signal.throwIfAborted();
-      continue;
-    }
-    if (createHash('sha256').update(source).digest('hex') !== hashes.get(filePath)) continue;
+    const source = await readMatchingDeepSecSource(fs, filePath, hashes.get(filePath), signal);
+    if (source === undefined) continue;
     const lines = source.split('\n').map(line => line.trim());
     const occurrenceCounts = new Map<string, number>();
     for (const entry of entries) {

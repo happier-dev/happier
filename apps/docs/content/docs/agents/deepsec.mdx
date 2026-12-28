@@ -126,10 +126,9 @@ report.
 
 In unreleased 0.3 development source, an interrupted standalone repository
 audit or Review workflow can retry investigation from the reviewer's saved scan.
-The retry runs on the same Machine after you approve the new paid Run. Saved
-audit work stays in private Run storage and is removed when you delete that
-Run's history. A standalone review can start fresh if its saved scan is
-unavailable.
+The retry runs on the same Machine after you approve the new paid Run. Deleting
+the Run's history removes its saved scan for Retry. A standalone review can
+start fresh if that scan is unavailable.
 
 DeepSec 2.3.12 receives selected files as a line-separated list and trims each
 entry. Happier refuses filenames containing line breaks or leading or trailing
@@ -157,11 +156,24 @@ files, so that flag alone cannot review arbitrary captured endpoint bytes.
 
 For an audit, **Count** runs the native scan without using model access.
 It counts candidates in the selected folder or repository before applying any
-file limit.
+file limit. If **Only files changed since the last audit** is on, it counts
+only files that still need to be reviewed.
 
 For an audit, set **First N files** to bound how many files from the scan
 DeepSec investigates. Leave it blank to consider every file in the scan. When
 DeepSec has reviewed fewer files, the Review reports how many it covered.
+
+Repository audits can enable **Only files changed since the last audit**.
+This is off by default. DeepSec keeps the previous audit's findings for unchanged
+files for the same Account, repository folder, runner, and model. Unchanged
+files keep their earlier results even if you change the instructions or reasoning
+effort. DeepSec investigates new or modified files and files it skipped or
+could not finish. Deleted files drop out of the results. The Review says how
+many files it carried over, or says that it scanned without earlier results.
+
+Happier saves these records in DeepSec's private plugin storage on the Machine
+after every repository audit, also when this option is off. They stay after
+you delete the Review.
 
 A later round can recognize a DeepSec finding after its wording or line number
 changes when the same rule still points to a unique line of code in the same file.

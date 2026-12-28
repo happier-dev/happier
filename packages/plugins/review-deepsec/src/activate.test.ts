@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
@@ -8,6 +8,7 @@ import type {
   AgentExecutionRunRuntime,
   AgentRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type {
   ExecService,
@@ -66,6 +67,7 @@ function createRuntimeContext(params?: Readonly<{
     modifiedAtMs: number;
   }>>;
   readWorkspaceFile?: PluginServices['fs']['readFile'];
+  getPluginDataDirectory?: PluginServices['fs']['getPluginDataDirectory'];
   connectedAccounts?: Pick<PluginServices['connectedAccounts'], 'getBinding' | 'materialize' | 'resolveSelection'>;
   checkReadiness?: (request: Readonly<{
     candidates: readonly string[];
@@ -108,7 +110,7 @@ function createRuntimeContext(params?: Readonly<{
       run,
       spawn: params?.spawn ?? spawnFromDeepSecRun((request, options) => run(request, options)),
     },
-    fs: { stat, readFile: params?.readWorkspaceFile },
+    fs: { stat, readFile: params?.readWorkspaceFile, getPluginDataDirectory: params?.getPluginDataDirectory },
   } as unknown as PluginServices;
   const unavailable = async (): Promise<never> => {
     throw new Error('unavailable');
@@ -945,6 +947,163 @@ describe('activate', () => {
       expect(scanCwd).toBeDefined();
       if (scanCwd) await expect(readFile(join(scanCwd, 'deepsec.config.mjs'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await kit.dispose(); }
+  });
+
+  it('takes over only successfully analyzed native records with the same scan hash', async () => {
+    const temporary = createSecureTempDirectorySync({ prefix: 'deepsec-audits' });
+    const dataDirectory: PluginServices['fs']['getPluginDataDirectory'] = async ({ relativePath }) => {
+      const path = join(temporary.path, relativePath ?? '');
+      await mkdir(path, { recursive: true });
+      return path;
+    };
+    let files = new Map([
+      ['unchanged.ts', 'stable'], ['changed.ts', 'old'], ['removed.ts', 'old'],
+      ['failed.ts', 'retry'], ['skipped.ts', 'retry'],
+    ]);
+    const attempted: string[][] = [];
+    let activeRequester: string | undefined;
+    let leaveUnattributed = false;
+    let work: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>['openReviewWork'];
+    const fixture = createRuntimeContext({
+      getPluginDataDirectory: dataDirectory,
+      async readWorkspaceFile({ relativePath }) {
+        const source = files.get(relativePath);
+        if (source === undefined) throw new Error('File removed');
+        return new TextEncoder().encode(source);
+      },
+      async run(request) {
+        const records = join(request.env!.DEEPSEC_DATA_ROOT!, 'happier-review', 'files');
+        switch (request.args?.[0]) {
+          case 'scan': {
+            await mkdir(records, { recursive: true });
+            for (const [filePath, source] of files) {
+              await writeFile(join(records, filePath + '.json'), JSON.stringify({
+                filePath, status: 'pending', fileHash: createHash('sha256').update(source).digest('hex'),
+                analysisHistory: [], findings: [],
+              }));
+            }
+            return processResult();
+          }
+          case 'process': {
+            const current: string[] = [];
+            attempted.push(current);
+            const limit = request.args.indexOf('--limit');
+            for (const name of (await readdir(records)).sort()) {
+              if (limit >= 0 && current.length >= Number(request.args[limit + 1])) break;
+              const path = join(records, name);
+              const row = JSON.parse(await readFile(path, 'utf8'));
+              if (row.status === 'analyzed') continue;
+              current.push(row.filePath);
+              const first = attempted.length === 1;
+              const failed = first && row.filePath === 'failed.ts';
+              const skipped = first && row.filePath === 'skipped.ts';
+              row.status = failed ? 'error' : 'analyzed';
+              row.analysisHistory.push({ phase: 'process', ...(skipped || first && row.filePath === 'unchanged.ts' ? {
+                refusal: { refused: true, skipped: [{ filePath: 'skipped.ts' }] },
+              } : {}) });
+              row.findings = failed || skipped ? [] : [{
+                title: `Finding in ${row.filePath}`, description: `Content: ${files.get(row.filePath)}${activeRequester ? ` (${activeRequester})` : ''}`, severity: 'MEDIUM',
+                metadata: { filePath: row.filePath, lineNumbers: [] },
+              }];
+              await writeFile(path, JSON.stringify(row));
+            }
+            return processResult(attempted.length === 1 ? 1 : 0);
+          }
+          case 'export': {
+            const findings = (await Promise.all((await readdir(records)).sort()
+              .map(async name => JSON.parse(await readFile(join(records, name), 'utf8')).findings))).flat();
+            await writeFile(request.args[request.args.indexOf('--out') + 1], JSON.stringify(findings));
+            return processResult();
+          }
+          default: throw new Error('Unexpected native command');
+        }
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    async function audit(changedOnly?: boolean, modelId = 'claude-opus-4-8', limit?: number) {
+      const request = createOpenRequest({ mode: 'repository_security_audit', profileLocalId: 'repository-security-audit' });
+      const opened = await runtime.executionRuns?.open({
+        ...request, ...(work ? { openReviewWork: work } : {}), modelSelection: { modelId },
+        input: { ...request.input, structuredInput: { ...request.input.structuredInput,
+          engines: { deepsec: { confirmedCostWarning: true, ...(changedOnly === undefined ? {} : { changedOnly }), ...(limit === undefined ? {} : { limit }) } } } },
+      }, { ...fixture.context, ...(!leaveUnattributed ? { requesterAccount: { accountId: activeRequester ?? 'ada' } } : {}) });
+      if (!opened) throw new Error('Expected native DeepSec execution run');
+      try { return readStructuredOutput(await watchToTerminal(opened)); }
+      finally { await opened.dispose(); }
+    }
+    const count = (accountId?: string) => kit.invokeAction('count', { cwd: '/repo', options: { changedOnly: true, limit: 1 },
+      reviewer: { agentId: 'claude', modelId: 'claude-opus-4-8' } }, {
+      surface: 'plugin', services: { exec: fixture.context.services.exec, fs: fixture.context.services.fs },
+      ...(accountId ? { requesterAccount: { accountId } } : {}),
+    });
+    try {
+      expect(await audit(true)).toMatchObject({
+        reviewOutcome: 'partial',
+        overviewMarkdown: expect.stringMatching(/No earlier audit/i),
+      });
+      files.delete('removed.ts');
+      files.set('changed.ts', 'new');
+      files.set('added.ts', 'new');
+      await expect(count('ada')).resolves.toEqual({ count: 4, unit: 'files' });
+      const limited = await audit(true, undefined, 1);
+      expect(attempted[1]).toEqual(['added.ts']);
+      expect(limited).toMatchObject({ reviewOutcome: 'partial', overviewMarkdown: expect.stringMatching(/2 of 5/) });
+      const reused = await audit(true);
+      expect(attempted[2]).toEqual(['changed.ts', 'failed.ts', 'skipped.ts']);
+      expect(reused).toMatchObject({ reviewOutcome: 'complete', overviewMarkdown: expect.stringMatching(/2 files from the last audit/i) });
+      expect(reused.findings.map(finding => finding.filePath)).toEqual(['added.ts', 'changed.ts', 'failed.ts', 'skipped.ts', 'unchanged.ts']);
+      expect(reused.findings.find(finding => finding.filePath === 'changed.ts')?.summary).toContain('Content: new');
+
+      expect(await audit(true, 'another-model')).toMatchObject({ overviewMarkdown: expect.stringMatching(/No earlier audit/i) });
+      expect(attempted[3]).toHaveLength(files.size);
+      const unset = await audit();
+      const off = await audit(false);
+      expect(attempted.slice(4).map(paths => paths.length)).toEqual([files.size, files.size]);
+      const { generatedAtMs: _unsetAt, ...unsetResult } = unset;
+      const { generatedAtMs: _offAt, ...offResult } = off;
+      expect(offResult).toEqual(unsetResult);
+      const processArgs = fixture.run.mock.calls.filter(([request]) => request.args?.[0] === 'process').map(([request]) => request.args);
+      expect(processArgs.at(-1)).toEqual(processArgs.at(-2));
+      const isolatedCases = ['grace', undefined] as const;
+      for (const person of isolatedCases) {
+        activeRequester = person ?? 'unknown';
+        leaveUnattributed = !person;
+        await expect(count(person)).resolves.toEqual({ count: files.size, unit: 'files' });
+        const fresh = await audit(true);
+        expect(attempted.at(-1)).toHaveLength(files.size);
+        expect(fresh.findings.every(finding => finding.summary.includes(`(${activeRequester})`))).toBe(true);
+      }
+      await expect(count()).resolves.toEqual({ count: files.size, unit: 'files' });
+      await expect(count('ada')).resolves.toEqual({ count: 0, unit: 'files' });
+      await expect(count('grace')).resolves.toEqual({ count: 0, unit: 'files' });
+
+      activeRequester = undefined;
+      leaveUnattributed = false;
+      files.delete('skipped.ts');
+      files.set('failed.ts', 'changed outside the limit');
+      await audit(false, undefined, 1);
+      expect(attempted.at(-1)).toEqual(['added.ts']);
+      await expect(count('ada')).resolves.toEqual({ count: 1, unit: 'files' });
+      const merged = await audit(true);
+      expect(attempted.at(-1)).toEqual(['failed.ts']);
+      expect(merged.findings.map(finding => finding.filePath)).toEqual([...files.keys()].sort());
+
+      const retryRoot = join(temporary.path, 'retry-scan');
+      const retryRecords = join(retryRoot, 'happier-review', 'files');
+      await mkdir(retryRecords, { recursive: true });
+      const oldSource = 'scanned before Retry';
+      await writeFile(join(retryRecords, 'retry.ts.json'), JSON.stringify({
+        filePath: 'retry.ts', status: 'pending', fileHash: createHash('sha256').update(oldSource).digest('hex'),
+        analysisHistory: [], findings: [],
+      }));
+      files = new Map([['retry.ts', 'workspace changed after the saved scan']]);
+      work = async () => ({ directory: retryRoot, phase: 'continue', async markPrepared() {} });
+      const retried = await audit();
+      expect(retried.findings[0]?.summary).toContain('workspace changed after the saved scan');
+      files.set('retry.ts', oldSource);
+      await expect(count('ada')).resolves.toEqual({ count: 1, unit: 'files' });
+    } finally { await kit.dispose(); temporary.cleanup(); }
   });
 
   it('selects repository audit mode from the canonical execution-run profile', async () => {
