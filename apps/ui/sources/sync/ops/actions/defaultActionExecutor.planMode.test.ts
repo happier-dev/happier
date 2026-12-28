@@ -378,19 +378,20 @@ describe('default Action executor mode and catalog contracts', () => {
     }
     const read = installSession(sessionId, metadata, serverId, 1, initialRow);
     const expectedMetadataRevision = read().metadataVersion;
-    const { memoryDocumentActions } = await import('@/sync/ops/promptLibrary/memoryDocuments');
     const target = { sessionId, serverId, expectedMetadataRevision };
+    const executor = createDefaultActionExecutor();
+    const actionContext = { serverId, surface: 'ui', authority: 'present_user' } as const;
     // The live report starts with an admitted owner projection, not a cold
     // tuple. Prime it through the real no-op Action before changing the field.
     const unchanged = field === 'memory'
-      ? await memoryDocumentActions.setSessionMemory(target, false)
-      : await memoryDocumentActions.updateSessionContext(target, { kind: 'detach', entryId: 'absent' });
+      ? await executor.execute('session.memory.set', { ...target, enabled: false }, actionContext)
+      : await executor.execute('session.context.update', { ...target, intent: { kind: 'detach', entryId: 'absent' } }, actionContext);
     expect(unchanged).toMatchObject({ ok: true, result: { sessionId, version: expectedMetadataRevision } });
     expect(read().metadataVersion).toBe(expectedMetadataRevision);
     expect(storage.getState().sessions[sessionId]?.[SESSION_OWNER_METADATA_PROJECTION]?.admittedMetadataVersion).toBe(expectedMetadataRevision);
     const result = field === 'memory'
-      ? await memoryDocumentActions.setSessionMemory(target, true)
-      : await memoryDocumentActions.updateSessionContext(target, { kind: 'detach', entryId: 'notes' });
+      ? await executor.execute('session.memory.set', { ...target, enabled: true }, actionContext)
+      : await executor.execute('session.context.update', { ...target, intent: { kind: 'detach', entryId: 'notes' } }, actionContext);
     // Assert the Home's commit separately from the caller's receipt and store.
     expect(read().metadataVersion).toBe(expectedMetadataRevision + 1);
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: read().ownerMetadata,

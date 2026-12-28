@@ -34,12 +34,14 @@ function runSession(
     sessionId: string,
     input: Readonly<Record<string, unknown>>,
     scope?: SessionRoleActionScope,
+    executeAction?: RoleActionExecute,
 ): Promise<ActionExecuteResult> {
     const address = scope?.serverId === undefined
         ? resolveSessionAddressFromLocalState(getStorage().getState(), sessionId)
         : normalizeSessionAddress(scope.serverId, sessionId);
     if (!address) return Promise.resolve({ ok: false, errorCode: 'invalid_parameters', error: 'Session Home is unavailable or ambiguous' });
-    return run(actionId, { ...input, sessionId: address.sessionId }, address.serverId);
+    const addressedInput = { ...input, sessionId: address.sessionId };
+    return executeAction ? executeAction(actionId, addressedInput) : run(actionId, addressedInput, address.serverId);
 }
 
 export const roleActions = {
@@ -63,6 +65,7 @@ export const roleActions = {
         runSession('session.roles.add', sessionId, { row }, scope),
     removeSessionCrewRow: (sessionId: string, rowId: string, scope?: SessionRoleActionScope) =>
         runSession('session.roles.remove', sessionId, { rowId }, scope),
-    setSessionNotes: (sessionId: string, notes: string, scope?: SessionRoleActionScope) => runSession('session.notes.set', sessionId, { notes }, scope),
+    setSessionNotes: (sessionId: string, notes: string, scope?: SessionRoleActionScope, executeAction?: RoleActionExecute) =>
+        runSession('session.notes.set', sessionId, { notes }, scope, executeAction),
     applyToReports: (sessionId: string, scope?: SessionRoleActionScope) => runSession('session.roles.apply_to_reports', sessionId, {}, scope),
 };
