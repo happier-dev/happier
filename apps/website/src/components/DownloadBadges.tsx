@@ -161,6 +161,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
      * more effects to keep in step for no behaviour.
      */
     const androidWrapperRef = useRef<HTMLDivElement | null>(null);
+    const androidOpenerRef = useRef<HTMLButtonElement>(null);
     const [androidOpen, setAndroidOpen] = useState(false);
     const popoverRef = useRef<HTMLDivElement | null>(null);
     const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
@@ -214,11 +215,15 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
 
     useEffect(() => {
         if (!androidOpen) return;
+        androidWrapperRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
         function handleClickOutside(event: MouseEvent) {
             if (!androidWrapperRef.current?.contains(event.target as Node)) setAndroidOpen(false);
         }
         function handleEscape(event: KeyboardEvent) {
-            if (event.key === 'Escape') setAndroidOpen(false);
+            if (event.key === 'Escape') {
+                setAndroidOpen(false);
+                androidOpenerRef.current?.focus();
+            }
         }
         document.addEventListener('mousedown', handleClickOutside);
         document.addEventListener('keydown', handleEscape);
@@ -350,6 +355,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                     />
 
                     <button
+                        ref={androidOpenerRef}
                         onClick={() => setAndroidOpen((prev) => !prev)}
                         className="grid place-items-center px-2.5 transition-opacity hover:opacity-80"
                         style={{ color: 'var(--fg)' }}

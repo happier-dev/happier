@@ -62,6 +62,7 @@ export const PAGE_PROSE = {
         p11: "When one of them ships in {UPCOMING_RELEASE} it moves up into the grid and gets a page of its own.",
         p12: "Or bring your own",
         p13: "Running any of them",
+        p14: "Explore {length} detailed agent guides, with more shipped integrations listed below. They run on your own computers, with your own subscriptions and API keys, in one open-source app for phone, browser and desktop.",
     },
     alternatingFeatures: {
         p0: "Happier is the mobile-native control layer for the AI coding agents you already use. It mirrors your terminal, syncs every session, and gives you back the things a CLI can't: presence, approvals, voice, and one inbox for all of it.",

@@ -22,6 +22,8 @@
 .cc__facts, .cl__rows { display: contents; }
 .cc__head { display: flex; flex-direction: column; align-items: flex-start; padding-top: clamp(26px, 2.6vw, 36px); }
 .cc__mark { display: block; margin: 0 0 14px -6px; }
+/* The script draws the marks. Their place is held before that, or the page moves under a link to a section. */
+.cc__mark:not([style]) { width: 56px; height: 56px; }
 .cc h3 { margin: 0; font-size: 20px; font-weight: 500; letter-spacing: -.022em; }
 .cc__q { font-size: 14px; font-weight: 400; letter-spacing: -.005em; color: var(--fg-3); white-space: nowrap; }
 .cc__price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 7px; margin: 10px 0 0; font-size: clamp(34px, 2.9vw, 44px); line-height: 1.08; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
@@ -68,6 +70,7 @@
 .mate { grid-row: span 4; display: grid; grid-template-rows: subgrid; row-gap: 0; padding: clamp(26px, 2.8vw, 40px); min-width: 0; }
 .mate__head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 18px; }
 .mate__mark { display: block; margin: -6px 0 -6px -6px; }
+.mate__mark:not([style]) { width: 64px; height: 64px; }
 .mate__k { display: block; font-size: 13.5px; color: var(--fg-3); }
 .mate h3 { margin: 2px 0 0; font-size: 22px; font-weight: 500; letter-spacing: -.024em; }
 .mate__price { margin: 0; text-align: right; }
@@ -143,6 +146,7 @@
 
 /* ── Phone ──────────────────────────────────────────────────────────────────────────────────────────────── */
 @media (max-width: 620px) {
+  .cc__mark:not([style]) { width: 48px; height: 48px; }
   .roof { padding: 22px 20px; }
   .cloudband { padding: 16px 20px; }
   .mate { padding: 24px 20px; }

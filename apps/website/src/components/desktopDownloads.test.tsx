@@ -43,8 +43,8 @@ describe('desktop download links', () => {
             });
             if (userAgent.includes('aarch64')) {
                 const openers = container.querySelectorAll<HTMLButtonElement>('#download-badges button[aria-haspopup="menu"]');
-                const [desktopBadge, desktopChevron] = [...openers].slice(-2);
-                for (const opener of [desktopBadge, desktopChevron]) {
+                expect(openers).toHaveLength(3); // Android, then the desktop badge and its chevron
+                for (const opener of openers) {
                     opener.focus();
                     await act(async () => opener.click());
                     const firstPackage = document.querySelector<HTMLAnchorElement>('[role="menuitem"]');

@@ -66,7 +66,7 @@ function scaleGlassRadius() { document.documentElement.style.setProperty('--win-
 
 mountNav('home');
 mountFooter();
-{ const cta = document.querySelector('.nav__cta'); cta.setAttribute('data-dl-open', 'all'); cta.setAttribute('aria-haspopup', 'menu'); cta.setAttribute('aria-expanded', 'false'); } // Download stays one press away at any depth: the menu opens under the pill
+if (!ALPHA_MODE) { const cta = document.querySelector('.nav__cta'); cta.setAttribute('data-dl-open', 'all'); cta.setAttribute('aria-haspopup', 'menu'); cta.setAttribute('aria-expanded', 'false'); } // Download stays one press away at any depth: the menu opens under the pill. During the alpha the pill opens the sign-up dialog, which owns the focus.
 const root = document.documentElement;
 const theme = () => (isDark() ? 'dark' : 'light');
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
