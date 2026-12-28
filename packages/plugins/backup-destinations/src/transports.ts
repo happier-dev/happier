@@ -45,9 +45,12 @@ export function prepareLocalDestination(input: unknown, roles: readonly string[]
   const config = LocalDestinationConfigSchema.parse(input);
   LocalDestinationRolesSchema.parse(roles);
   assertDestinationOwnershipPrefix(ownershipPrefix);
-  // Host expansion/canonicalization and mount admission belong to the executing daemon.
+  // Host expansion/canonicalization and mount admission belong to the executing daemon, so a home path keeps its
+  // spelling: joining would resolve `..` against `~` itself.
+  const ownedPath = /^~[\\/]/u.test(config.path) ? `${config.path.replace(/[\\/]+$/u, '')}/${ownershipPrefix}`
+    : joinNativePath(config.path, ownershipPrefix);
   return { repository: ownershipPrefix ? joinPosixPath('/run/happier/backup/repository', ownershipPrefix) : '/run/happier/backup/repository',
-    local: ownershipPrefix ? { path: joinNativePath(config.path, ownershipPrefix), mountPath: config.path } : config,
+    local: ownershipPrefix ? { path: ownedPath, mountPath: config.path } : config,
     credentialBindings: localRoles.map(binding) };
 }
 
