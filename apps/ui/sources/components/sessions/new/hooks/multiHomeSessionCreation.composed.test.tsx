@@ -1068,12 +1068,15 @@ describe('multi-Home Session creation composition', () => {
         'home-preset-renamed', 'home-preset-resized', 'home-preset-setup-changed', 'preset-read-pending', 'preset-read-pending-changed',
         'preset-read-superseded', 'preset-read-superseded-changed', 'preset-read-cancelled', 'workflow-preset-renamed', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
         'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay', 'encrypted-project-preset',
+        'encrypted-personal-preset-renamed',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         const withInstructions = intent.startsWith('instructions-');
         const appStartsAfterEnrollment = intent === 'instructions-after-enrollment';
         const encryptedProjectPreset = intent === 'encrypted-project-preset';
         const workflowPreset = intent === 'workflow-preset-renamed';
-        const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened' || workflowPreset;
+        const personalEncryptedPreset = intent === 'encrypted-personal-preset-renamed';
+        const encryptedPreset = intent.startsWith('home-preset-') || personalEncryptedPreset;
+        const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened' || workflowPreset || personalEncryptedPreset;
         const supersededRead = intent.startsWith('preset-read-superseded') || intent === 'preset-read-cancelled';
         const presetEdited = intent === 'preset-edited';
         const replays = intent === 'instructions-replay';
@@ -1082,7 +1085,7 @@ describe('multi-Home Session creation composition', () => {
         const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment || presetRenamed || presetEdited
             || replays || homePreset || reopenedBeforeRead || encryptedProjectPreset;
         const cancelsBeforeAcquisition = intent === 'instructions-cancel';
-        const secret = appStartsAfterEnrollment || homePreset || encryptedProjectPreset ? new Uint8Array(32).fill(17) : null;
+        const secret = appStartsAfterEnrollment || encryptedPreset || encryptedProjectPreset ? new Uint8Array(32).fill(17) : null;
         const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
         const { Encryption } = await import('@/sync/encryption/encryption');
@@ -1117,14 +1120,15 @@ describe('multi-Home Session creation composition', () => {
         ));
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createMachineFixture, flushHookEffects } = await import('@/dev/testkit');
-        const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const { createManagedMachineSelectionDraft, managedMachinePresetOrigin } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
         const { ManagedMachineReadSnapshotV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const { createDefaultCollectionSpaceV1 } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
         const { SessionOrganizationSnapshotResponseSchema } = await import('@happier-dev/protocol/sessions/organization/snapshot');
         const { seedNewSessionDraftV1 } = await import('../newSessionDraftSeed');
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
-        if (homePreset && secret) {
+        if (encryptedPreset && secret) {
             const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
             const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
             const { projection } = await makeSignedAccountResourceRecipient({
@@ -1207,16 +1211,17 @@ describe('multi-Home Session creation composition', () => {
             owner: appStartsAfterEnrollment ? { kind: 'team', teamId: 'guest-team' } : { kind: 'account', accountId: scope.accountId },
             ...(appStartsAfterEnrollment ? { teamAcquireDelegated: true } : {}),
         }) : null;
-        const recipient = homePreset && encryption && sealingCurrentness ? createManagedPresetRecipientCensusFixture({
+        const recipient = encryptedPreset && encryption && sealingCurrentness ? createManagedPresetRecipientCensusFixture({
             accountId: scope.accountId, contentPublicKey: encryption.contentDataKey, currentness: sealingCurrentness,
         }) : null;
-        const sealHomePreset = async (revision: number, name: string) => {
+        const sealPreset = async (revision: number, name: string) => {
             if (!encryption || !recipient) throw new Error('Expected the Home preset owner\'s recovery key');
             const sealed = await sealManagedPresetForFixtureAccount({
                 homeId: preset.homeId, accountId: scope.accountId, encryption, provesAccount: true, preset: {
                     presetId: preset.id, content: {
                         v: 1, name,
-                        funding: { kind: 'home', size: intent === 'home-preset-resized' && revision === 2 ? 'standard' : 'small' },
+                        ...(personalEncryptedPreset ? { launch: { ...launch, name } }
+                            : { funding: { kind: 'home', size: intent === 'home-preset-resized' && revision === 2 ? 'standard' : 'small' } }),
                         ...(intent === 'home-preset-setup-changed' && revision === 2
                             ? { setup: { scripts: [{ body: 'echo new setup', affects: 'none' }] } } : {}),
                     },
@@ -1225,9 +1230,16 @@ describe('multi-Home Session creation composition', () => {
                 },
             });
             return ManagedMachinePresetV1Schema.parse({ ...preset, revision, owner: { kind: 'account', accountId: scope.accountId },
-                contentEncryptionMode: 'e2ee', ...sealed });
+                ...(personalEncryptedPreset ? { controller } : {}), contentEncryptionMode: 'e2ee', ...sealed });
         };
-        let savedPreset = homePreset ? await sealHomePreset(1, launch.name) : plainPreset;
+        let savedPreset = encryptedPreset ? await sealPreset(1, launch.name) : plainPreset;
+        const chosenName = 'My controller machine';
+        const presetClient = createMachinePresetCollectionClient(scope, preset.homeId);
+        const readSavedPreset = async () => {
+            const result = await presetClient.read('machines.presets.get', { homeId: preset.homeId, id: preset.id });
+            if (result.kind !== 'succeeded' || result.value.kind !== 'found') throw new Error('Expected the opened saved preset');
+            return result.value.preset;
+        };
         const releasePresetRead = createDeferred<void>();
         const pendingPresetRead = createDeferred<void>();
         let holdingPriorPreset = false;
@@ -1438,6 +1450,18 @@ describe('multi-Home Session creation composition', () => {
                     await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.selection).toMatchObject({
                         selection: { id: preset.id, revision: 1 }, presetOrigin: { homeCreates: true, homeFunding: { size: 'small' } },
                     }));
+                } else if (personalEncryptedPreset) {
+                    const opened = await readSavedPreset();
+                    const prepared = await presetClient.prepareAcquireOverride(opened, { launchName: chosenName });
+                    if (prepared.kind !== 'ready') throw new Error(`Saving the chosen launch name failed: ${prepared.code}`);
+                    const draft = createManagedMachineSelectionDraft({
+                        deferredAuthorPreset: true,
+                        selection: { kind: 'preset', ...preset },
+                        presetContentOverride: prepared.override,
+                        presetOrigin: { ...managedMachinePresetOrigin(opened), name: chosenName },
+                    });
+                    await act(async () => picker().props.onSelectManagedMachine?.(draft));
+                    expect(hook.getCurrent().managedMachineDraft?.selection?.selection).toEqual({ kind: 'preset', ...preset });
                 } else await act(async () => {
                     if (intent === 'route-send') {
                         const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
@@ -1491,7 +1515,7 @@ describe('multi-Home Session creation composition', () => {
                     expect(current.variant === 'simple' && current.simpleProps.machineName).toBe(launch.name);
                 });
                 if (intent === 'preset-renamed-reopened' || reopenedBeforeRead) await hook.unmount();
-                const updated = homePreset ? await sealHomePreset(2, 'Renamed guest') : createPlainManagedMachinePresetFixture({
+                const updated = encryptedPreset ? await sealPreset(2, 'Renamed guest') : createPlainManagedMachinePresetFixture({
                     ...preset, revision: 2, name: 'Renamed guest', launch: changedLaunch, controller, owner: { kind: 'account', accountId: scope.accountId },
                 });
                 if (supersededRead) holdingPriorPreset = true;
@@ -1513,7 +1537,12 @@ describe('multi-Home Session creation composition', () => {
             const changedLaunch = { ...launch, choices: { size: 'larger' } };
             const needsReview = presetEdited || intent === 'preset-read-pending-changed' || intent === 'preset-read-superseded-changed';
             const refusedRead = intent === 'preset-read-failed' || intent === 'preset-read-deleted';
-            const wake = presetRenamed || needsReview || homePreset || reopenedBeforeRead
+            if (personalEncryptedPreset) {
+                savedPreset = await sealPreset(2, 'Renamed guest');
+                await publishPresetChange();
+                await vi.waitFor(() => expect(presetReads).toContain(2));
+            }
+            const wake = !personalEncryptedPreset && (presetRenamed || needsReview || homePreset || reopenedBeforeRead)
                 ? await updatePreset(needsReview ? changedLaunch : launch) : undefined;
             if (workflowPreset) {
                 const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
@@ -1640,6 +1669,15 @@ describe('multi-Home Session creation composition', () => {
                 expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 2);
                 if (reopenedBeforeRead) expect(presetReads.filter(revision => revision === 2)).toHaveLength(1);
                 if (homePreset) expect(acquisitions[0]?.input).toMatchObject({ homeFunding: { kind: 'home', size: 'small' } });
+                if (personalEncryptedPreset) {
+                    const { ManagedMachinePresetLaunchNameOverrideV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+                    expect(acquisitions[0]?.input).not.toHaveProperty('homeFunding');
+                    const override = ManagedMachinePresetLaunchNameOverrideV1Schema.parse(
+                        (acquisitions[0]?.input as { presetContentOverride?: unknown }).presetContentOverride);
+                    const [stagedContent, savedContent] = await presetClient.readAcquireContents(await readSavedPreset(), override);
+                    expect(stagedContent?.launch?.name).toBe(chosenName);
+                    expect(savedContent?.launch?.name).toBe('Renamed guest');
+                }
                 return;
             }
             const instructionsStack = () => [{

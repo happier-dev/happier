@@ -64,8 +64,8 @@ export function managedMachinePresetOrigin(preset: OriginPreset, directHomeRenta
         controller: preset.controller, controllerPoolId: preset.controllerPoolId,
         retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage,
         ...(preset.teamAcquireDelegated ? { teamAcquireDelegated: true as const } : {}),
-        ...(encryptedFunding ? { homeCreates: true as const, homeFunding: encryptedFunding,
-            recipientEnvelope: preset.recipientProjection?.recipientEnvelope }
+        ...(preset.contentEncryptionMode === 'e2ee' ? { recipientEnvelope: preset.recipientProjection?.recipientEnvelope } : {}),
+        ...(encryptedFunding ? { homeCreates: true as const, homeFunding: encryptedFunding }
             : isHomeManagedPreset(preset) && canHomeCreateFromPresetContentV1(preset) ? { homeCreates: true as const } : {}) };
 }
 
