@@ -77,6 +77,33 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         await ownScreen.unmount();
     });
 
+    it.each([{ kind: 'existing_session', sessionId: 'existing', machineId: 'machine' }, { kind: 'origin_session' }] as const)(
+        'shows Sessions as the execution target while bound to $kind', async (conversation) => {
+            const agent = stepBlock('review');
+            const initial = createWorkflowEditorDraft({ draftId: 'session-target', name: 'Release', blocks: [agent],
+                defaults: { conversation } });
+            let draft = initial;
+            function Options() {
+                const [current, setCurrent] = React.useState(initial);
+                return <WorkflowBlockOptions draft={current} block={current.blocks[0]!}
+                    subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
+                    groupDisclosure={new Map([['block:' + agent.id + ':where', true]])}
+                    executionTarget="detached_run" runAsTargets={[{ kind: 'session', available: true }, { kind: 'detached_run', available: true }]}
+                    onChange={next => { draft = next; setCurrent(next); }} testIDPrefix="opts" />;
+            }
+            const screen = await renderScreen(<Options />);
+            const selected = (target: string) => screen.findHostByTestId(`opts-runs-in:${target}`)?.props.accessibilityState?.checked;
+            expect(selected('session')).toBe(true);
+            expect(screen.findHostByTestId('opts-runs-in:detached_run')).toBeNull();
+            await screen.pressByTestIdAsync('opts-continuity-conversation:fresh');
+            expect(selected('detached_run')).toBe(true);
+            const pinned = draft.blocks[0];
+            expect(pinned).toMatchObject({ execution: { conversation: { kind: 'fresh' } } });
+            await screen.pressByTestIdAsync('opts-runs-in:detached_run');
+            expect(draft.blocks[0]).toMatchObject({ execution: { executionTarget: { kind: 'detached_run' } } });
+        },
+    );
+
     it('inserts a guarded Notify Action immediately after the Agent in the same list', async () => {
         const agent = stepBlock('review');
         const following = stepBlock('publish');

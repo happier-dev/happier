@@ -676,6 +676,10 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
 }>): React.ReactElement {
     const { draft, onChange, step, testIDPrefix } = props;
     const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);
+    const ownTarget = step.execution?.executionTarget?.kind;
+    const sessionBound = effectiveExecution.conversation?.kind === 'existing_session'
+        || effectiveExecution.conversation?.kind === 'origin_session';
+    const activeTarget = sessionBound ? 'session' : ownTarget ?? props.executionTarget ?? 'session';
     const continuedSessionLabel = useWorkflowContinuedSessionLabel(effectiveExecution.conversation);
     const workspace = React.useMemo(() => buildWorkflowStepWorkspace({ draft, step,
         write: (next) => onChange(setWorkflowStepExecutionField(draft, step.id, 'workspace', next)) }), [draft, onChange, step]);
@@ -688,7 +692,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                 sessionLabel: continuedSessionLabel })}</Text>
         </SectionContentRow></ItemGroup>
         <ItemGroup>
-            <Item title={t('workflows.page.inspector.runsIn')} subtitle={runsInLabel(step.execution?.executionTarget?.kind ?? props.executionTarget ?? 'session')} mode="info" />
+            <Item title={t('workflows.page.inspector.runsIn')} subtitle={runsInLabel(activeTarget)} mode="info" />
             <Item title={t('workflows.page.inspector.reviewTitle')} subtitle={t(step.pauseForReview ? 'common.yes' : 'common.no')} mode="info" />
             <Item title={t('workflows.page.inspector.resultTitle')} subtitle={formatWorkflowResultSummary(step.result)} mode="info" />
             <SectionContentRow><WorkflowConditionEditor editable={false} label={t('workflows.condition.onlyWhen')}
@@ -705,12 +709,6 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
         </ItemGroup>
     </>;
 
-    // Runs in (U5 precedence): an explicit step choice; else a session-bound
-    // conversation decides; else the workflow default.
-    const ownTarget = step.execution?.executionTarget?.kind;
-    const workflowTarget = props.executionTarget ?? 'session';
-    const sessionBound = effectiveExecution.conversation?.kind === 'existing_session'
-        || effectiveExecution.conversation?.kind === 'origin_session';
     const detachedUnavailable = props.runAsTargets?.find((target) => target.kind === 'detached_run' && !target.available);
     const insideEvaluator = isLoopEvaluator(draft.blocks, step.id);
 
@@ -734,7 +732,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     {/* Where the value comes from reads in the control, as the chips do: the bar is quiet while it follows the
                         workflow, set once the step chooses, and the way back stands beside it then. */}
                     <StepOptionRow trackKey="runs-in" label={t('workflows.page.inspector.runsIn')} testID={`${testIDPrefix}-runs-in`}
-                        note={ownTarget === undefined && sessionBound ? (
+                        note={sessionBound ? (
                             <Text style={workflowEditorStyles.actionFieldNote}>{t('workflows.page.inspector.runsInBoundBySession')}</Text>
                         ) : detachedUnavailable !== undefined && !detachedUnavailable.available ? (
                             <Text style={workflowEditorStyles.actionFieldNote}>{t(`workflows.page.unavailable.${detachedUnavailable.unavailableReason}`)}</Text>
@@ -742,17 +740,17 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         <SegmentedTabBar<WorkflowLeafExecutionTargetV1['kind']>
                             tabs={[
                                 { id: 'session', label: runsInLabel('session') },
-                                {
-                                    id: 'detached_run',
+                                ...(sessionBound ? [] : [{
+                                    id: 'detached_run' as const,
                                     label: runsInLabel('detached_run'),
                                     // An unavailable class stays visible with its reason; never downgraded.
                                     ...(detachedUnavailable === undefined || detachedUnavailable.available ? {} : {
                                         disabled: true,
                                         unavailableReason: t(`workflows.page.unavailable.${detachedUnavailable.unavailableReason}`),
                                     }),
-                                },
+                                }]),
                             ]}
-                            activeTabId={ownTarget ?? workflowTarget}
+                            activeTabId={activeTarget}
                             valueSource={ownTarget === undefined ? 'inherited' : 'set'}
                             // Choosing a value pins it, even one equal to the workflow's (F24); "Use workflow's" clears it.
                             onSelectTab={(next) => onChange(setWorkflowStepExecutionTarget(draft, step.id, next))}
@@ -815,7 +813,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     groupId={`block:${step.id}:where`}
                     title={t('workflows.page.sections.whereTitle')}
                     // Named, not "same as the workflow": the line already says whose these are.
-                    summary={t('workflows.run.stepIo.usesWorkflows', { value: `${runsInLabel(workflowTarget)} · ${formatWorkflowContinuitySummary({ draft,
+                    summary={t('workflows.run.stepIo.usesWorkflows', { value: `${runsInLabel(activeTarget)} · ${formatWorkflowContinuitySummary({ draft,
                         conversation: effectiveExecution.conversation, workspace: draft.defaults.workspace ?? { kind: 'project_checkout' }, existingSessions: props.existingSessions,
                         sessionLabel: continuedSessionLabel })}` })}
                     attention={false}
