@@ -1,6 +1,6 @@
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PUBLIC_PROFILE_FIELDS_V1, type PublicProfileField, type PublicProfileMetadataV1, type PublicProfilePolicyV1,
   type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
-import { resolvePublicProfileFieldDependencies } from '@happier-dev/protocol/account/projectPublicProfile';
+import { projectPublicProfileMetadata, resolvePublicProfileFieldDependencies } from '@happier-dev/protocol/account/projectPublicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, type PublicProfileAppearanceV1, type PublicProfileContextV1, type PublicProfileLayoutV1,
   type PublicProfileOwnerRecordV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { DEFAULT_HOME_ATMOSPHERE, type AtmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -45,6 +45,48 @@ export function publicProfileRecordPeriod(record: PublicProfileOwnerRecordV1 | n
 function recordMetadata(record: PublicProfileOwnerRecordV1 | null): PublicProfileMetadataSelectionV1 {
   const { projects: _projects, ...metadata } = record?.metadata ?? {};
   return { ...metadata, ...(record?.projectSelections?.length ? { projectSelections: record.projectSelections } : {}) };
+}
+
+export function shareablePublicProfileDraftMetadata(draft: Pick<PublicProfileDraft, 'metadata' | 'policy'>): PublicProfileMetadataSelectionV1 {
+  const { projectSelections, ...metadata } = draft.metadata;
+  return { ...projectPublicProfileMetadata(metadata, draft.policy),
+    ...(draft.policy.fields.projects && projectSelections?.length ? { projectSelections } : {}) };
+}
+
+const emptyLayout: PublicProfileLayoutV1 = { v: 1, items: [] };
+const sameDraftMember = (a: unknown, b: unknown) =>
+  a === b || sameStrictJsonValue(a, b, { omitUndefinedObjectMembers: true });
+
+/**
+ * Follow the latest edition for each untouched value. The submitted draft is the baseline
+ * for acknowledged edits: its shared fields settle from the Home and private edits stay here.
+ */
+export function reconcilePublicProfileDraft(current: PublicProfileDraft | null, previous: PublicProfileOwnerRecordV1 | null,
+  record: PublicProfileOwnerRecordV1 | null, submitted?: PublicProfileDraft): PublicProfileDraft {
+  const next = createPublicProfileDraft(record, { layout: emptyLayout });
+  if (!current) return next;
+  if (!record) return current;
+  const prior = createPublicProfileDraft(previous, { layout: emptyLayout });
+  const baseline = submitted ?? prior;
+  const keepEdit = <T>(local: T, before: T, after: T) => sameDraftMember(local, before) ? after : local;
+  const metadata = { ...next.metadata };
+  for (const key of Object.keys({ ...prior.metadata, ...current.metadata, ...next.metadata }) as (keyof PublicProfileMetadataSelectionV1)[]) {
+    const field = key === 'projectSelections' ? 'projects' : key;
+    // Private text never participates in acknowledging a publication. A removed visible
+    // value still settles, including a repository that the forge left out.
+    const before = submitted && record.policy?.fields[field] ? submitted.metadata[key] : prior.metadata[key];
+    if (!sameDraftMember(current.metadata[key], before)) {
+      if (current.metadata[key] === undefined) delete metadata[key];
+      else Object.assign(metadata, { [key]: current.metadata[key] });
+    }
+  }
+  return {
+    policy: next.policy, metadata,
+    period: keepEdit(current.period, baseline.period, next.period),
+    layout: keepEdit(current.layout, baseline.layout, next.layout),
+    appearance: !previous && !submitted ? current.appearance
+      : keepEdit(current.appearance, baseline.appearance, next.appearance),
+  };
 }
 
 export function publicProfileDraftQuery(draft: Pick<PublicProfileDraft, 'period'>) {
@@ -100,7 +142,7 @@ export function resolvePublicProfileDraftChanges(record: PublicProfileOwnerRecor
     layout: !record?.layout || (record.layout !== draft.layout && !sameStrictJsonValue(record.layout, draft.layout, { omitUndefinedObjectMembers: true })),
     appearance: draft.appearance.kind === 'candidate' || !sameStrictJsonValue(
       { ...draft.appearance.value, theme: draftVisitorTheme(draft) }, record?.appearance ?? null),
-    metadata: !sameStrictJsonValue(recordMetadata(record), draft.metadata),
+    metadata: !sameDraftMember(recordMetadata(record), shareablePublicProfileDraftMetadata(draft)),
     period: !record || publicProfileRecordPeriod(record) !== draft.period,
   };
 }

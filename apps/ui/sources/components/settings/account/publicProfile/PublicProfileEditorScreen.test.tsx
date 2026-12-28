@@ -4,8 +4,9 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
-import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfileOwnerRecordV1Schema, PublicProfilePublishBodyV1Schema,
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfileOwnerRecordV1Schema, PublicProfilePublishBodyV1Schema, PublicProfileUpdateBodyV1Schema,
   type PublicProfileOwnerRecordV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import { projectPublicProfileMetadata } from '@happier-dev/protocol/account/projectPublicProfile';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
@@ -78,14 +79,14 @@ afterEach(async () => {
 
 async function openEditor(published: boolean, usage?: Readonly<{ eventCount: number;
   work?: Promise<ScmWorkEvidenceReadResponse> }>, lifecycle = false,
-  publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1) {
+  publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1, initialBio?: string) {
   const startMs = Date.parse('2026-10-20T00:00:00Z');
   const endMs = startMs + 86_400_000;
   const query = normalizeUsageQuery({ population: 'public_eligible_personal', period: { relative: '90days' },
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
     includeQuotaHistory: false, includeActivity: true, includeComparison: false });
   let record: PublicProfileOwnerRecordV1 | null = published ? {
-    state: 'published', policy, metadata: {}, projectSelections: [], query,
+    state: 'published', policy, metadata: initialBio ? { bio: initialBio } : {}, projectSelections: [], query,
     snapshot: { v: 1, computedAtMs: startMs, period: { startMs, endMs, timeZoneOffsetMinutes: 0 },
       coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {}, facts: { activeDays: 1 } },
     layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
@@ -202,7 +203,14 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
     return { body: { kind: 'updated', record } };
   } };
   harness.answer(serverId, 'POST /v1/account/public-profile/publish', write);
-  harness.answer(serverId, 'PUT /v1/account/public-profile/policy', write);
+  harness.answer(serverId, 'PUT /v1/account/public-profile/policy', { select: input => {
+    const { metadata, ...body } = PublicProfileUpdateBodyV1Schema.parse(input);
+    writes.push(input);
+    if (!record?.policy) throw new Error('Expected published profile');
+    record = PublicProfileOwnerRecordV1Schema.parse({ ...record, ...body,
+      metadata: projectPublicProfileMetadata(metadata ?? record.metadata ?? {}, record.policy) });
+    return { body: { kind: 'updated', record } };
+  } });
   harness.answer(serverId, 'DELETE /v1/account/public-profile', { select: () => {
     record = null;
     return { body: { kind: 'updated', record: null } };
@@ -233,6 +241,13 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
     ? expect(screen.getTextContent()).toContain(t('publicIdentity.profile.reasons.no_eligible_personal_usage'))
     : expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
   return { screen, writes, serverId, deliveries, batchRequests,
+    visitorMetadata: () => record?.policy ? projectPublicProfileMetadata(record.metadata ?? {}, record.policy) : null,
+    editBioOnB: async (bio: string) => {
+      if (!record) throw new Error('Expected published profile');
+      record = { ...record, metadata: { ...record.metadata, bio } };
+      await act(async () => publishHomeAccountChangeWake(serverId,
+        { t: 'account-change', changeKinds: ['account'], entityIds: ['public-profile'], sessionSystemRecords: [] }, 'socket'));
+    },
     unpublish: async () => {
       if (!actionExecution) throw new Error('Expected mounted Action Session');
       const outcome = await actionExecution.execute('account.public_profile.unpublish', {});
@@ -472,6 +487,50 @@ it('leaves the join date out of Preview when it is not shared, and keeps it for 
     expect(line()).toContain('2026');
     await screen.pressByTestIdAsync('public-profile-editor-mode:preview');
     expect(line()).toBe('Profile Home');
+  } finally { await screen.unmount(); }
+});
+
+it.each([false, true])('rebases B’s bio while preserving deliberate edits on A (%s)', async editOnA => {
+  const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, bio: true } };
+  const { screen, writes, visitorMetadata, editBioOnB } = await openEditor(true, undefined, false, true, policy, 'Original bio');
+  try {
+    await screen.pressByTestIdAsync('public-profile-editor-details');
+    const bio = () => screen.findByTestId('public-profile-details-bio');
+    expect(bio()?.props.value).toBe('Original bio');
+    if (editOnA) await act(async () => bio()?.props.onChangeText('A’s edited bio'));
+    await editBioOnB('B’s published bio');
+    if (!editOnA) await vi.waitFor(() => expect(bio()?.props.value).toBe('B’s published bio'));
+    else expect(bio()?.props.value).toBe('A’s edited bio');
+    await screen.pressByTestIdAsync('public-profile-details-period:year');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toHaveProperty('query.period.relative', 'year');
+    if (!editOnA) expect(writes[0]).not.toHaveProperty('metadata');
+    expect(visitorMetadata()?.bio).toBe(editOnA ? 'A’s edited bio' : 'B’s published bio');
+  } finally { await screen.unmount(); }
+});
+
+it('keeps a hidden bio in Details after first Publish and Apply', async () => {
+  const { screen, writes, visitorMetadata } = await openEditor(false, undefined, true);
+  try {
+    await screen.pressByTestIdAsync('public-profile-editor-details');
+    const bio = () => screen.findByTestId('public-profile-details-bio');
+    await act(async () => bio()?.props.onChangeText('A’s private bio'));
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-review-confirm')).not.toBeNull());
+    await screen.pressByTestIdAsync('public-profile-review-confirm');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-copy-link')).not.toBeNull());
+    expect(writes).toHaveLength(1);
+    expect(visitorMetadata()).not.toHaveProperty('bio');
+    expect(bio()?.props.value).toBe('A’s private bio');
+    await screen.pressByTestIdAsync('public-profile-details-period:year');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-undo')).not.toBeNull());
+    expect(visitorMetadata()).not.toHaveProperty('bio');
+    expect(bio()?.props.value).toBe('A’s private bio');
   } finally { await screen.unmount(); }
 });
 

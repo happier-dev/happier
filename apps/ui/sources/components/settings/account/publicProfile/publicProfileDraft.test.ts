@@ -39,6 +39,14 @@ describe('public profile draft', () => {
       .toEqual({ projects: [links[0]] });
   });
 
+  it('counts only shareable metadata toward Apply', () => {
+    const applied = record();
+    const draft = createPublicProfileDraft(applied, { layout });
+    const edited = { ...draft, metadata: { bio: 'A private draft' } };
+    expect(resolvePublicProfileDraftChanges(applied, edited).metadata).toBe(false);
+    expect(resolvePublicProfileDraftChanges(applied, setPublicProfileDraftField(edited, 'bio', true)).metadata).toBe(true);
+  });
+
   it('counts every field used by multi-field and repeated blocks without walking snapshot facts', () => {
     const presentations = [
       { kind: 'usage', widgetId: 'usage_period_summary', inputs: {} },
@@ -122,6 +130,7 @@ describe('public profile draft', () => {
     const selection = ScmCredentialFreeRepositorySelectorV1Schema.parse({ provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'happier-dev/happier', webUrl: 'https://github.com/happier-dev/happier', visibility: 'public' }, protocol: 'https' });
     const applied = record({ query: normalizeUsageQuery({ period: { relative: '30days' } }),
+      policy: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, bio: true, projects: true } },
       metadata: { bio: 'Building Happier.', projects: [{ label: 'happier-dev/happier', url: 'https://github.com/happier-dev/happier' }] },
       projectSelections: [selection] });
     const draft = createPublicProfileDraft(applied, { layout: { v: 1, items: [] } });

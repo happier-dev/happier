@@ -69,6 +69,8 @@ import {
   setPublicProfileDraftTheme,
   resolvePublicFieldPlacements,
   resolvePublicProfileDraftChanges,
+  reconcilePublicProfileDraft,
+  shareablePublicProfileDraftMetadata,
   type PublicProfileDraft,
   type PublicProfilePeriod,
 } from './publicProfileDraft';
@@ -168,7 +170,25 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const storePublished = usePublicProfileStorePublishedHost(read?.storePublished);
   const encryption = useAccountEncryptionMode();
   const singleColumn = !useWindowWidthAtLeast(HAPPIER_PUBLIC_PROFILE_HERO_METRICS.singleColumnBelowWidthPx);
-  const [privateDraft, setDraft] = React.useState<PublicProfileDraft | null>(null);
+  const [draftState, setDraftState] = React.useState<{
+    record: PublicProfileOwnerRecordV1 | null; draft: PublicProfileDraft | null;
+  }>({ record: null, draft: null });
+  const privateDraft = draftState.draft;
+  const setDraft = React.useCallback<React.Dispatch<React.SetStateAction<PublicProfileDraft | null>>>(update => {
+    setDraftState(current => {
+      const draft = typeof update === 'function' ? update(current.draft) : update;
+      return draft === current.draft ? current : { ...current, draft };
+    });
+  }, []);
+  if (read && (!privateDraft || draftState.record !== record)) {
+    setDraftState({ record, draft: reconcilePublicProfileDraft(privateDraft, draftState.record, record) });
+  }
+  const acknowledgeDraft = React.useCallback((next: PublicProfileOwnerRecordV1 | null, submitted: PublicProfileDraft) => {
+    setDraftState(current => ({
+      record: next, draft: reconcilePublicProfileDraft(current.draft, current.record, next, submitted),
+    }));
+    acknowledge(next);
+  }, [acknowledge]);
   // Placed widgets read the page's own public period, as visitors' numbers do.
   const areaPeriod = privateDraft?.period ?? createPublicProfileDraft(record, { layout: { v: 1, items: [] } }).period;
   const areaUsage = usePublicProfileUsageContext(areaPeriod);
@@ -208,18 +228,6 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   }, [record?.state]);
   const prepareLook = usePreparePublicProfileLook(serverId);
   const consent = usePublicProfileConsent({ record, draft, setDraft, execution, onAcknowledged: acknowledge });
-
-  // Consent acknowledgements preserve private placement/Look edits. Only Apply reseeds the edition.
-  const seeded = React.useRef(false);
-  React.useEffect(() => {
-    if (!read || seeded.current) return;
-    seeded.current = true;
-    setDraft(
-      createPublicProfileDraft(record, {
-        layout: { v: 1, items: [] },
-      }),
-    );
-  }, [read, record]);
 
   const query = publicProfileDraftQuery({ period: areaPeriod });
   const previewMetadata = React.useMemo(() => draft ? draftPreviewMetadata(draft, record) : {}, [draft?.metadata, record]);
@@ -453,7 +461,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       const preparedAppearance = appearance ?? previewAppearance(draft, appliedAppearance);
       const outcome = publishing
         ? await execution.execute('account.public_profile.publish', {
-            intent: 'publish', policy: draft.policy, metadataSelection: draft.metadata, query,
+            intent: 'publish', policy: draft.policy, metadataSelection: shareablePublicProfileDraftMetadata(draft), query,
             layout: candidate.selection, appearance: preparedAppearance,
           }, {
             ...(previewAdmission.current?.queryKey === queryKey
@@ -472,15 +480,14 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           })
         : await execution.execute('account.public_profile.update', {
             ...(changed.layout ? { layout: candidate.selection } : {}), ...(appearance ? { appearance } : {}),
-            ...(changed.metadata ? { metadataSelection: draft.metadata } : {}), ...(changed.period ? { query } : {}),
+            ...(changed.metadata ? { metadataSelection: shareablePublicProfileDraftMetadata(draft) } : {}), ...(changed.period ? { query } : {}),
           });
       if (!outcome.ok) {
         if (!isActionApprovalDeclinedErrorCode(outcome.errorCode)) setNotice(publicProfileMutationNotice(outcome));
         return;
       }
       const outcomeNotice = settlePublicProfileMutation(outcome.result, (record, omittedCount) => {
-        seeded.current = false;
-        acknowledge(record);
+        acknowledgeDraft(record, draft);
         setOmittedPrivateProjectCount(omittedCount);
       });
       if (outcomeNotice) setNotice(outcomeNotice);
@@ -511,7 +518,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     execution,
     query,
     appliedAppearance,
-    acknowledge,
+    acknowledgeDraft,
     reload,
   ]);
 
@@ -522,7 +529,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   }, [execution]);
   const undo = React.useCallback(async () => {
     const prior = undoable;
-    if (!prior) return;
+    if (!prior || !draft) return;
     setSubmitting(true);
     try {
       const outcome = await execution.execute('account.public_profile.update', prior);
@@ -532,8 +539,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       }
       setUndoable(null);
       const undoNotice = settlePublicProfileMutation(outcome.result, record => {
-        seeded.current = false;
-        acknowledge(record);
+        acknowledgeDraft(record, draft);
       });
       if (undoNotice) setNotice(undoNotice);
       else setNotice(t('publicIdentity.editor.undone'), 'success');
@@ -544,7 +550,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     } finally {
       setSubmitting(false);
     }
-  }, [undoable, execution, acknowledge, reload]);
+  }, [undoable, draft, execution, acknowledgeDraft, reload]);
 
   if (state.kind === 'failed') {
     return (
