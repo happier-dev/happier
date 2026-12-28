@@ -1401,7 +1401,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     return (
         <ToolSectionView>
             <View testID="ask-user-question" style={styles.container}>
-                {input.title ? (
+                {input?.title ? (
                     <View style={styles.headerChip}>
                         <ToolFindText messageId={messageId} blockId="tool-question-title" text={input.title} style={styles.headerText} />
                     </View>
