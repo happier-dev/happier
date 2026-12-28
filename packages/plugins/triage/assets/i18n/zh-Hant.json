@@ -325,6 +325,7 @@
   "plugins.triage.surface.view.list": "清單",
   "plugins.triage.surface.view.board": "看板",
   "plugins.triage.surface.window.loaded": "已載入 {count} 項",
+  "plugins.triage.surface.window.sortFallback": "由於無法按日期排序，來自 {names} 的項目會依一般順序顯示。",
   "plugins.triage.surface.window.complete": "已全部載入",
   "plugins.triage.surface.window.more": "{names} 可能還有更多",
   "plugins.triage.surface.detail.fixPr.title": "修復拉取請求",

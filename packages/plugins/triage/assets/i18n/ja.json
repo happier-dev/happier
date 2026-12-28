@@ -325,6 +325,7 @@
   "plugins.triage.surface.view.list": "リスト",
   "plugins.triage.surface.view.board": "ボード",
   "plugins.triage.surface.window.loaded": "{count} 件読み込み済み",
+  "plugins.triage.surface.window.sortFallback": "日付順に並べ替えられないため、{names} の項目は通常の順序で表示されます。",
   "plugins.triage.surface.window.complete": "すべて読み込み済み",
   "plugins.triage.surface.window.more": "{names} にはさらにある可能性があります",
   "plugins.triage.surface.detail.fixPr.title": "修正プルリクエスト",

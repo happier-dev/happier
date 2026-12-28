@@ -39,7 +39,7 @@ import {
 } from './listWindow.js';
 import { retainTriageObservation, retainTriageProjectionArray, retainTriageProjectionValue } from './listWindowReconciliation.js';
 import { projectTriageEntrySearchText } from './entrySearch.js';
-import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { isTriageSourceSortFallbackV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
 import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
 
@@ -1552,7 +1552,11 @@ export function createTriageListWindowStore(deps: Readonly<{
         const firstUnvisitedSourceIndex = (windowsRequested - 1) * MAX_TRIAGE_LIST_WINDOW_ROWS_V1;
         const appendSourceInstanceIds = cycleWasAppend
             ? lens.sort !== undefined
-                ? availableSourceInstanceIds.filter(id => continuations.has(id) || lanes.get(id)?.lane.exhausted !== true)
+                ? availableSourceInstanceIds.filter(id => {
+                    if (continuations.has(id)) return true;
+                    const lane = lanes.get(id)?.lane;
+                    return lane === undefined || (!lane.exhausted && !isTriageSourceSortFallbackV1(lane.health));
+                })
                 : [...new Set([
                 // A page with more configured connections than rows resumes the
                 // next configured slice before deepening an earlier lane. The

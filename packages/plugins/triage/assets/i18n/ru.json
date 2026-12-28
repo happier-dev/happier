@@ -325,6 +325,7 @@
   "plugins.triage.surface.view.list": "Список",
   "plugins.triage.surface.view.board": "Доска",
   "plugins.triage.surface.window.loaded": "Загружено: {count}",
+  "plugins.triage.surface.window.sortFallback": "Записи из {names} показаны в обычном порядке, поскольку сортировка по дате недоступна.",
   "plugins.triage.surface.window.complete": "полностью",
   "plugins.triage.surface.window.more": "У {names} может быть больше",
   "plugins.triage.surface.detail.fixPr.title": "Исправляющий pull request",

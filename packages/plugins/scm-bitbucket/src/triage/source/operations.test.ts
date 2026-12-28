@@ -1391,6 +1391,63 @@ it('discovers workspaces through Account registration and selected credentials o
 
 
 describe('Bitbucket source-global field ordering', () => {
+  it('uses the ordinary walk when a large workspace cannot return a sorted first page or its continuation', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const row = (id: number) => ({
+      ...pageOne.values[0], id, created_on: new Date(Date.UTC(2026, 7, id)).toISOString(),
+    });
+    const repositories = Array.from({ length: 800 }, (_, index) => ({
+      ...repositoriesPage.values[0], uuid: `{1a2b3c4d-5e6f-4071-8293-${String(index).padStart(12, '0')}}`,
+    }));
+    const { http, requests } = createHttpStub((url) => {
+      const query = new URL(url).searchParams;
+      const page = Number(query.get('page') ?? 1);
+      if (url.includes('/2.0/user')) return { body: currentUser };
+      if (url.includes('/repositories/') && !url.includes('/pullrequests')) {
+        const offset = (page - 1) * 100;
+        return { body: { values: repositories.slice(offset, offset + 100),
+          ...(offset + 100 < repositories.length ? { next: pageUrl(url, page + 1) } : {}) } };
+      }
+      if (url.includes('/repositories/') && url.includes('/pullrequests')) {
+        const late = decodeURIComponent(new URL(url).pathname).includes(repositories.at(-1)!.uuid);
+        return { body: { values: late ? reviewPage.values : [] } };
+      }
+      if (url.includes('/pullrequests/')) {
+        if (query.has('sort')) return { body: { values: Array.from({ length: 10 }, (_, index) => row(index + 1)) } };
+        return page === 1
+          ? { body: { values: Array.from({ length: 10 }, (_, index) => row(10 - index)), next: pageUrl(url, 2) } }
+          : { body: { values: [row(11), row(12)] } };
+      }
+      return undefined;
+    });
+    const runtime = createRuntime(connectedAccounts, http);
+    const input = { v: 1 as const, instance: configuredInstance(), sort: { field: 'created', direction: 'asc' } as const };
+    const first = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+      ...input, page: { kind: 'initial', limit: 10 },
+    }));
+    expect(first).toMatchObject({ kind: 'page', evidence: { kind: 'partial',
+      failure: { class: 'unsupportedContract', code: 'sort-field-unsupported' } } });
+    if (first.kind !== 'page') throw new Error('ordinary first page did not return a continuation');
+    expect(first.observations.map((observation) => observation.localRef.entryId)).toEqual(
+      Array.from({ length: 10 }, (_, index) => String(10 - index)),
+    );
+    const sortedRequests = requests.filter((request) => new URL(request.url).searchParams.has('sort')).length;
+    expect(sortedRequests).toBeGreaterThan(0);
+    const second = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+      ...input, page: { kind: 'continuation', continuation: first.continuation },
+    }));
+    expect(second).toMatchObject({ evidence: { kind: 'partial',
+      failure: { class: 'unsupportedContract', code: 'sort-field-unsupported' } } });
+    if (second.kind !== 'page') throw new Error('ordinary continuation did not reach the repository walk');
+    expect(second.observations.map((observation) => observation.localRef.entryId)).toEqual(['11', '12']);
+    const last = TriageScanResultV1Schema.parse(await scanBitbucketSource(runtime, {
+      ...input, page: { kind: 'continuation', continuation: second.continuation },
+    }));
+    if (last.kind === 'failed') throw new Error('ordinary repository continuation was refused');
+    expect(last.observations.map((observation) => observation.localRef.entryId)).toContain('5421');
+    expect(requests.filter((request) => new URL(request.url).searchParams.has('sort'))).toHaveLength(sortedRequests);
+  });
+
   it.each([['updated', 'desc'], ['updated', 'asc'], ['created', 'desc'], ['created', 'asc']] as const)('merges native %s %s lane heads and retains the rest across source pages', async (field, direction) => {
     const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
     const row = (id: number, day: number) => ({ ...pageOne.values[0], id, created_on: new Date(Date.UTC(2026, 7, day)).toISOString(), updated_on: new Date(Date.UTC(2026, 7, day)).toISOString() });

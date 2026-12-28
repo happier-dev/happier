@@ -325,6 +325,7 @@
   "plugins.triage.surface.view.list": "Liste",
   "plugins.triage.surface.view.board": "Tableau",
   "plugins.triage.surface.window.loaded": "{count} chargés",
+  "plugins.triage.surface.window.sortFallback": "Les entrées de {names} sont affichées dans leur ordre habituel, car le tri par date est indisponible.",
   "plugins.triage.surface.window.complete": "complet",
   "plugins.triage.surface.window.more": "Peut-être plus dans {names}",
   "plugins.triage.surface.detail.fixPr.title": "Pull request de correction",

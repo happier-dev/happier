@@ -326,6 +326,7 @@
   "plugins.triage.surface.view.list": "List",
   "plugins.triage.surface.view.board": "Board",
   "plugins.triage.surface.window.loaded": "{count} loaded",
+  "plugins.triage.surface.window.sortFallback": "Entries from {names} are shown in their usual order because date sorting is unavailable.",
   "plugins.triage.surface.window.complete": "complete",
   "plugins.triage.surface.window.more": "{names} may have more",
   "plugins.triage.surface.detail.fixPr.title": "Fix pull request",

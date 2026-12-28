@@ -1,5 +1,5 @@
 import { BITBUCKET_NATIVE_SORT_FIELDS, type BitbucketFieldSort } from '../sort.js';
-import { decodeTriagePagingTokenV1, encodeTriagePagingTokenV1, TriageSourceScanObservationV1Schema, type TriageScanInputV1, type TriageScanResultV1, type TriageSourceScanObservationV1, } from '@happier-dev/triage-protocol/v1';
+import { decodeTriagePagingTokenV1, encodeTriagePagingTokenV1, TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1, TriageSourceScanObservationV1Schema, type TriageScanInputV1, type TriageScanResultV1, type TriageSourceScanObservationV1, } from '@happier-dev/triage-protocol/v1';
 import { advanceCursorCycleWalkV1, readCursorCycleProbeV1, type CursorCycleProbeV1 } from '@happier-dev/triage-sources/runtime';
 import type { BitbucketTriageApiClient } from '../apiClient.js';
 import { matchesBitbucketCollectionRoute, readBitbucketApiUrl } from '../apiUrl.js';
@@ -108,14 +108,14 @@ export async function scanSortedBitbucketSource(input: Readonly<{
     client: BitbucketTriageApiClient;
     scan: TriageScanInputV1;
     sort: BitbucketFieldSort;
-    continuationScope: string;
+    scope: string;
     workspaceUuid: string;
     accountUuid: string;
     signal?: AbortSignal;
 }>): Promise<TriageScanResultV1> {
     const failed = (failure: BitbucketTriageFailure): TriageScanResultV1 => ({ kind: 'failed', failure: toTriageSourceFailure(failure) });
     const invalid = () => failed(createBitbucketFailure('unsupportedContract', 'continuation-not-issued'));
-    const scope = JSON.stringify([input.continuationScope, input.sort.field, input.sort.direction]);
+    const { scope } = input;
     const seed = (repositoryUuid: string | null, limit: number) => sortedUrl(repositoryUuid === null
         ? buildBitbucketAuthoredLaneUrl({ workspaceUuid: input.workspaceUuid, accountUuid: input.accountUuid })
         : buildBitbucketRepositoryReviewLaneUrl({ workspaceUuid: input.workspaceUuid, repositoryUuid }), input.sort, Math.min(limit, BITBUCKET_MAX_PULL_REQUEST_PAGE_LENGTH));
@@ -342,6 +342,8 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         })),
     } : null;
     const token = serializableFrontier !== null ? encodeTriagePagingTokenV1(serializableFrontier) : null;
+    if (input.scan.page.kind === 'initial' && observations.length === 0 && open && token === null)
+        return failed(createBitbucketFailure('unsupportedContract', TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1));
     const reason = open && token === null ? 'continuation-unavailable' : BITBUCKET_WALK_HEALTH_REASONS.find((candidate) => health.has(candidate));
     const evidence = reason !== undefined ? { kind: 'partial' as const, reason } : open ? { kind: 'partial' as const, reason: 'projection-budget' } : { kind: 'walkFinished' as const };
     return token === null ? { kind: 'complete', observations, evidence } : { kind: 'page', observations, evidence, continuation: { v: 1, token } };

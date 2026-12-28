@@ -325,6 +325,7 @@
   "plugins.triage.surface.view.list": "Lista",
   "plugins.triage.surface.view.board": "Tablica",
   "plugins.triage.surface.window.loaded": "Wczytano: {count}",
+  "plugins.triage.surface.window.sortFallback": "Wpisy z {names} są wyświetlane w zwykłej kolejności, ponieważ sortowanie według daty jest niedostępne.",
   "plugins.triage.surface.window.complete": "komplet",
   "plugins.triage.surface.window.more": "Może być więcej w {names}",
   "plugins.triage.surface.detail.fixPr.title": "Pull request z poprawką",

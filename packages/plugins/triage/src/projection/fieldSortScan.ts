@@ -1,5 +1,6 @@
 import { deriveTriageConfiguredSourceInstanceDigestV1 } from '@happier-dev/triage-sources/runtime';
 import {
+    isTriageSourceSortFallbackV1,
     type TriageListSortV1,
     type TriageScanContinuationV1,
     type TriageScanResultV1,
@@ -121,7 +122,8 @@ export async function runTriageFieldSortedScanPass(input: TriageScanPassInputV1,
         if (aborted()) break;
         // Without an unfinished source's head, no other head is known to be
         // next. A healthy advancing empty page can resume; errors cannot.
-        const missing = states.filter(state => state.consumed === state.observations.length && !state.settled.exhausted);
+        const missing = states.filter(state => state.consumed === state.observations.length
+            && !state.settled.exhausted && !isTriageSourceSortFallbackV1(state.settled.health));
         if (missing.some(state => state.next === undefined)) {
             blocked = true;
             break;
@@ -129,6 +131,7 @@ export async function runTriageFieldSortedScanPass(input: TriageScanPassInputV1,
         if (missing.length > 0) break;
         let next: SortedLane | undefined;
         for (const state of states) {
+            if (isTriageSourceSortFallbackV1(state.settled.health)) continue;
             const head = state.observations[state.consumed];
             if (head !== undefined && (next === undefined || compareHeads(head, next.observations[next.consumed]!, sort) < 0)) next = state;
         }
@@ -137,10 +140,19 @@ export async function runTriageFieldSortedScanPass(input: TriageScanPassInputV1,
         next.consumed += 1;
     }
 
+    // Keep an ordinary lane's provider order outside the date merge. A missing
+    // date-sorted head can hold other date-sorted rows, but never these rows.
+    if (!blocked && !aborted()) for (const state of states) {
+        if (!isTriageSourceSortFallbackV1(state.settled.health)) continue;
+        const end = Math.min(state.observations.length, state.consumed + input.observationBudget - observations.length);
+        observations.push(...state.observations.slice(state.consumed, end));
+        state.consumed = end;
+    }
+
     // The last emitted row can empty an unfinished lane exactly at the result
     // boundary. It still cannot disappear from a later sorted continuation.
     blocked ||= states.some(state => state.consumed === state.observations.length
-        && !state.settled.exhausted && state.next === undefined);
+        && !state.settled.exhausted && state.next === undefined && !isTriageSourceSortFallbackV1(state.settled.health));
     const stopped: TriageScanPassStopV1[] = [];
     if (!aborted() && !blocked) for (const state of states) {
         const remaining = state.observations.length - state.consumed;

@@ -1,6 +1,7 @@
-import type {
-    TriageSourceFailureV1,
-    TriageSourceInstanceRefV1,
+import {
+    isTriageSourceSortFallbackV1,
+    type TriageSourceFailureV1,
+    type TriageSourceInstanceRefV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageListLaneV1 } from './listWindow.js';
@@ -173,8 +174,10 @@ export function projectTriageUnreadableSourceHealth(
 export function readTriageLaneFailure(
     lane: TriageListLaneV1 | undefined,
 ): TriageSourceFailureV1 | null {
-    return lane?.health.kind === 'failed' || lane?.health.kind === 'partial'
-        ? lane.health.failure ?? null : null;
+    const health = lane?.health;
+    if (health?.kind === 'failed') return health.failure;
+    if (health?.kind === 'partial' && !isTriageSourceSortFallbackV1(health)) return health.failure ?? null;
+    return null;
 }
 
 export function projectTriageFailedSourceHealth(

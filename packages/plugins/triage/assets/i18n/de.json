@@ -325,6 +325,7 @@
   "plugins.triage.surface.view.list": "Liste",
   "plugins.triage.surface.view.board": "Board",
   "plugins.triage.surface.window.loaded": "{count} geladen",
+  "plugins.triage.surface.window.sortFallback": "Die Einträge aus {names} werden in ihrer üblichen Reihenfolge angezeigt, da keine Sortierung nach Datum möglich ist.",
   "plugins.triage.surface.window.complete": "vollständig",
   "plugins.triage.surface.window.more": "Möglicherweise mehr in {names}",
   "plugins.triage.surface.detail.fixPr.title": "Fix-Pull-Request",

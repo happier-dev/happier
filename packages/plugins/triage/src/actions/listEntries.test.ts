@@ -476,6 +476,54 @@ describe('the aggregate list coverage claim', () => {
         expect(result.configuredSources[0]?.sortFields).toEqual(['created']);
         expect([...result.window.rows, ...next.window.rows].map(row => row.entryRef.entryId)).toEqual(['1', '2', '3', '4']);
     });
+    it('continues reading a date-sorted source beside a source that can only return ordinary order', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const ids = [INSTANCE_ID, SECOND_INSTANCE_ID];
+        for (const [index, sourceInstanceId] of ids.entries()) control.sourceInstances.seed(toCorpusStoredValue(configuredRow({
+            instanceTag: paddedInstanceTag(String(index)), sourceInstanceId, configuredAtMs: 1,
+        })));
+        const sort = { field: 'created', direction: 'asc' } as const;
+        const admitted = { ...ADMITTED_SOURCE, descriptor: { ...ADMITTED_SOURCE.descriptor,
+            sortFields: ['created'] as const, minimumScanPageSize: 2 } };
+        const deps = { sourceInstances: collections.sourceInstances, readSourceSnapshot: async () => ({ contributions: [admitted] }),
+            nowMs: () => 1000, executeScan: (async (_operation, input) => {
+                const ordinary = input.instance.instance.sourceInstanceId === SECOND_INSTANCE_ID;
+                const initial = input.page.kind === 'initial';
+                const ids = ordinary ? ['8', '2'] : initial ? ['1'] : ['3', '4'];
+                const observations = ids.map(id => ({
+                    kind: 'present' as const, localRef: { kindId: 'pull-request', collisionScope: 'repo', entryId: id },
+                    locator: testkitLocator(), snapshot: testkitSnapshot({ createdAtMs: Number(id) }),
+                    sourceUpdatedAtMs: Number(id), viewer: testkitViewer(),
+                }));
+                if (ordinary) return { kind: 'complete' as const, observations, evidence: { kind: 'partial' as const,
+                    reason: 'sort-field-unsupported', failure: { class: 'unsupportedContract' as const, code: 'sort-field-unsupported' } } };
+                if (initial) return { kind: 'page' as const, observations, evidence: { kind: 'partial' as const, reason: 'more-pages' },
+                    continuation: { v: 1 as const, token: 'next-created' } };
+                expect(input.page.continuation.token).toBe('next-created');
+                expect(input.sort).toEqual(sort);
+                return { kind: 'complete' as const, observations, evidence: { kind: 'walkFinished' as const } };
+            }) satisfies TriageAdmittedOperationExecutorV1 };
+        const input: TriageListEntriesInputV1 = { v: 1,
+            sources: await selectTestkitConfiguredSources(ids, collections.sourceInstances), limit: 2, order: 'newest', sort };
+        const first = TriageListEntriesResultV1Schema.parse(await listTriageEntries(input, deps));
+        const firstStops = first.window.continuations ?? [];
+        expect(firstStops).toHaveLength(2);
+        expect(first.window.rows.map(row => row.entryRef.entryId)).toEqual(['1', '8']);
+        expect(first.window.lanes.find(lane => lane.sourceInstanceId === SECOND_INSTANCE_ID)?.health)
+            .toMatchObject({ kind: 'partial', failure: { code: 'sort-field-unsupported' } });
+        const second = TriageListEntriesResultV1Schema.parse(await listTriageEntries({ ...input, resume: firstStops }, deps));
+        expect(second.window.rows.map(row => row.entryRef.entryId)).toEqual(['3', '4']);
+        const active = second.window.continuations ?? [];
+        const third = TriageListEntriesResultV1Schema.parse(await listTriageEntries({
+            ...input, sources: { kind: 'selected', sourceInstances: input.sources.kind === 'selected'
+                ? input.sources.sourceInstances.filter(source => active.some(lane => lane.sourceInstanceId === source.sourceInstanceId))
+                : [] },
+            resume: active,
+        }, deps));
+        expect(third.window.rows.map(row => row.entryRef.entryId)).toEqual(['2']);
+        expect(third.window.continuations ?? []).toHaveLength(0);
+    });
+
     it('does not query sources when the selected capability intersection excludes the requested field', async () => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue(configuredRow({ instanceTag: paddedInstanceTag('u'),

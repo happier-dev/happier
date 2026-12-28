@@ -28,6 +28,23 @@ describe('the list footer beside a source failure', () => {
   it('leaves a connection that failed to the page\'s one failure line', () => {
     expect(statement('failed')).toEqual(['2 loaded']);
   });
+  it('tells the reader which source is using ordinary order even if no rows were loaded', () => {
+    const source = { pluginId: 'bitbucket', localId: 'forge' };
+    const seen: (string | number | undefined)[] = [];
+    readTriageWindowStatementV1({
+      loadedCount: 0, window: { coverage: 'partial', lanes: [{
+        sourceInstanceId: 'a', source, exhausted: false,
+        health: { kind: 'partial', reason: 'sort-field-unsupported',
+          failure: { class: 'unsupportedContract', code: 'sort-field-unsupported' } },
+      }] }, configuredSources: [{ sourceInstanceId: 'a', source, displayLabel: 'Work account' }],
+      entries: { title: '', description: '', tone: 'neutral', busy: false },
+      text: (key, fallback, values) => {
+        if (key === 'plugins.triage.surface.window.sortFallback') seen.push(values?.names);
+        return text(key, fallback, values);
+      },
+    });
+    expect(seen).toEqual(['Work account']);
+  });
   it('still says a healthy read stopped short, which nothing else states', () => {
     expect(statement('healthy')).toEqual(['2 loaded', 'Some entries could not be reached']);
   });

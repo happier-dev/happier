@@ -3,6 +3,7 @@ import { scanSortedBitbucketSource } from './sortedScan.js';
 import { matchesBitbucketCollectionRoute } from '../apiUrl.js';
 import {
   isTriageSourceConnectedAccountInstanceV1,
+  TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1,
   type TriageScanInputV1,
   type TriageScanResultV1,
   type TriageSourceScanEvidenceV1,
@@ -169,8 +170,11 @@ export async function scanBitbucketSource(
     input.instance,
     configuration.workspaceUuid,
   );
-  const started = input.sort === undefined ? readScanStart(input, continuationScope) : null;
-  if (started !== null && !started.ok) return failed(started.failure);
+  const sort = input.sort;
+  const ordinaryScope = sort === undefined ? continuationScope
+    : JSON.stringify([continuationScope, sort.field, sort.direction]);
+  let started = sort === undefined || input.page.kind === 'continuation' ? readScanStart(input, ordinaryScope) : null;
+  if (sort === undefined && started !== null && !started.ok) return failed(started.failure);
 
   const authorized = await createAuthorizedBitbucketClient(runtime, {
     purpose: input.instance.binding.purpose,
@@ -187,11 +191,18 @@ export async function scanBitbucketSource(
   });
   if (!viewer.ok) return failed(viewer.failure);
 
-  if (input.sort !== undefined) {
-    if (!isBitbucketSortField(input.sort.field)) return failed(createBitbucketFailure('unsupportedContract', 'sort-field-unsupported'));
-    return scanSortedBitbucketSource({ client: authorized.client, scan: input, sort: { ...input.sort, field: input.sort.field }, continuationScope,
-      workspaceUuid: configuration.workspaceUuid, accountUuid: viewer.viewer.accountUuid,
-      ...(runtime.signal === undefined ? {} : { signal: runtime.signal }) });
+  const sortUnsupported = createBitbucketFailure('unsupportedContract', TRIAGE_SOURCE_SORT_UNSUPPORTED_CODE_V1);
+  if (sort !== undefined) {
+    if (!isBitbucketSortField(sort.field)) return failed(sortUnsupported);
+    // An ordinary cursor issued under this sort resumes the same ordinary walk.
+    // Sorted cursors use a different grammar and remain with the sorted owner.
+    if (!started?.ok) {
+      const sorted = await scanSortedBitbucketSource({ client: authorized.client, scan: input, sort: { ...sort, field: sort.field }, scope: ordinaryScope,
+        workspaceUuid: configuration.workspaceUuid, accountUuid: viewer.viewer.accountUuid,
+        ...(runtime.signal === undefined ? {} : { signal: runtime.signal }) });
+      if (sorted.kind !== 'failed' || sorted.failure.code !== sortUnsupported.code) return sorted;
+      started = readScanStart(input, ordinaryScope);
+    }
   }
   if (started === null || !started.ok) return failed(createBitbucketFailure('unsupportedContract', 'continuation-not-issued'));
   const start = started.start;
@@ -311,10 +322,10 @@ export async function scanBitbucketSource(
     workspaceUuid,
     accountUuid,
   })
-    ? encodeBitbucketScanContinuation(continuationFrontier, continuationScope)
+    ? encodeBitbucketScanContinuation(continuationFrontier, ordinaryScope)
     : null;
 
-  const evidence = resolveScanEvidence({
+  const walkEvidence = resolveScanEvidence({
     walkHealth: outcome.walkHealth,
     omittedItemCount,
     projectionBudget: outcome.projectionBudget,
@@ -323,6 +334,10 @@ export async function scanBitbucketSource(
     continuationUnavailable: outcome.walkOpen && continuation === null,
   });
 
+  const evidence: TriageSourceScanEvidenceV1 = sort === undefined ? walkEvidence : {
+    ...(walkEvidence.kind === 'partial' ? walkEvidence : { kind: 'partial', reason: sortUnsupported.code }),
+    failure: toTriageSourceFailure(sortUnsupported),
+  };
   return continuation === null
     ? { kind: 'complete', observations, evidence }
     : { kind: 'page', observations, evidence, continuation };
