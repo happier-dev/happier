@@ -1,4 +1,4 @@
-import { AutomationReplyHandoffDispatchRequestV1Schema, AutomationReplyHandoffDispatchResultV1Schema, type AutomationReplyHandoffDispatchResultV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationReplyHandoffDispatchRequestV1Schema, AutomationReplyHandoffDispatchResultV1Schema, type AutomationReplyHandoffDispatchRequestV1, type AutomationReplyHandoffDispatchResultV1 } from '@happier-dev/protocol/automations/event';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { warn } from "@/utils/logging/log";
 import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
@@ -16,7 +16,7 @@ import {
 const AUTOMATION_REPLY_HANDOFF_DATABASE_RECOVERY_MS = 10_000;
 
 export type AutomationReplyHandoffDispatcher = (
-    request: unknown,
+    request: AutomationReplyHandoffDispatchRequestV1,
 ) => Promise<AutomationReplyHandoffDispatchResultV1 | Readonly<{ kind: "outcome_uncertain" }>>;
 
 export type AutomationReplyHandoffWorkerPassResult = Readonly<{

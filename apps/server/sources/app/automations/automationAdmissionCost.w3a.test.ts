@@ -572,7 +572,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         expect(scopedLockUpdateManyCalls).toBe(1);
     });
 
-    it("W3-03: parses templateCiphertext once per automation in a batch and omits 6 large blob columns on rejoin probe", async () => {
+    it("W3-03: parses templateCiphertext once per automation in a batch and omits large blob columns on rejoin probe", async () => {
         vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
         const templateCiphertext = makeWorkflowTemplateCiphertext();
         const machineBoundary = createMachineAdmissionPersistenceBoundary("acc-1");
@@ -651,6 +651,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                 "triggerEvidenceEnvelope",
                 "executionInputEnvelope",
                 "resultEnvelope",
+                "resultEnvelopeBytes",
                 "replyContextEnvelope",
                 "summaryCiphertext",
             ]) {

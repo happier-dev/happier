@@ -5,6 +5,7 @@ import { z } from 'zod/mini';
 import {
     AutomationReplyHandoffDispatchRequestV1Schema,
     AutomationReplyHandoffDispatchResultV1Schema,
+    type AutomationReplyHandoffDispatchRequestV1,
     type AutomationReplyHandoffDispatchResultV1,
 } from '@happier-dev/protocol/automations/event';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -158,7 +159,7 @@ export function createWorkerSocketClient(paths: readonly string[]) {
 
 export function startAutomationWorkerSocket(
     path: string, api: Omit<AutomationWorkerRuntime, 'dispatchReplyHandoff'> & {
-        dispatchReplyHandoff: (request: unknown) => Promise<AutomationReplyHandoffDispatchResultV1>;
+        dispatchReplyHandoff: (request: AutomationReplyHandoffDispatchRequestV1) => Promise<AutomationReplyHandoffDispatchResultV1>;
     },
 ) {
     const forward = api.forwardManagedPluginWebhook;
@@ -191,10 +192,8 @@ export function connectAutomationWorkerRuntime(paths: readonly string[], signal?
             return { state: parsed.data.state, machineIds: new Set(parsed.data.machineIds),
                 ...(machineIds === undefined ? {} : { queriedMachineIds: new Set(machineIds) }) };
         },
-        dispatchReplyHandoff: async raw => {
-            const input = AutomationReplyHandoffDispatchRequestV1Schema.safeParse(raw);
-            if (!input.success) return { kind: 'unavailable', code: 'invalidRequest' };
-            const reply = await call({ kind: 'replyHandoff', input: input.data }, signal);
+        dispatchReplyHandoff: async input => {
+            const reply = await call({ kind: 'replyHandoff', input }, signal);
             if (reply.kind === 'unavailable') return { kind: 'unavailable', code: 'targetUnavailable' };
             if (reply.kind === 'outcome_uncertain') return reply;
             const parsed = AutomationReplyHandoffDispatchResultV1Schema.safeParse(reply.value);

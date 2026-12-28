@@ -253,6 +253,7 @@ const {
     triggerEvidenceEnvelope: _triggerEvidenceEnvelope,
     executionInputEnvelope: _executionInputEnvelope,
     resultEnvelope: _resultEnvelope,
+    resultEnvelopeBytes: _resultEnvelopeBytes,
     replyContextEnvelope: _replyContextEnvelope,
     summaryCiphertext: _summaryCiphertext,
     ...automationRunRejoinProjection
