@@ -21302,7 +21302,7 @@ settingsSession: {
         noAgent: "Abrir prepara los archivos. Ningún agente se inicia hasta que empieces una sesión.",
         setupDisclosure: "Los comandos de configuración esperan tu aprobación.",
         githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub está limitando las solicitudes. Vuelve a intentarlo después de ${time}.`,
-        githubRateLimited: "GitHub está limitando las solicitudes. Vuelve a intentarlo en unos minutos.",
+        githubRateLimited: "El servicio que aloja el código, como GitHub, está limitando las solicitudes. Vuelve a intentarlo en unos minutos.",
         githubConnectHint: "Conecta una cuenta de GitHub para usar su cuota de solicitudes.",
         online: "En línea",
         checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `1 copia de ${source} aquí` : `${count} copias de ${source} aquí`),

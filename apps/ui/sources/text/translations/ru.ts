@@ -21249,7 +21249,7 @@ settingsSession: {
         noAgent: "Открытие готовит файлы. Агент не запустится, пока вы не начнёте сессию.",
         setupDisclosure: "Команды настройки ждут вашего одобрения.",
         githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub сейчас ограничивает запросы. Повторите попытку после ${time}.`,
-        githubRateLimited: "GitHub сейчас ограничивает запросы. Повторите попытку через несколько минут.",
+        githubRateLimited: "Сервис, где хранится код, например GitHub, сейчас ограничивает запросы. Повторите попытку через несколько минут.",
         githubConnectHint: "Подключите аккаунт GitHub, чтобы использовать его квоту запросов.",
         online: "В сети",
         checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `Здесь 1 копия ${source}` : `Копий ${source} здесь: ${count}`),

@@ -20931,7 +20931,7 @@ settingsSession: {
         noAgent: "打开只会准备文件。在你开始会话之前不会启动任何智能体。",
         setupDisclosure: "设置命令会等待你的批准。",
         githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub 目前正在限制请求。请在 ${time} 之后重试。`,
-        githubRateLimited: "GitHub 目前正在限制请求。请几分钟后再试。",
+        githubRateLimited: "托管代码的服务（例如 GitHub）目前正在限制请求。请几分钟后再试。",
         githubConnectHint: "连接 GitHub 账号以使用该账号的请求配额。",
         online: "在线",
         checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `此处有 1 个 ${source} 检出` : `此处有 ${count} 个 ${source} 检出`),

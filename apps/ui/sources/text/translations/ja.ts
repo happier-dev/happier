@@ -21220,7 +21220,7 @@ settingsSession: {
         noAgent: "開くとファイルが準備されます。セッションを始めるまでエージェントは起動しません。",
         setupDisclosure: "セットアップコマンドはあなたの承認を待ちます。",
         githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub が現在リクエストを制限しています。${time}以降に再試行してください。`,
-        githubRateLimited: "GitHub が現在リクエストを制限しています。数分後に再試行してください。",
+        githubRateLimited: "コードをホストするサービス（GitHub など）が現在リクエストを制限しています。数分後に再試行してください。",
         githubConnectHint: "GitHub アカウントを接続すると、そのアカウントのリクエスト枠を利用できます。",
         online: "オンライン",
         checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `ここに ${source} のチェックアウトが 1 件` : `ここに ${source} のチェックアウトが ${count} 件`),

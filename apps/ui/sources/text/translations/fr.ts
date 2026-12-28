@@ -21184,7 +21184,7 @@ settingsSession: {
         noAgent: "L’ouverture prépare les fichiers. Aucun agent ne démarre tant que tu ne lances pas de session.",
         setupDisclosure: "Les commandes de configuration attendent ton approbation.",
         githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub limite les requêtes pour le moment. Réessaie après ${time}.`,
-        githubRateLimited: "GitHub limite les requêtes pour le moment. Réessaie dans quelques minutes.",
+        githubRateLimited: "Le service qui héberge le code, comme GitHub, limite les requêtes pour le moment. Réessaie dans quelques minutes.",
         githubConnectHint: "Connecte un compte GitHub pour utiliser son quota de requêtes.",
         online: "En ligne",
         checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `1 copie de ${source} ici` : `${count} copies de ${source} ici`),

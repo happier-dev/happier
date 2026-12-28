@@ -16839,7 +16839,7 @@ settingsSession: {
             noAgent: "開啟只會準備檔案。在你開始工作階段之前不會啟動任何代理程式。",
             setupDisclosure: "設定指令會等待你的核准。",
             githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub 目前正在限制請求。請在 ${time} 之後重試。`,
-            githubRateLimited: "GitHub 目前正在限制請求。請幾分鐘後再試。",
+            githubRateLimited: "代管程式碼的服務（例如 GitHub）目前正在限制請求。請幾分鐘後再試。",
             githubConnectHint: "連結 GitHub 帳號以使用該帳號的請求配額。",
             online: "線上",
             checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `此處有 1 個 ${source} 簽出` : `此處有 ${count} 個 ${source} 簽出`),

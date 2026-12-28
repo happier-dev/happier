@@ -23726,7 +23726,7 @@ const enProjects = {
       noAgent: "Opening prepares files. No agent starts until you start a session.",
       setupDisclosure: "Setup commands wait for your approval.",
       githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub is limiting requests right now. Try again after ${time}.`,
-      githubRateLimited: "GitHub is limiting requests right now. Try again in a few minutes.",
+      githubRateLimited: "The code host, such as GitHub, is limiting requests right now. Try again in a few minutes.",
       githubConnectHint: "Connect a GitHub account to use its request allowance.",
       online: "Online",
       checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `1 checkout of ${source} here` : `${count} checkouts of ${source} here`),

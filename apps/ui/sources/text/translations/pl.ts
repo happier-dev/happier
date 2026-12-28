@@ -21120,7 +21120,7 @@ settingsSession: {
         noAgent: "Otwarcie przygotowuje pliki. Żaden agent nie startuje, dopóki nie rozpoczniesz sesji.",
         setupDisclosure: "Polecenia konfiguracji czekają na Twoją zgodę.",
         githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub ogranicza teraz żądania. Spróbuj ponownie po ${time}.`,
-        githubRateLimited: "GitHub ogranicza teraz żądania. Spróbuj ponownie za kilka minut.",
+        githubRateLimited: "Usługa przechowująca kod, na przykład GitHub, ogranicza teraz żądania. Spróbuj ponownie za kilka minut.",
         githubConnectHint: "Połącz konto GitHub, aby korzystać z jego limitu żądań.",
         online: "Online",
         checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `1 kopia ${source} tutaj` : `Kopie ${source} tutaj: ${count}`),

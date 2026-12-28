@@ -21417,7 +21417,7 @@ settingsSession: {
             noAgent: "Beim Öffnen werden Dateien vorbereitet. Kein Agent startet, bis du eine Session beginnst.",
             setupDisclosure: "Setup-Befehle warten auf deine Freigabe.",
             githubRateLimitedUntil: ({ time }: { time: string }) => `GitHub begrenzt gerade die Anfragen. Versuche es nach ${time} erneut.`,
-            githubRateLimited: "GitHub begrenzt gerade die Anfragen. Versuche es in ein paar Minuten erneut.",
+            githubRateLimited: "Der Dienst mit dem Code, zum Beispiel GitHub, begrenzt gerade die Anfragen. Versuche es in ein paar Minuten erneut.",
             githubConnectHint: "Verbinde ein GitHub-Konto, um dessen Anfragekontingent zu nutzen.",
             online: "Online",
             checkoutsHere: ({ count, source }: { count: number; source: string }) => (count === 1 ? `1 Checkout von ${source} hier` : `${count} Checkouts von ${source} hier`),
