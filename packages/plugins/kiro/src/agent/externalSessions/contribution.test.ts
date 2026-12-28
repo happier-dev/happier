@@ -62,6 +62,31 @@ describe('Kiro native v1 chat-store contribution', () => {
     expect(JSON.stringify(transcript.items)).not.toContain('metadata-only-needle');
   });
 
+  it.each([false, true])('opens an older search hit behind a thinking-only window (continuation: %s)', async (continuation) => {
+    const f = await setup();
+    const visible = f.records[0];
+    const hidden = { ...f.records[1], data: { content: [f.records[1]?.data.content[0]] } };
+    const newer = f.records[3];
+    const gap = Array.from({ length: 256 }, () => hidden);
+    const write = (records: readonly unknown[]) => writeFile(f.transcriptPath, records.map(row => JSON.stringify(row)).join('\n') + '\n');
+    await write([visible, ...gap, ...(continuation ? [newer] : [])]);
+    const searchHit = value(await f.list('body-only harbor')).candidates[0]?.match?.sourceItemId;
+    expect(searchHit).toBeDefined();
+    const newest = value(await f.page({ maxItems: 1 }));
+    let page = newest;
+    if (continuation) {
+      expect(newest).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+      page = value(await f.page({ maxItems: 1, cursor: newest.nextCursor }));
+    }
+    expect(page).toMatchObject({ items: [{ id: searchHit }], hasMore: false, nextCursor: null });
+    expect(JSON.stringify(page.items)).not.toContain('private reasoning needle');
+
+    if (!continuation) {
+      await write(gap);
+      expect(value(await f.page({ maxItems: 1 }))).toMatchObject({ items: [], hasMore: false, nextCursor: null, truncated: false });
+    }
+  });
+
   it('paginates and detects prefix rewrites rather than appending abandoned content', async () => {
     const f = await setup();
     const newest = value(await f.page({ maxItems: 1 }));
