@@ -3307,7 +3307,7 @@ export const ja: TranslationStructure = {
       resetNotListed: "このリセットはアカウントの使用量に含まれていないため、対象の上限を表示できません",
     },
     unsafeDetailsTitle: "この内容は安全に表示できません",
-    referenceNameUnavailable: "名前を表示できません。削除されたか、あなたと共有されていない可能性があります。",
+    referenceNameUnavailable: "名前を表示できません。削除されたか、あなたのアカウントでは開けない可能性があります。",
     permissionNotSpecified: "指定なし",
     unsafeDetailsBody: "送信されたとおりに表示できなかったため、このリクエストは承認できません。拒否するか、再送を依頼してください。",
     approveUnavailableHint: "この内容を安全に表示できない間は承認できません。",

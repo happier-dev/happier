@@ -3153,7 +3153,7 @@ export const fr: TranslationStructure = {
       resetNotListed: "Cette réinitialisation ne figure pas dans l’utilisation du compte, ses limites ne peuvent donc pas être affichées",
     },
     unsafeDetailsTitle: "Ces détails ne peuvent pas être affichés en toute sécurité",
-    referenceNameUnavailable: "Son nom ne peut pas être affiché. Il a peut-être été supprimé, ou il n’est pas partagé avec vous.",
+    referenceNameUnavailable: "Son nom ne peut pas être affiché. Il a peut-être été supprimé, ou votre compte ne peut pas l’ouvrir.",
     permissionNotSpecified: "Non précisée",
     unsafeDetailsBody: "Happier n’a pas pu afficher cette demande exactement telle qu’elle a été envoyée ; elle ne peut donc pas être approuvée. Refuse-la ou demande qu’elle soit renvoyée.",
     approveUnavailableHint: "L’approbation est indisponible tant que ces détails ne peuvent pas être affichés en toute sécurité.",

@@ -3163,7 +3163,7 @@ export const ca: TranslationStructure = {
           resetNotListed: "Aquest restabliment no apareix a l’ús del compte, així que no es poden mostrar els seus límits",
         },
         unsafeDetailsTitle: 'Aquests detalls no es poden mostrar amb seguretat',
-        referenceNameUnavailable: "No es pot mostrar el seu nom. Potser s’ha eliminat o no s’ha compartit amb tu.",
+        referenceNameUnavailable: "No es pot mostrar el seu nom. Potser s’ha eliminat o el teu compte no el pot obrir.",
         permissionNotSpecified: "Sense especificar",
         unsafeDetailsBody: 'Happier no ha pogut mostrar aquesta sol·licitud exactament tal com es va enviar, així que no es pot aprovar. Rebutja-la o demana que la tornin a enviar.',
         approveUnavailableHint: 'L\'aprovació no està disponible mentre aquests detalls no es puguin mostrar amb seguretat.',

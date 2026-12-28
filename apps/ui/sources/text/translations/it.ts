@@ -3143,7 +3143,7 @@ export const it: TranslationStructure = {
       resetNotListed: "Questo ripristino non è presente nell’utilizzo dell’account, quindi i suoi limiti non possono essere mostrati",
     },
     unsafeDetailsTitle: "Questi dettagli non possono essere mostrati in sicurezza",
-    referenceNameUnavailable: "Il nome non può essere mostrato. Potrebbe essere stato rimosso o non essere condiviso con te.",
+    referenceNameUnavailable: "Il nome non può essere mostrato. Potrebbe essere stato rimosso, oppure il tuo account non può aprirlo.",
     permissionNotSpecified: "Non specificata",
     unsafeDetailsBody: "Happier non è riuscito a mostrare questa richiesta esattamente come è stata inviata, quindi non può essere approvata. Rifiutala oppure chiedi di inviarla di nuovo.",
     approveUnavailableHint: "L'approvazione non è disponibile finché questi dettagli non possono essere mostrati in sicurezza.",

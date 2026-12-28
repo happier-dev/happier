@@ -353,8 +353,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                 testID="team-credential-not-found"
                 kind="unavailable"
                 size="pane"
-                title={t('teams.errors.notFound')}
-                reason={t('teams.credentials.detail.notFound')}
+                title={t('teams.credentials.detail.notFound')}
                 action={{ label: t('teams.credentials.title'), onPress: () => router.push(teamCredentialsPath(context.address)) }}
             />
         ) : (

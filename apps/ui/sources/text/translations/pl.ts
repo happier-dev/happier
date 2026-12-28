@@ -3161,7 +3161,7 @@ export const pl: TranslationStructure = {
       resetNotListed: "Tego resetu nie ma w użyciu konta, więc nie można pokazać jego limitów",
     },
     unsafeDetailsTitle: "Tych szczegółów nie można bezpiecznie wyświetlić",
-    referenceNameUnavailable: "Nie można pokazać nazwy. Mogło zostać usunięte albo nie jest Ci udostępnione.",
+    referenceNameUnavailable: "Nie można pokazać nazwy. Mogło zostać usunięte albo Twoje konto nie może tego otworzyć.",
     permissionNotSpecified: "Nie określono",
     unsafeDetailsBody: "Happier nie mógł wyświetlić tego żądania dokładnie tak, jak zostało wysłane, więc nie można go zatwierdzić. Odrzuć je lub poproś o ponowne wysłanie.",
     approveUnavailableHint: "Zatwierdzenie jest niedostępne, dopóki tych szczegółów nie można bezpiecznie wyświetlić.",

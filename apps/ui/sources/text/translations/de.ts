@@ -2925,7 +2925,7 @@ export const de: TranslationStructure = {
           resetNotListed: "Dieser Reset ist in der Nutzung des Kontos nicht aufgeführt, daher können seine Limits nicht angezeigt werden",
         },
         unsafeDetailsTitle: 'Diese Details können nicht sicher angezeigt werden',
-        referenceNameUnavailable: "Der Name kann nicht angezeigt werden. Möglicherweise wurde es entfernt oder nicht mit dir geteilt.",
+        referenceNameUnavailable: "Der Name kann nicht angezeigt werden. Möglicherweise wurde es entfernt, oder dein Konto kann es nicht öffnen.",
         permissionNotSpecified: "Nicht angegeben",
         unsafeDetailsBody: 'Happier konnte diese Anfrage nicht genau so anzeigen, wie sie gesendet wurde, daher kann sie nicht freigegeben werden. Lehne sie ab oder bitte darum, sie erneut zu senden.',
         approveUnavailableHint: 'Die Freigabe ist nicht verfügbar, solange diese Details nicht sicher angezeigt werden können.',

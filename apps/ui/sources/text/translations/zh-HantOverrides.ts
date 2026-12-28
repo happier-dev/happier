@@ -2498,7 +2498,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       resetNotListed: "帳戶用量中沒有列出此重設，因此無法顯示其限額",
     },
     unsafeDetailsTitle: '這些詳細資料無法安全顯示',
-    referenceNameUnavailable: "無法顯示名稱。它可能已被移除，或未與你共用。",
+    referenceNameUnavailable: "無法顯示名稱。它可能已被移除，或你的帳號無法開啟它。",
     permissionNotSpecified: "未指定",
     unsafeDetailsBody: 'Happier 無法完全依照傳送的內容顯示此請求，因此無法核准。請拒絕該請求，或請對方重新傳送。',
     approveUnavailableHint: '在這些詳細資料無法安全顯示期間，無法核准。',

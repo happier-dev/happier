@@ -483,6 +483,8 @@ describe('TeamCredentialDetailScreen', () => {
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()))
             .toContain('team-credential-not-found'));
         expect(screen.getTextContent()).toContain('teams.credentials.detail.notFound');
+        // The Team itself is still there.
+        expect(screen.getTextContent()).not.toContain('teams.errors.notFound');
     });
     it.each([
         { viewer: 'source owner', recoveryAction: 'retry' as const, rowAction: 'team-credential-test' },

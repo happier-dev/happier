@@ -3141,7 +3141,7 @@ export const zhHans: TranslationStructure = {
       resetNotListed: "账户用量中没有列出此重置，因此无法显示其限额",
     },
     unsafeDetailsTitle: "这些详情无法安全显示",
-    referenceNameUnavailable: "无法显示名称。它可能已被移除，或未与你共享。",
+    referenceNameUnavailable: "无法显示名称。它可能已被移除，或你的账户无法打开它。",
     permissionNotSpecified: "未指定",
     unsafeDetailsBody: "Happier 无法完全按照发送的内容显示此请求，因此无法批准。请拒绝该请求，或请求方重新发送。",
     approveUnavailableHint: "在这些详情无法安全显示期间，无法批准。",

@@ -3361,7 +3361,7 @@ export const pt: TranslationStructure = {
       resetNotListed: "Esta reposição não aparece na utilização da conta, por isso os seus limites não podem ser mostrados",
     },
     unsafeDetailsTitle: "Estes detalhes não podem ser mostrados com segurança",
-    referenceNameUnavailable: "Não é possível mostrar o nome. Talvez tenha sido removido ou não esteja compartilhado com você.",
+    referenceNameUnavailable: "Não é possível mostrar o nome. Talvez tenha sido removido ou sua conta não consiga abri-lo.",
     permissionNotSpecified: "Não especificada",
     unsafeDetailsBody: "O Happier não conseguiu mostrar este pedido exatamente como foi enviado, por isso não pode ser aprovado. Recuse-o ou peça que seja enviado novamente.",
     approveUnavailableHint: "A aprovação fica indisponível enquanto estes detalhes não puderem ser mostrados com segurança.",

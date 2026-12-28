@@ -2000,7 +2000,7 @@ const enApprovals = {
     resetNotListed: "This reset isn’t listed in the account’s usage, so its limits can’t be shown",
   },
   unsafeDetailsTitle: 'These details cannot be shown safely',
-  referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or it isn’t shared with you.",
+  referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or your account can’t open it.",
   permissionNotSpecified: "Not specified",
   unsafeDetailsBody:
     'Happier could not display this request exactly as it was sent, so it cannot be approved. Deny it, or ask for it to be sent again.',
