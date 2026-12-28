@@ -5602,13 +5602,19 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     workspaceFilesReplace: createUiWorkspaceFileReplaceAction(accountContext),
-    languageIntelligenceQuery: ({ machineId, request }, context) => machineLanguageIntelligenceQuery(machineId, request, {
-      serverId: context.serverId, accountId: accountContext?.accountId, signal: context.signal,
-    }),
+    languageIntelligenceQuery: async ({ machineId, request }, context) => {
+      const result = await machineLanguageIntelligenceQuery(machineId, request, {
+        serverId: context.serverId, accountId: accountContext?.accountId, signal: context.signal,
+      });
+      return result.status === 'unavailable' ? { status: result.status, reason: result.reason } : result;
+    },
     languageIntelligenceApply: createUiLanguageIntelligenceApplyAction(accountContext),
-    languageIntelligenceRestart: ({ machineId, request }, context) => machineLanguageIntelligenceRestart(machineId, request, {
-      serverId: context.serverId, accountId: accountContext?.accountId, signal: context.signal,
-    }),
+    languageIntelligenceRestart: async ({ machineId, request }, context) => {
+      const result = await machineLanguageIntelligenceRestart(machineId, request, {
+        serverId: context.serverId, accountId: accountContext?.accountId, signal: context.signal,
+      });
+      return result.status === 'unavailable' ? { status: result.status, reason: result.reason } : result;
+    },
     workspaceFilesSearch: async ({ machineId, ...request }, context) => {
       const result = await machineWorkspaceFileSearch(machineId, request, {
         serverId: context.serverId,
