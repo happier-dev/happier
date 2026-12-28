@@ -101,6 +101,7 @@ export type ActionOperationStore = Readonly<{
         machineId: string;
         snapshots: readonly ActionOperationSnapshotV1[];
         knownOperationKeys: ReadonlySet<string>;
+        managedId?: string;
     }>): void;
     retainAccountMachines(input: Readonly<{
         serverId: string;
@@ -518,12 +519,15 @@ export function createActionOperationStore(): ActionOperationStore {
                 }
             }
 
-            for (const key of persistence.prune({ serverId, accountId: input.accountId },
-                machineId => machineId !== input.machineId, retainedAcknowledgementKeys)) {
-                seenAtByOperationKey ??= new Map(state.seenAtByOperationKey);
-                seenAtByOperationKey.delete(key);
-                dismissedRecentOperationKeys ??= new Set(state.dismissedRecentOperationKeys);
-                dismissedRecentOperationKeys.delete(key);
+            // Persisted decisions track the controller, so a single allocation cannot retire them.
+            if (!input.managedId) {
+                for (const key of persistence.prune({ serverId, accountId: input.accountId },
+                    machineId => machineId !== input.machineId, retainedAcknowledgementKeys)) {
+                    seenAtByOperationKey ??= new Map(state.seenAtByOperationKey);
+                    seenAtByOperationKey.delete(key);
+                    dismissedRecentOperationKeys ??= new Set(state.dismissedRecentOperationKeys);
+                    dismissedRecentOperationKeys.delete(key);
+                }
             }
 
             for (const snapshot of input.snapshots) {

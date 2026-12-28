@@ -267,6 +267,7 @@ export async function reconcileActionOperationsOnce(params: Readonly<{
         machineId: params.scope.machineId,
         snapshots: listedSnapshots,
         knownOperationKeys,
+        ...(params.managedId ? { managedId: params.managedId } : {}),
     });
     // A managed-allocation query owns only that resource, not the controller's
     // unrelated Machine reboot receipts or their service reads.
