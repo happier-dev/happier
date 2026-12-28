@@ -183,6 +183,23 @@ describe('native annotator gesture completion', () => {
     expect(annotator.store.getState().document).toEqual(before);
   });
 
+  it('drags the visible arrow over a later blur', async () => {
+    const annotator = editor([arrow, blur]);
+    annotator.setTool('select');
+    const screen = await mount(annotator);
+    const gesture = pan(screen);
+    await act(async () => {
+      gesture.__handlers.onBegin!(event(50, 50));
+      gesture.__handlers.onUpdate!(event(65, 65));
+      gesture.__handlers.onEnd!(event(65, 65), true);
+      gesture.__handlers.onFinalize!(event(65, 65), true);
+    });
+    expect(annotator.store.getState().document.marks).toEqual([
+      { ...arrow, from: { x: 20, y: 20 }, to: { x: 105, y: 105 } },
+      blur,
+    ]);
+  });
+
   it.each(['select', 'rectangle', 'crop', 'freehand'] as const)('does not commit an ACTIVE → CANCELLED %s pan', async tool => {
     let commits = 0;
     const annotator = editor(tool === 'select' ? [rect] : [], () => { commits++; });

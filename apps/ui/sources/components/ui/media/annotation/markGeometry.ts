@@ -297,6 +297,7 @@ export function hitTestMarks(marks: readonly ImageMarkV1[], point: ImagePointV1,
   const px = point.x, py = point.y;
   if (crop && (px < crop.x || py < crop.y || px > crop.x + crop.width || py > crop.y + crop.height)) return null;
   const screenScale = options.screenToImage ?? scale;
+  let blurHit: ImageMarkV1 | null = null;
   for (let i = marks.length - 1; i >= 0; i--) {
     const mark = marks[i]!;
     const stroke = 'size' in mark ? MARK_STROKE[mark.size] : MARK_STROKE.m;
@@ -349,9 +350,13 @@ export function hitTestMarks(marks: readonly ImageMarkV1[], point: ImagePointV1,
       continue;
     }
     const bounds = hitTestMarkBounds(mark, scale, strokeWidth, measureText);
-    if (px >= bounds.x - tolerance && py >= bounds.y - tolerance && px <= bounds.x + bounds.width + tolerance && py <= bounds.y + bounds.height + tolerance) return mark;
+    if (px >= bounds.x - tolerance && py >= bounds.y - tolerance && px <= bounds.x + bounds.width + tolerance && py <= bounds.y + bounds.height + tolerance) {
+      if (mark.kind !== 'blur') return mark;
+      // Both canvases paint blur below the vector marks regardless of insertion order.
+      blurHit ??= mark;
+    }
   }
-  return null;
+  return blurHit;
 }
 
 function insideTriangle(p: ImagePointV1, a: ImagePointV1, b: ImagePointV1, c: ImagePointV1): boolean {

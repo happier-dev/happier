@@ -200,6 +200,30 @@ describe('AnnotatorCanvas (web)', () => {
     expect(history.undo.length).toBe(undoBefore + 1);
   });
 
+  it('drags the top arrow before a later blur and can still select the top blur', () => {
+    const { annotator, svg } = mounted;
+    const back = { id: 'back', kind: 'arrow', from: { x: 100, y: 100 }, to: { x: 300, y: 100 }, color: 'red', size: 'm' } as const;
+    const front = { ...back, id: 'front' };
+    const blur = { id: 'blur', kind: 'blur', rect: { x: 100, y: 70, width: 200, height: 90 }, size: 'm' } as const;
+    const topBlur = { ...blur, id: 'top-blur' };
+    act(() => {
+      annotator.apply([back, front, blur, topBlur].map(mark => ({ kind: 'mark.add', mark })));
+      annotator.setTool('select');
+    });
+    act(() => svg.dispatchEvent(pointer('pointerdown', 180, 100)));
+    act(() => svg.dispatchEvent(pointer('pointermove', 200, 125)));
+    act(() => svg.dispatchEvent(pointer('pointerup', 200, 125)));
+    expect(annotator.store.getState().document.marks).toEqual([
+      back,
+      { ...front, from: { x: 120, y: 125 }, to: { x: 320, y: 125 } },
+      blur,
+      topBlur,
+    ]);
+    act(() => svg.dispatchEvent(pointer('pointerdown', 270, 75)));
+    act(() => svg.dispatchEvent(pointer('pointerup', 270, 75)));
+    expect(annotator.store.getState().selection).toBe(topBlur.id);
+  });
+
   it('places a text label, adds no history while typing, and commits once', () => {
     const { annotator, host, svg } = mounted;
     act(() => annotator.setTool('text'));
