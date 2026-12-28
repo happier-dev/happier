@@ -5,11 +5,11 @@ import {
 } from './receiptTitle.js';
 
 type TitledReceipt = Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>
-    & Partial<Pick<DeploymentReceiptHeaderV1, 'rollbackOfDeploymentId' | 'predecessorDeploymentId'>>;
+    & Partial<Pick<DeploymentReceiptHeaderV1, 'rollbackOfDeploymentId' | 'predecessorDeploymentId' | 'restoreBackupId'>>;
 
-/** Running the release that already served again replaces nothing older: it reads as a deploy, not a rollback. */
+/** A same-release retry reads as a deploy unless it restored data from a backup. */
 function readTitledOperation(receipt: TitledReceipt): ReceiptOperation {
-    return receipt.operation === 'rollback' && receipt.rollbackOfDeploymentId !== undefined
+    return receipt.operation === 'rollback' && receipt.restoreBackupId === undefined && receipt.rollbackOfDeploymentId !== undefined
         && receipt.rollbackOfDeploymentId === receipt.predecessorDeploymentId ? 'deploy' : receipt.operation;
 }
 

@@ -201,6 +201,13 @@ describe('receipt titles name the operation the receipt records', () => {
         expect(deploymentReceiptTitle(older, label)).toBe(headline('rollback', state));
     });
 
+    it('labels a succeeded same-release database restore as a rollback', () => {
+        const again = createDeploymentReceiptHeaderV1({ operation: 'rollback', state: 'succeeded',
+            rollbackOfDeploymentId: 'serving', predecessorDeploymentId: 'serving' });
+        expect(deploymentReceiptTitle(again, label)).toBe(headline('deploy', 'succeeded'));
+        expect(deploymentReceiptTitle({ ...again, restoreBackupId: 'backup' }, label)).toBe(headline('rollback', 'succeeded'));
+    });
+
     it('a succeeded teardown never reads as deployed', () => {
         expect(headline('teardown', 'succeeded')).not.toBe(headline('deploy', 'succeeded'));
         const failure = { code: 'failed', phase: 'teardown' as const };

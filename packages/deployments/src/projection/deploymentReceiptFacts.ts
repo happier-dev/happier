@@ -101,8 +101,9 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const needsOlderPages = !input.complete && (
         (recoveryRequestKey !== null && !recovery && (!oldest || oldest.requestedAtMs >= input.receipt.requestedAtMs))
         || (input.runtime.activeDeploymentId !== undefined && !active)
+        || (released && !replaced)
         || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
-            : (released && !previous) || (!!active && !candidate)));
+            : !!active && !candidate));
     return { needsOlderPages, facts: { previousVersion,
         retainedPreviousCount: completeMachineHistory ? retained.length : null,
         retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source } : null,
