@@ -23,6 +23,7 @@ import {
     STORY_DECK_LIST_CARD_MAX_ROWS,
     STORY_DECK_MAX_CARDS,
 } from '../changelog/releaseNotes/storyDeckCardLimits';
+import { collectReleaseMediaKeys } from '../changelog/releaseNotes/releaseMediaKeys';
 import { hasStoryDeckBundledImageAssetKey } from '../components/ui/storyDeck/storyDeckBundledAssetRegistry';
 
 const ROOT = path.resolve(__dirname, '../../');
@@ -277,25 +278,6 @@ function listAuthoredAssetKeys(): Set<string> {
     return result;
 }
 
-function collectMediaKeyRefs(release: AuthoredRelease): string[] {
-    const keys: string[] = [];
-    for (const card of release.cards) {
-        if (card.kind === 'image') {
-            if (card.media.key) keys.push(card.media.key);
-            if (card.media.mobile?.key) keys.push(card.media.mobile.key);
-            if (card.media.desktop?.key) keys.push(card.media.desktop.key);
-        } else if (card.kind === 'video') {
-            keys.push(card.media.key);
-            if (card.media.posterKey) keys.push(card.media.posterKey);
-            if (card.media.mobile?.key) keys.push(card.media.mobile.key);
-            if (card.media.mobile?.posterKey) keys.push(card.media.mobile.posterKey);
-            if (card.media.desktop?.key) keys.push(card.media.desktop.key);
-            if (card.media.desktop?.posterKey) keys.push(card.media.desktop.posterKey);
-        }
-    }
-    return keys;
-}
-
 function collectBundledImageAssetKeyRefs(release: AuthoredRelease): string[] {
     const keys: string[] = [];
     for (const card of release.cards) {
@@ -310,14 +292,6 @@ function collectBundledImageAssetKeyRefs(release: AuthoredRelease): string[] {
         }
     }
     return keys;
-}
-
-function normalizeReleaseAssetKey(releaseId: string, key: string): string {
-    return key.startsWith(`${releaseId}/`) ? key : `${releaseId}/${key}`;
-}
-
-function logicalPathForReleaseAsset(releaseId: string, assetKey: string): string {
-    return assetKey.startsWith(`${releaseId}/`) ? assetKey.slice(releaseId.length + 1) : assetKey;
 }
 
 function buildFlatPublishedFileName(releaseId: string, logicalPath: string): string {
@@ -356,12 +330,11 @@ function buildReleaseNotesAssetIndex(params: {
 } {
     const assets: Record<string, ReleaseNotesAssetIndexEntry> = {};
     for (const release of params.releases) {
-        for (const key of collectMediaKeyRefs(release)) {
-            const assetKey = normalizeReleaseAssetKey(release.releaseId, key);
-            const logicalPath = logicalPathForReleaseAsset(release.releaseId, assetKey);
+        for (const assetKey of collectReleaseMediaKeys(release)) {
+            const logicalPath = assetKey.slice(release.releaseId.length + 1);
             const assetPath = path.join(params.assetsDir, assetKey);
             if (!fs.existsSync(assetPath)) {
-                throw new Error(`Release ${release.releaseId} references missing asset: ${key}`);
+                throw new Error(`Release ${release.releaseId} references missing asset: ${assetKey}`);
             }
             const fileStat = fs.statSync(assetPath);
             const fileName = buildFlatPublishedFileName(release.releaseId, logicalPath);
@@ -464,10 +437,8 @@ function main() {
     // Validate media keys.
     const authoredAssets = listAuthoredAssetKeys();
     for (const release of releases) {
-        const mediaKeys = collectMediaKeyRefs(release);
-        for (const key of mediaKeys) {
-            const absoluteKey = normalizeReleaseAssetKey(release.releaseId, key);
-            if (!authoredAssets.has(absoluteKey) && !authoredAssets.has(key)) {
+        for (const key of collectReleaseMediaKeys(release)) {
+            if (!authoredAssets.has(key)) {
                 errors.push(`Release ${release.releaseId} references missing asset: ${key}`);
             }
         }

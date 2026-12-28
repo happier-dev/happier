@@ -5,9 +5,10 @@ import {
     doesAssetIndexCoverReleaseNotesManifest,
     findMissingReleaseNotesAssetKeys,
 } from './manifestAssetCoverage';
-import type { ReleaseNotesAssetIndex, ReleaseNotesManifest } from './types';
+import { parseReleaseNotesManifest } from './schema';
+import type { ReleaseNotesAssetIndex } from './types';
 
-const manifest: ReleaseNotesManifest = {
+const manifest = parseReleaseNotesManifest({
     schemaVersion: 'v1',
     latestReleaseId: 'v1.0.0',
     generatedAt: '2026-05-09T00:00:00.000Z',
@@ -48,7 +49,8 @@ const manifest: ReleaseNotesManifest = {
             },
         }],
     }],
-};
+});
+if (!manifest) throw new Error('Invalid release notes fixture');
 
 function assetIndexFor(keys: string[]): ReleaseNotesAssetIndex {
     return {
@@ -68,7 +70,7 @@ function assetIndexFor(keys: string[]): ReleaseNotesAssetIndex {
 }
 
 describe('manifest asset coverage', () => {
-    it('normalizes manifest media keys by release id', () => {
+    it('collects the parsed release media keys, including surface overrides', () => {
         expect(collectReleaseNotesManifestMediaKeys(manifest)).toEqual([
             'v1.0.0/demo-desktop-poster.webp',
             'v1.0.0/demo-desktop.mp4',
