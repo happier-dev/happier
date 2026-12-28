@@ -133,7 +133,7 @@ it.each([true, false])('names the computer the files are copied from only while 
         startPlacement={{ machineName: null, testID: 'where', testIDPrefix: 'where', target: { directory: '~',
             sessionPlacement: { kind: 'preset', homeId: 'srv_home', presetId: 'cloud', projectFiles: { kind: 'copy_once' },
                 projectFilesSource: { target: { serverId, machineId: 'studio' }, directory: '/source/app' } } } }} />);
-    expect(screen.getTextContent().includes(t('machineDetailPage.offlineBannerTitle', { machine: 'Studio' }))).toBe(!online);
+    expect(screen.getTextContent().includes(t('workflows.start.copySourceOffline', { machine: 'Studio' }))).toBe(!online);
     await screen.pressByTestIdAsync('workflow-run-inputs-run');
     expect(onRun).toHaveBeenCalledTimes(1);
 });

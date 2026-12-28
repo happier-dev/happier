@@ -954,6 +954,9 @@ it('shows redeploy pending instead of Receiving after rotating the native teleme
       },
     },
   });
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: collectorId, activeAt: Date.now() })]);
   const preRedeploy = makeReceipt(servingId, previousSecret, 'a'.repeat(64));
   const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
   const source = { kind: 'environment', serverId: scope.serverId, environmentId: detail.environment.id };

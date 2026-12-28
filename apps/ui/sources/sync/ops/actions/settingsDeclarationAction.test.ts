@@ -3,6 +3,7 @@
 import '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import 'fake-indexeddb/auto';
 // Vite does not apply Metro's .web selection. Use the real IndexedDB device adapter for this web owner.
 vi.mock('@/components/atmosphere/pictureStore', async () => import('@/components/atmosphere/pictureStore.web'));
@@ -2391,9 +2392,10 @@ describe('declared settings owner', () => {
         } }, settingsDefaults));
         storage.setState({ settings: account, machines: { 'voice-catalog-machine': createMachineFixture({ id: 'voice-catalog-machine', activeAt: Date.now() }) } });
         await installVoiceMachineFixture(storage.getState().machines);
-        // The machine fixture activates the profile lifetime; the Settings owner also
-        // requires the matching loaded Account settings scope, as the mounted app does.
-        storage.setState({ settings: account, settingsScope: storage.getState().profileScope });
+        const syncBridge = await loadSyncSingletonForTests();
+        onTestFinished(syncBridge.dispose);
+        // The daemon needs the revision of the loaded settings that chose the language.
+        storage.setState({ settings: account, settingsScope: storage.getState().profileScope, settingsVersion: 7 });
         const owner = createOwner(undefined, true, true, account);
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
         const discovered = await owner.action({ actionId: 'settings.list', input: { pageId: 'voiceConversations' } });
@@ -2408,7 +2410,15 @@ describe('declared settings owner', () => {
                 rows: [{ id: 'en-US-Studio-O', name: 'Studio O' }],
             } } });
         }
-        expect(settingsMachineRpc.mock.calls.every(([request]) => request.method === 'daemon.voice.speech.catalog')).toBe(true);
+        expect(settingsMachineRpc.mock.calls.map(([request]) => ({
+            machineId: request.machineId,
+            method: request.method,
+            settingsVersion: request.payload.accountSettingsVersionHint,
+        }))).toEqual(operations.map(() => ({
+            machineId: 'voice-catalog-machine',
+            method: 'daemon.voice.speech.catalog',
+            settingsVersion: 7,
+        })));
     });
     it('executes model installation from the real Action front door through the selected daemon owner', async () => {
         const before = storage.getState();
