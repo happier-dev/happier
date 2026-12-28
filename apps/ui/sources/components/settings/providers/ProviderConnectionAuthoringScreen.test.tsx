@@ -2167,6 +2167,55 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(run).not.toHaveBeenCalled();
     }));
 
+    it('shares the saved connection name between detail and custom edit', async () => {
+        const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+        const template = buildCustomProviderTemplate({
+            ...createCustomProviderDraft('openai-responses'), name: 'Gateway template',
+            baseUrl: 'https://gateway.example/v1', requiresApiKey: false,
+        });
+        stored = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: account.serverId,
+            catalog: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [{
+                    v: 1, id: connectionId, role: 'named', displayName: 'Gateway', displayNameMode: 'custom',
+                    revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template },
+                }],
+            }),
+        });
+        const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
+        const { ProviderCustomConnectionEditScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const detailName = (view: RenderedScreen) => findComposite(view, 'provider-connection-name', 'onChangeText');
+        const editName = (view: RenderedScreen) => findComposite(view, 'settings-provider-authoring-name', 'onChangeText');
+        const detail = await renderScreen(<ProviderConnectionDetailScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(detailName(detail)?.props.value).toBe('Gateway'));
+        await React.act(async () => detailName(detail)!.props.onChangeText('Gateway from details'));
+        await React.act(async () => detailName(detail)!.props.onSubmitEditing());
+        await waitForHomeGovernance(() => expect(stored.catalog.connections[0]?.displayName).toBe('Gateway from details'));
+        await detail.unmount();
+
+        const edit = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(editName(edit)?.props.value).toBe('Gateway from details'));
+        await React.act(async () => findComposite(edit, 'settings-provider-authoring-base-url', 'onChangeText')!
+            .props.onChangeText('https://updated.example/v1'));
+        await edit.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.writes).toBe(2));
+        expect(stored.catalog.connections[0]?.displayName).toBe('Gateway from details');
+        await edit.unmount();
+
+        const rename = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(editName(rename)?.props.value).toBe('Gateway from details'));
+        await React.act(async () => editName(rename)!.props.onChangeText('Gateway from editor'));
+        await rename.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.catalog.connections[0]?.displayName).toBe('Gateway from editor'));
+        await rename.unmount();
+        const reopenedDetail = await renderScreen(<ProviderConnectionDetailScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(detailName(reopenedDetail)?.props.value).toBe('Gateway from editor'));
+        await reopenedDetail.unmount();
+        const reopenedEditor = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(editName(reopenedEditor)?.props.value).toBe('Gateway from editor'));
+    });
+
     it('keeps the required connection name visible, focusable, and continuous in advanced mode', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);

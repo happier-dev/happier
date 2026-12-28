@@ -715,6 +715,7 @@ export function useProviderConnectionEditor(
                     connectionId,
                     expectedRevision: props.edit.expectedRevision,
                     template: template!,
+                    ...(template!.name !== props.edit.initialDraft.name ? { displayName: template!.name } : {}),
                 }, 'save');
                 if (!accountStillCurrent() || signal.aborted || result?.status !== 'success' || result.action !== 'update') return false;
                 await turnOnWhereLocalAddressCounts({ run: mutation.run, machineId, saved: result.connection,
@@ -1146,7 +1147,7 @@ export function ProviderCustomConnectionEditScreen(props: Readonly<{ connectionI
     if (captured.edit === null && saved) {
         const initialDraft = saved.source.kind === 'custom' ? createCustomProviderDraftFromTemplate(saved.source.template) : null;
         captured.edit = initialDraft
-            ? { connectionId: saved.id, expectedRevision: saved.revision, initialDraft,
+            ? { connectionId: saved.id, expectedRevision: saved.revision, initialDraft: { ...initialDraft, name: saved.displayName },
                 onForAllMachines: catalog?.data?.accountGrants.some((grant) => grant.connectionId === saved.id) === true }
             : 'unsupported';
     }
