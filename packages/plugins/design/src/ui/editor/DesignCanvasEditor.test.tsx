@@ -86,6 +86,31 @@ async function mount(
 }
 
 describe('DesignCanvasEditor', () => {
+  it('leaves Space to the export pane button and temporarily pans from the canvas', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: true });
+    const tool = () => editor.container.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
+    const space = (target: EventTarget, type = 'keydown') => target.dispatchEvent(
+      new KeyboardEvent(type, { key: ' ', bubbles: true, cancelable: true, composed: true }),
+    );
+    try {
+      await act(async () => editor.button('Export / Code')!.click());
+      const image = editor.container.querySelector<HTMLButtonElement>('button[aria-label="Image"][role="radio"]')!;
+      const current = tool();
+      await act(async () => {
+        image.focus();
+        // jsdom does not synthesize the native click for a Space keypress.
+        if (space(image)) image.click();
+      });
+      expect(image.getAttribute('aria-checked')).toBe('true');
+      expect(tool()).toBe(current);
+      const canvas = editor.container.querySelector('.dce-canvas')!;
+      await act(async () => { space(canvas); });
+      expect(tool()).toBe('Hand');
+      await act(async () => { space(canvas, 'keyup'); });
+      expect(tool()).toBe(current);
+    } finally { await editor.unmount(); }
+  });
+
   it('fits on the first measurable viewport notification and preserves a manual zoom', async () => {
     let resize: ResizeObserverCallback | undefined;
     vi.stubGlobal('ResizeObserver', class {

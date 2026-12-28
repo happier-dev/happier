@@ -1385,7 +1385,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === ' ' && spaceTool === null && store.tool() !== 'hand') {
+      if (event.key === ' ' && spaceTool === null && store.tool() !== 'hand'
+        && !event.composedPath().some(target => target instanceof HTMLButtonElement)) {
         spaceTool = store.tool();
         store.setTool('hand');
         event.preventDefault();
