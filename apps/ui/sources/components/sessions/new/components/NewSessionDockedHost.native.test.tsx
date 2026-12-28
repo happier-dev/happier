@@ -41,6 +41,8 @@ const account = createProviderSettingsAccountHarness();
 await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
 const { NewSessionShellHostProvider, useNewSessionShellHost, useOpenNewSession } = await import('../navigation/newSessionEntry');
+const { useNewSessionEmbeddedHostState } = await import('../navigation/useNewSessionEmbeddedHostState');
+const { noteOrdinaryNewSessionPickerOrigin } = await import('../navigation/newSessionPickerReturns');
 const { Pressable } = await import('react-native');
 const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
@@ -70,6 +72,11 @@ function Entry() {
         {React.createElement('DockState', { visible: shell?.visible, draftId: shell?.host.params.draftId, machineId: shell?.host.params.machineId })}</>;
 }
 
+function OrdinaryComposerProbe() {
+    const { host } = useNewSessionEmbeddedHostState();
+    return React.createElement('OrdinaryComposerState', { draftId: host.params.draftId, machineId: host.params.machineId });
+}
+
 function Journey() {
     const [page, setPage] = React.useState(0);
     return <NavigationContext.Provider value={createNavigationPropMock()}><HeaderHeightContext.Provider value={0}>
@@ -82,6 +89,25 @@ function Journey() {
 describe('native shell Docked composer', () => {
     beforeAll(async () => { await import('../NewSessionScreen'); });
     afterEach(async () => { standardCleanup(); await account.reset(); boundary.back = []; boundary.push.mockClear(); boundary.replace.mockClear(); boundary.dispatch.mockClear(); boundary.dismiss.mockClear(); });
+    it('returns a picker choice to the ordinary composer while its matching dock is closed', async () => {
+        await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+        const screen = await renderScreen(<NewSessionShellHostProvider><Entry /></NewSessionShellHostProvider>);
+        await screen.pressByTestIdAsync('open-dock');
+        const dock = () => screen.tree.root.findByType('DockState' as never).props;
+        const draftId = String(dock().draftId);
+        await screen.pressByTestIdAsync('close-dock');
+        expect(dock().visible).toBe(false);
+        noteOrdinaryNewSessionPickerOrigin(draftId);
+        await screen.pressByTestIdAsync('native-picker-return');
+
+        const ordinary = await renderScreen(<OrdinaryComposerProbe />);
+        expect(ordinary.tree.root.findByType('OrdinaryComposerState' as never).props).toMatchObject({
+            draftId, machineId: 'native-machine',
+        });
+        expect(dock().machineId).toBeUndefined();
+        expect(boundary.replace).not.toHaveBeenCalled();
+    });
+
     it.each(['ios', 'android'] as const)('keeps the page and draft reachable outside the composer on %s', async os => {
         boundary.os = os;
         await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });

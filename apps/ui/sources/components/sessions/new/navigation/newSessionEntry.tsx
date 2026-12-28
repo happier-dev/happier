@@ -91,9 +91,15 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const scope = useActiveServerAccountScope();
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : '';
     const [openedScopeKey, setOpenedScopeKey] = React.useState<string | null>(null);
-    const { host: embeddedHost, replaceParams, markDemanded } = useNewSessionEmbeddedHostState(undefined, { renewOnHandOff: true });
-    const resolveOrdinaryEntry = useResolveNewSessionOrdinaryEntryRoute();
     const [visible, setVisible] = React.useState(false);
+    const enabled = mode === 'docked';
+    const composerMounted = enabled && openedScopeKey === scopeKey;
+    const retained = composerMounted && visible;
+    const { host: embeddedHost, replaceParams, markDemanded } = useNewSessionEmbeddedHostState(undefined, {
+        renewOnHandOff: true,
+        receivePickerReturns: retained,
+    });
+    const resolveOrdinaryEntry = useResolveNewSessionOrdinaryEntryRoute();
     const [collapsed, setCollapsed] = React.useState(false);
     const [leaving, setLeaving] = React.useState(false);
     const beginLeaving = React.useCallback(() => setLeaving(true), []);
@@ -105,7 +111,6 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const [screen, setScreen] = React.useState<string | null>(null);
     const claimScreen = React.useCallback(() => setScreen(pathnameRef.current), []);
     const isMobileLayout = useIsMobileLayoutWidth();
-    const enabled = mode === 'docked';
     const close = React.useCallback(() => {
         setVisible(false);
         setCollapsed(false);
@@ -175,8 +180,6 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({ ...embeddedHost,
         kind: 'docked', createdSessionPresentation: 'inPlace', onHandedOff,
     }), [embeddedHost, onHandedOff]);
-    const composerMounted = enabled && openedScopeKey === scopeKey;
-    const retained = composerMounted && visible;
     // The docked /new entry is a redirect. Seat its composer on the page the redirect reveals.
     const enteringFromRoute = retained && screen === '/new';
     const onItsScreen = screen === pathname || enteringFromRoute;
