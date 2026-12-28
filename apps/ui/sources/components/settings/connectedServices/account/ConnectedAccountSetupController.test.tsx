@@ -4981,6 +4981,41 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(controlCommands.filter(command => command.operation !== 'describeService')).toEqual([]);
     });
 
+    it('keeps the pool visible while a sign-in started elsewhere is pending', async () => {
+        const { open, reopenOwner } = await installDeviceAttemptJourney();
+        const signIn = await open();
+        await pressReadyAction(signIn, 'connected-account-device:start');
+        await vi.waitFor(() => expect(signIn.getTextContent()).toContain('CODE-1'));
+        await signIn.unmount();
+        reopenOwner();
+
+        const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
+            ref: { service, groupId: 'work-pool' }, incarnation: 'pool-life', displayName: 'Work pool',
+            policy: {}, activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
+            state: {}, createdAt: 0, updatedAt: 0, members: [] });
+        resetServerFeaturesClientForTests();
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { connectedServices: { enabled: true, accountGroups: { enabled: true } } },
+            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } },
+        }) } });
+        const previousHttp = handleHttp;
+        handleHttp = async (input, init) => new URL(String(input)).pathname === '/v4/connect/qualified/groups'
+            ? Response.json({ groups: [group] })
+            : previousHttp(input, init);
+        await publishServedPoolGroups();
+
+        const page = () => <InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>;
+        platform.params = { ...service, groupId: group.ref.groupId };
+        const pool = await renderScreen(page());
+        await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(pool.findHostByTestId('connected-services-pool-detail:delete'), pool.getTextContent()).not.toBeNull();
+        await pool.unmount();
+
+        const resumedSignIn = await open();
+        await vi.waitFor(() => expect(resumedSignIn.getTextContent()).toContain('CODE-1'));
+        await resumedSignIn.unmount();
+    });
+
     it('opens Account pool detail without choosing a machine', async () => {
         const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
             ref: { service, groupId: 'work-pool' }, incarnation: 'pool-life', displayName: 'Work pool',

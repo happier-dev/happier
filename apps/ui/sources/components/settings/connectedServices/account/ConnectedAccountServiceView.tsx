@@ -816,6 +816,7 @@ const ConnectedAccountServiceController = React.memo(
         : configurationRepair && panelIntent?.kind === 'reconnect' ? panelIntent.accountId : null;
     const pendingReconnectAccountId = panelIntent?.kind === 'reconnect' ? panelIntent.accountId : focusedAccountId;
     const focusedPool = route?.focus?.kind === 'group';
+    const discoversPendingSignIn = !route?.focus || route.focus.kind === 'account';
     const machineAccounts = React.useMemo<
         readonly ConnectedAccountServiceProfile[]
     >(() => {
@@ -1128,7 +1129,8 @@ const ConnectedAccountServiceController = React.memo(
     }, [acceptAttemptResponse, accountLifetime, attempt]);
 
     React.useEffect(() => {
-        if (defersManualReconnect) return;
+        // Pool pages open their own Connect sheet. Only service and account pages restore in place.
+        if (!discoversPendingSignIn || defersManualReconnect) return;
         if (!resumeAttemptId && panelIntent?.kind === 'add' && !hasExplicitAuthenticationIntent && !preparesInitialClientConfiguration && !restoresInitialDeviceAttempt) return;
         if ((!description && !restoresInitialDeviceAttempt) || !service || !serverId || machineRequired && !machineId || attempt || busy) return;
         const scopeKey = JSON.stringify([serverId, machineRequired ? machineId : null, service.pluginId, service.localId,
@@ -1219,7 +1221,7 @@ const ConnectedAccountServiceController = React.memo(
                 discoveredScopeRef.current = null;
             }
         };
-    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, pendingReconnectAccountId, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, resumeAttemptId, serverId, service]);
+    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, discoversPendingSignIn, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, pendingReconnectAccountId, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, resumeAttemptId, serverId, service]);
 
     const runAuthentication = React.useCallback(async (
         command: Parameters<typeof runConnectedAccountAuthenticationAction>[0]['command'],
