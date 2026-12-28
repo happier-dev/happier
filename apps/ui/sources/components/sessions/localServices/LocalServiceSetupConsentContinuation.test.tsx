@@ -333,7 +333,7 @@ describe('Service Start setup consent', () => {
           const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'test-modal');
           try {
             await act(async () => { await screen.pressByTestIdAsync('service-failure.action'); });
-            expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId, machineId: 'devbox', operationId: 'held-setup' } }));
+            expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId, operationId: 'held-setup' } }));
           } finally {
             show.mockRestore();
           }
