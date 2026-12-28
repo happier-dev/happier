@@ -413,6 +413,43 @@ describe('Design collaboration', () => {
         expect(onComment).toHaveBeenLastCalledWith(target, 'A new comment here.', null, 'e2ee');
     });
 
+    it.each(['same note', 'newer note'] as const)('settles a posted note after dismissal with the %s on the device', async scenario => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const posted = Promise.withResolvers<{ accepted: true }>();
+        const onComment = vi.fn(() => posted.promise);
+        let stored = { text: '' };
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+            return { status: 'ready', value: stored };
+        };
+        const editor = await mount({ work, chrome: 'touch', initialSelection: { frameId, layerId },
+            onComment, onAskAgent: async () => undefined, tellsThisSession: true, commentDraftDevice: { request, key: 'pricing-draft' } });
+        onTestFinished(editor.unmount);
+        const field = () => editor.container.querySelector('.dce-thread')!;
+        const close = () => act(async () => field().querySelector('textarea')!
+            .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        const open = () => act(async () => editor.button('Ask agent')!.click());
+        await open();
+        const audience = editor.container.querySelector('[role=radio][aria-checked=true]')!;
+        await act(async () => audience.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+        await writeNote(field(), 'Posted note 👍');
+        await act(async () => editor.button('Post comment')!.click());
+        await close();
+        expect(editor.container.querySelector('.dce-thread')).toBeNull();
+
+        if (scenario === 'newer note') {
+            await open();
+            await writeNote(field(), 'New note');
+        }
+        await act(async () => posted.resolve({ accepted: true }));
+        if (scenario === 'newer note') await close();
+        await open();
+        expect(field().querySelector('textarea')?.value).toBe(scenario === 'newer note' ? 'New note' : '');
+        expect(onComment).toHaveBeenCalledOnce();
+    });
+
     it('addresses the first note of someone who can only look to the design, and leaves the agent as their other choice', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');

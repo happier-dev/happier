@@ -15,7 +15,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignFeedbackDraftDevice } from './designMarkupDrafts.js';
-import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
+import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, pluginJsonValuesEqual, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { messageReactionKey } from '@happier-dev/plugin-ui/presentation';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
@@ -647,7 +647,8 @@ export function DesignCommentPopover(props: {
     }, [draftDevice, draftKey, props.thread?.source]);
     const draft = value.text;
     const pendingExpressions = value.expressions ?? [];
-    function updateDraft(next: DesignCommentDraft) {
+    /** After posting, `submitted` is what went out: a newer note, typed after the field was closed and opened again, stays. */
+    function updateDraft(next: DesignCommentDraft, submitted?: DesignCommentDraft) {
         const hasDraftContent = Boolean(next.text || next.expressions?.length);
         latestDraft.current = next;
         setValue(next);
@@ -656,13 +657,18 @@ export function DesignCommentPopover(props: {
             const saved = (failed: boolean) => {
                 if (latestDraft.current === next) setDraftSaveFailed(failed);
             };
-            void draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
+            const parts = (draft: DesignCommentDraft) => [...buildDesignCommentParts({ text: '', expressions: draft.expressions })];
+            const write = () => draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
                 initial: { text: '', expressions: [] }, set: { text: next.text,
                     ...(!props.thread ? { itemEncryptionMode: hasDraftContent ? itemEncryptionMode ?? null : null } : {}),
-                    expressions: [...buildDesignCommentParts({ text: '', expressions: next.expressions })],
+                    expressions: parts(next),
                     ...(props.thread?.source === 'link' ? { linkReplyTo: next.linkReplyTo ?? null } : {}),
                 },
-            }).then(result => saved(result.status !== 'ready'), () => saved(true));
+            });
+            void (submitted ? draftDevice({ operation: 'read', scope: 'plugin', key: draftKey }).then(kept =>
+                kept.status === 'ready' && isRecord(kept.value) && (kept.value.text !== submitted.text
+                    || !pluginJsonValuesEqual(kept.value.expressions ?? [], parts(submitted))) ? kept : write()) : write())
+                .then(result => saved(result.status !== 'ready'), () => saved(true));
         }
     }
     async function moveCompanionDraft(createdThreadId: string) {
@@ -741,7 +747,9 @@ export function DesignCommentPopover(props: {
                 : linkReplyTo !== undefined ? props.onReply(comment, undefined, linkReplyTo)
                 : props.thread || itemEncryptionMode === undefined ? props.onReply(comment)
                 : props.onReply(comment, itemEncryptionMode));
-            if (!telling && !standalone && (result?.accepted || result?.threadId)) updateDraft({ text: '', expressions: [] });
+            if (!telling && !standalone && (result?.accepted || result?.threadId)) {
+                updateDraft({ text: '', expressions: [] }, value);
+            }
             if (!telling && result?.threadId && props.onThreadCreated) {
                 if (standalone && !threadId && !(await moveCompanionDraft(result.threadId).catch(() => false))) {
                     setStatus({ tone: 'failed', text: say('plugins.design.ui.notSaved', 'Not saved') });
