@@ -114,7 +114,7 @@ export function calculateCost(usage: Usage, modelId?: string): { total: number, 
         // Try fuzzy matching for common aliases
         if (modelId?.includes('opus')) {
             const baseModelId = modelId.replace(/-(?:\d{8}|latest)$/, '');
-            if (hasVersion(modelId, '5.5')) pricing = PRICING['claude-5.5-opus'];
+            if (hasVersion(modelId, '5.5') || hasVersion(modelId, '5.6')) pricing = PRICING['claude-5.5-opus'];
             else if (['4.5', '4.6', '4.7', '4.8'].some((version) => hasVersion(modelId, version))
                 || baseModelId === 'claude-opus-5' || baseModelId === 'claude-5-opus') pricing = PRICING['claude-4.5-opus'];
             else if (hasVersion(modelId, '4.1')) pricing = PRICING['claude-4.1-opus'];
