@@ -1,6 +1,7 @@
 import type { AgentExecutionRunConversationEventV1, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import type { RefusedRunTool } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
+import { ACP_EMPTY_PROVIDER_RESPONSE } from '@/agent/acp/runtime/publicSession/diagnostic';
 import { createExecutionRunRefusedToolDiagnostic } from './errors';
 
 type RefusedToolTurnEnd = Readonly<{ kind: 'stopped_by_person' } | { kind: 'failed'; diagnostic: AgentRuntimeDiagnosticDataV1 }>;
@@ -40,12 +41,14 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
             case 'turn-cancelled': {
                 const refused = params.readRefusedTool?.() ?? null;
                 const endedOnRefusal = refused && refused !== passedRefusal;
+                const endedWithoutProviderFailure = event.kind === 'turn-complete'
+                    || (event.kind === 'turn-failed' && event.diagnostic.code === ACP_EMPTY_PROVIDER_RESPONSE);
                 const stopped = endedOnRefusal && params.retained && refused.personRefused
-                    && refused !== answeredAfterRefusal && (event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
+                    && refused !== answeredAfterRefusal && (endedWithoutProviderFailure || event.kind === 'turn-cancelled');
                 const providerStoppedOnRefusal = event.kind === 'turn-cancelled'
                     && (event.cause === 'providerCancelled' || event.cause === 'providerInterrupted')
                     && !refused?.personRefused && refused !== answeredAfterRefusal;
-                const failed = endedOnRefusal && ((event.kind === 'turn-complete' && !answered) || providerStoppedOnRefusal);
+                const failed = endedOnRefusal && ((endedWithoutProviderFailure && !answered) || providerStoppedOnRefusal);
                 answered = false;
                 answeredAfterRefusal = null;
                 passedRefusal = null;

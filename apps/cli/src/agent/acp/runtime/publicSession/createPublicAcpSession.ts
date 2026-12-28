@@ -124,7 +124,7 @@ import {
   resolveSessionModelConfigOption,
 } from '@/agent/acp/sessionSettings/sessionSettingsState';
 
-import { createPublicAcpDiagnostic as diagnostic } from './diagnostic';
+import { ACP_EMPTY_PROVIDER_RESPONSE, createPublicAcpDiagnostic as diagnostic } from './diagnostic';
 import { readAcpTerminalPreview } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { createPublicAcpPermissionHandler } from './createPublicAcpPermissionHandler';
 import { readApprovalLevelModeIds, resolvePermissionMode } from './permissionMode';
@@ -1163,7 +1163,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     });
     if (failure) return failure;
     if (isRunInteraction && outcome?.stopReason === 'end_turn' && !turn.hasVisibleOutput) {
-      const code = 'acp_empty_provider_response';
+      const code = ACP_EMPTY_PROVIDER_RESPONSE;
       return { ...diagnostic(code, ACP_EMPTY_ANSWER_PREVIEW),
         details: { stopReason: outcome.stopReason, failureCause: {
           phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code,

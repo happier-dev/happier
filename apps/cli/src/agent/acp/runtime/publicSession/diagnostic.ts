@@ -6,6 +6,8 @@ import { readAcpRequestErrorCode } from '@/agent/acp/withRetry';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 
+export const ACP_EMPTY_PROVIDER_RESPONSE = 'acp_empty_provider_response';
+
 export function createPublicAcpDiagnostic(code: string, message?: string, error?: unknown): PluginDiagnosticData {
   const errorRecord = error && typeof error === 'object' && !Array.isArray(error)
     ? error as Record<string, unknown> : null;

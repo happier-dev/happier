@@ -118,7 +118,7 @@ import { logger } from '@/ui/logger';
 import { projectToolListForAgent } from '@/agent/permissions/toolListActions';
 import { createRefusedToolTurnEndReader } from './refusedToolTurnEnd';
 import { publishSkillLaunchNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
-import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunRefusedTool, readExecutionRunRejectedStartDiagnostic, sanitizeExecutionRunError as sanitizeThrownError, type ExecutionRunRejectedStartError } from './errors';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { projectResolvedMcpServers } from '@/mcp/runtime/projectResolvedMcpServers';
@@ -1434,6 +1434,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         } else if (normalizedEvent.kind === 'run-failed') {
             if (!usesSharedConversation) turnInteraction.retire();
             terminal = !failedTurn;
+            if (refusedTurn) {
+                turnSettled = true;
+                rejectTerminal(refusedTurn);
+                return;
+            }
             const { diagnostic, emittedAtMs } = normalizedEvent;
             const message = diagnosticMessage(diagnostic, sanitizeProviderDiagnosticText);
             if (failedTurn && diagnostic) {
@@ -1594,7 +1599,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             && normalizedEvent.diagnostic.code !== 'acp_input_custody_unknown'
             && normalizedEvent.diagnostic.code !== 'acp_input_rejected_before_effect'
             && params.supportsResume && params.options.prepareRuntimeFailureRecovery
-            && !recovery) {
+            && !recovery && !refusedTurn) {
             const attempt = new NativeRuntimeRecoveryAttempt();
             recovery = attempt;
             recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt, failedTurn);
@@ -1619,8 +1624,14 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         // Read now: the turn's end below takes the refusal back.
         const refusal = readRefusedTurnEnd(event);
         const refusedTurnEnd = refusal?.kind === 'failed' ? refusal.diagnostic : undefined;
-        if (refusal?.kind === 'stopped_by_person' && (event.kind === 'turn-complete' || event.kind === 'turn-cancelled')) {
-            event = { ...event, kind: 'turn-cancelled', cause: 'user' };
+        if (event.kind === 'turn-complete' || event.kind === 'turn-cancelled' || event.kind === 'turn-failed') {
+            if (refusal?.kind === 'stopped_by_person') {
+                event = event.kind === 'turn-failed'
+                    ? { ...event, kind: 'turn-cancelled', cause: 'user', diagnostic: undefined }
+                    : { ...event, kind: 'turn-cancelled', cause: 'user' };
+            } else if (refusedTurnEnd && event.kind === 'turn-failed') {
+                event = { ...event, diagnostic: refusedTurnEnd };
+            }
         }
         const emitRunEvent = (value: RunEventInput, allowRecovery = true,
             failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>): void => {
@@ -2642,10 +2653,16 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     const refusal = readRefusedTurnEnd(observed);
                     const refusedTurnEnd = refusal?.kind === 'failed' ? refusal.diagnostic : undefined;
                     const stoppedByPerson = refusal?.kind === 'stopped_by_person';
-                    const event = stoppedByPerson && (observed.kind === 'turn-complete' || observed.kind === 'turn-cancelled')
-                        ? { ...observed, kind: 'turn-cancelled' as const, cause: 'user' as const }
-                        : refusedTurnEnd && (observed.kind === 'turn-complete' || observed.kind === 'turn-cancelled')
-                            ? { ...observed, kind: 'turn-failed' as const, diagnostic: refusedTurnEnd } : observed;
+                    let event = observed;
+                    if (observed.kind === 'turn-complete' || observed.kind === 'turn-cancelled' || observed.kind === 'turn-failed') {
+                        if (stoppedByPerson) {
+                            event = observed.kind === 'turn-failed'
+                                ? { ...observed, kind: 'turn-cancelled', cause: 'user', diagnostic: undefined }
+                                : { ...observed, kind: 'turn-cancelled', cause: 'user' };
+                        } else if (refusedTurnEnd) {
+                            event = { ...observed, kind: 'turn-failed', diagnostic: refusedTurnEnd };
+                        }
+                    }
                     if (stoppedByPerson) retainedTurnError = new ExecutionRunTurnStoppedByPersonError();
                     else if (event.kind === 'turn-cancelled' && params.options.start?.intent !== 'voice_agent') {
                         retainedTurnError = new ExecutionRunTurnCancelledError(event.diagnostic
@@ -2713,7 +2730,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 if (pendingTurnTerminalSettlement === settlement) pendingTurnTerminalSettlement = null;
             }
         }
-        if (retainedTurnError instanceof ExecutionRunTurnStoppedByPersonError) throw retainedTurnError;
+        if (retainedTurnError instanceof ExecutionRunTurnStoppedByPersonError || readExecutionRunRefusedTool(retainedTurnError)) {
+            throw retainedTurnError;
+        }
         if (!completionError) {
             if (retainedTurnError) throw retainedTurnError;
             return;
