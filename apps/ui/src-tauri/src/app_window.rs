@@ -427,18 +427,6 @@ fn publish_active_records(
     Ok(())
 }
 
-#[cfg(any(desktop, test))]
-fn lifecycle_recipients<'a>(kind: &str, opener: Option<&'a str>) -> [Option<&'a str>; 2] {
-    if kind == "return" {
-        // Only the opener can perform this return. The records snapshot updates the other windows.
-        return [Some(opener.unwrap_or(MAIN_WINDOW_LABEL)), None];
-    }
-    match opener.filter(|label| *label != MAIN_WINDOW_LABEL) {
-        Some(opener) => [Some(opener), Some(MAIN_WINDOW_LABEL)],
-        None => [Some(MAIN_WINDOW_LABEL), None],
-    }
-}
-
 #[cfg(desktop)]
 fn live_opener(app: &AppHandle, label: &str) -> Option<String> {
     app.state::<AppWindowState>().live.lock().ok()
@@ -446,22 +434,36 @@ fn live_opener(app: &AppHandle, label: &str) -> Option<String> {
 }
 
 #[cfg(desktop)]
-fn lifecycle(
-    app: &AppHandle,
+fn lifecycle<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     id: &str,
     kind: &'static str,
     focused: Option<bool>,
     error: Option<String>,
     opener: Option<&str>,
 ) -> Result<(), String> {
-    let opener = opener.filter(|label| app.get_webview_window(label).is_some());
     let event = AppWindowLifecycle { kind, window_id: id.into(), focused, error };
-    let mut result = Ok(());
-    for label in lifecycle_recipients(kind, opener).into_iter().flatten() {
-        let emitted = app.emit_to(label, LIFECYCLE_EVENT, &event).map_err(|error| error.to_string());
-        result = result.and(emitted);
+    match kind {
+        "return" => {
+            let opener = opener.filter(|label| app.get_webview_window(label).is_some());
+            app.emit_to(opener.unwrap_or(MAIN_WINDOW_LABEL), LIFECYCLE_EVENT, &event)
+                .map_err(|error| error.to_string())
+        }
+        "focused" => app.emit_to(MAIN_WINDOW_LABEL, LIFECYCLE_EVENT, &event)
+            .map_err(|error| error.to_string()),
+        _ => {
+            // Any app window can be waiting for an existing window to present a new target.
+            let mut result = Ok(());
+            for (label, _) in app.webview_windows() {
+                if label == MAIN_WINDOW_LABEL || is_app_window(&label) {
+                    let emitted = app.emit_to(label, LIFECYCLE_EVENT, &event)
+                        .map_err(|error| error.to_string());
+                    result = result.and(emitted);
+                }
+            }
+            result
+        }
     }
-    result
 }
 
 #[cfg(desktop)]
@@ -592,10 +594,9 @@ pub fn desktop_app_window_open(
                 let _ = lifecycle(app, &id, "focused", Some(*focused), None, None);
             }
             WindowEvent::Destroyed => {
-                let opener = live_opener(app, retained.label());
                 retire_live_window(app, retained.label());
                 // Explicit Close/Account teardown retires the record; Quit preserves it.
-                let _ = lifecycle(app, &id, "destroyed", None, None, opener.as_deref());
+                let _ = lifecycle(app, &id, "destroyed", None, None, None);
             }
             _ => {}
         }
@@ -622,16 +623,15 @@ pub fn desktop_app_window_ready(
     }
     let label = caller_window.label();
     let id = &label["destination_".len()..];
-    let (ready, opener) = app
+    let ready = app
         .state::<AppWindowState>()
         .live
         .lock()
         .map_err(|error| error.to_string())?
         .get(label)
-        .map(|window| (window.ready, window.opener_label.clone()))
-        .unwrap_or_default();
+        .is_some_and(|window| window.ready);
     if let Some(error) = failure {
-        return lifecycle(&app, id, "failed", None, Some(error), opener.as_deref());
+        return lifecycle(&app, id, "failed", None, Some(error), None);
     }
     if ready {
         return Ok(());
@@ -641,7 +641,7 @@ pub fn desktop_app_window_ready(
     edit_live(&app, |live| {
         if let Some(window) = live.get_mut(caller_window.label()) { window.ready = true; }
     })?;
-    lifecycle(&app, id, "ready", None, None, opener.as_deref())
+    lifecycle(&app, id, "ready", None, None, None)
 }
 
 #[cfg(desktop)]
@@ -825,15 +825,53 @@ pub fn desktop_app_windows_auth_changed(
 mod tests {
     use super::*;
 
+    #[cfg(desktop)]
     #[test]
-    fn child_outcomes_reach_the_opener_and_return_has_one_recipient() {
-        let opener = "destination_secondary";
-        for kind in ["ready", "failed", "destroyed"] {
-            assert_eq!(lifecycle_recipients(kind, Some(opener)), [Some(opener), Some(MAIN_WINDOW_LABEL)]);
+    fn reused_window_outcomes_reach_the_requesters_and_return_reaches_the_opener() {
+        use std::sync::mpsc::channel;
+        use tauri::Listener;
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let opener = "destination_opener";
+        let reused = "destination_reused";
+        let secondary = "destination_secondary";
+        let mut events = BTreeMap::new();
+        for label in [MAIN_WINDOW_LABEL, opener, reused, secondary, "capture"] {
+            let window = WebviewWindowBuilder::new(app.handle(), label, Default::default())
+                .build()
+                .unwrap();
+            let (send, receive) = channel();
+            window.listen(LIFECYCLE_EVENT, move |event| {
+                send.send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap()).unwrap();
+            });
+            events.insert(label, receive);
         }
-        assert_eq!(lifecycle_recipients("return", Some(opener)), [Some(opener), None]);
-        assert_eq!(lifecycle_recipients("return", None), [Some(MAIN_WINDOW_LABEL), None]);
-        assert_eq!(lifecycle_recipients("ready", Some(MAIN_WINDOW_LABEL)), [Some(MAIN_WINDOW_LABEL), None]);
+
+        for kind in ["ready", "ready", "failed", "destroyed"] {
+            lifecycle(app.handle(), "reused", kind, None, None, Some(opener)).unwrap();
+            for label in [reused, secondary, opener, MAIN_WINDOW_LABEL] {
+                let event = events[label].try_recv().unwrap_or_else(|_| panic!("{label} missed {kind}"));
+                assert_eq!(event["kind"], kind);
+                assert_eq!(event["windowId"], "reused");
+            }
+            assert!(events["capture"].try_recv().is_err());
+        }
+
+        for (kind, recipient, registered_opener) in [
+            ("return", opener, Some(opener)),
+            ("return", MAIN_WINDOW_LABEL, Some("destination_closed")),
+            ("focused", MAIN_WINDOW_LABEL, None),
+        ] {
+            lifecycle(app.handle(), "reused", kind, None, None, registered_opener).unwrap();
+            assert_eq!(events[recipient].try_recv().unwrap()["kind"], kind);
+            for (label, receive) in &events {
+                if *label != recipient {
+                    assert!(receive.try_recv().is_err(), "{label} unexpectedly received {kind}");
+                }
+            }
+        }
     }
 
     fn record(id: &str, home: &str, account: &str) -> AppWindowRecord {
