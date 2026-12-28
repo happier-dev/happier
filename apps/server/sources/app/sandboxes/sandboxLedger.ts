@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -10,7 +10,7 @@ import { db } from '@/storage/db';
 import { compareAndSetSimpleCacheInTx, readFromSimpleCache } from '@/storage/cache/simpleCache';
 import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { isPrismaErrorCode } from '@/storage/prisma';
+import { isPrismaErrorCode, prismaRuntime } from '@/storage/prisma';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 import { readAccountPlanLapseStateInTx, readCloudComputerSourcesInTx, readSeatedComputeTeamsInTx, type CloudComputerSource } from '@/app/plans/accountPlanEntitlement';
 import { readStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocument';
@@ -380,7 +380,7 @@ export function withinHomeProviderMonthlySpend(entry: HomeComputeProviderV1, mil
     if (monthlySpendUsd === undefined || standardHourUsd === undefined) return true;
     if (standardHourUsd === 0) return monthlySpendUsd > 0;
     // The first whole millicredit at or above the configured limit refuses admission.
-    const limit = new Prisma.Decimal(monthlySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR).div(standardHourUsd).ceil();
+    const limit = new prismaRuntime.Decimal(monthlySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR).div(standardHourUsd).ceil();
     return limit.gt(millicredits);
 }
 
@@ -622,9 +622,9 @@ export async function readHomeComputeSpendInTx(tx: Tx, providers: readonly strin
     // Compare in dollar-millicredits so fractional rates can meet the exact configured threshold.
     const spend = priced.reduce((total, { id, rate }) => {
         const own = usage.get(id)!;
-        return total.plus(new Prisma.Decimal(rate).times((own.dailyMillicredits ?? 0) + own.unusedHoldMillicredits));
-    }, new Prisma.Decimal(0));
-    return { usage, withinDailySpend: spend.lt(new Prisma.Decimal(options.dailySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR)) };
+        return total.plus(new prismaRuntime.Decimal(rate).times((own.dailyMillicredits ?? 0) + own.unusedHoldMillicredits));
+    }, new prismaRuntime.Decimal(0));
+    return { usage, withinDailySpend: spend.lt(new prismaRuntime.Decimal(options.dailySpendUsd).times(SANDBOX_MILLICREDITS_PER_STANDARD_HOUR)) };
 }
 
 /** Preserve spend before erasure cascades the Account's entries and still-active leases. */
