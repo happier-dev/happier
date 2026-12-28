@@ -42,7 +42,7 @@ const NO_CHOSEN_MACHINES: ReadonlySet<string> = new Set();
 const NO_RECIPE_COMMANDS: readonly CurrentUiContextLocalCommand[] = [];
 
 /** A preset's one line: what it sets up, in the receipt's own words (the Setup tab says it the same way). */
-export function describeStorePreset(preset: OpenedManagedMachinePresetV1): string {
+export function describeStorePreset(preset: Pick<OpenedManagedMachinePresetV1, 'setup'>): string {
   return describeMachineSetup(preset.setup)
     .map((fact) =>
       t('machinePresets.setup.fact', { label: fact.label, value: fact.value }),
@@ -127,10 +127,10 @@ export function StoreAddToPresetButton(
       ...choices.map((choice) => ({
         id: choice.preset.id,
         testID: `${props.testID}.preset.${choice.preset.id}`,
-        title: choice.preset.name,
-        subtitle: choice.contains
+        title: choice.title,
+        subtitle: choice.unavailableReason ?? (choice.contains
           ? t('capabilities.store.softwarePage.alreadyInPreset')
-          : describeStorePreset(choice.preset) || undefined,
+          : describeStorePreset(choice.preset) || undefined),
         icon: (
           <ManagedPresetMark
             serverId={choice.serverId}
@@ -138,7 +138,7 @@ export function StoreAddToPresetButton(
             size={MANAGED_PROVISIONER_MARK_SIZE.row}
           />
         ),
-        disabled: choice.contains,
+        disabled: !choice.openedPreset || choice.contains,
         category: 'presets',
       })),
       ...(hasMore ? [{
@@ -196,7 +196,7 @@ export function StoreAddToPresetButton(
       return;
     }
     const choice = choices.find((entry) => entry.preset.id === id);
-    if (choice && !choice.contains) onChoose({ serverId: choice.serverId, preset: choice.preset, itemName: name });
+    if (choice?.openedPreset && !choice.contains) onChoose({ serverId: choice.serverId, preset: choice.openedPreset, itemName: name });
   }, [choices, name, newPreset, nextPage, onChoose, runOn]);
   const recipeCommands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {
     if (!runOn || disabled) return NO_RECIPE_COMMANDS;

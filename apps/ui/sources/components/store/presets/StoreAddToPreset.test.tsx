@@ -195,6 +195,84 @@ it.each(['press', 'command'] as const)('opens the setup row and both recipe choi
     });
 });
 
+it('keeps a shared preset visible until its recipient key arrives', async () => {
+    const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+    const { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } =
+        await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { getRandomBytes } = await import('@/platform/cryptoRandom');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { StorePresetsShelf } = await import('./StorePresetsShelf');
+    const { t } = await import('@/text');
+    const accountId = 'member';
+    const homeId = 'srv_shared_tools';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(43), 'base64url') };
+    const { serverId, currentness } = await addSealingAccountHomeForTests(home, { name: 'Team presets',
+        serverUrl: 'https://shared-tools.test', serverIdentityId: homeId, accountId, currentAccount: true, credentials });
+    await act(async () => { await storage.getState().activateSettingsScope({ serverId, accountId }); });
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    const id = 'shared-tools';
+    const setup = { scripts: [{ body: 'echo ready' }] };
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId, encryption, preset: {
+        presetId: id, teamId: 'team', content: { v: 1, name: 'Shared tools', setup }, randomBytes: getRandomBytes,
+        recipientCensus: [createManagedPresetRecipientCensusFixture({
+            accountId, currentness, contentPublicKey: encryption.contentDataKey,
+        })],
+    } });
+    const ready = createPlainManagedMachinePresetFixture({ id: 'personal', homeId, name: 'Personal tools',
+        revision: 1, owner: { kind: 'account', accountId }, setup });
+    const shared = { id, homeId, revision: 1, owner: { kind: 'team', teamId: 'team' },
+        contentEncryptionMode: 'e2ee', ...sealed };
+    let listed: readonly (typeof shared | typeof ready)[] = [{ ...shared, recipients: [] }];
+    home.answer(serverId, '/v1/machines/presets/list', { select: () => ({ body: { kind: 'listed', presets: listed } }) });
+    async function publishList(presets: typeof listed) {
+        listed = presets;
+        await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            { source: 'socket', changeKinds: ['account'] }));
+    }
+
+    const onChoose = vi.fn();
+    const screen = await renderScreen(<>
+        <StorePresetsShelf presented query="" />
+        <StoreAddToPresetButton serverId={serverId} item={item} name="Google Chrome" onChoose={onChoose} testID="shared-door" />
+    </>);
+    await screen.pressByTestIdAsync('shared-door');
+    const row = `store.kind.software.row.preset:${serverId}:${id}`;
+    const choice = `shared-door.preset.${id}`;
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.software.presets.empty')).toBeNull();
+        const shelfRow = screen.findHostByTestId(row);
+        expect(shelfRow).not.toBeNull();
+        const props = shelfRow!.props;
+        const disabled = props.disabled ?? props.accessibilityState?.disabled ?? props['aria-disabled'];
+        expect(disabled === true || typeof props.onPress !== 'function').toBe(true);
+        expect(screen.getTextContent(screen.findByTestId(row)!)).toContain(t('machinePresets.keyPendingReason'));
+        expect(screen.findByTestId(choice)?.props.disabled).toBe(true);
+    });
+
+    await publishList([ready, ...listed]);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('shared-door.preset.personal')).not.toBeNull();
+        expect(screen.findByTestId(choice)?.props.disabled).toBe(true);
+    });
+    await publishList([ready, shared]);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(choice)).not.toBeNull();
+        expect(screen.findByTestId(choice)?.props.disabled).not.toBe(true);
+    });
+    await screen.pressByTestIdAsync(choice);
+    expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ serverId, preset: expect.objectContaining({ id, name: 'Shared tools' }) }));
+    routerPush.mockClear();
+    await screen.pressByTestIdAsync(row);
+    expect(routerPush).toHaveBeenCalledWith(expect.stringContaining(id));
+});
+
 it('reads one of two preset pages on open and keeps both pages after Load more', async () => {
     const homeId = 'srv_picker_pages';
     const accountId = 'owner';

@@ -47,16 +47,16 @@ export function StorePresetsShelf(
   const query = props.query.trim().toLocaleLowerCase();
   const rows = React.useMemo(
     () =>
-      [...presets.rows, ...(serverId ? bundled.map(preset => ({ serverId, preset })) : [])]
+      [...presets.rows, ...(serverId ? bundled.map(preset => ({ serverId, preset, title: preset.name, unavailableReason: null })) : [])]
         .filter(
           (row) =>
-            !query || row.preset.name.toLocaleLowerCase().includes(query),
+            !query || row.title.toLocaleLowerCase().includes(query),
         )
-        .sort((a, b) => a.preset.name.localeCompare(b.preset.name))
+        .sort((a, b) => a.title.localeCompare(b.title))
         .map((row): DirectoryRow => ({
           key: `preset:${row.serverId}:${row.preset.id}`,
-          title: row.preset.name,
-          description: ('kind' in row.preset ? row.preset.description : describeStorePreset(row.preset)) || null,
+          title: row.title,
+          description: row.unavailableReason ?? (('kind' in row.preset ? row.preset.description : describeStorePreset(row.preset)) || null),
           group: 'presets',
           mark: (
             <ManagedPresetMark
@@ -67,6 +67,7 @@ export function StorePresetsShelf(
           ),
           // Saved rows open their page; bundled rows use the same native review as Software.
           addable: false,
+          disabled: row.unavailableReason !== null,
           open: () => {
             if ('kind' in row.preset) {
               if (scope) showStoreSoftwarePresetReview({ name: row.preset.name, preset: row.preset, scope });

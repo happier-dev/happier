@@ -108,6 +108,7 @@ export type DirectoryRow = Readonly<{
   facts?: HappierCapabilityFactsInput;
   /** Opens its listing (the pane beside the page, or its own page on a phone). */
   open: () => void;
+  disabled?: boolean;
   /** The + : the kind's own Add owner at this exact item. Defaults to `open` (rows whose home is a page). */
   add?: () => void;
   /** Native action wording for a mixed-kind directory. */
@@ -1125,6 +1126,8 @@ export type DirectoryList = Readonly<{
 
 const keyOf = (row: DirectoryRow) => row.key;
 
+const directorySelection = { isItemActivatable: (row: DirectoryRow) => !row.disabled };
+
 export function Directory<Row extends DirectoryRow = DirectoryRow>(
   props: Readonly<{
     /** The kind page it belongs to, or `search` for the all-kind results. */
@@ -1178,7 +1181,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const catalogId = narrowed?.include.length === 1 && narrowed.exclude.length === 0 ? narrowed.include[0]! : null;
   const onClear = props.onClear ?? (() => clearQuery(''));
   const onOpenChange = React.useCallback(
-    (key: string | null) => rows.find((row) => row.key === key)?.open(),
+    (key: string | null) => rows.find((row) => row.key === key && !row.disabled)?.open(),
     [rows],
   );
   // A section titled by its page has no groups of its own.
@@ -1210,7 +1213,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           // A row with nothing to add opens its own page: it points onward, as a navigation row does.
           actionContentEndInset: row => row.addable === false ? 0
             : registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
-          action: (row) => row.addable === false ? (
+          action: (row) => row.disabled ? null : row.addable === false ? (
             <Icon name="caret-right" size={ITEM_CHEVRON_SIZE.comfortable} color={onwardColor} />
           ) : (
             <RegistryShelfAddControl
@@ -1310,6 +1313,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
             testID={`store.kind.${props.kind}.list`}
             model={model}
             anatomy={props.anatomy ?? anatomy}
+            selection={directorySelection}
             accessibilityLabel={
               props.label ?? (props.kind === 'search' ? '' : kindCopy(props.kind).title)
             }
