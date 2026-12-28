@@ -33,9 +33,16 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
     // A pointer carry is held by a pointer already down, and the press that starts one lands before the carry
     // exists. So a press while one is on screen means its release never arrived: it ends there too.
     const pointerCarried = () => runtime.getSnapshot().phase === 'carrying' && runtime.getPointer() !== null;
+    const pointerGrip = (target: EventTarget | null) => (target as Element | null)?.closest?.(`[${ENTITY_POINTER_DRAG_GRIP_ATTRIBUTE}]`);
     let pressedPointerGrip = false;
     const pointerDown = (event: Event) => {
-        pressedPointerGrip = Boolean((event.target as Element | null)?.closest?.(`[${ENTITY_POINTER_DRAG_GRIP_ATTRIBUTE}]`));
+        const target = event.target as Element | null;
+        pressedPointerGrip = Boolean(pointerGrip(target));
+        const pointer = event as PointerEvent;
+        // The web pan skips capture on button-role controls. Keep the mouse release in the grip's event path.
+        if (pressedPointerGrip && pointer.pointerType === 'mouse' && pointer.button === 0) {
+            target?.setPointerCapture?.(pointer.pointerId);
+        }
         suppressPointerActivation = false;
         if (returning() || pointerCarried()) runtime.cancel('pointerdown');
     };
@@ -71,6 +78,8 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
     };
     const cancel = (event: Event) => {
         if (event.type === 'blur') clearPressedGrip();
+        // Implicit capture loss after release must leave time for the pan's final target measurement.
+        if (event.type === 'lostpointercapture' && !pressedPointerGrip && pointerGrip(event.target)) return;
         if ((event.type === 'pointercancel' || event.type === 'lostpointercapture') && staged()) return;
         if (htmlDragStart && !htmlDragStart.defaultPrevented
             && (event.type === 'pointercancel' || event.type === 'lostpointercapture')) return;

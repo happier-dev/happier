@@ -38,7 +38,8 @@ afterEach(async () => {
 });
 
 function pointer(target: Element, type: string, x: number, y: number) {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1 });
+    const buttons = type === 'pointerup' || type === 'lostpointercapture' ? 0 : 1;
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons });
     Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
     target.dispatchEvent(event);
 }
@@ -113,7 +114,12 @@ it.each([
     const grip = container.querySelector<HTMLElement>('[data-testid="grip-c"]');
     expect(grip).toBeTruthy();
     grip!.style.scale = 'none';
-    stubPointerCapture(grip!);
+    let captured: HTMLElement | null = null;
+    Object.assign(grip!, {
+        setPointerCapture() { captured = grip!; },
+        releasePointerCapture() { captured = null; },
+        hasPointerCapture() { return captured === grip; },
+    });
     vi.stubGlobal('DOMPoint', class {
         constructor(readonly x: number, readonly y: number) {}
     });
@@ -142,10 +148,24 @@ it.each([
         pointer(grip!, 'pointermove', hoverX, 89);
     });
     expect(runtime!.getSnapshot().admission?.status === 'allowed').toBe(hoverX === 70);
-    await act(async () => { pointer(grip!, 'pointerup', x, y); });
+    const destination = container.querySelector<HTMLElement>('[data-testid="row-a"]')!;
+    const release = () => {
+        if (!nested) {
+            pointer(grip!, 'pointerup', x, y);
+            return;
+        }
+        // The browser delivers the off-grip release to its hit target unless the
+        // grip owns capture, then implicitly releases capture after pointerup.
+        const capturedGrip = captured;
+        pointer(capturedGrip ?? destination, 'pointerup', x, y);
+        if (capturedGrip) {
+            captured = null;
+            pointer(capturedGrip, 'lostpointercapture', x, y);
+        }
+    };
+    await act(async () => { release(); });
     expect(writes).toEqual(order ? [order] : []);
     if (nested) {
-        const destination = container.querySelector<HTMLElement>('[data-testid="row-a"]')!;
         stubPointerCapture(destination);
         const clickRow = () => destination.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
         await act(async () => { clickRow(); });
@@ -156,6 +176,14 @@ it.each([
             clickRow();
         });
         expect(opened).toEqual(['a']);
+        await act(async () => {
+            pointer(grip!, 'pointerdown', 70, 165);
+            pointer(grip!, 'pointermove', 70, 125);
+            pointer(grip!, 'pointermove', hoverX, 89);
+        });
+        expect(runtime!.getSnapshot()).toMatchObject({ phase: 'carrying', admission: { status: 'allowed' } });
+        await act(async () => { release(); });
+        expect(writes).toEqual([order, order]);
         await act(async () => {
             const chrome = container!.querySelector('[data-testid="page-chrome"]')!;
             pointer(chrome, 'pointerdown', 70, 165);
