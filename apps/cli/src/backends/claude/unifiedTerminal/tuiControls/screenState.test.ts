@@ -497,15 +497,14 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
   });
 
   it.each([
+    ['a numbered dialog under an upper-block rule', ['▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔'], ['❯ 1. No, keep it', '  2. Yes, enable it']],
     ['a numbered dialog after an unfocused list', ['  1. first step', '  2. second step'], ['❯ 1. No, keep it', '  2. Yes, enable it']],
-    ['an unindexed dialog', [], ['   ❯ Not now', '     Yes, enable it']],
-  ] as const)('does not name %s after a quoted title', (_name, list, choices) => {
+    ['an unindexed dialog', ['────────────────────'], ['   ❯ Not now', '     Yes, enable it']],
+  ] as const)('does not name %s after a quoted title', (_name, boundary, choices) => {
     const rows = [
       '● The dialog title is:',
       '  Switch model?',
-      ...list,
-      '',
-      '────────────────────',
+      ...boundary,
       ' Use the experimental cache?',
       '',
       ...choices,

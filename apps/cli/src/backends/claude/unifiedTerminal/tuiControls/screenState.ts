@@ -771,6 +771,8 @@ function isFooterlessChooserBlock(lines: readonly string[], start: number, end: 
   return !lines.slice(end + 1).some((line) => FOCUSED_SELECTION_LINE.test(line) || COMPOSER_LINE.test(line));
 }
 
+const UPPER_BLOCK_RULE = /^\s*▔+\s*$/u;
+
 /**
  * Rows that can title the menu starting at `menuStart`. Claude draws a dialog under a rule, so rows above
  * the nearest rule or earlier menu are transcript, which can quote another dialog's title.
@@ -780,7 +782,7 @@ function readMenuHeading(text: string, menuStart: number): string {
   let headingStart = lines.length;
   while (headingStart > 0) {
     const line = lines[headingStart - 1] ?? '';
-    if (COMPOSER_BORDER_LINE.test(line) || NUMBERED_DIALOG_OPTION_LINE.test(line)) break;
+    if (COMPOSER_BORDER_LINE.test(line) || UPPER_BLOCK_RULE.test(line) || NUMBERED_DIALOG_OPTION_LINE.test(line)) break;
     headingStart -= 1;
   }
   return lines.slice(headingStart).join('\n');
