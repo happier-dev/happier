@@ -243,6 +243,9 @@ export function mapOpenCodeRuntimeEvent(
   if (event.kind === 'turn-progress') {
     return { kind: 'turn-progress', turnId: event.turnId, ...(event.retry ? { retry: event.retry } : {}) };
   }
+  if (event.kind === 'transcript-message-retracted') {
+    return { kind: event.kind, turnId: event.turnId, messageIds: event.messageIds };
+  }
   if (event.kind === 'message-delta') {
     return { kind: 'message-delta', turnId: event.turnId, channel: event.channel, text: event.text,
       ...(event.messageId ? { messageId: event.messageId } : {}) };

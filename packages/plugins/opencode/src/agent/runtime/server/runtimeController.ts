@@ -2399,6 +2399,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (type.startsWith('session.next.')) {
       if (type === 'session.next.retried') {
         if (!eventSessionId || eventSessionId !== state.providerSessionId) return;
+        const messageId = readNonBlankOpaqueIdentifier(properties.assistantMessageID);
+        if (messageId && state.activeTurnId && state.turnInFlight && state.currentTurnObservedMessageIds.has(messageId)) {
+          const providerMessageKey = buildOpenCodeProviderSessionMessageKey(eventSessionId, messageId);
+          if (liveMessagesWithText.has(messageId) || state.currentTurnPublishedAssistantMessageIds.has(providerMessageKey)) {
+            // The failed row stays in provider history even after its live text is retracted.
+            state.emittedAssistantMessageIds.add(providerMessageKey);
+            publishRuntimeEvent({
+              kind: 'transcript-message-retracted', ...projectOpenCodeRuntimeScope(params.scope),
+              emittedAtMs: Date.now(), turnId: state.activeTurnId,
+              messageIds: [buildOpenCodeRuntimeTranscriptLocalId(eventSessionId, messageId)],
+            });
+          }
+        }
         const retryStatus = asRecord(properties.status);
         await maybeFailOnOpenCodeRetryStatus({
           ctx: params.ctx,

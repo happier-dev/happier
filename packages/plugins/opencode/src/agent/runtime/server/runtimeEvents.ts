@@ -44,6 +44,7 @@ export type OpenCodeRuntimeEvent =
   | (EventBase & Readonly<{ kind: 'available-commands'; commands: Array<Readonly<{ name: string; description?: string }>> }>)
   | (TurnEventBase & Readonly<{ kind: 'turn-start'; startedBy?: 'host' | 'provider' }>)
   | (TurnEventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>, 'kind' | 'retry'>)
+  | (TurnEventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-retracted' }>, 'kind' | 'messageIds'>)
   | (TurnEventBase & Readonly<{ kind: 'message-delta'; channel: 'assistant' | 'reasoning'; text: string; messageId?: string }>)
   | (TurnEventBase & Readonly<{ kind: 'turn-complete'; outputLimitReached?: true }>)
   | (TurnEventBase & Readonly<{ kind: 'turn-cancelled'; reason?: string }>)

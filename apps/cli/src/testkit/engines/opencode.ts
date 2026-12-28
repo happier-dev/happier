@@ -69,6 +69,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   /** Refuse every message that brings a file: the server itself, or the model after the server has taken it. */
   refuseFiles(by: 'server' | 'model'): void;
   readonly refusedFiles: number;
+  retryV2Answer(error: { type: string; message: string; status: number }, attempt: number): void;
   /** The model asks the person; resolves with the labels OpenCode was given, or null for a dismissal. */
   askQuestions(questions: readonly OpenCodeQuestion[]): Promise<readonly (readonly string[])[] | null>;
 };
@@ -630,6 +631,15 @@ export const withOpenCodeEngine = (
       dropNextPromptResponse() { dropPromptResponse = true; },
       failNextPromptWithServerError() { failPromptWithServerError = true; },
       refuseKey() { keyRefused = true; },
+      retryV2Answer(error, attempt) {
+        const running = readTurn();
+        closeAnswer(running, { finish: 'error', error });
+        running.server.emit('session.retry.scheduled', {
+          sessionID: running.sessionID, assistantMessageID: running.assistant.info.id,
+          attempt, at: Date.now(), error,
+        });
+        running.assistant = beginAnswer(running.server, running.sessionID, running.user, running.model);
+      },
       rejectRequests(reason) { rejection = reason; },
       // OpenCode keeps such a turn open and tries again once the limit has passed.
       async hitUsageLimit() { setStatus(readTurn(), { ...LIMIT, next: Date.now() + 7_200_000 }); },

@@ -433,3 +433,29 @@ it.each([
     await conversation.dispose();
   }
 }));
+
+
+it('retracts only the two OpenCode V2 messages named by the retry frames', () => withOpenCodeV2Engine(async engine => {
+  const run = await startRun(engine, 'First prompt', { bounded: true });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    // OpenCode 2.6.7, G/out-mine/oc2-half-once.wire.jsonl, lines 57-86.
+    const error = {
+      type: 'provider.transport',
+      message: 'Connection lost while reading the response: ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()',
+      status: 200,
+    };
+    await engine.vendor.say('Earlier retained answer.', { input: 1000, output: 20 });
+    await engine.vendor.say('half 1 of an answer', { input: 1000, output: 20 });
+    engine.vendor.retryV2Answer(error, 2);
+    await engine.vendor.say('half 2 of an answer');
+    engine.vendor.retryV2Answer(error, 3);
+    await engine.vendor.say('All of the answer.');
+    await engine.vendor.finishTurn();
+    await run.waitForRunTerminal();
+    expect(await run.readRunResponse()).toMatchObject({
+      run: { status: 'succeeded' },
+      latestToolResult: 'Earlier retained answer.\n\nAll of the answer.',
+    });
+  } finally { await run.dispose(); }
+}));

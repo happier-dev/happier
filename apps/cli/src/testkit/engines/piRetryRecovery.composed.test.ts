@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
-import { openSession } from './host';
+import halfAnswer from './recordings/pi-retry-half.json';
+import { openSession, startRun } from './host';
 import { withPiEngine } from './pi';
 
 const errorMessage = 'Connection error.: other side closed (UND_ERR_SOCKET)';
@@ -42,4 +43,18 @@ it('completes the Pi turn once after the model connection recovers', () => withP
     expect(session.readOutcomes()).toEqual([outcome]);
     expect(session.shown().split(answer)).toHaveLength(2);
   } finally { await session.dispose(); }
+}));
+
+
+it('returns only the recovered Pi answer when two attempts ended with partial text', () => withPiEngine(async engine => {
+  const run = await startRun(engine, 'First prompt', { bounded: true });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!(halfAnswer);
+    await run.waitForRunTerminal();
+    expect(await run.readRunResponse()).toMatchObject({
+      run: { status: 'succeeded' },
+      latestToolResult: answer,
+    });
+  } finally { await run.dispose(); }
 }));

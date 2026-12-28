@@ -498,7 +498,11 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
         const thinkingText = fullThinkingText === null
           ? ''
           : reconcileAuthoritativeText(fullThinkingText, projectedThinkingText);
+        // Pi's retry frame follows the failed message end and has no separate message ID.
+        const failedMessageId = raw.message.stopReason === 'error' && committed.length > 0
+          ? activeAssistantMessageId : null;
         clearAssistantSnapshotState();
+        activeAssistantMessageId = failedMessageId;
         accumulatedThinkingText = '';
         return [
           ...committed,
@@ -511,7 +515,13 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
       }
       if (!raw || (type !== 'compaction_start' && type !== 'compaction_end')) {
         const events = projectPiRuntimeEvents(record, context);
-        if (events !== null) return events;
+        if (events !== null) {
+          const base = type === 'auto_retry_start' && events.length > 0 ? turnEventBase(context) : null;
+          if (!base || !activeAssistantMessageId) return events;
+          const messageId = activeAssistantMessageId;
+          clearAssistantSnapshotState();
+          return [{ ...base, kind: 'transcript-message-retracted', messageIds: [messageId] }, ...events];
+        }
         if (type) onUnreadEvent?.(type);
         return [];
       }
