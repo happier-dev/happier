@@ -37,7 +37,8 @@ export type DestinationScreenOptions = NativeStackNavigationOptions & Readonly<{
 
 const EMPTY_SCREEN_OPTIONS: DestinationScreenOptions = {};
 
-type DestinationRouter = ReturnType<typeof useRouter> & {
+type DestinationRouter = Omit<ReturnType<typeof useRouter>, 'setParams'> & {
+    setParams: NonNullable<DestinationNavigation['setParams']>;
     redirect: ReturnType<typeof useRouter>['replace'];
     replaceAdmitted: ReturnType<typeof useRouter>['replace'];
     pushRetainingCurrent: ReturnType<typeof useRouter>['push'];

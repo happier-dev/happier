@@ -17,7 +17,8 @@ export type OpenTemporaryWorkspacePage = (href: string,
     stage: (page: MountedTemporaryWorkspacePage) => boolean) => boolean;
 
 export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 'replace' | 'back'>
-    & Partial<ReturnType<typeof useRouter>> & {
+    & Omit<Partial<ReturnType<typeof useRouter>>, 'setParams'> & {
+        setParams?: (values: Parameters<ReturnType<typeof useRouter>['setParams']>[0], history?: 'push') => void;
         /** Read whether this destination still owns navigation in the focused tab. */
         isFocusedDestination?: (ref: DestinationRef) => boolean;
         /** Commit params only while this tab still addresses the expected destination. */

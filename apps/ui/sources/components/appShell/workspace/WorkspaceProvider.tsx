@@ -907,7 +907,7 @@ export function WorkspaceProvider(props: Readonly<{
                 return true;
             },
             canGoBack: () => runtime.adapter.canGoBack,
-            setParams: (values) => { if (isCurrentUiOwner()) runtime.adapter.setParams(tabId, values); },
+            setParams: (values, history) => { if (isCurrentUiOwner()) runtime.adapter.setParams(tabId, values, history); },
         };
         tabNavigations.set(tabId, navigation);
         return navigation;

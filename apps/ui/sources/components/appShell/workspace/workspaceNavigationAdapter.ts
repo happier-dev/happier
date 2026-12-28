@@ -598,7 +598,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
         closeTabs(groupId: string, tabIds: readonly string[]) {
             this.dispatch({ type: 'closeTabs', groupId, tabIds, newTab: createWorkspaceEmptyTab(input.createId()) });
         },
-        setParams(tabId: string, values: Readonly<Record<string, unknown>>) {
+        setParams(tabId: string, values: Readonly<Record<string, unknown>>, historyMode?: 'push') {
             const state = input.getState();
             const tab = state.tabs[tabId];
             if (!tab) return;
@@ -613,7 +613,8 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             input.dispatch({ type: 'setTarget', tabId, target });
             if (focusedEntry().tabId === tabId) {
                 const current = history.entries[history.index];
-                visit(true, true, false, undefined, current?.tabId === tabId ? current.retainedFromTabId : undefined);
+                const replace = historyMode !== 'push';
+                visit(replace, true, false, undefined, replace && current?.tabId === tabId ? current.retainedFromTabId : undefined);
             }
         },
         acceptNativeStackHref(href: string) {

@@ -142,6 +142,38 @@ it('opens an addressed Window on its detail with one Back and Forward step in th
   expect(h.adapter.readBackTargetInTab(h.active().id, h.active().target)).toBeUndefined();
 });
 
+it('steps back through Session pane layouts and keeps the original phone return', () => {
+  const h = harness();
+  h.adapter.initialize('/session/A1?serverId=home-a');
+  const opener = h.active().id;
+  expect(h.adapter.openHref('/session/B1?serverId=home-a', {
+    mode: 'preview', retainSourceTab: true, retainedFromTabId: opener,
+  })).toBe(true);
+  const tabId = h.active().id;
+  expect(tabId).not.toBe(opener);
+  h.adapter.setParams(tabId, { anchor: 'saved' });
+  expect(h.adapter.canReturnToRetained(tabId)).toBe(true);
+
+  h.adapter.setParams(tabId, { details: 'scmReview' }, 'push');
+  const withReview = h.active().target;
+  h.adapter.setParams(tabId, { right: 'files' }, 'push');
+  expect(h.adapter.canGoBack).toBe(true);
+  expect(h.adapter.readBackTargetInTab(tabId, h.active().target)).toEqual(withReview);
+  expect(h.adapter.canReturnToRetained(tabId)).toBe(false);
+
+  h.adapter.step(-1);
+  expect(h.active().target).toEqual(withReview);
+  expect(h.active().target.params.right).toBeUndefined();
+  expect(h.adapter.canReturnToRetained(tabId)).toBe(false);
+
+  h.adapter.step(-1);
+  expect(h.active().target.params).toMatchObject({ id: 'B1', anchor: 'saved' });
+  expect(h.active().target.params.details).toBeUndefined();
+  expect(h.adapter.canReturnToRetained(tabId)).toBe(true);
+  h.adapter.step(-1);
+  expect(h.active().id).toBe(opener);
+});
+
 /** The rail column of the current section; only a built-in destination stands beside a column. */
 function sectionColumn(h: ReturnType<typeof harness>) {
   const destination = resolveCurrentAppDestination(h.catalog, h.adapter.sectionPathname!);

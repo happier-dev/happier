@@ -26,6 +26,14 @@ export const SessionPaneUrlSyncHost = React.memo(function SessionPaneUrlSyncHost
     const pane = useAppPaneScope(props.paneScopeId);
     const urlState = useSessionPaneUrlState();
     const paneEffectsEnabled = props.paneEffectsEnabled;
+    const right = pane.scopeState?.right;
+    const shouldOpenDefaultRightPane = paneEffectsEnabled
+        && props.sessionsRightPaneDefaultOpen
+        && props.multiPaneEnabled
+        && (Platform.OS === 'web' || props.deviceType === 'tablet')
+        && !urlState?.rightTabId
+        && right?.isOpen !== true
+        && right?.activeTabId == null;
 
     useSessionPaneUrlSync({
         enabled: paneEffectsEnabled
@@ -34,6 +42,7 @@ export const SessionPaneUrlSyncHost = React.memo(function SessionPaneUrlSyncHost
             && Platform.OS === 'web',
         browserMirrorsEnabled: paneEffectsEnabled && !hosted,
         routeParamSyncEnabled: paneEffectsEnabled && (hosted || props.paneUrlSyncRouteActive),
+        defaultRightTabId: shouldOpenDefaultRightPane ? 'files' : undefined,
         scopeKey: props.paneScopeId,
         scopeState: pane.scopeState,
         urlState,
@@ -44,27 +53,6 @@ export const SessionPaneUrlSyncHost = React.memo(function SessionPaneUrlSyncHost
             ? router.setParams.bind(router)
             : null,
     });
-
-    const urlRightTabId = urlState?.rightTabId;
-    React.useEffect(() => {
-        if (!paneEffectsEnabled) return;
-        if (!props.sessionsRightPaneDefaultOpen) return;
-        if (!props.multiPaneEnabled) return;
-        if (!(Platform.OS === 'web' || props.deviceType === 'tablet')) return;
-        if (urlRightTabId) return;
-        const right = pane.scopeState?.right;
-        if (right?.isOpen === true) return;
-        if (right?.activeTabId != null) return;
-        pane.openRight({ tabId: 'files' });
-        pane.setRightTab('files');
-    }, [
-        props.deviceType,
-        props.multiPaneEnabled,
-        urlRightTabId,
-        props.sessionsRightPaneDefaultOpen,
-        pane,
-        paneEffectsEnabled,
-    ]);
 
     return null;
 });

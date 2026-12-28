@@ -24,6 +24,7 @@ export type UseSessionPaneUrlSyncInput = Readonly<{
     /** Workspace navigation owns browser history and persisted layout for hosted sessions. */
     browserMirrorsEnabled?: boolean;
     routeParamSyncEnabled?: boolean;
+    defaultRightTabId?: SessionPaneUrlState['rightTabId'];
     /**
      * Stable key for the pane scope being synced (e.g. `session:<id>`). When this changes,
      * the hook must treat the next effect cycle as a fresh mount so we don't reconcile the
@@ -42,7 +43,7 @@ export type UseSessionPaneUrlSyncInput = Readonly<{
     }>;
     scopeState: unknown;
     urlState: SessionPaneUrlState | null;
-    setParams: ((params: Record<string, string | undefined>) => void) | null | undefined;
+    setParams: ((params: Record<string, string | undefined>, history?: 'push') => void) | null | undefined;
 }>;
 
 type SessionPaneUrlParamShape = Readonly<Partial<Record<SessionPaneUrlParamKey, string>>>;
@@ -107,7 +108,7 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
     const prevScopeKeyRef = React.useRef<string | null>(null);
     const restoredScopeKeyRef = React.useRef<string | null>(null);
     const storedStateHydratedScopeKeyRef = React.useRef<string | null>(null);
-    const pendingStoredStateWriteSigRef = React.useRef<string | null>(null);
+    const pendingAutomaticWriteRef = React.useRef<Readonly<{ scopeKey: string; state: SessionPaneUrlState }> | null>(null);
     const routeParamSyncEnabled = input.routeParamSyncEnabled !== false;
 
     const derivedState = React.useMemo(() => deriveSessionPaneUrlStateFromScopeState((input.scopeState ?? null) as any), [input.scopeState]);
@@ -141,9 +142,9 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
             return;
         }
 
-        pendingStoredStateWriteSigRef.current = signatureFromSerialized(serializeToParamShape(storedState));
+        pendingAutomaticWriteRef.current = { scopeKey, state: { ...derivedState, ...storedState } };
         applySessionPaneUrlState(input.pane, storedState, scopeAddress);
-    }, [browserMirrorsEnabled, currentHistoryPaneState?.urlSig, input.enabled, input.pane, input.urlState, routeParamSyncEnabled, scopeAddress, scopeKey, storedState, urlSig]);
+    }, [browserMirrorsEnabled, currentHistoryPaneState?.urlSig, derivedState, input.enabled, input.pane, input.urlState, routeParamSyncEnabled, scopeAddress, scopeKey, storedState, urlSig]);
 
     React.useEffect(() => {
         if (!input.enabled || !browserMirrorsEnabled) return;
@@ -167,7 +168,7 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
         if (scopeChanged) {
             pendingUrlWriteRef.current = null;
             pendingPaneReconcileRef.current = null;
-            pendingStoredStateWriteSigRef.current = null;
+            if (pendingAutomaticWriteRef.current?.scopeKey !== scopeKey) pendingAutomaticWriteRef.current = null;
         }
 
         const prevUrlSig = scopeChanged ? null : prevUrlSigRef.current;
@@ -237,14 +238,19 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
         if (browserMirrorsEnabled && !canWriteSessionPaneParamsForCurrentBrowserUrl(scopeKey)) return;
 
         // Pane state changed (or initial empty URL): serialize state back into the URL.
-        const shouldReplaceHistoryEntry = isFirstRun || replaceAfterInitialReconcile || pendingStoredStateWriteSigRef.current === derivedSig;
-        if (shouldReplaceHistoryEntry) {
-            pendingStoredStateWriteSigRef.current = null;
-        } else if (browserMirrorsEnabled) {
+        const automaticState = pendingAutomaticWriteRef.current?.state;
+        const shouldReplaceHistoryEntry = isFirstRun || replaceAfterInitialReconcile
+            || (automaticState && signatureFromSerialized(serializeToParamShape(automaticState)) === derivedSig);
+        pendingAutomaticWriteRef.current = null;
+        if (!shouldReplaceHistoryEntry && browserMirrorsEnabled) {
             pushSessionPaneUrlParams(derivedParams);
         }
         pendingUrlWriteRef.current = { fromSig: urlSig, toSig: derivedSig };
-        input.setParams({ ...derivedParams });
+        if (!shouldReplaceHistoryEntry && !browserMirrorsEnabled) {
+            input.setParams({ ...derivedParams }, 'push');
+        } else {
+            input.setParams({ ...derivedParams });
+        }
         if (browserMirrorsEnabled) scheduleCurrentSessionPaneHistoryState({ scopeKey, urlSig: derivedSig });
     }, [
         derivedParams,
@@ -260,4 +266,14 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
         input.urlState,
         scopeAddress,
     ]);
+
+    const openRight = input.pane.openRight;
+    const defaultRightTabId = input.defaultRightTabId;
+    React.useEffect(() => {
+        if (!defaultRightTabId) return;
+        const pending = pendingAutomaticWriteRef.current;
+        const state = pending?.scopeKey === scopeKey ? pending.state : derivedState;
+        pendingAutomaticWriteRef.current = { scopeKey, state: { ...state, rightTabId: defaultRightTabId } };
+        openRight({ tabId: defaultRightTabId });
+    }, [defaultRightTabId, derivedState, openRight, scopeKey]);
 }

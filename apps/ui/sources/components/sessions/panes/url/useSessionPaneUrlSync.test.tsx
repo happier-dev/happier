@@ -391,7 +391,7 @@ describe('useSessionPaneUrlSync', () => {
         expect(pane.openRight).not.toHaveBeenCalled();
         await screen.update(<Harness {...props} scopeState={{ ...scopeState, right: { isOpen: true, activeTabId: 'git' } }} />);
         await flushDeferredSessionPaneHistoryStateWrite();
-        expect(setParams).toHaveBeenCalledWith(expect.objectContaining({ right: 'git' }));
+        expect(setParams).toHaveBeenCalledWith(expect.objectContaining({ right: 'git' }), 'push');
         await screen.update(<Harness {...props} urlState={{ rightTabId: 'files' }} />);
         expect(pane.openRight).toHaveBeenCalledWith({ tabId: 'files', present: false });
         windowStub.location.href = 'http://localhost:19364/session/test-session';

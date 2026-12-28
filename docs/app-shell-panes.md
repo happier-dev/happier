@@ -106,6 +106,12 @@ workspace document dismisses an open sheet or interactive popover first. The
 workspace history owner restores the current entry and uses the overlay's
 existing dismissal callback. The next Back can leave the page.
 
+On web, explicit Session pane changes that update the URL add a workspace
+history entry. Browser Back, the app's Back control, and its keyboard shortcut
+step through the same history, so a preceding pane layout can be restored before
+leaving the Session. Restoring a saved layout or opening Files by default
+updates the current entry.
+
 Unreleased 0.3 `workspace.tabs.open` also accepts `{ resource: { kind, url } }`,
 using the existing closed `PluginUiResourceIntentV1` SCM intent. It is exclusive
 with `href`, `file`, and tab placement controls. Agents call the same
