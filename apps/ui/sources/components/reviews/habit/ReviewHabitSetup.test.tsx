@@ -23,6 +23,35 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { ReviewHabitReviewerSetup } = await import('./ReviewHabitSetup');
 const { buildReviewHabitTriggerRequest, readReviewHabitReviewers } = await import('./reviewHabit');
 
+it('reopens a Review habit with its built-in launch profile and matches only that profile', async () => {
+    const { ReviewHabitLaunchProfileField } = await import('./ReviewHabitLaunchProfileField');
+    const { readReviewHabitLaunchProfile } = await import('./reviewHabit');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { matchesAutomationSessionLifecycleFilter, projectAutomationSessionLifecycleLaunchProfileId,
+        projectAutomationSessionLifecycleStructuralConfiguration } = await import('@happier-dev/protocol/automations/automationSessionLifecycle');
+    let choice: string | null = null;
+    const field = (profileId: string | null) => <ReviewHabitLaunchProfileField profileId={profileId} onChange={id => { choice = id; }} />;
+    const screen = await renderScreen(field(null));
+    try {
+        await screen.pressByTestIdAsync('review-habit-launch-profile.trigger');
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-habit-launch-profile')!;
+        expect(menu().props.items.map((row: { id: string }) => row.id)).toContain('profile:builtin:code');
+        await act(async () => menu().props.onSelect('profile:builtin:code'));
+        const request = WorkflowTriggerAddRequestV1Schema.parse(buildReviewHabitTriggerRequest({
+            kind: 'account', project: { machineId: 'habit-host', directory: '/work' }, launchProfileId: choice ?? undefined,
+        }, [{ kind: 'engine', engineId: 'claude' }]));
+        if ('observationOnly' in request || request.trigger.kind !== 'sessionLifecycle') throw new Error('Expected a Review habit trigger');
+        const saved = readReviewHabitLaunchProfile(request.trigger.filter);
+        await act(async () => screen.update(field(saved)));
+        expect(menu().props.items.find((row: { checked?: boolean }) => row.checked)?.id).toBe('profile:builtin:code');
+        const { filter } = projectAutomationSessionLifecycleStructuralConfiguration(request.trigger);
+        const matches = (id: string) => matchesAutomationSessionLifecycleFilter(filter,
+            { changedFiles: true, launchProfileId: projectAutomationSessionLifecycleLaunchProfileId(id) });
+        expect(matches('builtin:code')).toBe(true);
+        expect(matches('builtin:work')).toBe(false);
+    } finally { await screen.unmount(); }
+});
+
 let boundary: SessionListQuerySourceHarness;
 beforeEach(async () => { boundary = await createSessionListQuerySourceHarness(); });
 afterEach(async () => { await standardCleanup(); await boundary.dispose(); });
