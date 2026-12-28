@@ -237,6 +237,7 @@ const recoveries = {
     backup_required: recovery('This change requires a backup first. Configure and run a backup before reviewing the change again.', 'settings', 'Set up backup'),
     backup_destination_changed: recovery('This backup is in an earlier backup destination, which the current settings don\'t open. Change the destination back first, or roll back the code only.', 'settings', 'Open backup settings'),
     backup_repository_reseal_required: recovery('Save your backup settings again to give the current controller access to the repository, then retry.', 'settings', 'Open backup settings'),
+    backup_vault_recovery_required: recovery('This computer doesn\'t hold the recovery phrase that opens your Happier Vault. Export the phrase on the computer that already backs up there, then run \'happier auth vault-recovery import\' in this computer\'s terminal.', 'settings', 'Open backup settings'),
     backup_failed: recovery('The backup failed. Check the backup destination and credentials before running it again.', 'settings', 'Check backup settings'),
     backup_repository_missing: recovery('The backup folder or bucket has no backups any more. If it is on another disk, connect that disk and try again. Otherwise set up backups again to start new ones there.', 'backupSetup', 'Open backup settings'),
     backup_source_not_running: recovery('Nothing was backed up, because the services that hold the data aren\'t running. Get them running again, or leave them out in the backup settings.', 'settings', 'Open backup settings'),

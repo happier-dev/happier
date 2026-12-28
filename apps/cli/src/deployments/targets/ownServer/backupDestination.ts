@@ -29,6 +29,7 @@ import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/con
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readBackupVaultAccessForHost } from '@/deployments/backups/vaultAccess';
 import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { verifyVaultRecoveryRepository } from '@/deployments/backups/vaultRecoveryRepository';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration } from '@/configuration';
 
@@ -87,6 +88,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     signal: AbortSignal;
     vaultHost?: VaultHost;
     vaultOperation?: 'read' | 'backup' | 'prune';
+    vaultInitializes?: boolean;
     materializeVaultPassword?: boolean;
     termsAcceptance?: BackupVaultTermsAcceptance;
 }>): Promise<BackupDestinationOpenV1 & Readonly<{ backupVaultCredentials?: Readonly<{
@@ -102,12 +104,14 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
         ? vaultRequester({ context: input.context, vaultHost: input.vaultHost }) : undefined;
     const custody = requester ? createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
         keyFile: cliConfiguration.deviceLocalSecretKeyFile }) : undefined;
-    const openVault = requester ? (requestedBytes: number, operation?: 'prune') =>
+    const openVault = requester ? (requestedBytes: number, operation?: 'prune' | 'recover') =>
         readBackupVaultAccessForHost({ ...requester, requestedBytes, operation,
             termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined;
     const vaultOperation = input.vaultOperation ?? 'read';
     const admittedPassword = requester && custody && openVault && vaultOperation === 'backup'
-        ? await custody.readForRepository(requester.accountId, async () => (await openVault(0)).usageBytes > 0)
+        ? await custody.readForRepository(requester.accountId, async () => (await openVault(0, 'recover')).repositoryPrefix !== null,
+            input.vaultInitializes ? password => verifyVaultRecoveryRepository({ ...requester, password,
+                termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined)
         : requester && custody && vaultOperation === 'prune' ? await custody.read(requester.accountId) : undefined;
     const vaultAccess = await openVault?.(vaultOperation === 'backup' ? 1 : 0, vaultOperation === 'prune' ? 'prune' : undefined);
     if (isBackupVaultDestinationRefV1(ref) && !vaultAccess) return refuse('backup_required');
@@ -185,6 +189,7 @@ type BackupDestinationPreparation = Readonly<{
     isCurrent(): boolean;
     vaultHost?: VaultHost;
     vaultOperation?: 'read' | 'backup' | 'prune';
+    vaultInitializes?: boolean;
     termsAcceptance?: BackupVaultTermsAcceptance;
 }>;
 
@@ -276,7 +281,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             if (!registry) return refuse('backup_required');
             const captured = await captureBackupDestination({ registry, configuration: input.configuration,
                 vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
-                termsAcceptance: input.termsAcceptance,
+                termsAcceptance: input.termsAcceptance, vaultInitializes: input.intent === 'initializeAndSave',
                 context: input.context, signal, isCurrent: () => !signal.aborted,
                 preparation: { environmentId: input.environment.environment.id, machineId: host.machineId,
                     installationId: identity.installationId, installationXWingSeed: privateSeed,
