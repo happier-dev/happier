@@ -101,6 +101,46 @@ async function typeHost(name: string) {
   await flushHookEffects({ cycles: 5 });
 }
 
+it('opens and starts the connected computer on the Add draft Home with the same Machine ID on both Homes', async () => {
+  const { MachineAddForm } = await import('./MachineAddForm');
+  const { ThisComputerAgentsPane } = await import('@/components/machines/agents/ThisComputerAgentsPane');
+  const { updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
+  const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+  const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+  const { machineCollectionHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
+  const runtime = await import('@/components/systemTasks/systemTasksRuntime');
+  const manual = createManualSystemTaskRunner('tauri');
+  vi.spyOn(runtime, 'getSystemTasksRunner').mockReturnValue(manual.runner);
+  host.desktop = true;
+  const homeA = await harness.addHome({ name: 'Home A', serverUrl: 'https://connected-a.example', accountId: 'owner' });
+  const homeB = await harness.addHome({ name: 'Home B', serverUrl: 'https://connected-b.example', accountId: 'owner', active: false });
+  const machineId = 'shared-machine-id';
+  for (const [serverId, host] of [[homeA, 'Active studio'], [homeB, 'Addressed studio']] as const) {
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: machineId, metadata: createMachineMetadataFixture({ host }) }),
+    ]);
+  }
+  publishLocalDaemonStatus(manual.runner, { serviceInstalled: true, daemonRunning: true, needsAuth: false, machineId });
+  updateMachineAddFlowDraft(draft => ({ ...draft, serverId: homeB, path: 'thisComputer' }));
+  const onStartSession = vi.fn();
+  const screen = await renderScreen(<MachineAddForm layout="panel" testID="form" onClose={() => {}} onStartSession={onStartSession} />);
+  try {
+    expect(getActiveServerId()).toBe(homeA);
+    expect(screen.findByTestId(`${PANE}.connected`)).not.toBeNull();
+    expect.soft(screen.findByType(ThisComputerAgentsPane).props.machineName).toBe('Addressed studio');
+    await screen.pressByTestIdAsync(`${PANE}.connected.openMachine`);
+    expect.soft(routerPush).toHaveBeenCalledWith(machineCollectionHref({ machineId, serverId: homeB }));
+    await screen.pressByTestIdAsync(`${PANE}.connected.startSession`);
+    expect.soft(onStartSession).toHaveBeenCalledWith({ machineId, serverId: homeB });
+    expect(getActiveServerId()).toBe(homeA);
+  } finally {
+    await screen.unmount();
+  }
+});
+
 describe('Over SSH', () => {
   it('frees a place through the Machine actions when the Home has none left for the new one', async () => {
     const { formatRemoteEnrollmentCommandFailure } = await import('@happier-dev/protocol/ssh/commandFailure');

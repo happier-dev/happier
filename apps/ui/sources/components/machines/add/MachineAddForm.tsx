@@ -43,8 +43,6 @@ import { updateMachineAddFlowDraft, useMachineAddFlowDraftSelector } from './mac
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ThisComputerAgentsPane } from '@/components/machines/agents/ThisComputerAgentsPane';
 import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
-import { useMachine } from '@/sync/domains/state/storage';
-import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { ManagedOneOffMachineFlow, type ManagedMachineFlowRequest } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
@@ -52,7 +50,7 @@ import type { ManagedControllerChoice } from '@/components/settings/machines/man
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
-import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -733,10 +731,10 @@ function ConnectedThisComputerPane(props: Readonly<{
     onStartSession: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
 }>) {
     const router = useRouter();
-    const machine = useMachine(props.machineId);
-    // This computer's machine belongs to the Home the form adds to: the active one.
-    const serverId = useActiveServerSnapshot().serverId;
+    const { serverId } = props.flow;
     const label = useServerScopedMachineLabel(serverId, props.machineId);
+    const machineName = useServerScopedMachine(serverId, props.machineId, machine =>
+        machine ? getMachineSentenceName(machine, label ?? undefined, []) : t('addFlows.subjectThisComputer'));
     const openMachine = React.useCallback(() => {
         router.push(machineCollectionHref({ machineId: props.machineId, serverId }) as never);
     }, [props.machineId, router, serverId]);
@@ -745,7 +743,7 @@ function ConnectedThisComputerPane(props: Readonly<{
             testID={props.testID}
             serverId={serverId}
             machineId={props.machineId}
-            machineName={machine ? getMachineSentenceName(machine, label ?? undefined, []) : t('addFlows.subjectThisComputer')}
+            machineName={machineName}
             homeName={props.flow.homeName}
             onOpenMachine={openMachine}
             onStartSession={() => props.onStartSession({ machineId: props.machineId, serverId })}
