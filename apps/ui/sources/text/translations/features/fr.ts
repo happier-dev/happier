@@ -16619,6 +16619,7 @@ const fr: ReviewWalkthroughTranslations = {
         eventRoundFinished: ({ round }) => `Tour ${round} terminé`,
         eventRoundPartial: ({ round }) => `Tour ${round} terminé sans tous les relecteurs`,
         eventRoundFailed: ({ round }) => `Le tour ${round} n’a pas pu se terminer`,
+        noComparisonAvailable: 'Aucune comparaison n’est disponible pour cette manche.',
         noMachineTitle: 'Ouvrez les modifications complètes sur une Machine que vous pouvez utiliser',
         noMachineReason: 'Ces changements sont sur une Machine qui n’est pas partagée avec vous.',
     },

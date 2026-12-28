@@ -16536,6 +16536,7 @@ const ja: ReviewWalkthroughTranslations = {
         eventRoundFinished: ({ round }) => `ラウンド${round}が完了`,
         eventRoundPartial: ({ round }) => `ラウンド${round}は一部のレビュアーなしで完了`,
         eventRoundFailed: ({ round }) => `ラウンド${round}を完了できませんでした`,
+        noComparisonAvailable: 'このラウンドで利用できる比較はありません。',
         noMachineTitle: '使えるMachineで変更全体を開いてください',
         noMachineReason: 'これらの変更は共有されていないMachine上にあります。',
     },

@@ -206,6 +206,8 @@ it('keeps sealed finding excerpts readable without a capture or Machine read', a
         view="files" onSelectView={() => {}} onOpenComment={() => {}} />);
     expect(screen.findHostByTestId('review-changes-sealed-excerpts')).not.toBeNull();
     expect(screen.getTextContent()).toContain('sealed text remains readable');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.noComparisonAvailable'));
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.noMachineReason'));
     expect(fixture.requests).toEqual([]);
     await screen.unmount();
 });

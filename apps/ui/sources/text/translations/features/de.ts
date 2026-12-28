@@ -16584,6 +16584,7 @@ const de: ReviewWalkthroughTranslations = {
         eventRoundFinished: ({ round }) => `Runde ${round} abgeschlossen`,
         eventRoundPartial: ({ round }) => `Runde ${round} ohne alle Prüfer abgeschlossen`,
         eventRoundFailed: ({ round }) => `Runde ${round} konnte nicht abgeschlossen werden`,
+        noComparisonAvailable: 'Für diese Runde ist kein Vergleich verfügbar.',
         noMachineTitle: 'Öffne die vollständigen Änderungen auf einem Rechner, den du nutzen kannst',
         noMachineReason: 'Diese Änderungen liegen auf einem Rechner, der nicht mit dir geteilt ist.',
     },

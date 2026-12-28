@@ -149,12 +149,14 @@ function capturedExcerpt(snapshot: Readonly<{ beforeContext: readonly string[]; 
     return { unifiedDiff, highlightLineIds };
 }
 
-/** The round's changes are on a Machine this viewer can't reach: say where to open them, then the excerpts. */
-export function ReviewChangesUnavailable(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment'> & Readonly<{ reason: string | null }>) {
+/** Explain why the full changes cannot be shown, then show the retained excerpts. */
+export function ReviewChangesUnavailable(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment'> &
+    (Readonly<{ reason: string | null }> | Readonly<{ noComparison: true }>)) {
+    const noComparison = 'noComparison' in props;
     return <View style={[excerptStyles.list, excerptStyles.inset]}>
         <SurfaceStateCard testID="review-changes-unavailable" kind="empty" layout="inline"
-            title={t('reviewWalkthrough.detail.noMachineTitle')}
-            reason={props.reason ?? t('reviewWalkthrough.detail.noMachineReason')} />
+            title={t(noComparison ? 'reviewWalkthrough.detail.noComparisonAvailable' : 'reviewWalkthrough.detail.noMachineTitle')}
+            reason={noComparison ? undefined : props.reason ?? t('reviewWalkthrough.detail.noMachineReason')} />
         <ReviewEvidenceExcerpts comments={props.comments} onOpenComment={props.onOpenComment} />
     </View>;
 }
@@ -183,7 +185,7 @@ function ScopedReviewChanges(props: ReviewChangesHostProps) {
     if (resolution.kind !== 'bound' || !areServerAccountScopesEqual(resolution.scope, props.scope)) return null;
     const capture = props.capture;
     const comparison = capture && scmReviewComparisonOfSource(capture.input.source, capture.input.comparisonId);
-    if (!capture || !comparison) return <ReviewChangesUnavailable reason={null} comments={props.comments} onOpenComment={props.onOpenComment} />;
+    if (!capture || !comparison) return <ReviewChangesUnavailable noComparison comments={props.comments} onOpenComment={props.onOpenComment} />;
     const identity = JSON.stringify([props.scope.serverId, props.scope.accountId, props.reviewId, props.roundOrdinal, capture.input.comparisonId]);
     return <BoundReviewChanges key={identity} {...props} identity={identity} capture={capture} comparison={comparison} />;
 }

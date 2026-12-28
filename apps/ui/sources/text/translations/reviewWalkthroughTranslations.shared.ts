@@ -331,6 +331,7 @@ export type ReviewWalkthroughTranslations = {
         eventRoundFinished: (params: Readonly<{ round: number }>) => string;
         eventRoundPartial: (params: Readonly<{ round: number }>) => string;
         eventRoundFailed: (params: Readonly<{ round: number }>) => string;
+        noComparisonAvailable: string;
         noMachineTitle: string;
         noMachineReason: string;
     };
@@ -686,6 +687,7 @@ export const en: ReviewWalkthroughTranslations = {
         eventRoundFinished: ({ round }) => `Round ${round} finished`,
         eventRoundPartial: ({ round }) => `Round ${round} finished without every reviewer`,
         eventRoundFailed: ({ round }) => `Round ${round} couldn’t finish`,
+        noComparisonAvailable: 'No comparison is available for this round.',
         noMachineTitle: 'Open the full changes on a Machine you can use',
         noMachineReason: 'These changes are on a Machine that isn’t shared with you.',
     },

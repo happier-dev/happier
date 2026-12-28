@@ -16626,6 +16626,7 @@ const ru: ReviewWalkthroughTranslations = {
         eventRoundFinished: ({ round }) => `Раунд ${round} завершён`,
         eventRoundPartial: ({ round }) => `Раунд ${round} завершён не всеми рецензентами`,
         eventRoundFailed: ({ round }) => `Раунд ${round} не удалось завершить`,
+        noComparisonAvailable: 'Для этого раунда сравнение недоступно.',
         noMachineTitle: 'Откройте полные изменения на Machine, которой вы можете пользоваться',
         noMachineReason: 'Эти изменения находятся на Machine, к которой у вас нет доступа.',
     },

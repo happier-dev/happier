@@ -4,7 +4,8 @@ import { rm, unlink } from 'node:fs/promises';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, buildScmComparisonIdentity, classifyScmChangePath } from '@happier-dev/protocol/scm/comparison';
 import type { ScmComparison, ScmComparisonFile, ScmComparisonSource, ScmDiffArea, ScmDiffSummaryMetadata } from '@happier-dev/protocol';
 import type { ScmDiffSummaryTurnEvidenceMode } from '@happier-dev/protocol/scm';
@@ -648,7 +649,12 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
   const receiptId = source.kind === 'turnCheckpoint' ? source.checkpointReceiptId ?? input.checkpointReceiptId : undefined;
   const evidenceMode = source.kind === 'turnCheckpoint' ? source.evidenceMode ?? input.turnEvidenceMode ?? 'checkpoint' : undefined;
   try {
-    if (source.kind !== 'pullRequest' && !context?.detection.rootPath) throw new Error('Git comparison evidence is unavailable outside a Git repository');
+    if (source.kind !== 'pullRequest' && !context?.detection.rootPath) {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY,
+        error: 'Git comparison evidence is unavailable outside a Git repository',
+      });
+    }
     const snapshot = async (): Promise<string> => {
       const checkpointRef = buildRepositoryCheckpointRefs({ scopeId: `comparison:${captureId}:${rootPath}`, turnId: captureId }).turnFinal;
       if (!checkpointRef) throw new Error('Comparison checkpoint ref is unavailable');

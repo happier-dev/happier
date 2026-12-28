@@ -16482,6 +16482,7 @@ const es: ReviewWalkthroughTranslations = {
         eventRoundFinished: ({ round }) => `Ronda ${round} terminada`,
         eventRoundPartial: ({ round }) => `Ronda ${round} terminada sin todos los revisores`,
         eventRoundFailed: ({ round }) => `La ronda ${round} no pudo terminar`,
+        noComparisonAvailable: 'No hay ninguna comparación disponible para esta ronda.',
         noMachineTitle: 'Abre los cambios completos en una Machine que puedas usar',
         noMachineReason: 'Estos cambios están en una Machine que no se comparte contigo.',
     },

@@ -16476,6 +16476,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         eventRoundFinished: ({ round }) => `第 ${round} 轮已完成`,
         eventRoundPartial: ({ round }) => `第 ${round} 轮已完成，但并非所有审查者都完成了`,
         eventRoundFailed: ({ round }) => `第 ${round} 轮未能完成`,
+        noComparisonAvailable: '本轮没有可用的比较。',
         noMachineTitle: '在你可用的 Machine 上打开完整更改',
         noMachineReason: '这些更改位于未与你共享的 Machine 上。',
     },
