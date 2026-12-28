@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +16,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
 import { prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
+import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -107,7 +109,7 @@ const json = (body: unknown, status = 200) =>
  * The Home is the boundary: it records the signing identity and content-key binding
  * the device registers at `/v1/auth`, and reports the provisioned Account mode.
  */
-function installHome(mode: 'plain' | 'e2ee', accountId = newAccountId, changeCohortOnFirstProof = false): {
+function installHome(mode: 'plain' | 'e2ee', accountId = newAccountId, changeCohortOnFirstProof = false, origin = homeUrl): {
   registered: () => { publicKey: string; contentPublicKey: string };
   enrolled: () => boolean;
 } {
@@ -133,7 +135,7 @@ function installHome(mode: 'plain' | 'e2ee', accountId = newAccountId, changeCoh
         nonce: 'nonce-plain',
         issuedAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        audience: { origin: homeUrl, serverIdentityId: homeId },
+        audience: { origin, serverIdentityId: homeId },
       });
     if (path === '/v1/auth') {
       const body = JSON.parse(String(init?.body)) as {
@@ -438,6 +440,40 @@ describe('generated-key provisioning on a Plain Home', () => {
       registered.contentPublicKey,
     );
     expect(prepared.requiresExternalAuthProof).toBe(false);
+  });
+
+  it.each([
+    { entry: 'descriptor', accepted: true },
+    { entry: 'descriptor', accepted: false },
+    { entry: 'saved_profile', accepted: true },
+    { entry: 'saved_profile', accepted: false },
+  ] as const)('only posts key provisioning with accepted hosted Terms ($entry, accepted: $accepted)', async ({ entry, accepted }) => {
+    const origin = 'https://api.happier.dev';
+    installHome('plain', newAccountId, false, origin);
+    const descriptor = { ...target.descriptor,
+      canonicalServerUrl: origin, endpoints: [{ kind: 'https' as const, url: origin }],
+    };
+    const hostedTarget = entry === 'descriptor'
+      ? { ...target, descriptor }
+      : { kind: 'saved_profile' as const, profileRef: (await adoptHomeProfile({
+          descriptor, source: 'manual', descriptorAuthority: 'current_connection_observation',
+        })).id };
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.show).mockImplementationOnce(config => {
+      const props = config.props as { onDecision: (accepted: boolean) => void };
+      props.onDecision(accepted);
+      return 'hosted-terms';
+    });
+    const signIn = vi.fn(async (_credentials: AuthCredentials) => ({ kind: 'completed' as const }));
+    await executeHomeAuthentication({
+      request: { ...request, authority: { purpose: 'home', target: hostedTarget }, intendedHome: hostedTarget },
+      loginWithCredentials: signIn, returnTo: '/',
+    });
+    const registrations = boundary.request.mock.calls.filter(([url, init]) =>
+      String(url) === `${origin}/v1/auth` && init?.method === 'POST');
+    expect(registrations.map(([, init]) => JSON.parse(String(init?.body)))).toEqual(accepted
+      ? [expect.objectContaining({ termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } })] : []);
+    expect(signIn).toHaveBeenCalledTimes(accepted ? 1 : 0);
   });
 
   it('lets the page that shows the wait try again with the same key, and never registers it twice', async () => {

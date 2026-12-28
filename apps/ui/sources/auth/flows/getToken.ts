@@ -298,6 +298,7 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     serverIdentityId?: string;
     expectedAccountId?: string;
     admission?: TeamInvitationAccountAdmissionV1;
+    termsAcceptance?: HostedTermsAcceptance;
     /** Refuse to turn an unknown recovery key into a newly provisioned Account. */
     requireExistingAccount?: true;
     /** Existing Account bearer carried only on the Home proof redemption. */
@@ -404,6 +405,7 @@ export async function authGetTokenAtEndpoint(
         locator: params.locator,
         ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
         ...(params.admission ? { admission: params.admission } : {}),
+        ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
         ...(rotated || params.requireExistingAccount ? { requireExistingAccount: true } : {}),
         ...(params.replacesBearer ? { replacesBearer: params.replacesBearer } : {}),
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
