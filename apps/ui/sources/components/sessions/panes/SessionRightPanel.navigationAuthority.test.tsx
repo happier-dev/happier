@@ -137,12 +137,14 @@ describe('SessionRightPanel standalone navigation authority', () => {
         const screen = await renderScreen(<runtime.Wrapper />);
         try {
             const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+            const { useRegisterSessionPaneDriver } = await import('./useRegisterSessionPaneDriver');
+            const scopeId = createSessionPaneScopeId(sessionId, runtime.serverId);
             let dispatch: ReturnType<typeof useAppPaneContext>['dispatch'] | undefined;
             function PaneStateObserver() {
+                useRegisterSessionPaneDriver(sessionId, runtime.serverId);
                 dispatch = useAppPaneContext(value => value.dispatch);
                 return null;
             }
-            const scopeId = createSessionPaneScopeId(sessionId, runtime.serverId);
             const lifetime = captureActiveServerAccountScopeLifetime();
             expect(lifetime?.isCurrent()).toBe(true);
             const appDestination = { pluginId, localId: 'app-notes' };

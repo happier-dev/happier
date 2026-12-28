@@ -289,30 +289,28 @@ describe('W42-G cross-screen UI fan-out, hidden-screen tax, and cold-boot module
 
     it('keeps useOpenAppRightSidebarTab and useAppScopeRightSidebarDestinationHandler idle across route and pane-scope switches', async () => {
         const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
-        const { AppPaneContext } = await import('@/components/appShell/panes/AppPaneContext');
+        const { AppPaneProvider, useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
         const {
             useAppScopeRightSidebarDestinationHandler,
             useOpenAppRightSidebarTab,
         } = rightSidebarNavMod;
 
         let renders = 0;
-        const dispatched: unknown[] = [];
-        const listeners = new Set<() => void>();
-        let activeScopeId: string | null = 'session:s0';
-        let currentState: any = { activeScopeId, scopes: {} };
-        const getReadState = () => currentState;
-        const dispatch = (action: unknown) => {
-            dispatched.push(action);
-        };
-        let currentSnapshot: any = { state: currentState, getReadState, dispatch };
-        const subscription = {
-            getSnapshot: () => currentSnapshot,
-            subscribe: (fn: () => void) => {
-                listeners.add(fn);
-                return () => { listeners.delete(fn); };
-            },
-            notifyDriverUpdated: vi.fn(),
-        };
+        const scopeIds = ['session:cost-s1', 'session:cost-s2', 'session:cost-s3'];
+        let pane: Pick<ReturnType<typeof useAppPaneContext>, 'dispatch' | 'getReadState'> | undefined;
+        function PaneDrivers() {
+            const { dispatch, getReadState, registerDriver } = useAppPaneContext(value => ({
+                dispatch: value.dispatch, getReadState: value.getReadState, registerDriver: value.registerDriver,
+            }));
+            pane = { dispatch, getReadState };
+            React.useEffect(() => {
+                const unregister = scopeIds.map(scopeId => registerDriver({
+                    scopeId, rightSidebarAdapter: { supportsAppTabs: true, render: () => null },
+                }));
+                return () => { for (const dispose of unregister) dispose(); };
+            }, [registerDriver]);
+            return null;
+        }
 
         let openTabRef: ReturnType<typeof useOpenAppRightSidebarTab> | null = null;
         const NavigationOwners = React.memo(function NavigationOwners() {
@@ -323,9 +321,10 @@ describe('W42-G cross-screen UI fan-out, hidden-screen tax, and cold-boot module
         });
 
         const appTree = (
-            <AppPaneContext.Provider value={subscription}>
+            <AppPaneProvider>
+                <PaneDrivers />
                 <NavigationOwners />
-            </AppPaneContext.Provider>
+            </AppPaneProvider>
         );
 
         const screen = await renderScreen(
@@ -342,29 +341,14 @@ describe('W42-G cross-screen UI fan-out, hidden-screen tax, and cold-boot module
                     </CurrentRouteLocationProvider>,
                 );
             }
-            for (const nextScope of ['session:s1', 'session:s2', 'session:s3']) {
-                await act(async () => {
-                    activeScopeId = nextScope;
-                    currentState = { activeScopeId, scopes: {} };
-                    currentSnapshot = { state: currentState, getReadState, dispatch };
-                    for (const fn of [...listeners]) fn();
-                });
+            for (const scopeId of scopeIds) {
+                await act(async () => pane?.dispatch({ type: 'activateScope', scopeId }));
             }
             expect(renders - initialRenders).toBe(0);
 
-            await act(async () => {
-                openTabRef!({ pluginId: 'acme.inspector', localId: 'panel' });
-            });
-            expect(dispatched).toEqual([
-                {
-                    type: 'selectRightDestination',
-                    scopeId: 'session:s3',
-                    destination: {
-                        kind: 'plugin',
-                        destination: { pluginId: 'acme.inspector', localId: 'panel' },
-                    },
-                },
-            ]);
+            const destination = { pluginId: 'acme.inspector', localId: 'panel' };
+            await act(async () => openTabRef?.(destination));
+            expect(pane?.getReadState().scopes['session:cost-s3']?.right.selectedDestination).toEqual({ kind: 'plugin', destination });
         } finally {
             await screen.unmount();
         }

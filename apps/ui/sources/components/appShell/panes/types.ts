@@ -71,6 +71,8 @@ export type PaneBuiltinAdapter = Readonly<{
  * selected-destination resolver has already proved belongs to `rightSidebarTab`.
  */
 export type PaneRightSidebarAdapter = Readonly<{
+    /** This sidebar can render an App destination selected by a shell opener. */
+    supportsAppTabs?: boolean;
     /** The catalog owner may retain its selected pane while offering no tab to open. */
     available?: boolean;
     /** Command-time admission of an App panel selection; never execution authority or persisted state. */

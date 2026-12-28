@@ -107,7 +107,14 @@ function useOnPluginPanelsRoute(workspace: ReturnType<typeof useWorkspaceRouterF
 const selectAppPaneNavigationActions = (value: AppPaneContextValue) => ({
     dispatch: value.dispatch,
     getReadState: value.getReadState,
+    getDriver: value.getDriver,
 });
+
+function readAppSidebarScopeId(activeScopeId: string | null, getDriver: AppPaneContextValue['getDriver']): string | null {
+    return activeScopeId && getDriver(activeScopeId)?.rightSidebarAdapter?.supportsAppTabs === true
+        ? activeScopeId
+        : null;
+}
 
 /** The live bindings of {@link openAppRightSidebarTab}: pane state, the device and the router. */
 export function useOpenAppRightSidebarTab(): (destination: PluginUiDestinationReferenceV1) => void {
@@ -124,11 +131,11 @@ export function useOpenAppRightSidebarTab(): (destination: PluginUiDestinationRe
     latest.current = { router, onPluginPanelsRoute, pane, sidePanesAvailable, openAppPage };
     return React.useCallback((destination) => {
         const facts = latest.current;
-        const dispatch = facts.pane?.dispatch;
-        if (!dispatch) return;
-        const readState = facts.pane?.getReadState();
-        const scopeId = readState?.activeScopeId ?? null;
-        if (scopeId && readState?.scopes[scopeId]?.right.presentation) {
+        if (!facts.pane) return;
+        const { dispatch, getReadState, getDriver } = facts.pane;
+        const readState = getReadState();
+        const scopeId = readAppSidebarScopeId(readState.activeScopeId, getDriver);
+        if (scopeId && readState.scopes[scopeId]?.right.presentation) {
             fireAndForget(openWindow(scopeId, selectedPaneDestinationTabKey('right'), () => {
                 dispatch({ type: 'selectRightDestination', scopeId, destination: { kind: 'plugin', destination } });
             }), { tag: 'openAppRightSidebarTab' });
@@ -194,12 +201,15 @@ export function useAppScopeRightSidebarDestinationHandler(window = false): Plugi
     const store = usePluginSurfacePaneLaunchScope()?.store ?? null;
     const dispatch = paneContext?.dispatch ?? null;
     const getReadState = paneContext?.getReadState ?? null;
-    const open = React.useMemo(() => (dispatch && getReadState
+    const getDriver = paneContext?.getDriver ?? null;
+    const open = React.useMemo(() => (dispatch && getReadState && getDriver
         ? (destination: PluginUiDestinationReferenceV1, instanceKey?: PluginUiInstanceKeyV1) => {
             const readState = getReadState();
-            const scopeId = readState.activeScopeId;
-            if (window || (scopeId && readState.scopes[scopeId]?.right.presentation)) {
-                if (!scopeId) return { ok: false as const, code: 'unavailable' as const, reason: 'desktop_window_pane_owner_unavailable' };
+            if (window && readState.activeScopeId === null) {
+                return { ok: false as const, code: 'unavailable' as const, reason: 'desktop_window_pane_owner_unavailable' };
+            }
+            const scopeId = readAppSidebarScopeId(readState.activeScopeId, getDriver);
+            if (scopeId && (window || readState.scopes[scopeId]?.right.presentation)) {
                 return openWindow(scopeId, selectedPaneDestinationTabKey('right'), () => dispatch({
                     type: 'selectRightDestination', scopeId, destination: { kind: 'plugin', destination,
                         ...(instanceKey === undefined ? {} : { instanceKey }) },
@@ -217,6 +227,6 @@ export function useAppScopeRightSidebarDestinationHandler(window = false): Plugi
             });
         }
         : null
-    ), [dispatch, getReadState, onPluginPanelsRoute, openAppPage, openWindow, router, sidePanesAvailable, window]);
+    ), [dispatch, getDriver, getReadState, onPluginPanelsRoute, openAppPage, openWindow, router, sidePanesAvailable, window]);
     return React.useMemo(() => createAppScopeRightSidebarDestinationHandler({ store, open }), [open, store]);
 }

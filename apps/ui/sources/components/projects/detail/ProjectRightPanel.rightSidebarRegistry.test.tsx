@@ -413,8 +413,11 @@ describe('ProjectRightPanel right-sidebar registry tabs', () => {
                 placements: Object.values(union.pluginUiProjection?.surfacePlacementsById ?? {}).filter(isPluginUiDestinationSurfacePlacementProjection) });
             const props = panelProps();
             function AppSidebarOwner() {
-                const dispatch = useAppPaneContext(value => value.dispatch);
-                React.useEffect(() => dispatch({ type: 'activateScope', scopeId: props.scopeId }), [dispatch]);
+                const { dispatch, registerDriver } = useAppPaneContext(value => ({ dispatch: value.dispatch, registerDriver: value.registerDriver }));
+                React.useEffect(() => {
+                    dispatch({ type: 'activateScope', scopeId: props.scopeId });
+                    return registerDriver({ scopeId: props.scopeId, rightSidebarAdapter: { supportsAppTabs: true, render: () => null } });
+                }, [dispatch, registerDriver]);
                 const handler = useAppScopeRightSidebarDestinationHandler();
                 useRegisterPluginSurfaceDestinationNavigationOwner(React.useMemo(() => ({ container: 'rightSidebarTab' as const, handler }), [handler]), binding);
                 return null;

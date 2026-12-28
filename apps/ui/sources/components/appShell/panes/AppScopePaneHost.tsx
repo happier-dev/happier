@@ -12,6 +12,7 @@ import type { PaneRightSidebarAdapter } from './types';
 import { useDestinationPaneScopeId } from '../workspace/DestinationInstanceHost';
 
 const APP_RIGHT_SIDEBAR_ADAPTER: PaneRightSidebarAdapter = Object.freeze({
+    supportsAppTabs: true,
     available: false,
     render: ({ scopeId }: Readonly<{ scopeId: string }>) => (
         <AppScopeRightSidebar scopeId={scopeId} closable testID="app-scope-right-sidebar" />

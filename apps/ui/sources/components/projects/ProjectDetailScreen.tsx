@@ -329,6 +329,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
         render: renderProjectRightSidebar,
     }), [renderProjectRightSidebar]);
     const projectRightSidebarAdapter = React.useMemo(() => ({
+        supportsAppTabs: true,
         render: renderProjectRightSidebar,
         renderActionRail: () => <ProjectRightSidebarRail />,
     }), [renderProjectRightSidebar]);

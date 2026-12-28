@@ -207,6 +207,7 @@ export function useRegisterSessionPaneDriver(
                 }) : null,
             },
             rightSidebarAdapter: {
+                supportsAppTabs: rightPaneAvailable,
                 readContinuingDestination: selection => {
                     const lifetime = pluginRuntime.accountLifetime;
                     if (!rightPaneAvailable || selection.kind !== 'plugin' || !lifetime?.isCurrent()
