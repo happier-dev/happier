@@ -66,6 +66,12 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 
 installMachinesSettingsCommonModuleMocks({
+  text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key, params) =>
+      key === 'settingsOverview.machinesOnlineCount' || key === 'settingsOverview.machinesOfflineCount'
+        ? `${key} ${params?.count}` : key });
+  },
   reactNative: async () => {
     const { createReactNativeWebMock } =
       await import('@/dev/testkit/mocks/reactNative');
@@ -377,6 +383,8 @@ it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns,
 it('shows a first reading failure once in the Machines column and each index layout until Retry succeeds', async () => {
   const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
   const { resolveMachineResourceKey } = await import('@/sync/domains/machines/resources/machineRpc');
+  const { MachineIndexResourceSummaryProvider, useSharedMachineResourceSummary } = await import('@/components/machines/index/AllMachinesIndex');
+  const { formatAppDataBytes } = await import('@/utils/datetime/formatAppDataBytes');
   const ReactNative = await import('react-native');
   const dimensions = vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
   const { uiMachineSummaryMetrics, machinesIndexViewV1 } = storage.getState().localSettings;
@@ -394,14 +402,16 @@ it('shows a first reading failure once in the Machines column and each index lay
     if (machineId === 'no-reading' && fails) throw new Error('transport unavailable');
     return { state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
       cpu: { reported: true, busyPct: 20 }, memory: { reported: false, reason: 'unavailable' },
-      disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+      disk: { reported: true, homeVolumeId: 'data', volumes: [
+        { id: 'data', label: 'Data', mount: '/data', totalBytes: 1000, availableBytes: 400 },
+      ] }, network: { reported: false, reason: 'unavailable' } },
       series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
   });
   try {
     await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
       machine('no-reading', 'Cannot read', 'failed.local'), machine('reading-ok', 'Reads', 'ok.local'),
     ] }], { currentAccount: true });
-    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu', 'memory', 'disk'], machinesIndexViewV1: 'list' }));
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'], machinesIndexViewV1: 'list' }));
     const tree = await renderPage();
     const { MachinesColumn } = await import('@/components/machines/collection/MachinesColumn');
     const column = await renderScreen(<MachinesColumn />);
@@ -415,6 +425,8 @@ it('shows a first reading failure once in the Machines column and each index lay
     });
     const unavailable = () => tree.findAll(node => typeof node.type === 'string'
       && node.props.children === 'common.unavailable').length;
+    const metricFigure = (testID: string, value: string) => tree.findAll(node => node.props.testID === testID)
+      .some(strip => strip.findAll(node => typeof node.type === 'string' && node.props.children === value).length > 0);
     await layoutAt(390);
     const keys = await Promise.all(['no-reading', 'reading-ok'].map(async machineId => {
       const key = await resolveMachineResourceKey({ serverId: 'srv_a', machineId });
@@ -435,11 +447,30 @@ it('shows a first reading failure once in the Machines column and each index lay
     };
     await assertFailure('phone');
     await waitForHomeGovernance(() => expect(columnUnavailable()).toBe(1));
+    expect(metricFigure('machines.index.columns.machine:srv_a:reading-ok', '20%')).toBe(true);
     await layoutAt(1440);
+    await waitForHomeGovernance(() => expect(metricFigure('machines.index.metric.machine:srv_a:reading-ok.cpu', '20%')).toBe(true));
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['disk'] }));
+    expect(metricFigure('machines.index.metric.machine:srv_a:reading-ok.disk', formatAppDataBytes(400, { kind: 'storage' }))).toBe(true);
     await assertFailure('table');
     await act(async () => storage.getState().applyLocalSettings({ machinesIndexViewV1: 'grid' }));
     await layoutAt(1440);
     await assertFailure('grid');
+    function MetricCell() {
+      const reading = useSharedMachineResourceSummary('machine:srv_a:reading-ok', { serverId: 'srv_a', machineId: 'reading-ok' });
+      return <ReactNative.View testID="metric-probe" accessibilityLabel={reading?.kind === 'reporting'
+        ? String(reading.summary?.sampledAt) : undefined} />;
+    }
+    const withCell = (column: string) => <MachineIndexResourceSummaryProvider><MetricCell key={column} /></MachineIndexResourceSummaryProvider>;
+    const probe = await renderScreen(withCell('cpu'));
+    try {
+      const reading = () => probe.findByTestId('metric-probe')?.props.accessibilityLabel;
+      expect(reading()).toBe(String(sampledAt));
+      await probe.update(withCell('disk'));
+      expect(reading()).toBe(String(sampledAt));
+    } finally {
+      await probe.unmount();
+    }
     fails = false;
     const retry = tree.findAll(node => node.props?.testID === 'machines.index.freshness.retry' && typeof node.props?.onPress === 'function')[0];
     expect(retry).toBeTruthy();
@@ -456,25 +487,35 @@ it('shows a first reading failure once in the Machines column and each index lay
   }
 });
 
-it('counts the same urgent machine on a visible non-active Home in Needs your attention and the rail badge', async () => {
+it('counts presence and attention on a visible non-active Home in the rail', async () => {
   const { useMachinesNeedingAttention } = await import('@/components/machines/attention/useMachinesNeedingAttention');
   const { useMachinesRailSignal } = await import('@/components/navigation/shell/appRail/useMachinesRailSignal');
+  const { t } = await import('@/text');
   const resources = MachinePublishedResourceSummaryV1Schema.parse({
     v: 1, vitals: { state: 'reporting' },
     host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
     attention: { level: 'needs_you', reasons: [{ kind: 'disk_full', key: 'disk', level: 'needs_you',
       since: 1, metric: 'disk', volumeId: 'data', volumeLabel: '/data' }] },
   });
+  const secondHomeMachine = machine('urgent', 'Urgent machine', 'urgent.local');
+  const offlineMachine = { ...machine('offline', 'Offline machine', 'offline.local'), active: false };
   await setMachines([
-    { serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [] },
+    { serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [machine('local', 'Local', 'local.test')] },
     { serverId: 'srv_b', serverName: 'Home B', status: 'idle', machines: [
-      { ...machine('urgent', 'Urgent machine', 'urgent.local'), daemonState: { resources } },
+      secondHomeMachine, offlineMachine,
     ] },
   ], { currentAccount: true });
-  const reader = await renderHook(() => ({ rows: useMachinesNeedingAttention(), badge: useMachinesRailSignal().signal }));
+  const reader = await renderHook(() => ({ rows: useMachinesNeedingAttention(), rail: useMachinesRailSignal() }));
   try {
     expect(getActiveServerSnapshot().serverId).toBe('srv_a');
-    await waitForHomeGovernance(() => expect(reader.getCurrent().badge).toEqual({ kind: 'count', value: 1, tone: 'attention' }));
+    await waitForHomeGovernance(() => {
+      expect(reader.getCurrent().rail.detail ?? '').toContain(t('settingsOverview.machinesOnlineCount', { count: 2 }));
+      expect(reader.getCurrent().rail.detail).toContain(t('settingsOverview.machinesOfflineCount', { count: 1 }));
+    });
+    await act(async () => storage.getState().applyMachines([
+      createMachineFixture({ ...secondHomeMachine, daemonState: { resources } }), createMachineFixture(offlineMachine),
+    ], true, { sourceServerId: 'srv_b' }));
+    await waitForHomeGovernance(() => expect(reader.getCurrent().rail.signal).toEqual({ kind: 'count', value: 1, tone: 'attention' }));
     expect(reader.getCurrent().rows.map(({ serverId, machineId }) => ({ serverId, machineId })))
       .toEqual([{ serverId: 'srv_b', machineId: 'urgent' }]);
   } finally {

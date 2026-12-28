@@ -199,14 +199,14 @@ function createSharedResourceSummaryHub(): SharedResourceSummaryHub {
 
 const MachineResourceSummaryObserver = React.memo(function MachineResourceSummaryObserver(props: Readonly<{
     hub: SharedResourceSummaryHub;
-    entryKey: string;
-    target: MachineResourceKey;
+    entry: SharedResourceSummaryEntry;
 }>) {
-    const availability = useMachineResourceSummary(props.target);
-    const { hub, entryKey } = props;
+    const { hub, entry } = props;
+    const availability = useMachineResourceSummary(entry.target);
     React.useLayoutEffect(() => {
-        hub.publish(entryKey, availability);
-    }, [availability, entryKey, hub]);
+        // A column change can replace the entry while this observer keeps its reading.
+        hub.publish(entry.key, availability);
+    }, [availability, entry, hub]);
     return null;
 });
 
@@ -222,8 +222,7 @@ function MachineIndexResourceSummaryObservers(props: Readonly<{ hub: SharedResou
                 <MachineResourceSummaryObserver
                     key={entry.key}
                     hub={props.hub}
-                    entryKey={entry.key}
-                    target={entry.target}
+                    entry={entry}
                 />
             ))}
         </>
@@ -234,7 +233,7 @@ function MachineIndexResourceSummaryObservers(props: Readonly<{ hub: SharedResou
  * Hoists `useMachineResourceSummary` to 1 subscription per visible Machine row/card across all
  * Table metric columns (4× fewer) and Grid card slots (`MachineIndexCard` + `MachineIndexUpdateAction`, 2× fewer).
  */
-function MachineIndexResourceSummaryProvider(props: Readonly<{ children: React.ReactNode }>) {
+export function MachineIndexResourceSummaryProvider(props: Readonly<{ children: React.ReactNode }>) {
     const hub = React.useMemo(createSharedResourceSummaryHub, []);
     return (
         <MachineIndexResourceSummaryContext.Provider value={hub}>
@@ -244,10 +243,10 @@ function MachineIndexResourceSummaryProvider(props: Readonly<{ children: React.R
     );
 }
 
-function useSharedMachineResourceSummary(item: MachineIndexItem): MachineResourceAvailability | null {
+export function useSharedMachineResourceSummary(entryKey: string, key: Pick<MachineResourceKey, 'serverId' | 'machineId'>): MachineResourceAvailability | null {
     const hub = React.useContext(MachineIndexResourceSummaryContext);
-    const target = React.useMemo(() => machineKeyOf(item), [item.kind, item.serverId, item.kind === 'machine' ? item.machineId : '']);
-    const entryKey = item.key;
+    const { serverId, machineId } = key;
+    const target = React.useMemo(() => ({ serverId, machineId }), [serverId, machineId]);
     const subscribe = React.useCallback(
         (listener: () => void) => (hub ? hub.subscribe(entryKey, target, listener) : () => {}),
         [entryKey, hub, target],
@@ -746,7 +745,7 @@ const MachineIndexColumns = React.memo(function MachineIndexColumns(props: Reado
     metrics: readonly MachineSummaryMetric[];
 }>) {
     const { item } = props;
-    const availability = useSharedMachineResourceSummary(item);
+    const availability = useSharedMachineResourceSummary(item.key, machineKeyOf(item));
     if (!item.online || item.reason !== null) return null;
     // The popover's short words, so a phone row's column keeps its width beside the name.
     const quiet = describeQuiet(item, availability, true);
@@ -848,7 +847,7 @@ const MachineMetricCell = React.memo(function MachineMetricCell(props: Readonly<
     style: MachineSummaryStyle;
     first: boolean;
 }>) {
-    const availability = useSharedMachineResourceSummary(props.item);
+    const availability = useSharedMachineResourceSummary(props.item.key, machineKeyOf(props.item));
     const quiet = describeQuiet(props.item, availability);
     // Why there are no figures may take a second line where few columns remain; it is never cut mid-cause.
     const content = !props.item.online ? <Text style={stylesheet.quiet}>—</Text>
@@ -933,7 +932,7 @@ const MachineIndexCard = React.memo(function MachineIndexCard(props: Readonly<{
     metrics: readonly MachineSummaryMetric[];
 }>) {
     const { item } = props;
-    const availability = useSharedMachineResourceSummary(item);
+    const availability = useSharedMachineResourceSummary(item.key, machineKeyOf(item));
     // A machine that does not report says why where its tiles stand: update your own, ask the owner of a shared one.
     const notReported = item.online && availability?.kind === 'not_reported';
     // A machine that is not online has no readings: its line says why, and its band stays empty (not three bare labels).
@@ -959,7 +958,7 @@ const MachineIndexCard = React.memo(function MachineIndexCard(props: Readonly<{
 /** Update keeps its own target in the shared header. */
 const MachineIndexUpdateAction = React.memo(function MachineIndexUpdateAction(props: Readonly<{ item: MachineIndexItem }>) {
     const router = useRouter();
-    const availability = useSharedMachineResourceSummary(props.item);
+    const availability = useSharedMachineResourceSummary(props.item.key, machineKeyOf(props.item));
     if (!(props.item.online && availability?.kind === 'not_reported' && !props.item.ownerName)) return null;
     return (
         <RoundButton testID={`machines.index.card.${props.item.key}.update`} size="small" display="secondary" title={t('machineSummary.update')}

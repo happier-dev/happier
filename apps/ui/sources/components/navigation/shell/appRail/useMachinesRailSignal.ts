@@ -7,7 +7,7 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachineResourceFleetAttention, type MachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
 import { useMachinesSettingsGroups } from '@/components/settings/machines/machinesSettingsViewModel';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useHomeMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
+import { useShownMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
 import { useMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 
 import { resolveAppRailBadgeTone, type AppRailBadgeSignal } from './AppRailBadge';
@@ -101,7 +101,7 @@ export function useMachinesRailSignal(): Readonly<{
             !!serverId && !!target.serverId && areServerProfileIdentifiersEquivalent(target.serverId, serverId)) };
     }, [attention]);
     const seen = useMachinesRailSeen(fleet.accountScope);
-    const counts = useHomeMachineCollectionPresence();
+    const counts = useShownMachineCollectionPresence(visibleMachineGroups);
     const { level, signal } = React.useMemo(() => resolveMachinesRailSignal({ fleet, seen }), [fleet, seen]);
     // The one machine the tooltip names: the headline (needs you or the look shown), or the guard's latest.
     const guard = level === 'guard' ? fleet.lastAutomaticAction : null;

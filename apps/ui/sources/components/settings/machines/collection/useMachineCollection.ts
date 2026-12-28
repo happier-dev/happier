@@ -8,13 +8,13 @@ import { describeMachineRuntimePresence } from '@/utils/sessions/machinePresence
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { getStorage } from '@/sync/domains/state/storage';
 import { resolveMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { useManagedMachineActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ActionOperationManagedMachineQuery } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { readManagedInstallationPrompt } from '../managed/managedCreationPresentation';
-import { useHomeManagedMachineMembershipSource, type ManagedMachineMembershipInput } from '../managed/useManagedMachineInventory';
+import { useManagedMachineMembershipSource, type ManagedMachineMembershipInput } from '../managed/useManagedMachineInventory';
 
 import { buildMachineCollection, reconcileMachineCollection, managedMachineConsentKey, machineCollectionRowKey, selectMachineCollectionMembership, type MachineCollection, type MachineCollectionRow } from './machineCollectionModel';
 
@@ -182,16 +182,14 @@ export function useMachineFleetPresence(
     return useMachineCollectionPresence(sources, readManaged);
 }
 
-/** This Home's badges need membership and reachability without building collection rows. */
-export function useHomeMachineCollectionPresence() {
-    const scope = useActiveServerAccountScope();
-    const membership = useHomeManagedMachineMembershipSource(scope?.serverId);
+/** Closed badges follow the shown Homes without subscribing to full collection rows. */
+export function useShownMachineCollectionPresence(groups: readonly Pick<CollectionPresenceGroup, 'serverId' | 'accountScope'>[]) {
+    const serverIds = React.useMemo(() => groups.map(group => group.serverId), [groups]);
+    const membership = useManagedMachineMembershipSource(serverIds);
     const store = getStorage();
-    // The closed rail and Settings leaf subscribe to the count, so metadata and heartbeat-only
-    // changes cannot redraw them. Resolve the same exact Home for both enrollment and managed inventory.
-    const sources = React.useMemo(() => scope ? [{
-        serverId: scope.serverId, accountScope: scope,
-        readMachines: () => selectVisibleMachineInventory(resolveMachinesForActiveServerFromState(store.getState(), scope)),
-    }] : [], [scope, store]);
+    const sources = React.useMemo(() => groups.map(({ serverId, accountScope }) => ({
+        serverId, accountScope,
+        readMachines: () => selectVisibleMachineInventory(resolveMachinesForActiveServerFromState(store.getState(), { serverId })),
+    })), [groups, store]);
     return useMachineCollectionPresence(sources, membership.read, membership.subscribe);
 }

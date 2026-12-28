@@ -9,7 +9,7 @@ import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralS
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
@@ -590,31 +590,43 @@ export type ManagedMachineMembershipInput = Readonly<{
 }>;
 
 /** The collection's selected snapshots can read the shared receipt without subscribing React to the full entry. */
-export function useHomeManagedMachineMembershipSource(serverId: string | undefined) {
+export function useManagedMachineMembershipSource(serverIds: readonly string[]) {
     const presented = useLayoutPresentationSignal();
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
-    const homeId = serverId && getServerProfileById(serverId)?.serverIdentityId;
+    const accountScopes = useServerCredentialAccountScopeStates(serverIds);
     return React.useMemo(() => {
         const demand = inventoryDemand(execute);
-        const key = inventoryKey(serverId ?? '', binding?.accountId, homeId, undefined, true);
-        const read = (): ManagedMachineMembershipInput => {
-            if (!homeId || !binding?.isCurrent()) {
-                return { machines: undefined, firstAnswerPending: Boolean(homeId && resolution.kind === 'resolving') };
+        const homes = new Map(serverIds.map(id => {
+            const serverId = resolveServerProfileScopeIdForIdentifier(id) || id;
+            const homeId = getServerProfileById(serverId)?.serverIdentityId;
+            const scope = accountScopes.get(serverId);
+            const binding = scope?.binding;
+            const key = inventoryKey(serverId, binding?.accountId, homeId, undefined, true);
+            return [id, { serverId, homeId, binding, key, resolving: scope?.resolution.kind === 'resolving' }] as const;
+        }));
+        const read = (id: string): ManagedMachineMembershipInput => {
+            const home = homes.get(id);
+            if (!home?.homeId || !home.binding?.isCurrent()) {
+                return { machines: undefined, firstAnswerPending: Boolean(home?.homeId && home.resolving) };
             }
-            const reader = demand.readers.get(key);
+            const reader = demand.readers.get(home.key);
             const live = reader?.isCurrent() ? reader.get() : undefined;
             const lifetime = live ? null : captureActiveServerAccountScopeLifetime();
-            const entry = live ?? (lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(key)?.entry : undefined);
+            const entry = live ?? (lifetime?.isCurrent() ? demand.retained.get(lifetime)?.get(home.key)?.entry : undefined);
             return { machines: entry?.machines,
                 firstAnswerPending: entry?.asOf === undefined && (!entry || entry.status === 'loading') };
         };
         const subscribe = (listener: () => void) => subscribePresentedInventory(presented, visible => {
-            if (!visible || !serverId || !homeId || !binding?.isCurrent()) return;
-            const reader = getInventoryReader(serverId, binding.accountId, homeId, undefined, true, execute);
-            return reader.subscribe(binding, listener);
+            if (!visible) return;
+            const releases: (() => void)[] = [];
+            for (const { serverId, homeId, binding } of homes.values()) {
+                if (!homeId || !binding?.isCurrent()) continue;
+                const reader = getInventoryReader(serverId, binding.accountId, homeId, undefined, true, execute);
+                releases.push(reader.subscribe(binding, listener));
+            }
+            return () => { for (const release of releases) release(); };
         });
         return { read, subscribe };
-    }, [binding, homeId, presented, resolution.kind, serverId]);
+    }, [accountScopes, presented, serverIds]);
 }
 
 /** A demanded projection of the canonical server inventory, with no persisted UI resource state. */
