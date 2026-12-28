@@ -102,7 +102,7 @@ function ExceptionSummaryContent({ snapshot, refresh, retainedLastSeen, projecti
           onPress={() => router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1(entry)) as never)} /> : undefined}
       /> : null}
       {readFailed ? <SurfaceFreshnessLine
-        {...serviceFactsFailure(projection, RESOURCE.pluginId, snapshot?.error ?? null)}
+        {...serviceFactsFailure(projection, RESOURCE.pluginId, snapshot?.error)}
         action={refresh ? { label: t('common.retry'), onPress: refresh } : undefined}
       /> : null}
     </View>
