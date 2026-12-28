@@ -35,7 +35,7 @@ export async function createSkillDeliveryPluginFixture(agent: AgentContribution)
           delivery = await prepareNativeSessionConfig({ declaration: native, cwd: request.cwd, env,
             mcpServers: undefined, skills: { subdirectory: declaration.subdirectory, delivery: request.skills } });
         } else {
-          delivery = await prepareAcpSessionSkills({ declaration, skills: request.skills, cwd: request.cwd, env });
+          delivery = await prepareAcpSessionSkills({ declaration, skills: request.skills, cwd: request.cwd, env, platform: process.platform });
         }
       }
       if (options.transport.kind !== 'stdio') throw new Error('Expected stdio ACP.');

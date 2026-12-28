@@ -791,7 +791,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
     if (skillsDeclaration && skillsDeclaration.kind !== 'native_config_skills_dir' && request.skills && resolvedLaunch.kind === 'stdio') {
       try {
-        skillsDelivery = await prepareAcpSessionSkills({ declaration: skillsDeclaration, skills: request.skills, cwd: request.cwd, env: effectiveEnv });
+        skillsDelivery = await prepareAcpSessionSkills({ declaration: skillsDeclaration, skills: request.skills, cwd: request.cwd,
+          env: effectiveEnv, platform: process.platform });
         skillsDelivered = true;
       } catch {
         assertComposerCurrent(dependencies);

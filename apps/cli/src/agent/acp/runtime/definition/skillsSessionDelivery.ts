@@ -1,10 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { delimiter, join, resolve } from 'node:path';
+import { join, posix, resolve, win32 } from 'node:path';
 import type { PluginAgentAcpSkillsSessionDeliveryV2 } from '@happier-dev/protocol';
 import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSecureTempDirectorySync, expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
-import type { NativeSessionConfigDelivery } from './nativeSessionConfig';
+import { readConfigEnvironmentValue, type NativeSessionConfigDelivery } from './nativeSessionConfig';
 
 type JsonObject = Record<string, unknown>;
 function isRecord(value: unknown): value is JsonObject {
@@ -30,19 +30,20 @@ export async function prepareAcpSessionSkills(params: Readonly<{
   skills: AgentSessionSkillDelivery;
   cwd: string;
   env: Readonly<Record<string, string | undefined>>;
+  platform: NodeJS.Platform;
 }>): Promise<NativeSessionConfigDelivery> {
-  const declaration = params.declaration;
+  const { declaration, env, platform } = params;
+  const inherited = readConfigEnvironmentValue(env, declaration.envKey, platform);
   if (declaration.kind === 'env_path_list') {
-    const inherited = Object.hasOwn(params.env, declaration.envKey) ? params.env[declaration.envKey] : undefined;
     const root = declaration.value === 'plugin_root' ? params.skills.pluginRoot : params.skills.skillsRoot;
-    const separator = declaration.separator === ',' ? ',' : delimiter;
+    const path = platform === 'win32' ? win32 : posix;
+    const separator = declaration.separator === ',' ? ',' : path.delimiter;
     return { env: { [declaration.envKey]: inherited ? `${inherited}${separator}${root}` : root }, cleanup() {} };
   }
   let defaults: JsonObject = {};
-  const inheritedFile = Object.hasOwn(params.env, declaration.envKey) ? params.env[declaration.envKey] : undefined;
-  if (inheritedFile) {
-    const home = resolveHomeDirFromEnvironment(params.env, process.platform);
-    const file = resolve(params.cwd, expandHomePath(inheritedFile, home, process.platform));
+  if (inherited) {
+    const home = resolveHomeDirFromEnvironment(env, platform);
+    const file = resolve(params.cwd, expandHomePath(inherited, home, platform));
     const parsed: unknown = JSON.parse(await readFile(file, 'utf8'));
     if (!isRecord(parsed)) throw new Error('The native skill defaults file must contain an object.');
     defaults = parsed;

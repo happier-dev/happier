@@ -32,10 +32,10 @@ function readPlatformValue<T>(
   return platform === 'win32' ? value.win32 : value.posix;
 }
 
-function readConfigEnvironmentValue(env: EnvLike, name: string, platform: NodeJS.Platform): string | undefined {
-  if (platform !== 'win32') return env[name];
+export function readConfigEnvironmentValue(env: EnvLike, name: string, platform: NodeJS.Platform): string | undefined {
+  if (platform !== 'win32') return Object.hasOwn(env, name) ? env[name] : undefined;
   const uppercaseName = name.toUpperCase();
-  if (env[uppercaseName] !== undefined) return env[uppercaseName];
+  if (Object.hasOwn(env, uppercaseName) && env[uppercaseName] !== undefined) return env[uppercaseName];
   // Node forwards the first case-equivalent Windows key in lexical order.
   const key = Object.keys(env).sort().find((key) => key.toUpperCase() === uppercaseName && env[key] !== undefined);
   return key === undefined ? undefined : env[key];
