@@ -337,6 +337,11 @@ export function SourceControlPublishRepositorySection(props: Readonly<{
                             {t('files.sourceControlOperations.update.publishRepository.originConflictRemediation')}
                         </Text>
                     ) : null}
+                    {publishFailure && !remediation.action && !remediation.commitRequired && !remediation.remoteConflict && errorCode !== 'UNSAFE_URL' ? (
+                        <Text accessibilityRole="alert" style={{ ...Typography.variant('meta'), color: props.theme.colors.text.secondary }}>
+                            {publishFailure.error || t('files.sourceControlOperations.update.publishRepository.errors.publishFailed')}
+                        </Text>
+                    ) : null}
                     <SourceControlUpdateButton
                         theme={props.theme}
                         testID="scm-publish-repository-submit"
