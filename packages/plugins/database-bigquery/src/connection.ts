@@ -379,7 +379,15 @@ export const bigQueryEngine = {
                 return address;
             } catch (error) {
                 const result = failed(error, signal);
-                throw new PluginError({ code: result.code, message: 'BigQuery did not accept the connection.' });
+                const cause = 'cause' in result ? result.cause : undefined;
+                throw new PluginError({
+                    code: result.code,
+                    message: 'BigQuery did not accept the connection.',
+                    ...(cause ? { failureCause: {
+                        phase: 'database.connection.open', errorClass: 'Error', errorCode: result.code,
+                        httpStatus: null, nativeErrorCode: cause.code,
+                    } } : {}),
+                });
             }
         },
         async execute(address, input, signal) {

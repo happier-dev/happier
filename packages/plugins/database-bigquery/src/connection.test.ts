@@ -356,6 +356,24 @@ describe('BigQuery over the vendor REST boundary', () => {
         expect(calls).toHaveLength(previousCalls);
     });
 
+    it('reports the provider code when connection verification is refused', async () => {
+        const runtime = adapter();
+        const options = { connectionString: 'bigquery://fixture@fixture-project?location=EU', access: 'read', verify: true } as const;
+        boundary();
+        await expect(runtime.open(options)).resolves.toBeDefined();
+        vi.stubGlobal('fetch', async () => Response.json({
+            error: { errors: [{ reason: 'accessDenied', message: 'private vendor diagnostic' }] },
+        }, { status: 403 }));
+        await expect(runtime.open(options)).rejects.toMatchObject({
+            code: 'database_engine_error',
+            data: { failureCause: { nativeErrorCode: 'accessDenied' } },
+        });
+        vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
+        const failure = await runtime.open(options).catch((error: unknown) => error);
+        expect(failure).toMatchObject({ code: 'database_target_unavailable' });
+        expect(failure).not.toHaveProperty('data.failureCause.nativeErrorCode');
+    });
+
     it('passes through the provider’s billed-byte refusal without revealing its diagnostic', async () => {
         const calls = boundary({ refuse: true });
         const runtime = adapter();
