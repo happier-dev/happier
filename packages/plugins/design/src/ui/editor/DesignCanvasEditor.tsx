@@ -298,7 +298,7 @@ export type DesignCanvasEditorProps = Readonly<{
   commentDraftDevice?: DesignDraftDevice;
   commentItemEncryptionMode?: 'plain' | 'e2ee';
   commentAccountEncryptionMode?: 'plain' | 'e2ee';
-  onCommentDraftChange?: () => void;
+  onCommentDraftChange?: (target: Readonly<{ frameId: string; nodeId: string }>, parent: unknown) => void;
   /** Tell the agent: the note, or the open thread, goes to a Session and never to the Discussion. */
   onRefineNote?: (thread: DesignCommentThread) => void;
   onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => Promise<DesignCommentSubmissionResult | undefined>;
@@ -1700,7 +1700,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
       draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.threadId)}
-      onDraftChange={props.onCommentDraftChange}
+      onDraftChange={() => props.onCommentDraftChange?.({ frameId: thread.frameId, nodeId: thread.nodeId }, openedThread?.parent ?? null)}
       onReply={async (draft, itemEncryptionMode, linkReplyTo) => {
         const target = { frameId: thread.frameId, nodeId: thread.nodeId };
         const parent = openedThread?.parent ?? null;

@@ -1203,33 +1203,47 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (root && !input.signal.aborted) input.onStatus(message);
     return message;
   }
-  let preparedComment: { key: string; action: ReturnType<typeof prepareDesignComment> } | undefined;
-  let preparedLinkReply: { key: string; action: JsonValue } | undefined;
-  function clearPreparedComment() { preparedComment = undefined; preparedLinkReply = undefined; }
-  async function replyOnLink(parent: DesignLinkReviewParent, draft: DesignCommentInput): Promise<DesignCommentSubmissionResult | undefined> {
+  type CommentTarget = Parameters<typeof nodeRef>[0];
+  const commentSlot = (target: CommentTarget, parent: unknown) => JSON.stringify([target.frameId, target.nodeId, parent]);
+  type PreparedPost =
+    | { kind: 'discussion'; key: string; action: ReturnType<typeof prepareDesignComment> }
+    | { kind: 'link'; key: string; action: Promise<JsonValue> };
+  const preparedPosts = new Map<string, PreparedPost>();
+  function clearPreparedComment(target: CommentTarget, parent: unknown) {
+    preparedPosts.delete(commentSlot(target, parent));
+  }
+  async function prepareLinkReply(parent: DesignLinkReviewParent, draft: DesignCommentInput): Promise<JsonValue> {
+    // Guests see the name a reply carries; the owner's profile name, else "Owner".
+    const profile = await input.executeAction('account.profile.get', {}, options);
+    const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
+      ? profile.name.trim() : say('plugins.design.ui.owner', 'Owner');
+    const parts = buildDesignCommentParts(draft);
+    return {
+      artifactId: parent.artifactId, shareId: parent.shareId,
+      ...(parent.cloudDestination ? { cloudDestination: parent.cloudDestination } : {}),
+      comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
+        content: { t: 'plain', v: { v: 1, parts, publicReview: { name } } } },
+    } as unknown as JsonValue;
+  }
+  async function replyOnLink(slot: string, parent: DesignLinkReviewParent, draft: DesignCommentInput): Promise<DesignCommentSubmissionResult | undefined> {
     try {
       const key = JSON.stringify([parent, draft]);
-      if (preparedLinkReply?.key !== key) {
-        // Guests see the name a reply carries; the owner's profile name, else "Owner".
-        const profile = await input.executeAction('account.profile.get', {}, options);
-        const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
-          ? profile.name.trim() : say('plugins.design.ui.owner', 'Owner');
-        const parts = buildDesignCommentParts(draft);
-        const action = {
-          artifactId: parent.artifactId, shareId: parent.shareId,
-          ...(parent.cloudDestination ? { cloudDestination: parent.cloudDestination } : {}),
-          comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
-            content: { t: 'plain', v: { v: 1, parts, publicReview: { name } } } },
-        } as unknown as JsonValue;
-        preparedLinkReply = { key, action };
+      let prepared = preparedPosts.get(slot);
+      if (prepared?.kind !== 'link' || prepared.key !== key) {
+        const action = prepareLinkReply(parent, draft).catch(error => {
+          if (preparedPosts.get(slot)?.action === action) preparedPosts.delete(slot);
+          throw error;
+        });
+        prepared = { kind: 'link', key, action };
+        preparedPosts.set(slot, prepared);
       }
-      const result = await input.executeAction('artifact.public_link.comments.reply', preparedLinkReply.action, options);
+      const result = await input.executeAction('artifact.public_link.comments.reply', await prepared.action, options);
       if (!root || input.signal.aborted) return;
       if (isPluginActionApprovalRequestCreated(result)) {
         input.onStatus(say('plugins.design.ui.approveTheRequestToPostThis', 'Approve the request to post this reply.'));
         return;
       }
-      preparedLinkReply = undefined;
+      if (preparedPosts.get(slot) === prepared) preparedPosts.delete(slot);
       input.onStatus('');
       refreshChangedLinkReview(parent);
       return { accepted: true };
@@ -1365,9 +1379,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee') {
     let itemComment: Parameters<typeof failureText>[4];
     try {
-      const key = JSON.stringify([target, parent, draft, itemEncryptionMode]);
-      if (preparedComment?.key !== key) preparedComment = { key, action: prepareDesignComment(nodeRef(target), draft, parent, input.serverId, itemEncryptionMode) };
-      const { action } = preparedComment;
+      const slot = commentSlot(target, parent);
+      const key = JSON.stringify([draft, itemEncryptionMode]);
+      let prepared = preparedPosts.get(slot);
+      if (prepared?.kind !== 'discussion' || prepared.key !== key) {
+        prepared = { kind: 'discussion', key, action: prepareDesignComment(nodeRef(target), draft, parent, input.serverId, itemEncryptionMode) };
+        preparedPosts.set(slot, prepared);
+      }
+      const { action } = prepared;
       if (action.actionId === 'discussion.reply') {
         if (discussions.get(action.input.discussionId)?.encryptionMode === 'plain') itemComment = 'plainReply';
       } else if (action.input.expectedItemEncryptionMode) itemComment = 'pinnedCreate';
@@ -1382,7 +1401,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (created.serverId !== input.serverId) return;
         addDiscussion(created.firstMessage, false, created.discussion.capabilities, created.discussion.encryptionMode);
       } else if (posted.kind === 'reply') applyPostedMessage(posted.post);
-      preparedComment = undefined;
+      if (preparedPosts.get(slot) === prepared) preparedPosts.delete(slot);
       input.onStatus('');
       render();
       return { accepted: true, ...(created ? { threadId: created.discussion.id, messageRef: created.firstMessage.messageRef } : {}) };
@@ -2929,7 +2948,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
           {...(artifact || linkReviewDemand.openLinkReview ? {
             onComment: async (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee', linkReplyTo?: string) => {
-              if (isDesignLinkReviewParent(parent)) return replyOnLink(linkReplyTo === undefined ? parent : { ...parent, commentId: linkReplyTo }, draft);
+              if (isDesignLinkReviewParent(parent)) {
+                return replyOnLink(commentSlot(target, parent), linkReplyTo === undefined ? parent : { ...parent, commentId: linkReplyTo }, draft);
+              }
               if (artifact) return comment(target, draft, parent, itemEncryptionMode);
             },
           } : {})}

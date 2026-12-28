@@ -2582,6 +2582,17 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[2]![1]).toEqual(firstReply);
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
         expect(host.querySelector('.dce-thread')).toBeNull();
+        const otherThreadRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes('Another guest'))!;
+        await act(async () => otherThreadRow.click());
+        await chooseAudience(host, 'comment');
+        const otherComposer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(otherComposer, 'A separate reply.');
+            otherComposer.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(otherComposer.value).toBe('A separate reply.');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
         const threadRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
             .find(button => button.textContent?.includes('Jules Roche'));
         expect(threadRow).toBeDefined();
@@ -3453,6 +3464,14 @@ describe('hosted Studio parity', () => {
         const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
         let replyAttempt = 0;
         const sideChatFailure = new PluginError({ code: 'plugin_operation_aborted', message: 'Side Chat was canceled.' });
+        const deviceDrafts = new Map<string, JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const current = deviceDrafts.get(request.key) ?? null;
+            if (request.operation === 'read') return { status: 'ready' as const, value: current };
+            if (request.operation === 'update') deviceDrafts.set(request.key, { ...(current ?? request.initial) as Record<string, JsonValue>, ...request.set });
+            if (request.operation === 'remove') deviceDrafts.delete(request.key);
+            return { status: 'ready' as const, value: null };
+        };
         let handoffAttempts = 0;
         const receivingSession = { serverId: 'home', sessionId: 'design-session' };
         const privateNotes: string[] = [];
@@ -3517,7 +3536,7 @@ describe('hosted Studio parity', () => {
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', sessionId: 'design-session', chrome: 'touch', ...(saveBlocked ? { canEdit: true } : {}), opened: { artifactId: 'work', revision, title: 'Pricing', work, projectKey, storageMode },
-            hostApi: { openSideChat, publishCurrentUiContext },
+            hostApi: { openSideChat, publishCurrentUiContext, deviceState },
             expressionHost: { openExpressionPicker: async () => sticker },
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus,
         }); });
@@ -3655,6 +3674,16 @@ describe('hosted Studio parity', () => {
             expect(changed).toMatchObject({ discussionId: secondDiscussionId, replyTarget: { kind: 'message', messageId: secondMessage.id },
                 content: { kind: 'canvas_node_comment', node: { nodeId: secondTarget.nodeId } } });
             expect(changed.localId).not.toBe(previous.localId);
+            await act(async () => next.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+            const firstPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+                .find(button => button.getAttribute('aria-label')?.endsWith(' › Start a Team'))!;
+            await act(async () => firstPin.click());
+            const returned = host.querySelector('[aria-label="Comment thread"]')!;
+            await chooseAudience(returned, 'comment');
+            expect(returned.querySelector('textarea')?.value).toBe('Raise contrast.');
+            await postComment(returned);
+            const retried = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
+            expect(retried).toEqual(previous);
         }
 
     });
