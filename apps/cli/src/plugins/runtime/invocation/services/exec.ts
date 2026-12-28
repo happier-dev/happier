@@ -1484,6 +1484,7 @@ export function createNativeProcessCustodyForHost() {
         & Readonly<{ waitForSettlement(): Promise<unknown> }>
         & Partial<Pick<SupervisedPluginProcess, 'onOutcomeUncertain'>>;
     const resources = new Set<OwnedResource>();
+    const follows = new Map<OwnedResource, AbortSignal | undefined>();
     const observers = new Set<(error: unknown) => void>();
     let uncertain: unknown;
     let stopRequested = false;
@@ -1492,7 +1493,11 @@ export function createNativeProcessCustodyForHost() {
             stopRequested = true;
             await Promise.all([...resources].map(resource => resource.dispose('caller')));
         },
-        async waitForSettlement() { await Promise.all([...resources].map(resource => resource.waitForSettlement())); },
+        async waitForSettlement() {
+            // An open log follow belongs to its reader. Once it was told to stop, it is awaited like any other process.
+            await Promise.all([...resources].filter(resource => stopRequested || !follows.has(resource) || follows.get(resource)?.aborted)
+                .map(resource => resource.waitForSettlement()));
+        },
         hasUnsettledProcesses: () => resources.size > 0,
         onOutcomeUncertain(listener) {
             observers.add(listener);
@@ -1505,8 +1510,9 @@ export function createNativeProcessCustodyForHost() {
     return {
         custody,
         assertOpen() { if (stopRequested) fail('plugin_exec_aborted', 'Process operation was aborted'); },
-        retain(supervised: OwnedResource) {
+        retain(supervised: OwnedResource, follow?: Readonly<{ signal: AbortSignal | undefined }>) {
             resources.add(supervised);
+            if (follow) follows.set(supervised, follow.signal);
             const unsubscribe = supervised.onOutcomeUncertain?.(error => {
                 uncertain = error;
                 for (const listener of [...observers]) {
@@ -1515,6 +1521,7 @@ export function createNativeProcessCustodyForHost() {
             });
             void supervised.waitForSettlement().then(() => {
                 resources.delete(supervised);
+                follows.delete(supervised);
                 unsubscribe?.();
                 if (resources.size === 0) uncertain = undefined;
             });
@@ -1596,7 +1603,7 @@ export function createProjectNativeToolchainIoForHost(input: Readonly<{
                     linuxProcessLaunchScope,
                     ...(input.ownerRemainder ? { ownerRemainder: input.ownerRemainder } : {}),
                 });
-                retain(supervised);
+                retain(supervised, request.follow ? { signal } : undefined);
                 const outputSubscription = request.output ? supervised.handle.onOutput(chunk => {
                     request.output!.onChunk(chunk.stream, chunk.data);
                 }) : undefined;

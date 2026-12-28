@@ -7,7 +7,7 @@ import { logger } from '@/ui/logger';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 
 type NativeLogCapture = Pick<Parameters<ProjectNativeToolchainIo['run']>[0],
-    'output' | 'maxStdoutBytes' | 'maxStderrBytes' | 'allowTruncatedStdout'>;
+    'output' | 'maxStdoutBytes' | 'maxStderrBytes' | 'allowTruncatedStdout' | 'follow'>;
 
 type NativeComposeLogSource = Readonly<{
     containerIds: readonly string[];
@@ -141,7 +141,7 @@ export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, opt
         const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
         try {
             const result = await input.run(['logs', '--follow', '--tail', '0', id], signal, {
-                maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
+                follow: true, maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
                 output: { redaction, onChunk(stream, chunk) {
                     if (signal.aborted) return;
                     if (!redaction.isActive()) { end('secret_redaction_unavailable'); return; }
