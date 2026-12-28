@@ -3,6 +3,7 @@ import { BrowserAutomationActionKindV1Schema, isBrowserAutomationMutatingActionK
 import type { RuntimeActionExecute } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { clientActionAmbiguous, withoutClientActionInput } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { createRuntimeActionDisabledResult } from '@happier-dev/protocol/actions/executor/dispatch';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ReverseCaptureMachineRpcClient } from '../recording/reverseChannel/desktopReverseCaptureUiCall';
@@ -16,6 +17,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 
 const unavailable = { ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_ui_automation_unavailable' } as const;
+const unavailableLocalServices = createRuntimeActionDisabledResult({ actionId: 'localServices.preview.openOrCreate' });
 
 type MountedRenderDispatchResult = MountedRenderResponseV1
   | Readonly<{ v: 1; status: 'transport_failure'; errorCode: string; error?: string; details?: JsonValue }>;
@@ -148,7 +150,13 @@ export function createBrowserAutomationReverseDispatcher(input: Readonly<{
       }
       if (args.context.signal?.aborted || !response.ok) return failedTransport();
       const parsed = UiBrowserAutomationDispatchResultV1Schema.safeParse(response.result);
-      return parsed.success ? parsed.data : failedTransport();
+      if (!parsed.success) return failedTransport();
+      const result = parsed.data;
+      if (args.actionId === 'browser.navigate' && 'ok' in result && result.ok === false
+        && result.errorCode === unavailableLocalServices.errorCode && result.error === unavailableLocalServices.error) {
+        return { ...result, error: 'This address belongs to a running Service. Open it with browser.workspace.open and the same address as an externalUrl target.' };
+      }
+      return result;
     } catch {
       return failedTransport();
     }

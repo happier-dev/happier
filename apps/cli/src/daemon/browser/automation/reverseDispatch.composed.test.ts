@@ -21,6 +21,7 @@ import type { TrackedSession } from '../../types';
 import { BROWSER_RUNTIME_ACTION_CONTROL_PATH } from '../actions/controlTransport';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { createRuntimeActionDisabledResult } from '@happier-dev/protocol/actions/executor/dispatch';
 
 const view = { browserSessionId: 'visible-session', viewId: 'visible-view' };
 const request = { v: 1, ...view, automationRequestId: 'click-1', actionKind: 'click', navigationGeneration: 0,
@@ -56,19 +57,26 @@ describe('daemon browser reverse dispatch protocol boundary', () => {
     }
   });
 
-  it('reloads the page mounted in the App for the owner’s Session and for no other person’s', async () => {
+  it('guides the owner’s Agent to Workspace Open for a mounted Service refusal and preserves other navigation', async () => {
     const requesterContext = { bootstrap: { homeServerIdentityId: 'home', savedSecretOperationContext: {},
       attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' } } };
     const children = [{ happySessionId: 'alice-session', pid: 4242 },
       { happySessionId: 'bob-session', pid: 4243, requesterSessionRuntimeContext: requesterContext }]
       .map(child => ({ trackingKey: legacyPidSessionTrackingKey(child.pid), startedBy: 'daemon', ...child }) as unknown as TrackedSession);
-    let reloads = 0;
+    const serviceUrl = 'http://localhost:5173/docs?tab=one#section';
+    const navigations: unknown[] = [];
     const uiAutomation = createBrowserAutomationReverseDispatcher({ getMachineClient: () => ({
       // The Machine socket reaches only its own Account's Apps, as ApiMachineClient decides before it sends.
-      callConnectedClientRpc: async (_method, _payload, options) => {
+      callConnectedClientRpc: async (_method, payload, options) => {
         if (options?.principalAccountId !== 'alice') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
-        reloads++;
-        return { ok: true, result: { v: 1, status: 'dispatched', commandId: 'reload', adapterKind: 'localPreview', events: [] } };
+        const request = UiBrowserAutomationDispatchRequestV1Schema.parse(payload);
+        navigations.push(request.input);
+        // The mounted App replies at the network boundary. A Service match needs its unavailable localServices runtime.
+        const result = typeof request.input === 'object' && request.input !== null
+          && 'url' in request.input && request.input.url === serviceUrl
+          ? createRuntimeActionDisabledResult({ actionId: 'localServices.preview.openOrCreate' })
+          : { v: 1, status: 'dispatched', commandId: 'navigate', adapterKind: 'localPreview', events: [] };
+        return { ok: true, result };
       },
     }) });
     const app = createDaemonControlApp({ getChildren: () => children, machineId: 'machine', controlToken: 'control-token',
@@ -83,16 +91,21 @@ describe('daemon browser reverse dispatch protocol boundary', () => {
           browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true } } } }) }) }),
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
-    const reload = async (sessionId: string) => await (await fetch(`${address}${BROWSER_RUNTIME_ACTION_CONTROL_PATH}`, { method: 'POST',
+    const navigate = async (sessionId: string, url: string) => await (await fetch(`${address}${BROWSER_RUNTIME_ACTION_CONTROL_PATH}`, { method: 'POST',
       headers: buildDaemonControlHttpHeaders('control-token'),
-      body: JSON.stringify({ actionId: 'browser.reload', sessionId, approvalAdmitted: true,
-        input: { kind: 'reload', commandId: 'reload', ...view } }) })).json() as { result: unknown };
+      body: JSON.stringify({ actionId: 'browser.navigate', sessionId, approvalAdmitted: true,
+        input: { kind: 'navigate', commandId: 'navigate', ...view, url } }) })).json() as { result: unknown };
     try {
-      const own = await reload('alice-session');
-      expect(own, JSON.stringify(own)).toMatchObject({ result: { status: 'dispatched', commandId: 'reload' } });
-      expect(await reload('bob-session')).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
-      expect(await reload('unknown-session')).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
-      expect(reloads).toBe(1);
+      const addresses = ['https://example.test/docs?tab=one#section', 'http://localhost:6184/docs?tab=one#section'];
+      for (const url of addresses) {
+        expect(await navigate('alice-session', url)).toMatchObject({ result: { status: 'dispatched', commandId: 'navigate' } });
+      }
+      expect(await navigate('bob-session', serviceUrl)).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
+      expect(await navigate('unknown-session', serviceUrl)).toMatchObject({ result: { status: 'failed', error: { code: 'view_not_found' } } });
+      const refusal = await navigate('alice-session', serviceUrl);
+      expect(navigations).toEqual([...addresses, serviceUrl].map(url => ({ ...view, kind: 'navigate', commandId: 'navigate', url })));
+      expect(refusal).toMatchObject({ result: { ok: false, errorCode: 'runtime_action_disabled',
+        error: expect.stringContaining('browser.workspace.open') } });
     } finally { await app.close(); }
   });
 

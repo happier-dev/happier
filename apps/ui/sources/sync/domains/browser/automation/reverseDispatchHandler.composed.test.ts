@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserInjectedRuntimeResultMessageV1Schema, BrowserAutomationActionResultV1Schema} from '@happier-dev/protocol/browser/automation/v1';
 import { UiBrowserAutomationDispatchRequestV1Schema, UiBrowserAutomationDispatchResultV1Schema, uiBrowserAutomationDispatchMethod} from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { type RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import { createRuntimeActionDisabledResult } from '@happier-dev/protocol/actions/executor/dispatch';
+import type { LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import { handleUiBrowserAutomationDispatchRequest } from './reverseDispatchHandler';
 import { createBrowserAutomationControlService } from './controlService';
@@ -78,6 +80,36 @@ afterEach(() => {
 });
 
 describe('daemon to exact mounted UI browser Action', () => {
+  it('refuses navigation to a matched Service and keeps its mounted tab', async () => {
+    const service = {
+      id: 'inventory:web', source: 'inventory_entry', sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'web' },
+      title: 'Web', machineId: 'machine-1', endpointUrl: 'http://127.0.0.1:5173/',
+      sessionId: boundView.sessionId, confidence: 'high', state: 'available', actions: ['open_preview'],
+      browserTarget: { kind: 'localServicePreview', targetId: 'preview-web', machineId: 'machine-1',
+        sessionId: boundView.sessionId, display: { title: 'Web', addressLabel: 'localhost:5173' } },
+    } as const satisfies LocalServiceLaunchTargetV1;
+    const currentUrl = 'http://localhost:5173/original';
+    let state = applyBrowserControlEvent(createBrowserControlState(), {
+      kind: 'viewOpened', eventId: 'service-view-opened', ...view, occurredAt: 2, platform: 'web',
+      adapterKind: 'localPreview', engineKind: 'webIframe', target: service.browserTarget, currentUrl,
+      adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'localPreview',
+        supportedTargetKinds: ['localServicePreview'], supportedRenderEngines: ['webIframe'] }),
+    });
+    const dispose = registerBrowserRuntimeControlAdapter({ browserSessionId: view.browserSessionId, control: {
+      readState: () => state, applyDispatchResult: result => { state = result.state; },
+      readAddressFacts: () => ({ localServiceTargets: [service] }),
+    } });
+    try {
+      const result = await handleUiBrowserAutomationDispatchRequest({ v: 1, actionId: 'browser.navigate',
+        sessionId: boundView.sessionId, authority: 'account_automation', input: {
+          ...view, kind: 'navigate', commandId: 'service-address', url: 'http://localhost:5173/docs?tab=one#section',
+        } }, boundView);
+      expect(result).toEqual(createRuntimeActionDisabledResult({ actionId: 'localServices.preview.openOrCreate' }));
+      expect(Object.keys(state.viewsById)).toEqual([view.viewId]);
+      expect(state.viewsById[view.viewId]).toMatchObject({ target: service.browserTarget, currentUrl });
+    } finally { dispose(); }
+  });
+
   it('continues one approved Agent eval at its mounted engine without another App approval', async () => {
     let approvals = 0;
     let decision: 'approve' | 'reject' = 'approve';
