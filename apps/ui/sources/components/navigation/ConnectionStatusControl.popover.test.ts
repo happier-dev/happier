@@ -375,11 +375,9 @@ vi.mock('@/components/ui/overlays/FloatingOverlay', () => ({
         React.createElement(React.Fragment, null, props.children),
 }));
 
-vi.mock('@/components/ui/popover', async () => ({
-    // Popover consumers read the shared portal preset at module scope; it is plain data.
-    ...await vi.importActual<typeof import('@/components/ui/popover/modalAwareFloatingPopoverPortalOptions')>(
-        '@/components/ui/popover/modalAwareFloatingPopoverPortalOptions',
-    ),
+vi.mock('@/components/ui/popover', async importOriginal => ({
+    // Popover consumers read the shared portal preset and widths at module scope; they are plain data.
+    ...await importOriginal<typeof import('@/components/ui/popover')>(),
     Popover: (props: PopoverCaptureProps) => {
         capture.popoverProps = props;
         if (!props.open) return null;
@@ -1127,7 +1125,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
             await pressTestInstanceAsync(trigger);
         });
 
-        expect(capture.popoverProps?.portal).toMatchObject({ sizeToContent: true, anchorAlign: 'start' });
+        expect(capture.popoverProps?.portal).toMatchObject({ sizeToContent: 'available', anchorAlign: 'start' });
 
         await act(async () => {
             tree?.unmount();
