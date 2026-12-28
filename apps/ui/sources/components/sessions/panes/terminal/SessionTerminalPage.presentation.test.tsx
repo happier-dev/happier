@@ -73,13 +73,16 @@ describe('Terminal page renderer ownership', () => {
         expect(unmounts).toEqual(['shell-2']);
         await screen.unmount();
     });
-    it.each(['phone', 'desktop'] as const)('keeps Shell discovery and New on %s without a second canvas when another host owns it', async device => {
+    it.each([
+        ['phone', true], ['desktop', true], ['phone', false], ['desktop', false],
+    ] as const)('keeps Shell discovery on %s with New Shell availability %s when another host owns the canvas', async (device, canOpenNewShell) => {
         const invoked: string[] = [];
         const leaf = () => React.createElement('OwnedTerminalLeaf');
         const screen = await renderScreen(device === 'phone'
             ? <SessionTerminalPageView workspace={workspace} tabs={tabs} context={context} renderTerminals={false}
-                onAction={action => { invoked.push(action); }} renderTerminal={leaf} testIdPrefix="elsewhere" />
-            : <SessionTerminalWorkspaceView scopeId="page-presentation" workspace={workspace} tabs={tabs} renderTerminals={false}
+                onAction={action => { invoked.push(action); }} renderTerminal={leaf} canOpenNewShell={canOpenNewShell} testIdPrefix="elsewhere" />
+            : <SessionTerminalWorkspaceView scopeId="page-presentation" workspace={workspace} tabs={tabs}
+                renderTerminals={false} canOpenNewShell={canOpenNewShell}
                 renderLeaf={leaf} minimumTerminalWidthPx={320} onFocusTerminal={() => { invoked.push('focus'); }} onResize={() => {}}
                 onActivateTab={() => { invoked.push('focus'); }} onCloseTab={() => {}} onNewShell={() => { invoked.push('new'); }}
                 newMenuOpen={false} onNewMenuOpenChange={() => {}} newMenuItems={[]} onNewMenuSelect={() => {}} canSplit={false}
@@ -89,7 +92,7 @@ describe('Terminal page renderer ownership', () => {
         expect(screen.findByTestId('elsewhere-list-row-owned-elsewhere')).toBeDefined();
         await act(async () => screen.findByType(DocumentTabStrip).props.onActivate('owned-elsewhere'));
         expect(invoked).toEqual([device === 'phone' ? 'session.terminals.focus' : 'focus']);
-        expect(screen.findByTestId(device === 'phone' ? 'elsewhere-new-shell' : 'elsewhere-strip-new')).toBeDefined();
+        expect(Boolean(screen.findByTestId(device === 'phone' ? 'elsewhere-new-shell' : 'elsewhere-strip-new'))).toBe(canOpenNewShell);
     });
     it.each(['phone', 'desktop'] as const)('acts on the split half whose row opened the menu, not on the focused half (%s)', async device => {
         const half = (terminalId: string, title: string) => ({ ...tabs[0]!.members[0]!, terminalId, title });

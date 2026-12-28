@@ -348,8 +348,12 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                     context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' },
                         surface: context.surface ?? 'rpc', authority: context.authority ?? 'account_automation' } });
                 if (!invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                const restrictedShellSessionId = 'terminalKey' in request
+                    ? 'sessionId' in request && !request.workspace && !request.launch ? request.sessionId : undefined
+                    : ('workspace' in request && request.workspace) || ('machineShell' in request && request.machineShell)
+                        ? undefined : context.defaultSessionId;
                 const run = () => executeOriginalAccountMachineAction({ account, actionId,
-                        input: request, machineId: request.machineId,
+                        input: request, machineId: request.machineId, restrictedShellSessionId,
                         requestId, authority: invocation.authority, invocation, foreignTargetOnly: true, ...(signal ? { signal } : {}) });
                 const execution = 'terminalKey' in request && typeof request.terminalKey === 'string'
                     ? await trackPendingMachineTerminalCreation(request.machineId, request.terminalKey, run,

@@ -19,6 +19,10 @@ import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invoc
 import { Modal } from '@/modal';
 import { isActionApprovalRequiredForHome } from '@/sync/domains/settings/actionsSettings';
 import { t } from '@/text';
+import { getStorage } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
+import { readServerCredentialPresentationAccountId } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { describeSessionTerminalTabs, type SessionTerminalDescribeContext } from './presentation/describeSessionTerminal';
 import { peekTerminalSurfaceSummary } from './terminalSurfaceSummary';
 
@@ -56,19 +60,28 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
         authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
     // Set once the person confirmed the whole batch, so each Machine close does not ask again.
     let batchConfirmed = false;
-    const actionContext = () => ({ ...invocation, serverId,
-        ...(accountId ? { expectedAccountId: accountId } : {}), bypassApprovals: false, actionRequestId: randomUUID(),
+    const sessionAccountId = address
+        ? readServerCredentialPresentationAccountId(serverId, undefined) ?? input.context?.runtimeAccountId
+        : undefined;
+    const actionContext = (sessionId?: string) => ({ ...invocation, serverId,
+        ...(sessionId ? { defaultSessionId: sessionId, expectedAccountId: sessionAccountId }
+            : accountId ? { expectedAccountId: accountId } : {}), bypassApprovals: false, actionRequestId: randomUUID(),
         ...(input.signal ? { signal: input.signal } : {}) });
     try {
         const resolvedList = await Promise.all(
             owned.map((terminal) => resolveSessionTerminalRequest(input.scopeId, terminal)),
         );
-        const identities: { machineId: string; terminalKey: string; member: SessionTerminalMemberV1; request: DaemonTerminalEnsureRequest }[] = [];
+        const identities: { machineId: string; terminalKey: string; member: SessionTerminalMemberV1;
+            request: DaemonTerminalEnsureRequest; sessionId?: string }[] = [];
         for (let index = 0; index < owned.length; index += 1) {
             const terminal = owned[index]!;
             const resolved = resolvedList[index];
             if (!resolved || !resolved.isCurrent() || !isCurrent()) return failed('terminal_target_unavailable');
-            identities.push({ machineId: resolved.machineId, terminalKey: resolved.terminalKey, member: terminal, request: resolved.request });
+            const { request } = resolved;
+            const sessionId = request.sessionId && !request.workspace && !request.launch
+                && isForeignMachineRestricted(resolveServerScopedMachine(getStorage().getState(), serverId, resolved.machineId), sessionAccountId)
+                ? request.sessionId : undefined;
+            identities.push({ machineId: resolved.machineId, terminalKey: resolved.terminalKey, member: terminal, request, sessionId });
         }
         const approvalReceipts = new Map<string, string>();
         for (const identity of identities) {
@@ -120,25 +133,24 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
         // Resolve every required identity before stopping any process. Listing is
         // authoritative even when the bounded output projection was evicted.
         const lists = new Map<string, Awaited<ReturnType<typeof machineTerminalList>>>();
-        const closable: { machineId: string; terminalId: string; terminalKey: string; member: SessionTerminalMemberV1 }[] = [];
+        const closable: (typeof identities[number] & { terminalId: string })[] = [];
         await Promise.all(identities.map((identity) => awaitPendingMachineTerminalCreation(identity.machineId, identity.terminalKey, { serverId, accountId, signal: input.signal })));
-        const uniqueCensusTargets: Array<{ censusKey: string; machineId: string; queryWorkspace: DaemonTerminalEnsureRequest['workspace'] }> = [];
+        const uniqueCensusTargets: Array<{ censusKey: string; machineId: string; sessionId?: string;
+            queryWorkspace: DaemonTerminalEnsureRequest['workspace'] }> = [];
         const seenCensusKeys = new Set<string>();
         for (const identity of identities) {
             const queryWorkspace = project ? identity.request.workspace : undefined;
-            const censusKey = JSON.stringify([identity.machineId, queryWorkspace ?? null]);
+            const censusKey = JSON.stringify([identity.machineId, queryWorkspace ?? null, identity.sessionId ?? null]);
             if (seenCensusKeys.has(censusKey)) continue;
             seenCensusKeys.add(censusKey);
-            uniqueCensusTargets.push({ censusKey, machineId: identity.machineId, queryWorkspace });
+            uniqueCensusTargets.push({ censusKey, machineId: identity.machineId, queryWorkspace, sessionId: identity.sessionId });
         }
         if (input.signal?.aborted) return failed('action_cancelled');
         if (!isCurrent()) return failed('terminal_scope_unavailable');
         const censusOutcomes = await Promise.all(uniqueCensusTargets.map(async (target) => {
-            if (project) {
-                // Private Project discovery needs the same requester Account
-                // carrier as open/return; raw Machine Use cannot read its rows.
+            if (project || target.sessionId) {
                 const result = await execute('machines.terminal.list', { serverId, machineId: target.machineId,
-                    ...(target.queryWorkspace ? { workspace: target.queryWorkspace } : {}) }, actionContext());
+                    ...(target.queryWorkspace ? { workspace: target.queryWorkspace } : {}) }, actionContext(target.sessionId));
                 if (!result.ok) return { ok: false as const, errorCode: result.errorCode ?? result.error };
                 const parsed = z.nullable(DaemonTerminalListResponseV1Schema).safeParse(result.result);
                 if (!parsed.success) return { ok: false as const, errorCode: 'terminal_invalid_response' };
@@ -159,7 +171,7 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             if (input.signal?.aborted) return failed('action_cancelled');
             if (!isCurrent()) return failed('terminal_scope_unavailable');
             const queryWorkspace = project ? identity.request.workspace : undefined;
-            const censusKey = JSON.stringify([identity.machineId, queryWorkspace ?? null]);
+            const censusKey = JSON.stringify([identity.machineId, queryWorkspace ?? null, identity.sessionId ?? null]);
             const list = lists.get(censusKey);
             if (list && !list.ok) return failed(list.errorCode);
             const terminalId = list?.ok
@@ -187,9 +199,9 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             if (input.signal?.aborted) return 'action_cancelled';
             if (!isCurrent()) return 'terminal_scope_unavailable';
             let outcome;
-            if (project) {
+            if (project || terminal.sessionId) {
                 const result = await (batchConfirmed ? execute.confirmed : execute)('machines.terminal.close', { serverId, machineId: terminal.machineId,
-                    terminalId: terminal.terminalId }, actionContext());
+                    terminalId: terminal.terminalId }, actionContext(terminal.sessionId));
                 if (!result.ok) return result.errorCode ?? result.error;
                 const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
                 // A pending close has not stopped the process; retain its member

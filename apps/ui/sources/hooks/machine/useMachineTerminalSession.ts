@@ -815,6 +815,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 machineId: params.machineId,
                 serverId: scope?.serverId ?? params.serverId,
                 accountId: scope?.accountId,
+                sessionId: !workspace && !params.launch ? params.sessionId : undefined,
                 signal: interest.signal,
             });
             terminalStreamCarrierRef.current = carrier;
@@ -1169,11 +1170,11 @@ export function useMachineTerminalSession(params: Readonly<{
         const terminalId = terminalIdRef.current;
         if (!terminalId) return true;
         const scope = attachmentScopeRef.current;
-        if (!scope || !await admissionRef.current.close(terminalId, scope)) return false;
+        if (!scope || !await admissionRef.current.close(terminalId, scope, !workspace && !params.launch ? params.sessionId : undefined)) return false;
         if (terminalIdRef.current !== terminalId) return false;
         terminalIdRef.current = null;
         return true;
-    }, [params.attachedTerminalId, params.closeOnUnmount, params.readOnly]);
+    }, [params.attachedTerminalId, params.closeOnUnmount, params.launch, params.readOnly, params.sessionId, workspace]);
 
     const dismissDetectedUrl = React.useCallback(() => {
         syncDetectedUrl(null);

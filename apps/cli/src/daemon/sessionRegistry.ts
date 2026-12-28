@@ -414,6 +414,13 @@ export async function readRequesterSessionPlacement(sessionId: string, accountId
     ...(ownSessionRunsAsMember ? { ownSessionRunsAsMember: true } : {}) };
 }
 
+export async function readRunningNativeSessionShellPlacement(sessionId: string, requester: RequesterWorkAttributionV1) {
+  const marker = await readLatestSessionMarker(sessionId);
+  if (!marker?.respawn || marker.hostedCommandEnded || marker.respawn.managedTargetPlacement
+    || !matchesSessionMemberPlacement(marker.scopedSessionRequester?.attribution ?? marker.requesterWorkAttributionV1, requester)) return null;
+  return { directory: marker.respawn.directory, ownSessionRunsAsMember: matchesSessionMemberPlacement(projectSessionMemberPlacement(marker), requester) };
+}
+
 async function readLatestSessionMarker(sessionId: string): Promise<DaemonSessionMarker | undefined> {
   return (await listSessionMarkers()).filter(marker => marker.happySessionId === sessionId)
     .sort((left, right) => left.updatedAt - right.updatedAt).at(-1);

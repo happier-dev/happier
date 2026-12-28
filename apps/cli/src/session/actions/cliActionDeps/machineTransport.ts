@@ -1,4 +1,5 @@
 import { MACHINE_VITALS_GET_ACTION_ID_V1, isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -485,12 +486,14 @@ export function createCliMachineActionTransport(
     if (signedRollbackWake && !admittedRollbackWake) {
       throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
     }
+    const admittedLocalSessionShell = managedBinding && readRestrictedSessionShellTargetV1(managedBinding)
+      && effectSpec?.success && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
     const admittedLocalAction = Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume
+        : admittedLocalSessionShell || admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing
@@ -685,7 +688,8 @@ export function createCliMachineActionTransport(
         machineAdmission: host.machineAdmission,
         verifyMachineAdmissionCurrent: host.verifyMachineAdmissionCurrent,
         callerAuthority: input.authority ?? host.authority,
-        callerInputAuthorization: unlistedOperationRequester ?? host.callerInputAuthorization
+        callerInputAuthorization: (admittedLocalAction && admittedLocalSessionShell ? host.externalActionExecutionAuthorization : undefined)
+          ?? unlistedOperationRequester ?? host.callerInputAuthorization
           ?? (retainedLocalRequester ? retainedRequester?.authorization : undefined)
           ?? (admittedLocalDiscovery || admittedMoveStatusRead || admittedRequesterOperation && input.effectActionId !== ACTION_OPERATION_GET_ACTION_ID_V1
             ? host.externalActionExecutionAuthorization : undefined),

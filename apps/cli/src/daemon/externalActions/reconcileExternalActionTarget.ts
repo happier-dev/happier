@@ -140,6 +140,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
   /** Exact Session already selected by the requesting host. Never read from Action input. */
   selectedSessionId?: string;
   openedMachineRoute?: boolean;
+  admittedSessionShell?: Extract<ExternalActionTargetV1, { kind: 'session' }>;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
@@ -211,7 +212,8 @@ export function reconcileExternalActionTarget(input: Readonly<{
   const isExactTranscriptRead = input.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 && selectedTarget !== undefined;
   // Pending reset controls are Account-placed but their native proof binds the exact Session.
   const isExactPendingResetStart = spec.originalExecution?.nativePurpose === 'pending_reset_start' && selectedTarget !== undefined;
-  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
+  const bindsEnvelopeSession = input.admittedSessionShell?.sessionId === (input.target?.kind === 'session' ? input.target.sessionId : null)
+    || isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
     || isExactTranscriptRead || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.')
     || (sessionSelection.kind === 'exact' && sessionSelection.bindsEnvelopeSession);
   const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !selectedTarget;

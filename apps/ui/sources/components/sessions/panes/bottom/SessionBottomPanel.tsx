@@ -94,7 +94,8 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     const scripts = React.useMemo(() => (newMenuOpen ? selectLocalServiceLaunchTargets(launcherState)
         .filter((target) => target.source === 'package_script' && target.sourceClass?.kind === 'package_script') : []), [launcherState, newMenuOpen]);
     const terminalMachineId = machineTarget?.machineId ?? null;
-    const listed = useListedMachineTerminals({ active: newMenuOpen, machineId: terminalMachineId, serverId });
+    const { listed, canOpenNewShell } = useListedMachineTerminals({ active: newMenuOpen,
+        sessionPresented: activeTabId === 'terminal', machineId: terminalMachineId, serverId, sessionId: props.sessionId });
     const running = React.useMemo(() => selectOwnUnshownTerminals({
         listed, sessionId: props.sessionId, shownTerminals: readShownTerminals(props.sessionId, props.scopeId, workspace.tabs),
     }).map((entry) => ({ entry, title: nameOwnUnshownTerminal(entry, terminalFolderName(entry.cwd) ?? entry.cwd) })), [listed, props.scopeId, props.sessionId, workspace.tabs]);
@@ -111,6 +112,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     }, [context.sessionMachineId, machineMembership.selectableMachineIds, newMenuOpen, serverId]);
 
     const newMenuItems = React.useMemo(() => (newMenuOpen ? buildSessionTerminalNewMenuItems({
+        canOpenNewShell,
         folder: terminalFolderName(machineTarget?.basePath),
         machineName: context.sessionMachineName,
         shellShortcut: shortcutLabels['terminal.newShell'],
@@ -133,7 +135,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
         })),
         hasScriptsPage,
         machines: otherMachines,
-    }, glyph, agentMark) : []), [agentMark, attach.available, attach.unavailableReason, context, glyph, hasScriptsPage, machineTarget?.basePath, newMenuOpen, otherMachines, running, scripts, shortcutLabels]);
+    }, glyph, agentMark) : []), [agentMark, attach.available, attach.unavailableReason, canOpenNewShell, context, glyph, hasScriptsPage, machineTarget?.basePath, newMenuOpen, otherMachines, running, scripts, shortcutLabels]);
 
     const openShell = React.useCallback(() => { void run('session.terminals.open', { target: { kind: 'workspace_shell' } }); }, [run]);
     const splitShell = React.useCallback((tabId?: string) => {
@@ -174,7 +176,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
         }
     }, [attach, focusTerminal, openShell, otherMachines, pane, props.sessionId, run, running, scripts, terminalMachineId, workspace.tabs]);
 
-    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run });
+    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run, canOpenNewShell });
 
     const paneMenuItems = React.useMemo(() => [...buildSessionTerminalPaneMenuItems({
         showList: workspace.showList,
@@ -233,11 +235,12 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
                             onCloseTab={(tabId) => { void run('session.terminals.close_tab', { tabId }); }}
                             onResize={dispatchResize}
                             onNewShell={openShell}
+                            canOpenNewShell={canOpenNewShell}
                             newMenuOpen={newMenuOpen}
                             onNewMenuOpenChange={setNewMenuOpen}
                             newMenuItems={newMenuItems}
                             onNewMenuSelect={onNewMenuSelect}
-                            canSplit={workspace.activeTabId !== null}
+                            canSplit={canOpenNewShell && workspace.activeTabId !== null}
                             onSplit={() => splitShell()}
                             tabMenuItems={tabMenu.items}
                             onTabMenuSelect={tabMenu.select}
@@ -245,7 +248,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
                             onPaneMenuSelect={onPaneMenuSelect}
                             onHide={requestClose}
                             onOpenUrl={openTerminalUrl}
-                            emptyAction={openShell}
+                            emptyAction={canOpenNewShell ? openShell : undefined}
                             testIdPrefix={sessionScreenTestIdsEnabled ? 'session-bottompanel-terminals' : undefined}
                         />
                 </View>

@@ -32,6 +32,7 @@ export function renderSessionTerminalMark(mark: SessionTerminalMark, sizePx: num
 /* ── + ▾ · New terminal ───────────────────────────────────────────────────── */
 
 export type SessionTerminalNewMenuInput = Readonly<{
+    canOpenNewShell?: boolean;
     folder: string | null;
     machineName: string | null;
     shellShortcut?: string;
@@ -46,7 +47,8 @@ export type SessionTerminalNewMenuInput = Readonly<{
 }>;
 
 export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuInput, glyph: Glyph, agentMark: (agentId: string) => React.ReactNode): DropdownMenuItem[] {
-    const items: DropdownMenuItem[] = [{
+    const items: DropdownMenuItem[] = [];
+    if (input.canOpenNewShell !== false) items.push({
         id: 'shell',
         testID: 'terminal-new-menu-shell',
         category: t('terminalWorkspace.jump.thisSession'),
@@ -54,7 +56,7 @@ export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuIn
         ...(input.machineName && input.folder ? { subtitle: t('terminalWorkspace.placeOnMachine', { cwd: input.folder, machine: input.machineName }) } : {}),
         icon: glyph('terminal'),
         ...(input.shellShortcut ? { shortcut: input.shellShortcut } : {}),
-    }];
+    });
     if (input.agent) {
         items.push({
             id: 'agent',

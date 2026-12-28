@@ -233,7 +233,7 @@ import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import type { TrackedSession } from '@/daemon/types';
 import * as processIdentity from '@/daemon/processIdentity';
-import { hashProcessCommand, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { resolveSessionRunnerEntrypointIdentityFromProcessCommand } from '@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   readCurrentRunnerAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -3638,6 +3638,275 @@ describe('managed catalog original Account transport', () => {
         : { ok: true, result: step.id === 'snapshot' ? { state: 'unavailable', reason: 'monitoring_off' } : { range: '1h' } });
     }
     expect(nativeCalls).toEqual(access === 'denied' ? [] : [RPC_METHODS.MACHINES_VITALS_GET, RPC_METHODS.MACHINES_VITALS_HISTORY_GET]);
+  }, 120_000);
+
+  it('uses the admitted Session for a shared Shell', async () => {
+    const owner = await createEnrolledE2eeFixtureAccount();
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const contentKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+    const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey;
+    const signer = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+    const requester = await db.account.create({ data: {
+      encryptionMode: 'e2ee', publicKey: Buffer.from(signer.publicKey).toString('hex'), contentPublicKey,
+      contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signer.secretKey, contentPublicKey }),
+    } });
+    const homeId = owner.homeId;
+    const serverId = configuration.activeServerId;
+    const serverUrl = 'https://session-shell-home.example';
+    const cwd = await mkdtemp(join(tmpdir(), 'session-shell-'));
+    onTestFinished(() => rm(cwd, { force: true, recursive: true }));
+    const keys = tweetnacl.sign.keyPair();
+    const machineId = crypto.randomUUID();
+    const installationId = crypto.randomUUID();
+    const machineKey = tweetnacl.randomBytes(32);
+    const daemonToken = await createAccountTokenForTests(owner.id, { kind: 'terminal', authority: 'account_automation' });
+    const installed: StoredCredentials = { token: daemonToken, encryption: owner.cliEncryption };
+    const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+      recipientPublicKey: owner.content.publicKey, randomBytes: tweetnacl.randomBytes });
+    const { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } = await import('@/api/apiMachine');
+    await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId, installationPublicKey: keys.publicKey,
+      installationXWingPublicKey: await installResourceController(installationId, keys), active: true, lastActiveAt: new Date(),
+      metadata: encodeBase64(encrypt(machineKey, 'dataKey', { host: 'Session host', platform: 'linux', homeDir: cwd })),
+      dataEncryptionKey: ownerEnvelope,
+      operationProtocolCapabilities: { ...CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1,
+        requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
+    } });
+    await makeShareEligibleForTest(owner.id, requester.id);
+    expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId, actorAccountId: owner.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass: 'restricted' }))).toMatchObject({ kind: 'saved' });
+    await db.machineKeyEnvelope.create({ data: { machineId, recipientAccountId: requester.id,
+      encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+        recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes }),
+      machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
+      recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
+    } });
+    const sessionId = crypto.randomUUID();
+    const otherMachineId = crypto.randomUUID();
+    const otherInstallationId = crypto.randomUUID();
+    const ownerSessionId = crypto.randomUUID();
+    const remoteSessionId = crypto.randomUUID();
+    await db.machine.create({ data: { id: otherMachineId, accountId: requester.id, installationId: otherInstallationId, active: true, metadata: '{}' } });
+    for (const [id, accountId, placementMachineId, placementInstallationId] of [
+      [sessionId, requester.id, machineId, installationId],
+      [ownerSessionId, owner.id, machineId, installationId],
+      [remoteSessionId, requester.id, otherMachineId, otherInstallationId],
+    ]) {
+      const sessionKey = tweetnacl.randomBytes(32);
+      await db.session.create({ data: { id, tag: id, accountId, active: true, encryptionMode: 'e2ee',
+        metadata: encodeBase64(encrypt(sessionKey, 'dataKey', { machineId: placementMachineId, path: cwd })),
+        runtimeMachineTarget: { homeId, accountId, sessionId: id, machineId: placementMachineId, installationId: placementInstallationId },
+      } });
+      await db.accessKey.create({ data: { accountId, sessionId: id, machineId: placementMachineId, data: 'session-key-envelope' } });
+    }
+
+    const trackingKey = legacyPidSessionTrackingKey(51_901);
+    await writeSessionMarker({ trackingKey, pid: 51_901, happySessionId: sessionId, startedBy: 'daemon', cwd,
+      requesterWorkAttributionV1: { serverId: homeId, accountId: requester.id, machineId, installationId },
+      respawn: { version: 1, directory: cwd } });
+    onTestFinished(() => removeSessionMarker(trackingKey));
+
+    const ptyWrites: string[] = [];
+    const ptySizes: [number, number][] = [];
+    const { registerMachineTerminalRpcHandlers } = await import('@/api/machine/rpcHandlers.terminal');
+    const { createTerminalPtySessionManager } = await import('@/terminal/pty/sessions');
+    const { readDaemonTerminalPtyConfig } = await import('@/terminal/pty/config');
+    const env = { SHELL: '/bin/sh' };
+    const terminals = createTerminalPtySessionManager({ env, config: readDaemonTerminalPtyConfig(env).sessionManager,
+      ptyProvider: { spawn() {
+        let exit = () => {};
+        let output: (data: Buffer) => void = () => {};
+        return { pid: 0, write: data => {
+          ptyWrites.push(data);
+          if (data === 'pwd\r') output(Buffer.from(`${cwd}\r\n`));
+        }, resize(cols, rows) { ptySizes.push([cols, rows]); },
+          kill() { exit(); }, async terminateTree() { exit(); },
+          onData() { return { dispose() {} }; },
+          onDataBytes(listener) { output = listener; return { dispose() {} }; }, onExit(listener) {
+            exit = () => listener({ exitCode: 0, signal: undefined });
+            return { dispose() {} };
+          } };
+      } } });
+    onTestFinished(() => terminals.dispose());
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionKey: machineKey, encryptionVariant: 'dataKey',
+      authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+        machineId, resolveHomeServerIdentityId: async () => homeId, resolveCustodianAccountId: async () => owner.id,
+        resolveInstallationId: () => installationId, verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({
+          ...input, privateKey: keys.secretKey, daemonToken, serverHttpBaseUrl: serverUrl }),
+      }, source),
+    });
+    registerMachineTerminalRpcHandlers({ rpcHandlerManager: rpc, deps: { env, sessionManager: terminals, serverId, workingDirectory: cwd,
+      resolveHostHomeServerIdentityId: async () => homeId,
+      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [cwd] }) },
+    } });
+    const operations = createHostActionOperationRuntime({ serverId, machineId,
+      custodyBinding: { serverId, installationId }, resolveAccountId: async () => owner.id });
+    const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
+    const executor = createCliActionExecutor({ credentials: installed, token: daemonToken, mode: 'dataKey', ctx: machineKey,
+      sessionId: 'cli-global', serverId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl,
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: keys.secretKey,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
+      machineActionDirectTargetTransport: { machineId, invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
+      runActionOperation: operations.runActionOperation,
+    });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>();
+    const io = new Server(createServer());
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableErrorHandlers(app);
+    enableAuthentication(app);
+    registerAccountEncryptionRoutes(app);
+    registerAccountSettingsRoutes(app);
+    registerAccountProfileRoute(app);
+    registerAutomationActionIndexRoutes(app);
+    machinesRoutes(app);
+    const received: string[] = [];
+    let writeAdmitted = false;
+    registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
+      const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
+      const delivery = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+      expect(delivery.executionAuthorization.binding).toMatchObject({ machineId, installationId, restrictedTarget: true,
+        accountId: requester.id, custodianAccountId: owner.id, target: { kind: 'session', sessionId } });
+      expect(openExternalActionRequesterAccountContextV1({ authorization: delivery.executionAuthorization,
+        purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: homeId,
+        installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true })).toBeNull();
+      const sessionShellCodec = openManagedControllerActionCodecV1({ authorization: delivery.executionAuthorization,
+        machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
+      expect(sessionShellCodec).toMatchObject({ material: { type: 'dataKey' } });
+      expect(sessionShellCodec).not.toHaveProperty('credentials');
+      expect(sessionShellCodec).not.toHaveProperty('provenRequest');
+      expect(sessionShellCodec).not.toHaveProperty('runSignIns');
+      received.push(delivery.actionId);
+      writeAdmitted = false;
+      const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: delivery.actionId,
+        envelope: delivery.envelope, principal: delivery.principal, executionAuthorization: delivery.executionAuthorization,
+        currentMachineId: machineId, currentInstallationId: installationId, currentServerId: serverId,
+        currentServerHttpBaseUrl: serverUrl, currentAccountId: owner.id, machineAdmission: request.machineAdmission,
+        signal: new AbortController().signal, externalActionMachineRequestPrivateKey: keys.secretKey,
+        isInstallationCurrent: () => true,
+        verifyExecutionAuthorization: async input => {
+          const current = await verifyExternalActionExecutionAuthorizationCurrent({
+            ...input, installationId, privateKey: keys.secretKey, serverHttpBaseUrl: serverUrl });
+          if (current && delivery.actionId === 'machines.terminal.write') writeAdmitted = true;
+          return current;
+        },
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installed }), executor,
+        prepareRequesterAccountContext: async () => { throw new Error('The receiver must not open the requester Account'); },
+      });
+      return { ok: true, result: outcome.kind === 'response' ? createExternalActionDaemonDispatchResponse(outcome.prepared) : outcome };
+    } }) });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
+    const { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } = await import('@happier-dev/protocol/actions');
+    const writeVerificationPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1('machines.terminal.write');
+    const homeAdapter = axios.getAdapter(axios.defaults.adapter);
+    axios.defaults.adapter = async request => {
+      if (request.url === serverUrl + writeVerificationPath && writeAdmitted) {
+        // Model the cancelled duplicate verification on the computer's HTTP boundary.
+        // The first request still runs through Home's real authorization route.
+        exchanges.push({ path: writeVerificationPath, outcome: 'cancelled after ingress admission' });
+        throw new axios.CanceledError();
+      }
+      return homeAdapter(request);
+    };
+    onTestFinished(async () => { restoreHttp(); await app.close(); await io.close(); });
+    const token = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const credentials = { token, secret: encodeBase64(recoverySecret, 'base64url') };
+    const uiServerId = await home.addHome({ name: 'Session Shell', serverUrl, serverIdentityId: homeId,
+      accountId: requester.id, accountEncryptionMode: 'e2ee', currentAccount: true, credentials });
+    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(home.request);
+    const { primeServerFeaturesSnapshot } = await import('../../../../ui/sources/sync/api/capabilities/serverFeaturesClient');
+    const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+    const baseFeatures = createRootLayoutFeaturesResponse();
+    const features = { ...baseFeatures, capabilities: { ...baseFeatures.capabilities, serverIdentity: { serverIdentityId: homeId } } };
+    expect(tryWriteServerEnabledBitInPlace(features, 'machines.accessClassRead', true)).toBe(true);
+    primeServerFeaturesSnapshot({ serverId: uiServerId, snapshot: { status: 'ready', features } });
+    home.answer(uiServerId, 'GET /v1/features', { body: features });
+    home.answer(uiServerId, 'GET /v1/account/encryption/currentness', { select: async (_input, request) => {
+      const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/currentness',
+        headers: Object.fromEntries(new Headers(request.init?.headers).entries()) });
+      return { status: response.statusCode, body: response.json() };
+    } });
+    const { MACHINE_TERMINAL_ACTION_IDS: actions } = await import('@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1');
+    const exchanges: unknown[] = [];
+    for (const path of ['/v1/machines/read-batch', ...actions.flatMap(actionId => [
+      `/v1/actions/${actionId}`, `/v1/actions/${actionId}/execution-authorization`,
+    ])]) {
+      home.answer(uiServerId, `POST ${path}`, { select: async (value, request) => {
+        const response = await app.inject({ method: 'POST', url: path,
+          headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
+        const body = response.json();
+        exchanges.push({ path, status: response.statusCode, error: body.error, reason: body.diagnostic?.reason,
+          restricted: body.binding?.restrictedTarget, custody: body.binding?.custodianAccountId === owner.id,
+          accountMode: body.binding?.accountEncryptionMode, keys: Object.keys(body),
+          machine: body.results?.map((row: { status: string; machine?: { access?: { accessState?: string; reason?: string }; accessClass?: string } }) =>
+            ({ status: row.status, accessState: row.machine?.access?.accessState, reason: row.machine?.access?.reason, accessClass: row.machine?.accessClass })) });
+        return { status: response.statusCode, body };
+      } });
+    }
+    const account = await captureLazyActionAccountContext(uiServerId);
+    onTestFinished(() => account.dispose());
+    const { readOriginalAccountActionAuthentication } = await import('../../../../ui/sources/sync/api/externalActionAccountTransport');
+    expect(account.serverIdentityId).toBe(homeId);
+    expect(account.credentialAuthorityKind).toBe('account');
+    expect(account.credentials.token === token).toBe(true);
+    expect(readOriginalAccountActionAuthentication(account.credentials.token)).not.toBeNull();
+    const invoke = (actionId: typeof actions[number], input: Record<string, unknown> = {}, subject?: string) =>
+      executeOriginalAccountMachineAction({ account, actionId, authority: 'present_user', machineId,
+        requestId: crypto.randomUUID(), input: { serverId: homeId, machineId, ...input },
+        ...(subject === undefined ? {} : { restrictedShellSessionId: subject }) });
+    const { loadSyncSingletonForTests } = await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+    await loadSyncSingletonForTests();
+    const { createFrontDoorActionExecute } = await import('../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const { createMachineRpcTerminalStreamCarrier } = await import('../../../../ui/sources/sync/domains/terminal/stream/carrier');
+    const execute = createFrontDoorActionExecute(undefined, { presentUserActionConfirmation: async () => true });
+    const context = { surface: 'ui', authority: 'present_user', serverId: uiServerId,
+      expectedAccountId: requester.id, defaultSessionId: sessionId } as const;
+    const target = { serverId: uiServerId, machineId };
+    const census = () => execute('machines.terminal.list', target, context);
+    const open = async (terminalKey: string) => {
+      const result = await execute('machines.terminal.open', { ...target, terminalKey, sessionId }, context);
+      expect(result, JSON.stringify({ result, exchanges, received })).toMatchObject({ ok: true, result: { ok: true } });
+      if (!result.ok || !result.result || typeof result.result !== 'object' || !('terminalId' in result.result)
+        || typeof result.result.terminalId !== 'string') throw new Error('Expected the open Shell identifier');
+      return result.result.terminalId;
+    };
+    expect(await census(), JSON.stringify({ exchanges, received })).toMatchObject({ ok: true, result: { ok: true, terminals: [] } });
+    const terminalId = await open('session-shell');
+    const attach = () => createMachineRpcTerminalStreamCarrier({ ...target, accountId: requester.id, sessionId });
+    const carrier = attach();
+    try {
+      await carrier.sendInput(terminalId, { t: 'text', text: 'pwd\r' });
+      await carrier.sendInput(terminalId, { t: 'resize', cols: 100, rows: 35 });
+    } catch (error) {
+      throw new Error(JSON.stringify({ error: String(error), exchanges, received }), { cause: error });
+    }
+    expect(ptyWrites).toEqual(['pwd\r']);
+    expect(ptySizes).toContainEqual([100, 35]);
+    const read = async (stream: ReturnType<typeof attach>) => {
+      const output = await stream.read({ terminalId, cursor: { mode: 'byte-offset', value: 0 }, creditBytes: 4096 });
+      if (!output.ok) throw new Error(JSON.stringify({ code: output.code, exchanges, received }));
+      expect(output).toMatchObject({ terminalId });
+      return output.frames.flatMap(frame => frame.t === 'bytes' ? [Buffer.from(frame.bytes).toString()] : []).join('');
+    };
+    expect(await read(carrier)).toContain(cwd);
+    const splitId = await open('session-shell-split');
+    expect(splitId).not.toBe(terminalId);
+    expect(await census()).toMatchObject({ ok: true, result: { terminals: expect.arrayContaining([
+      expect.objectContaining({ sessionId, terminalId, cwd }), expect.objectContaining({ sessionId, terminalId: splitId, cwd }),
+    ]) } });
+    const refused = [
+      ['machines.terminal.list', {}, ownerSessionId],
+      ['machines.terminal.open', { terminalKey: 'remote-shell', sessionId: remoteSessionId }, remoteSessionId],
+      ['machines.terminal.list', { machineShell: true }, undefined],
+      ['machines.terminal.list', { workspace: { serverId: homeId, machineId, rootPath: cwd } }, undefined],
+    ] as const;
+    for (const [actionId, input, subject] of refused) {
+      expect(await invoke(actionId, input, subject)).toMatchObject({ ok: false });
+    }
+    const closed = await execute('machines.terminal.close', { ...target, terminalId: splitId }, context);
+    expect(closed, JSON.stringify({ closed, exchanges, received })).toMatchObject({ ok: true, result: { ok: true } });
+    expect(await census()).toMatchObject({ ok: true, result: { terminals: [{ sessionId, terminalId, cwd }] } });
+    expect(await read(attach())).toContain(cwd);
   }, 120_000);
 
   it.each(['plain', 'e2ee'] as const)('reads shared service inventory through the real UI Resource and Home codec without requester credentials (%s)', async mode => {

@@ -1,3 +1,5 @@
+import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { AutomationRunNowBodyV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
@@ -1398,6 +1400,13 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
                     revokedAt: null, replacedByMachineId: null } } } },
             select: { id: true },
         })) !== null;
+    }
+    if (isSessionShellTargetV1(binding.actionId, binding.target)) {
+        const admitted = readRestrictedSessionShellTargetV1(binding);
+        if (!admitted || target.kind !== 'session' || target.sessionId !== admitted.sessionId) return false;
+        const placed = await readCurrentCommittedSessionInputMachineTargetInTx(reader, admitted.sessionId, { admittedWork: true });
+        return placed?.accountId === binding.accountId && placed.homeId === binding.serverIdentityId
+            && placed.machineId === binding.machineId && placed.installationId === binding.installationId;
     }
     if (!('authentication' in binding) || binding.handoffAdmission || spec?.executionPlacement !== 'session') return true;
     // The installed transition coordinator reads ancestry before routing the
@@ -4198,6 +4207,7 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
     const url = new URL(proof.path, 'http://home.invalid');
     const method = proof.method.toUpperCase();
     if (MACHINE_TERMINAL_ACTION_IDS.some(id => id === actionId)) {
+        if (isSessionShellTargetV1(actionId, verified.binding.target)) return false;
         const opensShell = isMachineTerminalOpenOrRestartActionIdV1(actionId);
         // A Project shell or package script reads the requester's accepted Setup
         // under this root; Artifact ACLs retain access for this single-record read.

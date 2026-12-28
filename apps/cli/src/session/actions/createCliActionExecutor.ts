@@ -46,6 +46,7 @@ import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invoca
 import { isFilesystemActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -777,6 +778,10 @@ export function createCliActionHost(params: CliActionExecutorParams):
         && normalizeServerHttpBaseUrl(requesterHttp.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(projectionRequest.serverHttpBaseUrl)
         && sameStrictJsonValue(admittedReviewTarget, projectionRequest.target) ? requesterHttp : undefined;
       const projected = await measureActionStartPhaseV1(context, 'requester_projection', async () => {
+        // The exact Session Shell already has a verified Home request and installed codec.
+        if (managedControllerUiBinding && readRestrictedSessionShellTargetV1(managedControllerUiBinding)) {
+          return context.signal?.aborted ? null : originalAuthorization;
+        }
         if (!admittedReviewHttp) return projectExternalActionRequesterHttpAuthorization(projectionRequest);
         return await admittedReviewHttp.isCurrent().catch(() => false) && !context.signal?.aborted ? originalAuthorization : null;
       });

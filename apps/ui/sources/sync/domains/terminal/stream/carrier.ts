@@ -57,6 +57,7 @@ type MachineTerminalStreamCarrierOptions = Readonly<{
     machineId: string;
     serverId?: string | null;
     accountId?: string | null;
+    sessionId?: string;
     timeoutMs?: number | null;
     signal?: AbortSignal;
 }>;
@@ -118,7 +119,7 @@ export function createMachineRpcTerminalStreamCarrier(
             execute ??= createFrontDoorActionExecute();
         }
         const response = await execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-            serverId: options.serverId, expectedAccountId: options.accountId, signal });
+            serverId: options.serverId, expectedAccountId: options.accountId, defaultSessionId: options.sessionId, signal });
         if (!response.ok) {
             const schema = actionId === 'machines.terminal.read' ? TerminalStreamReadResponseSchema : TerminalStreamInputResponseSchema;
             const refusal = schema.safeParse(response.details);

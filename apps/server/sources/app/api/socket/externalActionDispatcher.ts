@@ -1,3 +1,4 @@
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { randomUUID } from "node:crypto";
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -828,8 +829,13 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         }
         let machineId: string;
         let sessionId: string | undefined;
+        const signed = request.executionAuthorization?.binding;
+        const admittedSessionShell = signed && readRestrictedSessionShellTargetV1(signed);
         if (target.kind === "machine") {
             machineId = target.machineId;
+        } else if (signed && admittedSessionShell?.sessionId === target.sessionId) {
+            sessionId = target.sessionId;
+            machineId = signed.machineId;
         } else if (request.linkedSessionMachineId) {
             sessionId = target.sessionId;
             machineId = request.linkedSessionMachineId;

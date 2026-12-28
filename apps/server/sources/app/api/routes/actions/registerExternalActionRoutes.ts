@@ -1,3 +1,6 @@
+import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectMachineInstallationRecipient, readStoredEnrolledInstallationBinding } from "@/app/machines/installationProof";
 import { isArmedActionV1 } from '@happier-dev/protocol/automations/armedActionCommitmentV1';
@@ -502,7 +505,7 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     if (readForeignSessionCollectorRelaySourceV1(root) && !collectorAdmission) return refuseRootRelay('machine_signature');
     const rootAction = PublicActionIdSchema.safeParse(root.actionId);
     // An Action that takes no sign-in can't bring one: its sealer refuses it. A Restricted computer may get it too.
-    const bringsNoSignIn = isRestrictedDeploymentCarrierCodecV1(root)
+    const bringsNoSignIn = readRestrictedSessionShellTargetV1(root) !== undefined || isRestrictedDeploymentCarrierCodecV1(root)
         || rootAction.success && getActionSpec(rootAction.data).originalExecution?.requesterCredentials === 'none';
     if (authorization.requesterAccountContext && !bringsNoSignIn) {
         const effectiveAccessClass = root.restrictedTarget ? 'restricted'
@@ -1159,10 +1162,19 @@ export function registerExternalActionRoutes(
             if (target.kind === "machine" && target.machineId !== body.data.machineId && !body.data.workflowActionOrigin) {
                 return sendExternalActionHttpError(reply, "invalid_envelope");
             }
+            const sessionShellTarget = isSessionShellTargetV1(actionId.data, target) ? target : undefined;
+            const sessionShellPlacement = sessionShellTarget && principal.authority === 'present_user'
+                && 'authentication' in principal && principal.authentication.kind === 'account'
+                && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request)
+                && await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionShellTarget.sessionId, { admittedWork: true });
+            if (sessionShellTarget && (!sessionShellPlacement || sessionShellPlacement.accountId !== principal.accountId
+                || sessionShellPlacement.machineId !== body.data.machineId)) {
+                return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+            }
             // Installed Workflow ingress above proved A's publisher provenance. The
             // minted root belongs to B's installation, never to A's private key.
-            const receivingMachineId = body.data.workflowActionOrigin && target.kind === 'machine'
-                ? target.machineId : body.data.machineId;
+            const receivingMachineId = sessionShellPlacement ? sessionShellPlacement.machineId
+                : body.data.workflowActionOrigin && target.kind === 'machine' ? target.machineId : body.data.machineId;
             const requesterOperationRead = body.data.envelope.v === 2 && body.data.envelope.requesterOperationRead;
             const telemetryCollectorCodec = body.data.envelope.v === 2 && body.data.envelope.telemetryCollectorCodec;
             const savedHealthRead = deploymentReadAdmission && 'savedHealthWatcher' in deploymentReadAdmission;

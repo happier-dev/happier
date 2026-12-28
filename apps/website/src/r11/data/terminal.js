@@ -391,7 +391,7 @@ export default {
           icon: 'search',
           label: 'Jump to a terminal',
           title: 'Find that running dev server in a second',
-          text: 'Press ⌘J for a list of every terminal: this session’s tabs first, then the ones other sessions left running on the same machine, then your project’s scripts ready to start. Type a few letters and press Enter.',
+          text: 'Press ⌘J to find this session’s tabs, other terminals you can access on the same machine, and available project scripts. With Restricted access to a shared machine, you can open Shells in your own running session. Type a few letters and press Enter.',
           pic: {
             ...JUMP_SHOT,
             crop: [780, 160, 1400, 1200],

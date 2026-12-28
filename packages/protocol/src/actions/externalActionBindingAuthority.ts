@@ -1,3 +1,4 @@
+import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
 import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
@@ -32,6 +33,14 @@ function hasExternalActionContinuation(binding: OriginalExternalActionCustody): 
 /** The signed root was made from outside: no Session, Workflow or continuation caused it. */
 export function isOriginalExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
   return !binding.sessionActionOrigin && !binding.sessionActionSource && !hasExternalActionContinuation(binding);
+}
+
+/** A signed original request for the Restricted guest's exact Session Shell. */
+export function readRestrictedSessionShellTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1): Extract<ExternalActionExecutionAuthorizationBindingV1['target'], { kind: 'session' }> | undefined {
+  if (binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
+    && 'authentication' in binding && binding.authentication.kind === 'account'
+    && isOriginalExternalActionCustody(binding) && !binding.nativeCredentialSpawnChild
+    && isSessionShellTargetV1(binding.actionId, binding.target)) return binding.target;
 }
 
 /** An original input may reuse only the custody admitted for its exact Session. */

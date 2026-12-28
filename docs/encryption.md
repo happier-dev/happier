@@ -123,7 +123,10 @@ details; this list is the overview.
   signs that person in. A dishonest Home could act on the shared computer under
   the name of a person you chose, within the access you gave them.
   On a computer added as Restricted, the Home alone says which of the people you
-  chose starts something there.
+  chose starts something there. For a Restricted Session Shell, the Home
+  signs the Session and its receiving installation together. The app seals the
+  action transport key to that installation. The Session Shell uses neither the
+  requester’s Happier sign-in nor their Account key.
 - **Somebody who was given a computer's key and also controls the Home can work
   there as its owner.** Direct computer commands, such as running a shell command,
   accept that key together with the Home's word about who is asking. Showing the

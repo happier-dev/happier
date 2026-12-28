@@ -20,7 +20,8 @@ import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECU
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
-import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -1046,7 +1047,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (deploymentReadCarrier && (account.credentialAuthorityKind !== 'account' || binding.target.kind !== 'machine')) {
         return failure('admission_unavailable');
     }
-    const prepareManagedControllerCodec = encryptedRestrictedSpawn || encryptedForeignReview || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
+    const prepareSessionShellCodec = foreignGuest && custody.accessClass === 'restricted'
+        && isSessionShellTargetV1(binding.actionId, binding.target);
+    const prepareManagedControllerCodec = prepareSessionShellCodec || encryptedRestrictedSpawn || encryptedForeignReview || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) });
     if ((finite || params.invocation || retainedResource) && !custody && !telemetryRead && !deploymentReadCarrier) return failure('admission_unavailable');
     if (custody) {
@@ -1839,7 +1842,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const controllerCodecMaterial = codecMaterial
             ?? (restrictedDeploymentCarrier ? transportMaterial
                 : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
-        const managedControllerCodec = restrictedDeploymentCarrier || encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true
+        const restrictedSessionShell = readRestrictedSessionShellTargetV1(root) !== undefined;
+        const managedControllerCodec = restrictedSessionShell || restrictedDeploymentCarrier || encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true
             || foreignGuest && (isManagedControllerCodecActionV1(root) || isDelegatedPresetStartV1(root));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         if (managedControllerCodec && controllerCodecMaterial) {
@@ -1865,7 +1869,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
-                    accountProofKeys: resolveAccountProofKeys(account.credentials),
+                    ...(!restrictedSessionShell ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
@@ -2260,6 +2264,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     machineId: string;
     machineTarget?: Extract<ExternalActionEncryptionBindingV2['target'], { kind: 'machine' }>;
     sessionTarget?: Extract<ExternalActionEncryptionBindingV2['target'], { kind: 'session' }>;
+    restrictedShellSessionId?: string;
     input: unknown;
     authority?: ActionRequiredAuthority;
     handoffAdmission?: ExternalActionRequestEnvelopeV2['handoffAdmission'];
@@ -2410,7 +2415,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         && !pluginInvocation && isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadCarrier, params.machineId)
         ? deploymentReadCarrier.installationId : undefined;
     const finite = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, params.actionId);
-    const target = params.sessionTarget ?? params.machineTarget ?? { kind: 'machine' as const, machineId: params.machineId };
+    const requestedShellTarget = params.restrictedShellSessionId
+        ? { kind: 'session' as const, sessionId: params.restrictedShellSessionId } : undefined;
+    let target: ExternalActionEncryptionBindingV2['target'] = params.sessionTarget ?? params.machineTarget ?? { kind: 'machine', machineId: params.machineId };
     const runtimeDemand = projectExternalActionMachineRuntimeDemandV1(params.actionId, params.input, target) === 'required';
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
         || params.managedContinuation !== undefined;
@@ -2457,7 +2464,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const actsOnSession = !scopedController && isActionAboutSessionV1({ actionId: params.actionId, input: params.input, target, caller, surface })
         && !isManagedControllerCodecActionV1({ actionId: params.actionId,
             managedAdmission: projectExternalActionManagedAdmissionV1(params.actionId, params.input) });
-    const needsAccessClass = directSpawn || actsOnSession;
+    const needsAccessClass = directSpawn || actsOnSession
+        || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
     const isDeploymentCarrierRead = isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier);
     let row = currentOwnRow ?? homeRead?.row ?? null;
     const machineAccess = row?.access;
@@ -2508,8 +2516,20 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             nativeErrorReason: 'effective_machine_access_class_unavailable',
         } };
     }
+    // Keep the existing transport for the custodian and Full guests. Home derives
+    // and signs the receiving installation for the Restricted guest's Session.
+    if (requestedShellTarget && foreignCustody && custody.accessClass === 'restricted'
+        && isSessionShellTargetV1(params.actionId, requestedShellTarget)) {
+        const confirmation = params.invocation?.presentUserConfirmation;
+        if (params.invocation && confirmation?.actionId === params.actionId && confirmation.requestId === params.requestId
+            && sameStrictJsonValue(confirmation.target, target)) {
+            params = { ...params, invocation: { ...params.invocation, presentUserConfirmation: { ...confirmation, target: requestedShellTarget } } };
+        }
+        target = requestedShellTarget;
+    }
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
     if (actsOnSession && foreignCustody && custody.sessionStart === 'scoped'
+        && !(custody.accessClass === 'restricted' && isSessionShellTargetV1(params.actionId, target))
         && !bringsPersonSignInToFullMachineV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface })) {
         return refuseActionOnSessionWithoutRequesterSignInV1();
@@ -2531,7 +2551,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || foreignHandoffTarget
         || sharedCopySource || restrictedSpawn || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
-        || reviewedInvocation || retainedResource || params.sessionTarget !== undefined;
+        || reviewedInvocation || retainedResource || target.kind === 'session';
     // Ordinary own targets retain their incumbent transport. Managed runtime
     // demand and finite placement need Home custody even for an own guest.
     if (params.foreignTargetOnly && !needsCustody) return null;
@@ -2607,7 +2627,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(deploymentCarrierDispatch && deploymentReadCarrier ? { deploymentReadCarrier: { scope: deploymentReadCarrier,
             accountMode, ...(buildLogInstallationId ? { buildLogInstallationId } : {}) } } : {}),
         ...(needsCustody && custody?.installationId ? { machineCustody: {
-            ...(params.sessionTarget ? { sessionReceiverMachineId: params.machineId } : {}),
+            ...(target.kind === 'session' ? { sessionReceiverMachineId: params.machineId } : {}),
             accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
             custodian: custody.custodian, ...(restrictedSpawn ? { sessionStart: 'scoped' as const } : {}),
             ...(custody.accessClass ? { accessClass: custody.accessClass } : {}),

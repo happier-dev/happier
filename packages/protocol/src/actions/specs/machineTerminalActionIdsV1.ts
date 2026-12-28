@@ -6,6 +6,15 @@ export const MACHINE_TERMINAL_ACTION_IDS = [
   'machines.terminal.write', 'machines.terminal.close', 'machines.terminal.restart',
 ] as const;
 
+type SessionShellTarget = Readonly<{ kind: 'session'; sessionId: string }>;
+
+/** The Session route selects interactive Shell actions only. */
+export function isSessionShellTargetV1<T extends Readonly<{ kind: string }>>(
+  actionId: string, target: T,
+): target is T & SessionShellTarget {
+  return target.kind === 'session' && MACHINE_TERMINAL_ACTION_IDS.some(id => id === actionId);
+}
+
 /** Open/restart can prepare a Project shell; interactive IO retains terminal custody. */
 export function isMachineTerminalOpenOrRestartActionIdV1(value: string): value is 'machines.terminal.open' | 'machines.terminal.restart' {
   return value === 'machines.terminal.open' || value === 'machines.terminal.restart';

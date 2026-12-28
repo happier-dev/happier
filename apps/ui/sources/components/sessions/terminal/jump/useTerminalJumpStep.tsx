@@ -46,7 +46,7 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
     const machineTarget = useSessionMachineTarget(sessionId || null, serverId);
     const machineId = machineTarget?.machineId ?? null;
 
-    const listed = useListedMachineTerminals({ active, machineId, serverId });
+    const { listed, canOpenNewShell } = useListedMachineTerminals({ active, machineId, serverId, sessionId });
     const shownTerminals = React.useMemo(() => readShownTerminals(sessionId, scopeId, workspace.tabs), [scopeId, sessionId, workspace.tabs]);
     const foreign = React.useMemo(() => selectOtherSessionTerminals({ listed, sessionId, shownTerminals }), [listed, shownTerminals, sessionId]);
     const ownUnshown = React.useMemo(() => selectOwnUnshownTerminals({ listed, sessionId, shownTerminals }), [listed, shownTerminals, sessionId]);
@@ -73,6 +73,7 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
             tabs,
             workspaceTabs: workspace.tabs,
             activeTabId: workspace.activeTabId,
+            canOpenNewShell,
             sessionId,
             shownTerminals,
             machineId,
@@ -83,7 +84,7 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
             readSessionName: (id) => sessionNames[id] ?? t('sessionsList.sessionFallbackLabel'),
             scripts,
         }, input.query);
-    }, [context.sessionMachineName, input.query, listed, listedKeys, listedSummaries, machineId, machineTarget?.basePath, scripts, sessionId, shownTerminals, sessionNames, tabs, workspace.activeTabId, workspace.tabs]);
+    }, [canOpenNewShell, context.sessionMachineName, input.query, listed, listedKeys, listedSummaries, machineId, machineTarget?.basePath, scripts, sessionId, shownTerminals, sessionNames, tabs, workspace.activeTabId, workspace.tabs]);
 
     const actionExecute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const activate = React.useCallback(async (optionId: string, placement: 'bottom' | 'details' = 'bottom') => {

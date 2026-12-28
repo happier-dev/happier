@@ -27,8 +27,9 @@ export function useSessionTerminalTabMenu(input: Readonly<{
     workspace: SessionTerminalWorkspaceV1;
     tabs: readonly SessionTerminalTabDescriptor[];
     run: Run;
+    canOpenNewShell?: boolean;
 }>) {
-    const { scopeId, workspace, tabs, run } = input;
+    const { scopeId, workspace, tabs, run, canOpenNewShell } = input;
     const presentationId = React.useId();
     const { theme } = useUnistyles();
     const shortcutLabels = useKeyboardShortcutLabels();
@@ -45,12 +46,12 @@ export function useSessionTerminalTabMenu(input: Readonly<{
             tab: descriptor,
             terminalId: terminal.id,
             mounted: { find: Boolean(handle?.find), copySelection: Boolean(handle?.copySelection), paste: Boolean(handle), clear: Boolean(handle), restart: Boolean(handle) },
-            canSplit: getSplitMeasurementsForScope(scopeId, tabId) !== null,
+            canSplit: canOpenNewShell !== false && getSplitMeasurementsForScope(scopeId, tabId) !== null,
             splitShortcut: shortcutLabels['terminal.split'],
             canOpenInDetails: terminal.target.kind === 'workspace_shell',
             hasOtherTabs: workspace.tabs.length > 1,
         }, glyph);
-    }, [glyph, leafHandles, scopeId, shortcutLabels, tabs, workspace.tabs]);
+    }, [canOpenNewShell, glyph, leafHandles, scopeId, shortcutLabels, tabs, workspace.tabs]);
 
     const select = React.useCallback((tabId: string, itemId: string, requestedTerminalId?: string) => {
         const tab = workspace.tabs.find((candidate) => candidate.id === tabId);
