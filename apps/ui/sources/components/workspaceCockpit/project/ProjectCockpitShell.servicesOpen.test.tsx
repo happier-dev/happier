@@ -260,6 +260,8 @@ describe('Project Services capture', () => {
                 const expected = { source: { kind: 'worktree', serverId: runtime.serverId, machineId: 'm1',
                     projectId: workspaceRef.projectKey, workspaceId } };
                 expect.soft(callsFor(DATABASE_CAPTURE_STATUS_ACTION_ID_V1)).toContainEqual(expected);
+                // The menu stands there once the status answer has arrived.
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-capture-menu`)).not.toBeNull());
                 await screen.pressByTestIdAsync(`${prefix}-capture-menu`);
                 await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-capture-menu.clear`)).not.toBeNull());
                 const confirmation = holdNativeConfirmation();
