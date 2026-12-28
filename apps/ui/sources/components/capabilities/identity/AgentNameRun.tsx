@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, type ViewStyle } from 'react-native';
+import { Platform, View, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
@@ -14,6 +14,10 @@ const MARK_SIZE_PX = 13;
 // Web draws a mark nested in text inline-flex, whose baseline is its empty first box's top, so the mark hung below
 // the line; it sits on the text's middle instead. Native already lays an inline view on the line.
 const INLINE_MARK = Platform.OS === 'web' ? ({ verticalAlign: 'middle' } as unknown as ViewStyle) : null;
+// On web an ellipsis cut hides words but still paints a mark standing at the cut, so the one-line legend ends after a whole name.
+const LEGEND_LINE = Platform.OS === 'web'
+    ? ({ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 1, whiteSpace: 'normal' } as unknown as TextStyle) : null;
+const LEGEND_NAME = Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as unknown as TextStyle) : null;
 
 /**
  * "Claude, Codex and OpenCode": each Agent's catalog mark before its name, joined as the reader's language
@@ -49,12 +53,12 @@ export function AgentNameRun(props: Readonly<{
     const color = props.tone === 'secondary' ? theme.colors.text.secondary : theme.colors.text.primary;
     if (legend) {
         return (
-            <Text testID={props.testID} variant="body" numberOfLines={1} ellipsizeMode="tail" style={{ color }}>
+            <Text testID={props.testID} variant="body" numberOfLines={1} ellipsizeMode="tail" style={[LEGEND_LINE, { color }]}>
                 {parts.map((part, position) => {
                     if (part.kind === 'literal') return part.text;
                     const identity = identities[part.index]!;
                     return (
-                        <Text key={`${identity.entry.backendTargetKey ?? identity.entry.qualifiedId}:${position}`}>
+                        <Text key={`${identity.entry.backendTargetKey ?? identity.entry.qualifiedId}:${position}`} style={LEGEND_NAME}>
                             <View style={INLINE_MARK}>
                                 <AgentCatalogIdentityIcon entry={identity.entry} machineId={props.machineId ?? null} serverId={props.serverId ?? null}
                                     current={identity.current} size={MARK_SIZE_PX} />
