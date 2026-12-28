@@ -19,6 +19,16 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { t } from '@/text';
+import { Text } from '@/components/ui/text/Text';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { useEffectiveServerSelection } from '@/hooks/server/useEffectiveServerSelection';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { removeServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
+import { selectAllHomes, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
+import { readUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -30,7 +40,7 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { AccountDirectConnectionsSection } = await import('./DirectConnectionSettings');
+const { AccountDirectConnectionsSection, MachineDirectConnectionSection, useMachineDirectConnectionSummary } = await import('./DirectConnectionSettings');
 
 const DIRECT_FEATURES = [
     'machines.rpc.directPeer',
@@ -102,5 +112,70 @@ describe('Account › Connections', () => {
         expect(screen.findByTestId('settings-account-direct-connections-switch')?.props.disabled).toBe(false);
         await act(async () => { pendingFeatures!.resolve(Response.json(features)); await flushHookEffects({ cycles: 2, turns: 2 }); });
         expect(screen.findByTestId('settings-account-direct-connections-switch')?.props.value).toBe(true);
+    });
+});
+
+describe('Connections with All Homes selected', () => {
+    it('shows each Machine its own Home’s decision and keeps the Account switch on its write Home', async () => {
+        const allowed = await arrangeAccount(true);
+        const homeA = account!.scope.serverId;
+        const homeB = await upsertServerProfileOnly({ serverUrl: 'https://connections-other.example.test', name: 'Other Home' });
+        const credential = await TokenStorage.setCredentialsForServerUrlWithRollback(
+            homeB.serverUrl, { serverId: homeB.id }, { token: createAccountTokenForTests('connections-other') },
+        );
+        try {
+            expect(credential).toBeTruthy();
+            const denied = createRootLayoutFeaturesResponse();
+            for (const feature of DIRECT_FEATURES) expect(tryWriteServerEnabledBitInPlace(denied, feature, false)).toBe(true);
+            setRuntimeFetch(async (input, init) => {
+                const url = new URL(String(input));
+                if (url.origin !== new URL(homeB.serverUrl).origin) return account!.request(input, init);
+                return url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated'
+                    ? Response.json(denied) : new Response(null, { status: 404 });
+            });
+            primeServerFeaturesSnapshot({ serverId: homeA, snapshot: { status: 'ready', features: allowed } });
+            primeServerFeaturesSnapshot({ serverId: homeB.id, snapshot: { status: 'ready', features: denied } });
+            await vi.waitFor(() => expect(readUsableHomeServerIds()).toEqual(expect.arrayContaining([homeA, homeB.id])));
+            await selectAllHomes({ scope: 'device' });
+
+            function Summary(props: { serverId: string; machineId: string }) {
+                // Use JavaScript's extra-argument behavior to exercise the old implementation in RED.
+                const read: (machineId: string, serverId: string) => string = useMachineDirectConnectionSummary;
+                return <Text testID="connection-summary">{read(props.machineId, props.serverId)}</Text>;
+            }
+            function Account() {
+                const selection = useEffectiveServerSelection();
+                return <><Text testID="selected-home-count">{selection.serverIds.length}</Text><AccountDirectConnectionsSection /></>;
+            }
+            const accountScreen = await renderSettingsView(<Account />);
+            const allowedScreen = await renderSettingsView(<>
+                <MachineDirectConnectionSection serverId={homeA} machineId="machine-a" machineName="A" />
+                <Summary serverId={homeA} machineId="machine-a" />
+            </>);
+            const deniedScreen = await renderSettingsView(<>
+                <MachineDirectConnectionSection serverId={homeB.id} machineId="machine-b" machineName="B" />
+                <Summary serverId={homeB.id} machineId="machine-b" />
+            </>);
+
+            expect(accountScreen.findByTestId('selected-home-count')?.props.children).toBe(2);
+            const toggle = accountScreen.findByTestId('settings-account-direct-connections-switch');
+            expect.soft(toggle?.props.disabled).toBe(false);
+            expect.soft(allowedScreen.findByTestId('machine-direct-connection:direct')?.props.disabled).toBe(false);
+            expect.soft(allowedScreen.findByTestId('connection-summary')?.props.children).toBe(t('machineDetailPage.connectionFollowsAccount'));
+            expect.soft(deniedScreen.getTextContent()).toContain(t('settingsConnections.serverDenied'));
+            expect.soft(deniedScreen.findByTestId('machine-direct-connection:direct')?.props.disabled).toBe(true);
+            expect.soft(deniedScreen.findByTestId('connection-summary')?.props.children).toBe(t('settingsConnections.machineOptionRelay'));
+            if (toggle?.props.disabled === false) {
+                await act(async () => { toggle.props.onValueChange(false); });
+                await vi.waitFor(() => {
+                    expect(account!.persistedSettings.peerMediationPreferencesV1.flows.machine_rpc?.direct).toBe('disabled');
+                });
+            }
+            expect(getActiveServerSnapshot().serverId).toBe(homeA);
+        } finally {
+            await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: homeA }), { scope: 'device' });
+            await credential?.rollback();
+            await removeServerProfile(homeB.id);
+        }
     });
 });

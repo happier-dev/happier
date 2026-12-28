@@ -98,6 +98,7 @@ export function useSettingActionWriter(options: Readonly<{
             ? operation.invocation.execute(mounted, 'settings.set', input, mountedOperation)
             : mounted.execute('settings.set', input, mountedOperation));
     }, [isAccountCurrent, lifetime, localFrontDoor, localLifetime, mounted.isCurrent, mounted.execute, mounted.executeForCaller, mounted.binding, scope]);
-    return React.useMemo(() => Object.assign(write, { isCurrent, isAccountCurrent,
-        ready: mounted.ready, approval: mounted.approval }), [isCurrent, isAccountCurrent, write, mounted.ready, mounted.approval]);
+    const accountServerId = scope?.serverId;
+    return React.useMemo(() => Object.assign(write, { isCurrent, isAccountCurrent, accountServerId,
+        ready: mounted.ready, approval: mounted.approval }), [isCurrent, isAccountCurrent, accountServerId, write, mounted.ready, mounted.approval]);
 }

@@ -35,5 +35,5 @@ export function useSettingActionFeedback(options?: Parameters<typeof useSettingA
         } finally { withdraw?.(); }
         return false;
     }, [write, scope]);
-    return { setSetting, isCurrent: write.isCurrent, ready: write.ready, approval: write.approval };
+    return { setSetting, accountServerId: write.accountServerId, isCurrent: write.isCurrent, ready: write.ready, approval: write.approval };
 }

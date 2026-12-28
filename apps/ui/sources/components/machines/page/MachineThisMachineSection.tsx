@@ -39,7 +39,7 @@ export function useMachineThisMachineSummaries(props: Readonly<{
     const { computerUse } = useSettingsSelector(settings => ({
         computerUse: readComputerUseSettingsForMachine(settings, machineId),
     }), ['computerUseByMachineId']);
-    const connection = useMachineDirectConnectionSummary(machineId);
+    const connection = useMachineDirectConnectionSummary(machineId, props.serverId);
     const doctor = React.useMemo(() => readCachedMachineDoctorSnapshot({ serverId: props.serverId, machineId }), [machineId, props.serverId]);
     const agentsReady = React.useMemo(
         () => describeMachineAgentsReady(agents.agents.filter((agent) => agent.state === 'ready' || agent.state === 'updateAvailable').map((agent) => agent.title)),
