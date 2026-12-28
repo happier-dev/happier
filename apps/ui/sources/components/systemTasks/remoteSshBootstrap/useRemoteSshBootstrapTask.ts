@@ -46,6 +46,7 @@ export type RemoteSshBootstrapFormState = Readonly<{
     /** Borrowed saved-host material is task-only; an explicitly entered password may answer its prompt. */
     passwordSource?: 'draft' | 'saved_host';
     identityFilePath: string;
+    sshConfigFilePath?: string;
     identityPrivateKey: string;
     installRelayRuntime: boolean;
 }>;

@@ -21,6 +21,7 @@ export function buildRemoteSshBootstrapFormStateFromSshConfig(params: Readonly<{
         sshPassword: String(params.draft.password ?? '').trim() || params.config.password,
         passwordSource: String(params.draft.password ?? '').trim() ? 'draft' : 'saved_host',
         identityFilePath: params.config.identityFilePath,
+        sshConfigFilePath: params.config.sshConfigFilePath,
         identityPrivateKey: params.config.identityPrivateKey,
         installRelayRuntime: params.installRelayRuntime,
     };

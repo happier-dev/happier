@@ -36,7 +36,7 @@ export async function adoptCreatedPersonalHome(result: SystemTaskResult | null |
 export async function startRemoteSshBootstrapTask(options: RemoteSshTaskTarget, form: RemoteSshBootstrapFormState, promptResolution: RemoteSshPromptResolution = {}): Promise<string> {
     const channel = resolvePreferredPublicReleaseRingLabelForCurrentApp();
     const ssh = { sshUsername: form.sshUsername, sshHost: form.sshHost, sshPort: form.sshPort, sshAuth: form.sshAuth,
-        sshPassword: form.sshPassword, identityFilePath: form.identityFilePath,
+        sshPassword: form.sshPassword, identityFilePath: form.identityFilePath, sshConfigFilePath: form.sshConfigFilePath,
         identityPrivateKey: form.sshAuth === 'keyfile' ? form.identityPrivateKey : undefined };
     const startSpec = options.startSpec ?? ((spec: SystemTaskSpec) => options.runner.start(spec));
     return startSpec(options.intent === 'personalHome.create'
