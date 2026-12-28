@@ -112,7 +112,7 @@ export const HappierInlineCode = memo(function HappierInlineCode(
 });
 
 /** Code between equal runs of backticks, as Markdown pairs them. */
-const INLINE_CODE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
+const INLINE_CODE_SPAN = /(`+)(?!`)(?:([\s\S]*?[^`])\1(?!`))?/g;
 
 /**
  * A one-line text somebody wrote with `code` between backticks (a review finding's title), as inline children for
@@ -130,9 +130,11 @@ export function renderHappierInlineCodeText(
     if (to > end) parts.push(<Fragment key={end}>{renderText(text.slice(end, to), end)}</Fragment>);
   };
   for (const match of text.matchAll(INLINE_CODE_SPAN)) {
+    const code = match[2];
+    if (code === undefined) continue;
     plain(match.index);
     const start = match.index + match[1]!.length;
-    parts.push(<Fragment key={start}>{renderCode(match[2]!, start)}</Fragment>);
+    parts.push(<Fragment key={start}>{renderCode(code, start)}</Fragment>);
     end = match.index + match[0].length;
   }
   if (end === 0) return renderText(text, 0);
