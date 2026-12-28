@@ -4018,6 +4018,30 @@ describe('Social surface: drafts', () => {
     expect(byTestId('social.drafts')).toBeNull();
   });
 
+  it('takes no edit of the draft while the post is being sent, and all of them again after a failure', async () => {
+    const sending = Promise.withResolvers<void>();
+    const account = await draftAccount({
+      [SOCIAL_ACTIONS.publish]: async input => {
+        await sending.promise;
+        return { targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({
+          account: ref, outcome: { status: 'failed', cause: { code: 'rate_limited' } } })) };
+      },
+    });
+    await account.put({ id: 'd1', text: 'Going out', campaign: 'launch', media: [LAUNCH_CARD], accounts: [alice, bob] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await buttonNamed(page, 'Going out'));
+    const editable = () => [...byTestId('social.compose')!.querySelectorAll<HTMLInputElement>('textarea,input')]
+      .filter(field => !field.disabled && !field.readOnly).map(field => field.getAttribute('aria-label') ?? '');
+    const before = editable();
+    expect(before).toEqual(expect.arrayContaining(['Post text', 'Alt text for launch-card.png', 'Campaign tag']));
+    expect(before.filter(label => label.startsWith('Text for '))).not.toEqual([]);
+    await page.press(await page.getByRole('button', { name: 'Post to 2 accounts' }));
+    expect(editable()).toEqual([]);
+    sending.resolve();
+    await vi.waitFor(() => expect(editable()).toEqual(before));
+    expect(fieldValue('Post text')).toBe('Going out');
+  });
+
   it.each(['approvalRequested', 'unconfirmed', 'failed'] as const)('keeps the text while the post is %s, addressed only to an account that surely has not got it', async outcome => {
     const account = await draftAccount({ [SOCIAL_ACTIONS.publish]: input => outcome === 'approvalRequested'
       ? { kind: 'approval_request_created', artifactId: 'approval', actionId: 'happier.social/actions/post-publish' }

@@ -632,6 +632,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             label={t('plugins.social.compose.text', 'Post text')}
             value={text}
             onChange={setText}
+            disabled={busy}
             multiline
             testID="social.compose.text"
           />
@@ -673,6 +674,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     <TextField
                       label={t('plugins.social.compose.altText', 'Alt text for {file}', { file })}
                       value={attachment.altText ?? ''}
+                      disabled={busy}
                       onChange={(altText) =>
                         setMedia((current) => current.map((entry, slot) => (slot === index ? { ...entry, altText } : entry)))
                       }
@@ -682,6 +684,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                       <TextField
                         label={t('plugins.social.compose.publicLink.field', 'Public link for {file}', { file })}
                         value={attachment.mediaDeliveryUrl ?? ''}
+                        disabled={busy}
                         onChange={(link) =>
                           setMedia((current) => current.map((entry, slot) => {
                             if (slot !== index) return entry;
@@ -740,6 +743,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     title={t('plugins.social.compose.designVisual', 'Design visual')}
                     variant="secondary"
                     size="small"
+                    disabled={busy}
                     onPress={async () => {
                       // The draft has to be there when Design brings the image back.
                       await autosave.flush();
@@ -839,6 +843,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               label={t('plugins.social.compose.campaign', 'Campaign tag')}
               value={campaign}
               onChange={setCampaign}
+              disabled={busy}
               autoCapitalize="none"
               autoCorrect={false}
               testID="social.compose.campaign"
@@ -876,7 +881,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               <ItemGroup title={t('plugins.social.compose.keywordListPicker', 'Keyword Lists')}>
                 <ContentInset>
                 {choices.map(({ id, name }) => (
-                  <Checkbox key={id} label={name} checked={attachedKeywordLists.includes(id)}
+                  <Checkbox key={id} label={name} checked={attachedKeywordLists.includes(id)} disabled={busy}
                     onChange={checked => setKeywordSelection({
                       campaign: tag,
                       ids: checked ? [...attachedKeywordLists, id] : attachedKeywordLists.filter(selectedId => selectedId !== id),
@@ -996,6 +1001,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                       <TextField
                         label={t('plugins.social.compose.override.title', 'Article title for {network}', { network: name })}
                         value={overrideDrafts[scope][key]?.title ?? ''}
+                        disabled={busy}
                         onChange={(value) => setOverride(scope, key, 'title', value)}
                         testID={`social.compose.override.${key}.title`}
                       />
@@ -1003,6 +1009,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     <TextField
                       label={t('plugins.social.compose.override.text', 'Text for {network}', { network: name })}
                       value={overrideDrafts[scope][key]?.text ?? ''}
+                      disabled={busy}
                       onChange={(value) => setOverride(scope, key, 'text', value)}
                       multiline
                       testID={`social.compose.override.${key}.text`}
@@ -1062,6 +1069,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                       title={t('plugins.social.compose.site.add', 'Add a site')}
                       variant="secondary"
                       size="small"
+                      disabled={busy}
                       onPress={async () => {
                         await autosave.flush();
                         props.intents.addSite?.();
