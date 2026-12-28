@@ -74,6 +74,7 @@ import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { isSessionTerminalPermanentlyAbsent } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { resolveLinkedExternalSessionAuthorityV1, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import {
@@ -692,6 +693,10 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
     session: Pick<ApiSessionClient, 'updateMetadata' | 'enqueueAgentMessageCommitted'> & Partial<Pick<ApiSessionClient, 'getMetadataSnapshot' | 'awaitTurnPublication' | 'getServerBinding' | 'canWriteOwnerMetadata' | 'hasOwnerMetadataAuthority'>> & Readonly<{
         sessionId: string;
     }>;
+    initialMetadata?: Metadata & Readonly<{
+        sessionWorkflowActivityHeadlineV1?: unknown;
+        [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]?: unknown;
+    }>;
     /** A protected runner's route to its daemon for owner fields such as activity headlines. */
     publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts | undefined;
     transcriptIdentity?: Readonly<{
@@ -919,7 +924,12 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
             return Object.freeze(resolved.map(projectMcpServer));
         },
     });
+    const workflow = params.initialMetadata?.sessionWorkflowActivityHeadlineV1;
+    const agentActivity = params.initialMetadata?.[SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY];
     const workflowActivity: AgentSessionHostServices['workflowActivity'] = Object.freeze({
+        ...(workflow !== undefined || agentActivity !== undefined
+            ? { initialHeadlines: Object.freeze({ workflow, agentActivity }) }
+            : {}),
         async publishHeadlines(bundle) {
             assertSessionScopeAvailable('workflow-activity');
             // Fail closed on the whole bundle: publishing one key of a pair that is meant to
@@ -3345,6 +3355,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     signal,
                     isCurrent: identity.isCurrent,
                     session: hostRuntimeParams.session,
+                    ...(resumeId ? { initialMetadata: hostRuntimeParams.metadata } : {}),
                     publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen,
                     requireTurnPublication: liveTeamCredentialOpen?.deliveryMode === 'brokered',
                     takeTerminalNotice: () => {

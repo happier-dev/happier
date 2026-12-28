@@ -3,10 +3,13 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import {
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol';
+import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
+import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 
@@ -56,8 +59,10 @@ const withTerminal = (
   run: (engine: SimulatedEngine & { vendor: TerminalVendor }) => Promise<void>,
   liveControls = false,
   permissionResponseLocation: 'app_only' | 'app_and_terminal' = 'app_only',
+  retained = false,
 ) => withClaudeEngine(async engine => {
   const terminal = createTerminalHostFixture();
+  if (retained) vi.mocked(terminal.service.adoptExistingHost!).mockResolvedValue(terminal.handle);
   const transcript = createManualTranscriptFollowFixture();
   const { settings } = createPluginContextFixture(terminal.service, createEventsFixture().service, {
     settingsValues: {
@@ -571,6 +576,101 @@ it('asks for ordinary, outside, and protected writes before and after reopening 
       expect((await session.outcome()).status).toBe('completed');
     } finally { await session.dispose(); }
   }, true));
+
+const workflowResumeEngines = [
+  { name: 'SDK', run: withClaudeEngine },
+  { name: 'Unified Terminal', terminal: true, run: withTerminal },
+  { name: 'a living Unified Terminal', terminal: true, retained: true,
+    run: (test: (engine: SimulatedEngine) => Promise<void>) => withTerminal(test, false, 'app_only', true) },
+];
+
+it.each(workflowResumeEngines)('reconciles a saved workflow on $name resume', ({ run, terminal, retained }) => run(async engine => {
+  const nativeId = randomUUID();
+  const project = join(engine.cwd, '.claude', 'projects', '-workspace');
+  await mkdir(project, { recursive: true });
+  await writeFile(join(project, `${nativeId}.jsonl`), `${JSON.stringify({
+    type: 'assistant', uuid: randomUUID(), sessionId: nativeId, cwd: engine.cwd, timestamp: new Date().toISOString(),
+    message: { role: 'assistant', content: [{ type: 'text', text: 'Previous answer' }] },
+  })}\n`);
+  const metadata = {
+    ...createTestMetadata({ path: engine.cwd, flavor: 'claude', claudeSessionId: nativeId }),
+    sessionWorkflowActivityHeadlineV1: {
+      v: 1, backendId: 'claude', updatedAt: 1000, primaryRunId: 'wf_stale', activeRuns: [{
+        runId: 'wf_stale', title: 'Review draft', workflowToolUseId: 'toolu_stale', status: 'active',
+        updatedAt: 1000, recordRevision: '4', recordUpdatedAt: 1000, totalAgents: 1, completedAgents: 0,
+      }],
+    },
+    sessionAgentActivityHeadlineV1: {
+      v: 1, backendId: 'claude', updatedAt: 1000, activeEntries: [{
+        entryId: 'workflow_agent:wf_stale:workflow-agent%3A1', kind: 'workflow_agent',
+        title: 'Reviewer', status: 'running', updatedAt: 900, startedAt: 800, runId: 'wf_stale',
+      }],
+    },
+  };
+  const runtime = engine.runtime.sessions;
+  if (!runtime) throw new Error('Expected Claude Session runtime');
+  const storedAt = new Date().toISOString();
+  const withRecordStore: SimulatedEngine = { ...engine, runtime: { ...engine.runtime, sessions: {
+    ...runtime,
+    async open(request, context) {
+      const sessions = context.services.sessions;
+      const current = sessions?.current;
+      if (!sessions || !current) throw new Error('Expected the current Session record store');
+      // Replace the Home storage boundary while keeping the opener and headline publisher real.
+      const opened = await runtime.open(request, { ...context, services: { ...context.services,
+        sessions: { ...sessions, current: { ...current, async readSystemRecord() { return null; },
+          async upsertSystemRecord({ address, content }) {
+            return { id: 'workflow-record', address, content, revision: 'ssr1.AAAAAWkAAAAB',
+              createdAt: storedAt, updatedAt: storedAt };
+          },
+        } },
+      } });
+      if (terminal) {
+        expect(await opened.prepareTerminalPresentation?.()).toMatchObject({ kind: 'managed_terminal' });
+      }
+      return opened;
+    },
+  } } };
+  const clock = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const session = await openSession(withRecordStore, terminal ? null : 'Continue this Session', metadata);
+    try {
+      if (!retained) {
+        await vi.waitFor(() => expect(clock.mock.calls.some(([, delay]) => delay === 30_000)).toBe(true));
+      }
+      const startupSweep = clock.mock.calls.flatMap(([callback, delay, ...args], index) => {
+        if (delay !== 30_000) return [];
+        clearTimeout(clock.mock.results[index]?.value);
+        return [() => callback(...args)];
+      });
+      clock.mockRestore();
+      for (const sweep of startupSweep) sweep();
+      if (retained) {
+        expect(engine.sessionOwners?.terminalHost?.adoptExistingHost).toHaveBeenCalledOnce();
+        expect(engine.sessionOwners?.terminalHost?.createOrAttachHost).not.toHaveBeenCalled();
+        expect(startupSweep).toHaveLength(0);
+        const published = session.readMetadata();
+        const workflow = SessionWorkflowActivityHeadlineV1Schema.parse(
+          published && 'sessionWorkflowActivityHeadlineV1' in published ? published.sessionWorkflowActivityHeadlineV1 : undefined,
+        );
+        expect(workflow.activeRuns.find(entry => entry.runId === 'wf_stale')?.status).toBe('active');
+        expect(readSessionAgentActivityHeadlineFromMetadata(published)?.activeEntries
+          .find(entry => entry.runId === 'wf_stale')?.status).toBe('running');
+        return;
+      }
+      await vi.waitFor(() => {
+        const published = session.readMetadata();
+        const workflow = SessionWorkflowActivityHeadlineV1Schema.safeParse(
+          published && 'sessionWorkflowActivityHeadlineV1' in published ? published.sessionWorkflowActivityHeadlineV1 : undefined,
+        );
+        expect(workflow.success ? workflow.data.recentRuns?.find(entry => entry.runId === 'wf_stale')?.status : undefined)
+          .toBe('stopped');
+        expect(readSessionAgentActivityHeadlineFromMetadata(published)?.recentEntries
+          ?.find(entry => entry.entryId === 'workflow_agent:wf_stale:workflow-agent%3A1')?.status).toBe('cancelled');
+      });
+    } finally { await session.dispose(); }
+  } finally { clock.mockRestore(); }
+}));
 
 it.each(['claude-opus-5-5', 'default'])('resumes through the Unified Terminal with model %s after an oversized history row', model =>
   withTerminal(async engine => {

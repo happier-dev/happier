@@ -779,7 +779,7 @@ type _SessionEventPublicationMustAwaitDurableCustody = AssertTrue<
 >;
 
 type _SessionWorkflowActivityServiceMustExposeOnlyTheCompactHeadlineProjection = AssertTrue<
-  Equal<keyof AgentSessionHostServices['workflowActivity'], 'publishHeadlines'>
+  Equal<keyof AgentSessionHostServices['workflowActivity'], 'initialHeadlines' | 'publishHeadlines'>
 >;
 
 type _SessionWorkflowActivityPublicationMustAcceptOnlyTheCanonicalHeadline = AssertTrue<

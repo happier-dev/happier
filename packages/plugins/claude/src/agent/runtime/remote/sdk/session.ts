@@ -1263,6 +1263,9 @@ export function createClaudeAgentSdkTurnOperations(
     if (sessionWorkStateEnabled && (!sessionContext || !workflowFileFollow)) {
         throw new Error('Claude Session work-state requires Session-owned services.');
     }
+    let startupWorkflowHeadlines = sessionContext?.agentRuntime.adoptsHeldAgent === true
+        ? undefined
+        : sessionContext?.sessions.current.workflowActivity.initialHeadlines;
     const workflowRuntime = sessionWorkStateEnabled
         ? createClaudeUnifiedWorkflowRuntime({
             backendId: 'claude',
@@ -1907,6 +1910,13 @@ export function createClaudeAgentSdkTurnOperations(
                 if (isClaudePrimaryNativeActivity(message)) {
                     const nativeSessionId = readString(message.session_id);
                     const sameSession = !nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId;
+                    if (startupWorkflowHeadlines && sameSession && nativeSessionId === initialProviderSessionId
+                        && config.options?.resume === nativeSessionId
+                        && isSdkSystemMessage(message) && message.subtype === 'init'
+                        && !isReplayClaudeAgentSdkMessage(message)) {
+                        workflowRuntime?.scheduleStartupReconciliation(startupWorkflowHeadlines);
+                        startupWorkflowHeadlines = undefined;
+                    }
                     if (!sameSession && isSdkSystemMessage(message)
                         && (message.subtype === 'init' || message.subtype === 'compact_boundary')) inference = null;
                     if (sameSession && isSdkResultMessage(message)) inference = null;

@@ -632,6 +632,8 @@ export type AgentSessionActiveInputService = Readonly<{
 }>;
 
 export type AgentSessionWorkflowActivityService = Readonly<{
+  /** Saved headline values from the original Session resume snapshot. The runtime validates them before reconciliation. */
+  initialHeadlines?: Readonly<{ workflow?: unknown; agentActivity?: unknown }>;
   /**
    * Publishes the canonical compact session-activity headlines; invalid JSON fails closed.
    *

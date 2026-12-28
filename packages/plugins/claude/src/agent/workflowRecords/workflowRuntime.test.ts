@@ -569,7 +569,7 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
     runtime.dispose();
   });
 
-  it('automatically reconciles active runs from the persisted startup headline after the grace window', async () => {
+  it('automatically reconciles active runs from the persisted startup headline unless the run is live', async () => {
     const systemRecordCalls: SystemRecordCall[] = [];
     const runtime = createClaudeUnifiedWorkflowRuntime({
       backendId: 'claude',
@@ -579,9 +579,9 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
         v: 1,
         backendId: 'claude',
         updatedAt: 1000,
-        primaryRunId: 'wf_stale',
+        primaryRunId: 'toolu_stale',
         activeRuns: [{
-          runId: 'wf_stale',
+          runId: 'toolu_stale',
           title: 'Stale workflow',
           status: 'active',
           workflowToolUseId: 'toolu_stale',
@@ -590,6 +590,16 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
           recordUpdatedAt: 1000,
           totalAgents: 5,
           completedAgents: 2,
+        }, {
+          runId: 'toolu_live',
+          title: 'Live workflow',
+          status: 'active',
+          workflowToolUseId: 'toolu_live',
+          updatedAt: 1000,
+          recordRevision: '2',
+          recordUpdatedAt: 1000,
+          totalAgents: 1,
+          completedAgents: 0,
         }],
       },
       startupReconcileGraceMs: 0,
@@ -600,15 +610,23 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
       publishHeadlines: async () => {},
     });
 
-    await waitForCondition(() => systemRecordCalls.length > 0);
+    runtime.observeTranscriptMessage(workflowToolUse({ id: 'toolu_stale', name: 'Stale workflow' }), {
+      historicalReplay: true,
+    });
+    runtime.observeTranscriptMessage(workflowToolUse({ id: 'toolu_live', name: 'Live workflow' }));
+    await waitForCondition(() => systemRecordCalls.some(({ payload }) => payload.runId === 'toolu_stale'));
 
-    expect(systemRecordCalls.at(-1)?.payload).toMatchObject({
-      runId: 'wf_stale',
+    expect(systemRecordCalls.find(({ payload }) => payload.runId === 'toolu_stale')?.payload).toMatchObject({
+      runId: 'toolu_stale',
       status: 'stopped',
       statusReason: 'interrupted',
       totalAgents: 5,
       completedAgents: 2,
     });
+    await runtime.flush();
+    const liveRecords = systemRecordCalls.filter(({ payload }) => payload.runId === 'toolu_live');
+    expect(liveRecords.at(-1)?.payload.status).toBe('active');
+    expect(liveRecords.every(({ payload }) => payload.status === 'active')).toBe(true);
     runtime.dispose();
   });
 

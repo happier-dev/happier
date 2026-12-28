@@ -293,6 +293,9 @@ export function createClaudeNativeAgentSdkContext(
           await workflowSystemRecords.write(request);
         },
         workflowActivity: {
+          ...(services.workflowActivity?.initialHeadlines
+            ? { initialHeadlines: services.workflowActivity.initialHeadlines }
+            : {}),
           async publishHeadlines(bundle) {
             // Fail closed on the whole bundle: publishing one key of a pair meant to describe the
             // same snapshots would leave the two disagreeing about what exists.

@@ -285,7 +285,8 @@ export type ClaudeUnifiedTerminalContext = ClaudePermissionContext & Readonly<{
   sessions: Readonly<{
     current: ClaudePermissionContext['sessions']['current'] & Readonly<{
       media?: import('@happier-dev/plugin-sdk/sessions').SessionMediaService;
-      workflowActivity: Readonly<{ publishHeadlines: ClaudeWorkflowHeadlinePublisher }>;
+      workflowActivity: Pick<AgentSessionHostServices['workflowActivity'], 'initialHeadlines'>
+        & Readonly<{ publishHeadlines: ClaudeWorkflowHeadlinePublisher }>;
       writeSystemRecord: ClaudeWorkflowSystemRecordWriter;
       readSystemRecord: ClaudeWorkflowSystemRecordReader;
       writeStateField(request: Readonly<{
@@ -2295,6 +2296,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
               }
               explicitResumeIdentityEstablished = true;
               establishedExplicitResumeIdentityNow = true;
+              const headlines = params.ctx.sessions.current.workflowActivity.initialHeadlines;
+              if (headlines) workflowRuntime.scheduleStartupReconciliation(headlines);
               await bindKnownProviderSessionTranscript();
             }
             nativeResumeTurnBarrier?.observeProviderSessionStart(source);
