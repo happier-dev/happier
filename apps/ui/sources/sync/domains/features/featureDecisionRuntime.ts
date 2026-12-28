@@ -10,7 +10,6 @@ import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEli
 import {
     getCachedServerFeaturesSnapshot,
     getServerFeaturesSnapshot,
-    getServerFeaturesSnapshotRetryDelayMs,
     readKnownServerFeaturesSnapshot,
     subscribeServerFeaturesSnapshot,
     type ServerFeaturesSnapshot,
@@ -329,19 +328,11 @@ export function useServerFeaturesMainSelectionSnapshot(
             else missing.push(serverId);
         }
 
-        if (missing.length === 0) {
-            publishState({ status: 'ready', serverIds, snapshotsByServerId });
-            if (serverIds.some((serverId) => getServerFeaturesSnapshotRetryDelayMs({
-                serverId,
-                snapshot: snapshotsByServerId[serverId]!,
-            }) !== null)) {
-                fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.retryTransientError' });
-            }
-            return cleanup;
+        publishState({ status: missing.length === 0 ? 'ready' : 'loading', serverIds, snapshotsByServerId });
+        // Last-known answers remain visible while the feature client refreshes expired entries.
+        if (serverIds.some((serverId) => !readKnownServerFeaturesSnapshot({ serverId }))) {
+            fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.initialLoad' });
         }
-
-        publishState({ status: 'loading', serverIds, snapshotsByServerId });
-        fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.initialLoad' });
 
         return cleanup;
     }, [enabled, serverIds]);

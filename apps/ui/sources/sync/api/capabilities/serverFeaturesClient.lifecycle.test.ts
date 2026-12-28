@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 
 import { createDeferred, flushHookEffects, installTimerCensus, renderHook, waitForTestEvent } from '@/dev/testkit';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -299,6 +300,54 @@ it('settles an unreachable saved Home with one health request per observation an
         expect(savedHomeRequests()).toEqual(['/health', '/health', '/v1/features']);
     } finally {
         unsubscribe();
+    }
+});
+
+it('refreshes a restored secondary Home without hiding its last feature answer', async () => {
+    const secondary = await upsertAndActivateServer({ serverUrl: 'https://feature-restored-secondary.example.test' });
+    const primary = await upsertAndActivateServer({ serverUrl: 'https://feature-restored-primary.example.test' });
+    const refreshed = createDeferred<Response>();
+    let reloading = false;
+    const featuresRequests: string[] = [];
+    boundary.fetch.mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname !== '/v1/features') return Response.json({ ok: true });
+        featuresRequests.push(url.origin);
+        if (reloading && url.origin === secondary.serverUrl) return refreshed.promise;
+        return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } }));
+    });
+    const ready = await getServerFeaturesSnapshot({ serverId: secondary.id });
+    expect(ready.status).toBe('ready');
+    const storage = getPersistenceStorage();
+    const key = `server-features-snapshot-v1:${secondary.id}`;
+    const savedAnswer = storage.getString(key);
+    expect(savedAnswer).toBeDefined();
+    resetServerFeaturesClientForTests();
+    storage.set(key, savedAnswer!);
+    expect((await getServerFeaturesSnapshot({ serverId: primary.id })).status).toBe('ready');
+    expect(getActiveServerSnapshot().serverId).toBe(primary.id);
+    featuresRequests.length = 0;
+    reloading = true;
+
+    const hook = await renderHook(() => useServerFeaturesMainSelectionSnapshot([primary.id, secondary.id]));
+    try {
+        expect(hook.getCurrent()).toMatchObject({
+            status: 'ready',
+            snapshotsByServerId: { [secondary.id]: ready },
+        });
+        expect(featuresRequests).toEqual([secondary.serverUrl]);
+        await act(async () => {
+            refreshed.resolve(Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } })));
+            await flushHookEffects();
+        });
+        expect(hook.getCurrent().snapshotsByServerId[secondary.id]).toMatchObject({
+            status: 'ready',
+            features: { features: { workflows: { enabled: true } } },
+        });
+        expect(featuresRequests).toEqual([secondary.serverUrl]);
+    } finally {
+        refreshed.resolve(Response.json(createRootLayoutFeaturesResponse()));
+        await hook.unmount();
     }
 });
 
