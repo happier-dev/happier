@@ -707,7 +707,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     : tab === 'metrics' ? status?.capabilityLastSampleAt?.metrics : undefined;
   const waitsForDeploy = telemetryApplied === false || readiness === 'redeploy_required';
   // Environment readers can have capture access without a direct computer share.
-  const showCollectorMissing = collectorMissing && !trace && (state.resourceFailure !== null || (waitsForDeploy && state.data === null));
+  const showCollectorMissing = collectorMissing && !trace && (state.resourceFailure !== null || (waitsForDeploy && !state.data?.items.length));
   // A full collector drops what arrives: it needs the person, so it speaks in the attention ink (Clear is in "…").
   const storageFull = !waitsForDeploy && status?.storageFull === true;
   const collectorLabelText = waitsForDeploy

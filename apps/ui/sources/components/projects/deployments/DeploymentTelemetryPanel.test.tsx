@@ -2096,9 +2096,10 @@ describe('Environment Telemetry capability views', () => {
     });
     const share = createPlainSharedMachineRowFixture({ id: shared.id, custodianAccountId: 'friend', machine: shared });
     const detail = setUpDetail('manager', shared.id);
-    const pending = createDeferred<unknown>();
+    let pending = createDeferred<unknown>();
     const { invoke } = collector(call => call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 ? pending.promise : answers(call));
-    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: false, lifetime: home }));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: false, lifetime: home }, transport));
     const recovery = 'project-deployments.telemetry.choose-collector';
     try {
       expect(screen.findByTestId(recovery)).toBeNull();
@@ -2119,7 +2120,13 @@ describe('Environment Telemetry capability views', () => {
       expect(screen.findByTestId('project-deployments.telemetry.collector.field')).not.toBeNull();
       expect(screen.getTextContent()).toContain(t('newSession.machineUnavailableStatus'));
       await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
-      await act(async () => pending.resolve({ ok: true, source, items: [checkout] }));
+      // Nothing was ever recorded there: an empty answer doesn't bring the computer back.
+      await act(async () => pending.resolve({ ok: true, source, items: [] }));
+      await settle();
+      expect(screen.findByTestId(recovery)).not.toBeNull();
+      pending = createDeferred<unknown>();
+      pending.resolve({ ok: true, source, items: [checkout] });
+      await act(async () => transport.invalidate());
       await settle();
       expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
       expect(screen.findByTestId(recovery)).toBeNull();
