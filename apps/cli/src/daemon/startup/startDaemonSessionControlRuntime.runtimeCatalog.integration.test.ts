@@ -8379,13 +8379,13 @@ describe('startDaemonSessionControlRuntime', () => {
         /** The usage-limit wait the Home shows for the Session. */
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
-        parkOnUsedUpPool: (resetsAtMs: number) => Promise<string>; switchByHand: (accountId: string) => Promise<unknown>;
+        parkOnUsedUpPool: (resetsAtMs: number) => Promise<string | undefined>; switchByHand: (accountId: string) => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
         switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
         onPoolSwitch: (effect: () => void) => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         enableLimitWait: () => Promise<unknown>;
-        checkLimitNow: (attemptId: string, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
+        checkLimitNow: (attemptId: string | undefined, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
         resumedPiRequests: readonly string[];
         advancePastPoolCooldown: () => void;
