@@ -775,6 +775,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     onChange={(value) => {
                       if (typeof value === 'string') setProjectId(value);
                     }}
+                    disabled={busy}
                     testID="social.compose.attach.project"
                   />
                 ) : null}
@@ -787,6 +788,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                       autoCapitalize="none"
                       autoCorrect={false}
                       focusTarget={attachmentSource}
+                      disabled={busy}
                       testID="social.compose.attach.value"
                     />
                   </Stack>
@@ -1033,6 +1035,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 },
               ]}
               value={when}
+              disabled={busy}
               onChange={(value) => {
                 if (value === 'schedule') props.intents.requestScheduledSites?.();
                 if (value === 'now' || value === 'schedule') setWhen(value);
@@ -1040,7 +1043,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               testID="social.compose.when"
             />
             {when === 'schedule' ? (
-              <SocialScheduleTime draft={scheduleTime} testIDPrefix="social.compose.scheduledAt"
+              <SocialScheduleTime draft={scheduleTime} testIDPrefix="social.compose.scheduledAt" disabled={busy}
                 {...(draft.accounts.length > 0 && nextSlot ? {
                   nextSlot: localTime => nextSlot(draft.accounts, localTime),
                 } : {})} />
@@ -1052,6 +1055,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 options={[{ value: 'machine', label: t('plugins.social.compose.delivery.machine', 'From a Machine') },
                   { value: 'cloud', label: t('plugins.social.compose.delivery.cloud', 'From Home (Cloud)' ) }]}
                 value={sendFrom}
+                disabled={busy}
                 onChange={value => { if (value === 'machine' || value === 'cloud') {
                   setSendFrom(value);
                   if (value === 'cloud') props.intents.requestHomeDelivery?.();
@@ -1101,6 +1105,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   ...props.sites.map(site => ({ value: site.id, label: site.displayName })),
                 ]}
                 value={homeDelivery ? cloudSite?.id ?? '' : siteId ?? ''}
+                disabled={busy}
                 onChange={value => { if (typeof value === 'string') setSiteId(value || null); }}
                 testID="social.compose.cloud.site"
               />
@@ -1136,6 +1141,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   onChange={(value) => {
                     if (typeof value === 'string') setProjectId(value);
                   }}
+                  disabled={busy}
                   testID="social.compose.project.select"
                 />
                 <Text
@@ -1285,7 +1291,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           </Stack>
           {primary !== null && <Button
             title={primary}
-            disabled={!ready || busy || preparing || trackingBusy}
+            disabled={!ready || busy || preparing || trackingBusy || (when === 'schedule' && scheduleTime.finding)}
             onPress={async () => {
               setBusy(true);
               try {

@@ -3109,6 +3109,35 @@ describe('Growth → Social → New post', () => {
     expect(await buttonNamed(page, 'Site')).toBeDefined();
   });
 
+  it('keeps the chosen time while a post is being scheduled, and takes another one after a failure', async () => {
+    const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
+    const scheduling = Promise.withResolvers<void>();
+    const slot = Promise.withResolvers<{ scheduledAt: number }>();
+    const page = await liveComposer(['x', 'bluesky'], () => ({ status: 'published' }), {}, {
+      [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
+        parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
+        nextCursor: null }),
+      [SOCIAL_ACTIONS.nextSlot]: () => slot.promise,
+      [SOCIAL_ACTIONS.schedule]: async () => { await scheduling.promise; throw new PluginError({ code: 'provider_unavailable' }); },
+    });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    const locked = () => [...document.querySelectorAll<HTMLInputElement>('[data-testid^="social.compose.scheduledAt"]')]
+      .flatMap(node => node.matches('input') ? [node] : [...node.querySelectorAll('input')])
+      .map(field => field.disabled || field.readOnly);
+    expect(locked().length).toBeGreaterThan(0);
+    expect(locked()).not.toContain(true);
+    // A time still being looked up is not sent with the old one.
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    slot.resolve({ scheduledAt: Date.now() + 2 * 86_400_000 });
+    await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
+    await page.press(await buttonNamed(page, 'Schedule 2 posts'));
+    expect(locked()).not.toContain(false);
+    expect((await page.getByRole('radio', { name: 'Post now' })).state?.disabled).toBe(true);
+    scheduling.resolve();
+    await vi.waitFor(() => expect(locked()).not.toContain(true));
+  });
+
   it.each([
     ['growth_social_plan_required', 'needs a plan that includes Cloud Social posts'],
     ['growth_media_delivery_unavailable', 'isn’t set up to publish images'],

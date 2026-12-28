@@ -621,6 +621,7 @@ export type LocalDateTimeFieldProps = Readonly<{
   nowMs?: number;
   value: LocalDateTimeValue;
   onChange: (value: LocalDateTimeValue) => void;
+  disabled?: boolean;
   labels: Readonly<{ date: string; time: string; pastInstant: string }>;
   testIDPrefix: string;
 }>;

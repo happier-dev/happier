@@ -31,17 +31,18 @@ export function useSocialScheduleTime(initialInstant: number, proposedLocalDay?:
   };
 }
 
-export function SocialScheduleTime({ draft, nextSlot, testIDPrefix }: {
+export function SocialScheduleTime({ draft, nextSlot, testIDPrefix, disabled }: {
   draft: ReturnType<typeof useSocialScheduleTime>;
   nextSlot?: (localTime: string) => Promise<number | null>;
   testIDPrefix: string;
+  disabled?: boolean;
 }) {
   const t = usePluginTranslation();
   return <Stack gap="small">
-    <LocalDateTimeField value={draft.fields} onChange={draft.edit} nowMs={Date.now()} testIDPrefix={testIDPrefix}
+    <LocalDateTimeField value={draft.fields} onChange={draft.edit} nowMs={Date.now()} testIDPrefix={testIDPrefix} disabled={disabled}
       labels={{ date: t('plugins.social.edit.date', 'Date'), time: t('plugins.social.edit.clockTime', 'Time'),
         pastInstant: t('plugins.social.edit.future', 'Choose a future time.') }} />
     {nextSlot ? <Button title={t('plugins.social.edit.nextSlot', 'Next available slot')} variant="secondary"
-      busy={draft.finding} onPress={() => draft.suggest(nextSlot)} /> : null}
+      disabled={disabled} busy={draft.finding} onPress={() => draft.suggest(nextSlot)} /> : null}
   </Stack>;
 }
