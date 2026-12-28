@@ -241,7 +241,12 @@ async function connectAtPreparedAddress(
     const rejectsOfferedUrl = existing
         ? isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), validOfferedUrl, existing.canonicalServerUrl)
         : !isLoopbackServerUrl(validOfferedUrl) && isHomeApplicationTransportDowngrade(enteredUrl, validOfferedUrl);
-    const advertisedUrl = retainsHttpsMain ? existingMainAddress : rejectsOfferedUrl ? '' : validOfferedUrl;
+    // A Home can name no address of its own. A person who types another one for it then chooses between that
+    // address and the saved main one, like for every other Home; a link keeps the saved address.
+    const typedAddress = !advisoryDescriptor && input.source !== 'url' && input.source !== 'notification' && !input.useMainAddress;
+    const savedMainAddress = typedAddress && resolution?.kind === 'resolved' ? existingMainAddress : undefined;
+    const advertisedUrl = retainsHttpsMain ? existingMainAddress
+        : rejectsOfferedUrl ? '' : validOfferedUrl || (savedMainAddress ?? '');
     const expectedIdentity = input.expectedServerIdentityId?.trim();
     if ((expectedIdentity && learnedIdentity?.trim() !== expectedIdentity)
         || (advisoryDescriptor && (learnedIdentity !== advisoryDescriptor.homeServerIdentityId

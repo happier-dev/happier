@@ -970,6 +970,72 @@ describe('connectHomeAtAddress', () => {
             .toBe(canonicalUrl);
     });
 
+    it.each([
+        { address: 'an HTTPS address', main: canonicalUrl, typed: enteredUrl },
+        { address: 'an address on the same network', main: 'http://192.168.10.10:3005', typed: 'http://192.168.10.11:3005' },
+    ])('asks, then reaches a saved Home that names no address of its own at $address the person typed', async ({ main, typed }) => {
+        // An address on the network is only reachable from a page that is itself served over HTTP.
+        vi.stubGlobal('location', { protocol: new URL(main).protocol });
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } });
+        advertisedFeatures = features;
+        const { operation, profiles } = await owner();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        const existing = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: main, canonicalServerUrl: main, displayName: 'Attic', homeServerIdentityId: homeIdentity },
+            source: 'manual',
+        });
+        const credentials = { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig' };
+        await TokenStorage.setCredentialsForServerUrl(main, { serverId: homeIdentity }, credentials);
+        const signedRequests = () => boundary.fetch.mock.calls.filter(([, init]) => new Headers(init?.headers).has('Authorization'));
+
+        const no = vi.fn(async () => false);
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: typed, source: 'manual', confirmCanonicalUrl: no }))).toEqual({ kind: 'declined' });
+        expect(no.mock.calls).toEqual([[{ previousUrl: main, nextUrl: typed }]]);
+        expect(signedRequests()).toEqual([]);
+        expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
+
+        // Another Home that repeats the public identity but not the signed-in one gets neither the address nor the sign-in.
+        const answer = boundary.fetch.getMockImplementation()!;
+        boundary.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => String(url).endsWith('/v1/features/authenticated')
+            ? response(200, createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_other_home' } } }))
+            : answer(url, init));
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: typed, source: 'manual' }))).toMatchObject({ kind: 'identity_mismatch' });
+        expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
+        boundary.fetch.mockImplementation(answer);
+
+        const moved = await operation.connectHomeAtAddress(input({ serverUrl: typed, source: 'manual' }));
+        if (moved.kind !== 'connected') throw new Error('expected a connected Home');
+        expect(moved.profile).toMatchObject({ id: existing.id, name: existing.name, serverIdentityId: homeIdentity });
+        expect(resolveHomeConnectionAddress(moved.profile)).toBe(typed);
+
+        vi.resetModules();
+        const reloaded = await owner();
+        const tokens = await import('@/auth/storage/tokenStorage');
+        expect(reloaded.profiles.listServerProfiles().filter(profile => profile.serverIdentityId === homeIdentity)).toHaveLength(1);
+        expect(reloaded.profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: main })).toBe(typed);
+        expect(await tokens.TokenStorage.getCredentialsForServerUrl(main, { serverId: homeIdentity })).toEqual(credentials);
+        // The address in use is known now; the first one can be typed again.
+        const again = input({ serverUrl: typed, source: 'manual' });
+        expect((await reloaded.operation.connectHomeAtAddress(again)).kind).toBe('connected');
+        expect(again.confirmCanonicalUrl).not.toHaveBeenCalled();
+        const back = await reloaded.operation.connectHomeAtAddress(input({ serverUrl: main, source: 'manual' }));
+        if (back.kind !== 'connected') throw new Error('expected a connected Home');
+        expect(reloaded.profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: main })).toBe(main);
+    });
+
+    it.each(['url', 'notification'] as const)('keeps the saved address when a %s names another one for a Home without an address of its own', async (source) => {
+        advertisedFeatures = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } });
+        const { operation, profiles } = await owner();
+        const existing = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalUrl, canonicalServerUrl: canonicalUrl, homeServerIdentityId: homeIdentity }, source: 'manual',
+        });
+        const attempt = input({ source });
+        expect(await operation.connectHomeAtAddress(attempt)).toMatchObject({ kind: 'connected', profile: { id: existing.id } });
+        expect(attempt.confirmCanonicalUrl).not.toHaveBeenCalled();
+        expect(profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl })).toBe(canonicalUrl);
+    });
+
     it('asks before a saved sign-in goes to an address the person had declined for the main one', async () => {
         const { operation, profiles } = await owner();
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
