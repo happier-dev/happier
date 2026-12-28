@@ -198,6 +198,48 @@ describe('createCliActionDeps workflow boundary', () => {
         reason: 'requester_runtime_unavailable', errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' } });
     expect(http.get.mock.calls.length + http.post.mock.calls.length + machineRpc.mock.calls.length).toBe(beforeHttp);
   });
+  it.each([false, true])('lets a Full guest confirm a saved Workflow on its chosen Machine (confirm=%s)', async (confirmed) => {
+    expect(pluginReloadController.getState().activeRegistry).toBeNull();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
+    const target = { kind: 'machine', machineId: 'owner-machine',
+      project: { machineId: 'owner-machine', directory: '/owner/work' } } as const;
+    const input = {
+      runId: '77777777-7777-4777-8777-777777777779',
+      source: { kind: 'saved', definitionId: '77777777-7777-4777-8777-777777777780',
+        revision: { headerVersion: 1, bodyVersion: 1 } },
+      inputs: {},
+    } as const;
+    const disclosure = {
+      disposition: 'ordinary_requester', accountId: 'guest', machineId: target.machineId,
+      fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
+      effectiveAccessClass: 'full',
+    } as const;
+    const receivingResult = { ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' } as const;
+    const executeOnMachine = vi.fn(async () => receivingResult);
+    const confirm = vi.fn(async () => {
+      expect(executeOnMachine).not.toHaveBeenCalled();
+      return confirmed;
+    });
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null,
+      credentialProvenance: 'stored_session' }, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      resolveServerFeaturesSnapshot: () => enabledFeatures, requesterWorkflowStart: { disclosure, execute: executeOnMachine } });
+    const result = await createActionExecutor({ ...deps, presentUserActionConfirmation: confirm }).execute('workflow.run.start',
+      input, { surface: 'cli', authority: 'present_user', requesterReviewRequired: true, runtimeAccountId: 'guest',
+        externalActionTarget: target });
+
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      preview: expect.objectContaining({ requesterCredentialDisclosure: disclosure }),
+    }));
+    if (confirmed) {
+      expect(executeOnMachine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input,
+        context: expect.objectContaining({ externalActionTarget: target, runtimeAccountId: 'guest',
+          presentUserConfirmation: expect.objectContaining({ actionId: 'workflow.run.start' }) }) }));
+      expect(result).toMatchObject(receivingResult);
+    } else {
+      expect(executeOnMachine).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    }
+  });
   it.each((['plain', 'e2ee'] as const).flatMap(mode => (['keyless', 'session', 'bare'] as const).flatMap(custody =>
     (['get', 'invocation', 'automatic'] as const).filter(read => custody !== 'bare' || read !== 'automatic')
       .map(read => ({ mode, custody, readInvocation: read === 'invocation', readAutomatic: read === 'automatic' })))))(

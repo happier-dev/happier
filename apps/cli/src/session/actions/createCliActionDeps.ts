@@ -1800,17 +1800,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
         },
       });
       if (wake) return wake;
-      // The person's App starts this one after their yes. This computer holds neither their Workflows nor their Agent choices.
-      if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && request.context.requesterReviewRequired
-        && !params.requesterWorkflowStart) return null;
+      // The requester reviews disclosure. The chosen Machine prepares and admits the Workflow.
+      if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && request.context.requesterReviewRequired) {
+        const requester = params.requesterWorkflowStart;
+        return requester ? { children: [], executeAdmittedAction: requester.execute } : null;
+      }
       const workflow = await workflowStartFamily(request).prepareWorkflowRunStartApproval(request, readEffectiveDeps?.() ?? actionDeps);
-      if (workflow) {
-        if ('ok' in workflow || !request.context.requesterReviewRequired || !params.requesterWorkflowStart) return workflow;
-        return { ...workflow, executeAdmittedAction: params.requesterWorkflowStart.execute };
-      }
-      if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && request.context.requesterReviewRequired && params.requesterWorkflowStart) {
-        return executionRunActionFailure('approval_context_unavailable');
-      }
+      if (workflow) return workflow;
       const prepared = request.actionId === 'projects.service.relocate'
         ? await (await import('@/daemon/local/services/actions/projectServiceMoveChildren')).prepareProjectServiceMoveChildren({ request: ProjectServiceRelocateInputV1Schema.parse(request.input),
             context: request.context, credentials: params.credentials, serverBaseUrl: todoHomeBaseUrl,
