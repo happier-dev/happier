@@ -116,7 +116,10 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     const [values, setValues] = React.useState<WorkflowRunComposerProps['values']>({});
     const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
     const pendingRunId = React.useRef<string | null>(null);
-    const submittedProject = React.useRef<WorkflowProjectTargetV1 | null>(null);
+    const submittedPlacement = React.useRef<Readonly<{
+        project: WorkflowProjectTargetV1 | null;
+        managedIntent: ReturnType<typeof managedMachineCreationIntent>;
+    }> | null>(null);
     // While this selection's start is unsettled, the review is the request it already sent: its inputs,
     // Roles, Team and Where. A deliberate new selection resets the id, so it never shows another's request.
     // (A first press still in flight keeps the page's controls in place: only an unknown outcome swaps them.)
@@ -125,9 +128,13 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     // An earlier choice's start may still be unsettled; its Stop belongs to that Run, not to this choice.
     const ownStop = runNow.pendingStop?.runId === pendingRunId.current ? runNow.pendingStop : null;
     const fixedProject = retained ? retained.project : selection?.repositoryProject;
-    const refusedProject = runNow.refusal?.startRecovery === 'choose_own_machine' ? submittedProject.current : null;
-    const refusalAnswered = selection !== null && targetIsCurrent && retained === null
-        && refusedProject !== null && Boolean(props.selectedMachineId) && props.selectedMachineId !== refusedProject.machineId;
+    const refusedPlacement = runNow.refusal?.startRecovery === 'choose_own_machine' ? submittedPlacement.current : null;
+    const refusedProject = refusedPlacement?.project ?? null;
+    const currentManagedIntent = refusedPlacement ? managedMachineCreationIntent(props.managedMachineDraft?.selection) : null;
+    const refusalAnswered = selection !== null && targetIsCurrent && retained === null && refusedPlacement !== null
+        && (currentManagedIntent !== null
+            ? !sameStrictJsonValue(currentManagedIntent, refusedPlacement.managedIntent)
+            : Boolean(props.selectedMachineId) && props.selectedMachineId !== refusedProject?.machineId);
     const chooseRecoveryMachine = props.onChooseWorkflowMachine;
     const recoveryProject = selection !== null && targetIsCurrent && retained === null && chooseRecoveryMachine && !refusalAnswered
         ? refusedProject : null;
@@ -144,11 +151,11 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         const prompt = promptSource.getPrompt();
         const draft = main && prompt.trim() ? { [main.name]: prompt } : {};
         setSelection({ value: next, lifetime });
-        setValues(draft); setRawTextValues(draft); pendingRunId.current = null; submittedProject.current = null; clearRefusal();
+        setValues(draft); setRawTextValues(draft); pendingRunId.current = null; submittedPlacement.current = null; clearRefusal();
     }, [clearRefusal, promptSource, props.managedMachineDraft?.selection, props.onChangeDirectory, retireManagedAttempt]);
     const remove = React.useCallback(() => {
         retireManagedAttempt();
-        setSelection(null); setValues({}); setRawTextValues({}); pendingRunId.current = null; submittedProject.current = null; clearRefusal();
+        setSelection(null); setValues({}); setRawTextValues({}); pendingRunId.current = null; submittedPlacement.current = null; clearRefusal();
     }, [clearRefusal, retireManagedAttempt]);
     React.useEffect(() => {
         if (!refusalAnswered) return;
@@ -159,7 +166,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         }
         retireManagedAttempt();
         pendingRunId.current = null;
-        submittedProject.current = null;
+        submittedPlacement.current = null;
         clearRefusal();
     }, [clearRefusal, refusalAnswered, remove, retireManagedAttempt, selection]);
     // The recovery offers this person's own computers only, so the choice always names one.
@@ -250,7 +257,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
             ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }) };
         const startRun = (target: typeof project, managedCreation?: SessionManagedCreationV1) => {
-            submittedProject.current = retained ? retained.project ?? null : target;
+            if (retained === null) {
+                submittedPlacement.current = { project: target, managedIntent: managedMachineCreationIntent(draft) };
+            }
             return runNow.runNow({
                 runId,
                 ...(retained !== null ? { ...retained.input, ...(retained.project === undefined ? {} : { project: retained.project }) } : {
@@ -353,7 +362,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         }
         if (!admitted || !lifetime.isCurrent() || selectionRef.current !== selection) return;
         pendingRunId.current = null;
-        submittedProject.current = null;
+        submittedPlacement.current = null;
         router.push(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
     });
     const managedProgress = React.useMemo(() => managedState?.attempt === managedAttempt.current
