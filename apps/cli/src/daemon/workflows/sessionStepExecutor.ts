@@ -69,7 +69,10 @@ import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import {
   classifyWorkflowSessionInputResult,
   enqueueWorkflowSessionInput,
+  followWorkflowSessionInputContinuation,
   observeWorkflowSessionInputResult,
+  type ReadWorkflowSessionInputContinuation,
+  type WorkflowSessionInputObservation,
   workflowRuntimeFailureKind,
 } from './stepExecution';
 import { resolveWorkflowConversationSelection, WorkflowSessionCompositionError, type WorkflowConversationBinding } from './workflowConversation';
@@ -771,6 +774,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;
   }>>;
   homeOrigin?: SendHomeOriginInput;
+  readInputContinuation?: ReadWorkflowSessionInputContinuation;
   sessionInput?: Readonly<{
     enqueue: typeof enqueueWorkflowSessionInput;
     observe: typeof observeWorkflowSessionInputResult;
@@ -797,10 +801,22 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       return await execute({ ...params, invocation }, { input: held.input });
     }
     const onAgentTurnStarted = params.onAgentTurnStarted;
-    const observeSessionInput: typeof observeWorkflowSessionInputResult = onAgentTurnStarted
-      ? input => sessionInput.observe({ ...input,
-        onObservedWorkflowTurn: turnId => onAgentTurnStarted(input.sessionId, turnId) })
-      : sessionInput.observe;
+    let inputDeadlineMs = params.invocation.observationDeadline?.kind === 'at'
+      ? Date.parse(params.invocation.observationDeadline.expiresAt)
+      : undefined;
+    const observeSessionInput: typeof observeWorkflowSessionInputResult = input => {
+      const onInputMaterialized = input.onInputMaterialized;
+      return sessionInput.observe({
+        ...input,
+        ...(onAgentTurnStarted ? { onObservedWorkflowTurn: turnId => onAgentTurnStarted(input.sessionId, turnId) } : {}),
+        ...(onInputMaterialized && deps.readInputContinuation ? { onInputMaterialized: async (acceptedAtMs: number) => {
+          if (inputDeadlineMs === undefined && params.step.timeoutMs !== undefined) {
+            inputDeadlineMs = acceptedAtMs + params.step.timeoutMs;
+          }
+          await onInputMaterialized(acceptedAtMs);
+        } } : {}),
+      });
+    };
     const observeAttention = (sessionId: string, localInputId: string) => (sessionInputAttention: SessionInputAttention) =>
       params.onExecutionObservation?.({ execution: { kind: 'session', sessionId, localInputId }, sessionInputAttention }) ?? Promise.resolve();
     const originInput = params.conversationBinding?.kind === 'origin_session'
@@ -840,8 +856,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         ? { ok: false as const, code: 'cancelled' as const, withdrawn: true }
         : observed;
     };
-    const cancelAcceptedInput = async (sessionId: string, localId: string) => {
-      if (originInput) {
+    const cancelAcceptedInput = async (sessionId: string, localId: string, originOffer = originInput) => {
+      if (originOffer) {
         if (!deps.originSessionInput) return { kind: 'needs_attention' as const, code: 'workflow_origin_input_withdrawal_unavailable' };
         try {
           const answer = await deps.originSessionInput.withdraw({ sessionId, localInputId: localId });
@@ -856,7 +872,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           if (!settled.ok) return { kind: 'needs_attention' as const, code: 'workflow_origin_input_stop_pending' };
           const classified = classifyWorkflowSessionInputResult(settled.result);
           if (classified.kind === 'pending') return { kind: 'needs_attention' as const, code: 'workflow_origin_input_stop_pending' };
-          return await settleObservedInput(sessionId, localId, settled.result, settled.replyOutcome);
+          return await projectObservedInput(sessionId, localId, classified);
         } catch (error) {
           return { kind: 'needs_attention' as const, code: error instanceof WorkflowSessionCompositionError
             ? error.code : 'workflow_origin_input_withdrawal_unavailable' };
@@ -885,11 +901,11 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
             const settled = await observeSessionInput({
               credentials: deps.credentials, sessionId, localId,
               ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}),
-              ...(params.invocation.observationDeadline?.kind === 'at'
-                ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
+              ...(inputDeadlineMs !== undefined
+                ? { deadlineMs: inputDeadlineMs }
                 : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
             });
-            return settled.ok ? settleObservedInput(sessionId, localId, settled.result, settled.replyOutcome)
+            return settled.ok ? projectObservedInput(sessionId, localId, classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome))
               : { kind: 'needs_attention' as const, code: settled.code };
           } catch {
             return { kind: 'needs_attention' as const, code: 'session_input_result_read_failed' };
@@ -923,21 +939,19 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     // Observation ended because this attempt was aborted. Only an abort with
     // stop authority retires/cancels the exact accepted input; a bare claim
     // interruption leaves the Session turn running for reclaim/reattach.
-    const settleAcceptedInputAfterAbort = async (sessionId: string, localId: string) => {
+    const settleAcceptedInputAfterAbort = async (sessionId: string, localId: string, originOffer = originInput) => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
-      return await cancelAcceptedInput(sessionId, localId);
+      return await cancelAcceptedInput(sessionId, localId, originOffer);
     };
     const settleBeforeAdmissionAfterAbort = (): WorkflowStepExecutionResult => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
       return { kind: 'cancelled', code: 'session_input_cancelled' };
     };
-    const settleObservedInput = async (
+    const projectObservedInput = async (
       sessionId: string,
       localInputId: string,
-      result: Parameters<typeof classifyWorkflowSessionInputResult>[0],
-      replyOutcome?: Parameters<typeof classifyWorkflowSessionInputResult>[1],
+      observed: WorkflowSessionInputObservation,
     ): Promise<WorkflowStepExecutionResult> => {
-      const observed = classifyWorkflowSessionInputResult(result, replyOutcome);
       switch (observed.kind) {
         case 'completed': {
           if (!params.input.values.some(value => ReviewSessionInputV1Schema.safeParse(value).success)) return observed;
@@ -954,6 +968,45 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'cancelled': return projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }
     };
+    const settleObservedInput = (
+      sessionId: string,
+      localId: string,
+      result: Parameters<typeof classifyWorkflowSessionInputResult>[0],
+      replyOutcome?: Parameters<typeof classifyWorkflowSessionInputResult>[1],
+      observingHome = false,
+    ): Promise<WorkflowStepExecutionResult> => {
+      const initial = classifyWorkflowSessionInputResult(result, replyOutcome);
+      const readContinuation = deps.readInputContinuation;
+      if (!readContinuation || observingHome) return projectObservedInput(sessionId, localId, initial);
+      return followWorkflowSessionInputContinuation<WorkflowStepExecutionResult>({
+        sessionId, localId, initial, signal: params.signal, deadlineMs: inputDeadlineMs,
+        readContinuation: async request => {
+          try {
+            return await readContinuation(request);
+          } catch (error) {
+            if (error instanceof Error && error.name === 'AbortError' && !request.signal.aborted) {
+              throw new WorkflowRuntimeInterruption();
+            }
+            throw error;
+          }
+        },
+        onWaiting: sessionQuotaWait => params.onExecutionObservation?.({
+          execution: { kind: 'session', sessionId, localInputId: localId }, sessionQuotaWait,
+        }) ?? Promise.resolve(),
+        observe: nextLocalId => observeSessionInput({
+          credentials: deps.credentials, sessionId, localId: nextLocalId,
+          ...(inputDeadlineMs !== undefined ? { deadlineMs: inputDeadlineMs } : {}),
+          onAttentionRequired: observeAttention(sessionId, localId),
+          signal: params.signal,
+        }),
+        settle: (settledLocalId, observed) => projectObservedInput(sessionId, settledLocalId, observed),
+        ended: (code, message) => ({ kind: 'failed', code, ...(message !== undefined ? { message } : {}) }),
+        unavailable: code => ({ kind: 'needs_attention', code }),
+        abort: async stoppedLocalId => stoppedLocalId === undefined
+          ? settleBeforeAdmissionAfterAbort()
+          : await settleAcceptedInputAfterAbort(sessionId, stoppedLocalId, originInput && stoppedLocalId === localId),
+      });
+    };
     const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;
     const stopHomeOriginAfterAbort = async (sessionId: string, localId: string): Promise<WorkflowStepExecutionResult> => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
@@ -964,8 +1017,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         if (stop.result === 'withdrawn') return { kind: 'cancelled', code: 'workflow_origin_input_withdrawn' };
         const settled = await observeSessionInput({ credentials: deps.credentials, sessionId, localId,
           observeThroughHomeReplyWait: true, snapshotAtMs: Date.now() });
-        if (!settled.ok || classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome).kind === 'pending') return pending;
-        return await settleObservedInput(sessionId, localId, settled.result, settled.replyOutcome);
+        if (!settled.ok) return pending;
+        const classified = classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome);
+        return classified.kind === 'pending' ? pending : await projectObservedInput(sessionId, localId, classified);
       } catch {
         return pending;
       }
@@ -1041,7 +1095,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           : await settleAcceptedInputAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
         : { kind: 'needs_attention', code: observed.code };
       return settleObservedInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId,
-        observed.result, 'replyOutcome' in observed ? observed.replyOutcome : undefined);
+        observed.result, 'replyOutcome' in observed ? observed.replyOutcome : undefined, observingHomeOrigin);
     }
     if (!assertNonEscalatingPermissionMode({
       requestedMode: requestedPermissionCeiling ?? 'default',
@@ -1189,7 +1243,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       }
       if (!observed.ok) return observed.code === 'cancelled'
         ? await stopHomeOriginAfterAbort(sessionId, localId) : { kind: 'needs_attention', code: observed.code };
-      return settleObservedInput(sessionId, localId, observed.result, observed.replyOutcome);
+      return settleObservedInput(sessionId, localId, observed.result, observed.replyOutcome, true);
     }
     let conversation: Awaited<ReturnType<typeof deps.materializeConversation>>;
     if (params.step.inputMode === 'none') {

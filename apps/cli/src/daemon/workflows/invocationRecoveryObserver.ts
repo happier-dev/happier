@@ -49,7 +49,8 @@ import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
-import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind } from './stepExecution';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readForgottenRunEnd, observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
@@ -548,6 +549,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     signal?: AbortSignal }>) => Promise<unknown>;
   now?: () => number;
   observeSession?: typeof observeWorkflowSessionInputResult;
+  readInputContinuation?: ReadWorkflowSessionInputContinuation;
   cancelSession?: typeof cancelSessionInput;
   homeOrigin?: ReturnType<typeof import('./workflowRunStorageClient').createWorkflowHomeOriginInput>;
   observeRun?: typeof observeWorkflowDetachedExecutionRunInput;
@@ -977,108 +979,131 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       } catch { return { kind: 'unresolved', code: 'execution_run_observation_unavailable' }; }
     }
     if (execution.kind === 'session') {
+      const sessionId = execution.sessionId;
+      const stopping = !input.observationOnly && (input.terminalParent || input.cancellationRequested);
+      const deadlineMs = input.progress.observationDeadline?.kind === 'at'
+        ? Date.parse(input.progress.observationDeadline.expiresAt) : undefined;
+      const readExact = (localId: string, options: Pick<Parameters<typeof observeSession>[0],
+        'snapshotAtMs' | 'deadlineMs' | 'observeThroughHomeReplyWait' | 'observeReply'>) =>
+        observeSession({ credentials: params.credentials, sessionId, localId, ...options,
+          ...(input.signal ? { signal: input.signal } : {}) });
+      const readContinuation = input.observationOnly ? undefined : params.readInputContinuation;
+      const follow = (localId: string, initial: WorkflowSessionInputObservation,
+        readContinuation: ReadWorkflowSessionInputContinuation,
+        onWaiting?: (issue: SessionRuntimeIssueV1) => Promise<void>): Promise<WorkflowInvocationRecoveryObservation> =>
+        followWorkflowSessionInputContinuation<WorkflowInvocationRecoveryObservation>({
+          sessionId, localId, initial, readContinuation, signal: input.signal, deadlineMs, stopping, onWaiting,
+          observe: nextLocalId => readExact(nextLocalId, stopping ? { snapshotAtMs: now() } : { deadlineMs }),
+          settle: async (currentLocalId, result) => {
+            const current = await settleCurrent(currentLocalId, result, true);
+            return current.kind === 'unresolved' && current.waitForCompletion
+              ? await current.waitForCompletion() ?? current : current;
+          },
+          abort: async () => stopping ? { kind: 'cancelled', code: 'session_input_cancelled' }
+            : { kind: 'unresolved', code: 'session_input_pending' },
+          ended: (code, message) => ({ kind: 'failed', code, ...(message !== undefined ? { message } : {}) }),
+          unavailable: code => ({ kind: 'unresolved', code }),
+        });
+      const settleCurrent = async (localId: string, result: WorkflowSessionInputObservation,
+        carryObservation = false): Promise<WorkflowInvocationRecoveryObservation> => {
+        let homeOrigin = false;
+        const completion = input.observationOnly ? {} : {
+          // A Stop acknowledgement is followed by exact terminal evidence.
+          waitForCompletion: async onWaiting => {
+            const settled = await readExact(localId, homeOrigin ? { observeThroughHomeReplyWait: true }
+              : input.run?.state === 'cancelled' ? { observeReply: false } : {});
+            if (!settled.ok || settled.sessionId !== sessionId || settled.localId !== localId) {
+              throw new Error('session_input_terminal_observation_unavailable');
+            }
+            const result = classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome);
+            if (result.kind === 'pending') throw new Error('session_input_terminal_observation_unavailable');
+            if (readContinuation && !homeOrigin && isWorkflowSessionInputUsageLimit(result)) {
+              return await follow(localId, result, readContinuation, onWaiting);
+            }
+            if (carryObservation) return await settleCurrent(localId, result);
+          },
+        };
+        if (result.kind === 'pending' && input.run?.state === 'cancelled' && !input.observationOnly) {
+          // Original reply custody may be unknown after a Discussion participant
+          // is archived. Read physical custody through the same exact-input owner;
+          // this cannot settle publication or substitute an unbound final answer.
+          try {
+            const physical = await readExact(localId, { observeReply: false, snapshotAtMs: now() });
+            if (physical.ok && physical.sessionId === execution.sessionId && physical.localId === localId) {
+              const custody = classifyWorkflowSessionInputResult(physical.result, physical.replyOutcome);
+              if (custody.kind === 'needs_attention') return { ...custody, kind: 'stopped' };
+            }
+          } catch {
+            input.signal?.throwIfAborted();
+          }
+        }
+        switch (result.kind) {
+          case 'completed': return localId === execution.localInputId ? result : { ...result, observedSessionInputLocalId: localId };
+          case 'failed': return result;
+          case 'needs_attention':
+            // The exact input is terminal even when no result can be recovered.
+            // Cancel ends that result obligation; preserve its missing-result
+            // evidence while retiring physical custody through the stopped arm.
+            return input.run?.state === 'cancelled' && !input.observationOnly
+              ? { ...result, kind: 'stopped' } : result;
+          case 'pending':
+            if (!stopping) {
+              return { kind: 'unresolved', code: 'session_input_pending', ...completion };
+            }
+            break;
+          case 'cancelled': return { ...result, code: 'session_input_cancelled' };
+        }
+        let cancelled: Awaited<ReturnType<typeof cancelSession>>;
+        try {
+          if (localId === execution.localInputId && params.homeOrigin && input.run && input.index?.lifecycle === 'cancel_requested') {
+            const stop = await params.homeOrigin(input.run.id, { cancel: {
+              sessionId: execution.sessionId, invocationRecordId: input.index.id,
+            } }, input.signal);
+            if (stop.kind !== 'machine') {
+              homeOrigin = stop.kind === 'cancel' && stop.sessionId === execution.sessionId;
+              if (homeOrigin && stop.kind === 'cancel' && stop.result === 'withdrawn') {
+                return { kind: 'cancelled', code: 'workflow_origin_input_withdrawn' };
+              }
+              return { kind: 'unresolved', code: 'workflow_origin_input_stop_pending', ...completion };
+            }
+          }
+          const machineId = input.progress.workspace?.descriptor?.machineId;
+          const authorized = machineId ? await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
+            sessionId: execution.sessionId, machineId }) : null;
+          if (!authorized) {
+            return { kind: 'unresolved', code: 'workflow_conversation_unavailable', ...completion };
+          }
+          cancelled = await cancelSession({
+            credentials: params.credentials,
+            sessionId: execution.sessionId,
+            localId,
+            resolvedSessionTarget: authorized.target,
+          });
+        } catch {
+          return { kind: 'unresolved', code: 'session_input_cancel_unavailable', ...completion };
+        }
+        switch (cancelled.kind) {
+          case 'pending_retired': return { kind: 'cancelled', code: 'session_input_pending_retired' };
+          // Acknowledging a stop is not exact terminal evidence.
+          case 'turn_cancel_requested': return { kind: 'unresolved', code: 'session_input_turn_cancel_requested', ...completion };
+          case 'turn_cancel_refused':
+          case 'turn_cancel_unavailable': return { kind: 'unresolved', code: cancelled.code, ...completion };
+        }
+      };
       let observed: Awaited<ReturnType<typeof observeSession>>;
       try {
-        observed = await observeSession({
-          credentials: params.credentials,
-          sessionId: execution.sessionId,
-          localId: execution.localInputId,
-          snapshotAtMs: now(),
-          ...(input.signal ? { signal: input.signal } : {}),
-        });
+        observed = await readExact(execution.localInputId, { snapshotAtMs: now() });
       } catch {
         return { kind: 'unresolved', code: 'session_input_result_read_failed' };
       }
       if (!observed.ok) return { kind: 'unresolved', code: observed.code };
-      let homeOrigin = false;
-      const completion = input.observationOnly ? {} : {
-        // Stop acknowledgement/refusal is not a terminal fact. Keep the same
-        // exact input reader attached to its existing event source so a later
-        // terminal wakes indexed recovery, including a lost Stop response.
-        waitForCompletion: async () => {
-          const settled = await observeSession({ credentials: params.credentials,
-            sessionId: execution.sessionId, localId: execution.localInputId,
-            ...(homeOrigin ? { observeThroughHomeReplyWait: true }
-              : input.run?.state === 'cancelled' ? { observeReply: false } : {}),
-            ...(input.signal ? { signal: input.signal } : {}),
-          });
-          if (!settled.ok || settled.sessionId !== execution.sessionId || settled.localId !== execution.localInputId
-            || classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome).kind === 'pending') {
-            throw new Error('session_input_terminal_observation_unavailable');
-          }
-        },
-      };
       const result = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
-      if (result.kind === 'pending' && input.run?.state === 'cancelled' && !input.observationOnly) {
-        // Original reply custody may be unknown after a Discussion participant
-        // is archived. Read physical custody through the same exact-input owner;
-        // this cannot settle publication or substitute an unbound final answer.
-        try {
-          const physical = await observeSession({ credentials: params.credentials,
-            sessionId: execution.sessionId, localId: execution.localInputId,
-            observeReply: false, snapshotAtMs: now(),
-            ...(input.signal ? { signal: input.signal } : {}),
-          });
-          if (physical.ok && physical.sessionId === execution.sessionId && physical.localId === execution.localInputId) {
-            const custody = classifyWorkflowSessionInputResult(physical.result, physical.replyOutcome);
-            if (custody.kind === 'needs_attention') return { ...custody, kind: 'stopped' };
-          }
-        } catch {
-          input.signal?.throwIfAborted();
-        }
+      if (readContinuation && isWorkflowSessionInputUsageLimit(result)) {
+        // A provider decision or continued input can outlive this indexed pass.
+        return { kind: 'unresolved', code: 'session_input_pending',
+          waitForCompletion: onWaiting => follow(execution.localInputId, result, readContinuation, onWaiting) };
       }
-      switch (result.kind) {
-        case 'completed': return result;
-        case 'failed': return result;
-        case 'needs_attention':
-          // The exact input is terminal even when no result can be recovered.
-          // Cancel ends that result obligation; preserve its missing-result
-          // evidence while retiring physical custody through the stopped arm.
-          return input.run?.state === 'cancelled' && !input.observationOnly
-            ? { ...result, kind: 'stopped' } : result;
-        case 'pending':
-          if (input.observationOnly || (!input.terminalParent && !input.cancellationRequested)) {
-            return { kind: 'unresolved', code: 'session_input_pending', ...completion };
-          }
-          break;
-        case 'cancelled': return { ...result, code: 'session_input_cancelled' };
-      }
-      let cancelled: Awaited<ReturnType<typeof cancelSession>>;
-      try {
-        if (params.homeOrigin && input.run && input.index?.lifecycle === 'cancel_requested') {
-          const stop = await params.homeOrigin(input.run.id, { cancel: {
-            sessionId: execution.sessionId, invocationRecordId: input.index.id,
-          } }, input.signal);
-          if (stop.kind !== 'machine') {
-            homeOrigin = stop.kind === 'cancel' && stop.sessionId === execution.sessionId;
-            if (homeOrigin && stop.kind === 'cancel' && stop.result === 'withdrawn') {
-              return { kind: 'cancelled', code: 'workflow_origin_input_withdrawn' };
-            }
-            return { kind: 'unresolved', code: 'workflow_origin_input_stop_pending', ...completion };
-          }
-        }
-        const machineId = input.progress.workspace?.descriptor?.machineId;
-        const authorized = machineId ? await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
-          sessionId: execution.sessionId, machineId }) : null;
-        if (!authorized) {
-          return { kind: 'unresolved', code: 'workflow_conversation_unavailable', ...completion };
-        }
-        cancelled = await cancelSession({
-          credentials: params.credentials,
-          sessionId: execution.sessionId,
-          localId: execution.localInputId,
-          resolvedSessionTarget: authorized.target,
-        });
-      } catch {
-        return { kind: 'unresolved', code: 'session_input_cancel_unavailable', ...completion };
-      }
-      switch (cancelled.kind) {
-        case 'pending_retired': return { kind: 'cancelled', code: 'session_input_pending_retired' };
-        // Acknowledging a stop is not exact terminal evidence.
-        case 'turn_cancel_requested': return { kind: 'unresolved', code: 'session_input_turn_cancel_requested', ...completion };
-        case 'turn_cancel_refused':
-        case 'turn_cancel_unavailable': return { kind: 'unresolved', code: cancelled.code, ...completion };
-      }
+      return await settleCurrent(execution.localInputId, result);
     }
 
     return await observeWorkflowDetachedRunRecovery(params, { ...input, execution,

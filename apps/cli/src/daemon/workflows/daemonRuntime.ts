@@ -365,6 +365,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
+      readInputContinuation?: import('./production').WorkflowProductionExecutionDeps['readInputContinuation'];
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       savedSecretOperationContext?: Parameters<typeof createCredentialedWorkflowMaterializationHostV1>[0]['savedSecretOperationContext'];
       machineAdmissionTransport: MachineAdmissionTransport;
@@ -756,6 +757,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           machineAdmissionTransport: input.machineAdmissionTransport,
           resolveExistingSessionConversation: resolveConversation,
           ...(input.enrolledRunAdmission ? { enrolledRunAdmission: input.enrolledRunAdmission } : {}),
+          ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
           originSessionInput: {
             withdraw: async ({ sessionId, localInputId }) => await withdrawWorkflowOriginSessionInput({
               credentials: params.credentials, machineId: input.machineId, sessionId, localInputId,
@@ -777,6 +779,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     },
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
+      readInputContinuation?: import('./production').WorkflowProductionExecutionDeps['readInputContinuation'];
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       machineAdmissionTransport: MachineAdmissionTransport;
@@ -870,6 +873,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           credentials: params.credentials,
           machineId: input.machineId,
           actionExecutor,
+          ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
           homeOrigin: createWorkflowHomeOriginInput(storage),
           observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
             if (!input.serverIdentityId) throw new Error('approval_context_unavailable');

@@ -3010,6 +3010,7 @@ export async function startDaemon(
       wakeRuntimeAuthRecoveryPresentation,
       retryTemporaryThrottleNow,
       cancelTemporaryThrottleRecovery,
+      readInputContinuation,
       restoreReattachedSessionTargetRelays,
       reconcileReattachedConnectedServiceCredentialProjection,
       reconcileConnectedServicesProjection,
@@ -5219,7 +5220,7 @@ export async function startDaemon(
                 });
                 const installation = readInstallationIdentityIfExistsSync();
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
-                return runtime.createCoordinatorForMachine({ ...input, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace, openRunSandbox,
+                return runtime.createCoordinatorForMachine({ ...input, readInputContinuation, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace, openRunSandbox,
                   resolveRequesterFolder: async (work, signal) => {
                     const attribution = input.requesterWorkAttributionV1;
                     return attribution && workflowServerIdentityId ? await readRequesterWorkFolder({
@@ -5317,6 +5318,7 @@ export async function startDaemon(
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
                 const installation = readInstallationIdentityIfExistsSync();
                 return runtime.createRecoveryForMachine({ ...input,
+                  readInputContinuation,
                   ...(installation ? { installationIdentity: installation } : {}),
                   ...(workflowServerIdentityId ? { serverIdentityId: workflowServerIdentityId } : {}),
                   postWorkflowMessage });

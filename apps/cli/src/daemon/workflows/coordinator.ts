@@ -46,7 +46,7 @@ import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/action
 import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowInvocationActionApprovalV1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -68,7 +68,7 @@ import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutRe
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
+import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, workflowSessionQuotaWaitFact } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -330,6 +330,9 @@ export type WorkflowStepExecutor = (params: Readonly<{
   }> | Readonly<{
     execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session' }>;
     sessionInputAttention: SessionInputAttention;
+  }> | Readonly<{
+    execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session' }>;
+    sessionQuotaWait: NonNullable<NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']>;
   }>) => Promise<void>;
   /** Keeps the detached step's question store and observation alive through approval settlement. */
   onApprovalHeld?: (release: () => void, resume: WorkflowStepApprovalResume) => void;
@@ -4804,7 +4807,7 @@ async function executeStepBlock(
       },
       onExecutionObservation: async (observation) => {
         const currentExecution = durableExecution;
-        if ('sessionInputAttention' in observation) {
+        if ('sessionInputAttention' in observation || 'sessionQuotaWait' in observation) {
           if (currentExecution?.kind !== 'session'
             || currentExecution.sessionId !== observation.execution.sessionId
             || currentExecution.localInputId !== observation.execution.localInputId) {
@@ -4813,6 +4816,11 @@ async function executeStepBlock(
           const current = await context.deps.store.read(key);
           if (!current || current.lifecycle !== 'running' && current.lifecycle !== 'waiting_for_approval'
             || context.signal?.aborted) return;
+          if ('sessionQuotaWait' in observation) {
+            if (current.reason === WORKFLOW_SESSION_QUOTA_WAIT_REASON) return;
+            await context.deps.store.commitFact({ key, lifecycle: 'running', ...workflowSessionQuotaWaitFact(observation.sessionQuotaWait) });
+            return;
+          }
           const lifecycle = observation.sessionInputAttention === null ? 'running' : 'waiting_for_approval';
           const sessionPermissionPending = observation.sessionInputAttention === 'permission';
           const permissionChanged = (current.sessionPermissionPending === true) !== sessionPermissionPending;

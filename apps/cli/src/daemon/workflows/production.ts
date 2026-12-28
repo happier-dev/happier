@@ -2159,6 +2159,7 @@ export type WorkflowProductionExecutionDeps = Readonly<{
   installationIdentity?: Parameters<typeof createDiscussionReplyReturnPublisher>[0]['installationIdentity'];
   enrolledRunAdmission?: import('./heldWorkflowAction').EnrolledRunAdmission;
   originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
+  readInputContinuation?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['readInputContinuation'];
   detachedRun: Omit<WorkflowDetachedExecutionRunStepExecutorDeps, 'resolveSharedRunConversation' | 'resolveProducerConversation' | 'workDepth' | 'resolveRoleInstructions'> & Readonly<{
     actionExecutor: WorkflowDetachedExecutionRunStepExecutorDeps['actionExecutor'] & Readonly<{
       resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
@@ -4005,6 +4006,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           },
           ...(params.execution.sessionInput ? { sessionInput: params.execution.sessionInput } : {}),
           ...(params.execution.originSessionInput ? { originSessionInput: params.execution.originSessionInput } : {}),
+          ...(params.execution.readInputContinuation ? { readInputContinuation: params.execution.readInputContinuation } : {}),
           prepareConversation: async (executionParams) => await conversations.prepare(executionParams),
           materializeConversation: async (prepared, executionParams) => {
             const conversation = await conversations.materialize(prepared, executionParams);

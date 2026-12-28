@@ -6436,12 +6436,28 @@ original Run. Follow preferences still control reports for other launch
 origins. Use matching 0.3 readers for this optional outcome. Current readers
 also accept earlier stored WorkerUpdates without it.
 
-In current development source, a failed Session input or detached Run input with
-a typed usage-limit issue projects the Workflow leaf as `needs_attention` and
-interrupts the Run. The existing Run detail and Needs you projections retain the
-provider's reset time and recovery details; they do not schedule an automatic
-retry. The person continues from that step, in the same conversation or with a
-fresh Agent: after the reset the provider named, or at once when it named none.
+In current development source, the Workflow Session executor asks the local
+runtime-auth recovery scheduler about an exact input that failed with a typed
+usage-limit issue. The executor and startup recovery follow each continuation
+through the same observer. A scheduled pool reset keeps the step running and
+shows why it is waiting. The scheduler wakes the exact input observer when
+recovery admits a continuation or ends, including after daemon restart. If
+recovery releases the original Pending input, the observer reads its newly
+accepted turn under the same ID. The Workflow keeps the original input
+correspondence and totals usage across distinct observed inputs. Stop after a
+restart cancels the input currently running. An ended recovery supplies its typed
+reason as the step failure. The step's authored deadline covers the scheduler
+wait and the continued reply, including after daemon restart. Account recovery
+can continue after the step times out. Daemon shutdown leaves the step available
+for startup recovery to rejoin. If the Home refuses access to a continued reply,
+the Workflow ends the step with that refusal.
+
+When the scheduler answers that no local recovery exists, or a detached Run
+input ends with a typed usage-limit issue, the Workflow projects the leaf as
+`needs_attention` and interrupts the Run. Run detail and Needs you retain the
+provider's reset time and recovery details. The person can continue in the same
+conversation or with a fresh Agent after the named reset, or at once when the
+provider named none.
 Reattach is offered only when the step's own answer is no longer the usage limit.
 Failed original-reply custody retains the exact Session turn's typed issue in
 that same projection. The Agent producer owns quota classification and reset

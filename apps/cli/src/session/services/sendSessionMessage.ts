@@ -69,7 +69,7 @@ import {
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 import { fetchEncryptedTranscriptPageAfterSeq } from '@/api/session/fetchEncryptedTranscriptWindow';
-import { readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
+import { readAxiosResponseErrorCode, readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
 import type { prepareOriginalAccountPendingSessionResume } from '@/api/externalActionExecutionAuthorization';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import {
@@ -219,6 +219,7 @@ export type WaitForSessionInputResult =
         | 'invalid_local_id'
         | 'cancelled'
         | 'not_authenticated'
+        | 'credential_scope_denied'
         | PreDispatchInputRejectionCodeV1
         | 'session_reply_timeout'
         | Extract<SessionMessageReplyMutationResultV1, { ok: false }>['error']
@@ -764,8 +765,12 @@ export function refuseFinishedExecutionRunInput(localId: string, errorCode: Exec
   } }) };
 }
 
-function isReplyWaitSignInRefusal(error: unknown): boolean {
-  return readAuthenticationStatus(error) === 401;
+function readReplyWaitAuthorizationRefusal(error: unknown): 'not_authenticated' | 'credential_scope_denied' | undefined {
+  if (readAuthenticationStatus(error) === 401) return 'not_authenticated';
+  if (readHttpStatus(error) === 403 && readAxiosResponseErrorCode(error) === 'credential_scope_denied') {
+    return 'credential_scope_denied';
+  }
+  return undefined;
 }
 
 type CurrentPromptDeliveryObservationParams = Readonly<{
@@ -802,7 +807,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     try {
       return await readPendingQueueV2DeliveryStatusByLocalIdFromServer(params);
     } catch (error) {
-      if (params.readReply && isReplyWaitSignInRefusal(error)) throw error;
+      if (params.readReply && readAuthenticationStatus(error) === 401) throw error;
       return null;
     }
   };
@@ -819,7 +824,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     } catch (error) {
       // Unavailable custody is not completion; the original input remains observable.
       params.signal?.throwIfAborted();
-      if (isReplyWaitSignInRefusal(error)) throw error;
+      if (readReplyWaitAuthorizationRefusal(error)) throw error;
     }
     return undefined;
   };
@@ -1193,7 +1198,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             finalAssistantMessageId: outcome.finalAssistantMessageId, ...(outcome.usage ? { usage: outcome.usage } : {}) } : outcome;
         }
       } catch (error) {
-        if (params.reply && isReplyWaitSignInRefusal(error)) throw error;
+        if (params.reply && readReplyWaitAuthorizationRefusal(error)) throw error;
         // An unavailable transcript is not completion. Reobserve on change or reconnect.
       }
       if (!(await events.waitForChange(revision, params))) break;
@@ -1721,7 +1726,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (parseActionExecuteFailure(error)) throw error;
-    return { ok: false, code: params.observeReply && isReplyWaitSignInRefusal(error) ? 'not_authenticated' : 'result_read_failed',
+    const refusal = params.observeReply ? readReplyWaitAuthorizationRefusal(error) : undefined;
+    return { ok: false, code: refusal ?? 'result_read_failed',
       failureCause: projectActionFailureCauseV1(error, 'session.message.send') };
   } finally {
     dispose();

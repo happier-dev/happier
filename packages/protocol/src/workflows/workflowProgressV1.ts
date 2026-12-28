@@ -1025,6 +1025,8 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowInvocationFactV1 = z.infer<typeof WorkflowInvocationFactV1Schema>;
 
+export const WORKFLOW_SESSION_QUOTA_WAIT_REASON = 'usage_limit_recovery_waiting';
+
 export function applyWorkflowInvocationFactV1(
   currentProgress: WorkflowProgressEnvelopeV1,
   fact: WorkflowInvocationFactV1,
@@ -1042,7 +1044,10 @@ export function applyWorkflowInvocationFactV1(
     && (observation.lifecycle === 'running' || observation.lifecycle === 'completed' || observation.lifecycle === 'failed'
       || observation.lifecycle === 'skipped' || observation.lifecycle === 'outcome_uncertain')
     && currentProgress.reason?.code === 'approval_required';
-  const failureReason = (retiresApprovalHold ? undefined : currentProgress.reason) ?? (reason === undefined ? undefined : {
+  const retiresQuotaWait = observation !== undefined && observation.lifecycle !== 'running'
+    && currentProgress.reason?.code === WORKFLOW_SESSION_QUOTA_WAIT_REASON;
+  const retainedReason = retiresApprovalHold || retiresQuotaWait ? undefined : currentProgress.reason;
+  const failureReason = retainedReason ?? (reason === undefined ? undefined : {
     code: reason, ...(reasonMessage !== undefined ? { message: reasonMessage } : {}),
     ...(reasonDetails !== undefined ? { details: reasonDetails } : {}),
     ...(failureCause !== undefined ? { failureCause } : {}),
@@ -1067,7 +1072,7 @@ export function applyWorkflowInvocationFactV1(
       : currentProgress.result;
   const { reason: _retiredReason, ...withoutReason } = currentProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
-    ...(retiresApprovalHold ? withoutReason : currentProgress), ...definedFields,
+    ...(retiresApprovalHold || retiresQuotaWait ? withoutReason : currentProgress), ...definedFields,
     ...(hostLostDuringDetachedInput ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),
@@ -1078,7 +1083,7 @@ export function applyWorkflowInvocationFactV1(
     ...(committedResult !== undefined ? { result: committedResult } : {}),
     ...(failureReason ? { reason: { ...failureReason,
       ...(failureReason.failureCause === undefined && failureCause !== undefined ? { failureCause } : {}),
-      ...(currentProgress.reason?.runtimeIssueV1 === undefined && runtimeIssueV1 !== undefined ? { runtimeIssueV1 } : {}) } } : {}),
+      ...(retainedReason?.runtimeIssueV1 === undefined && runtimeIssueV1 !== undefined ? { runtimeIssueV1 } : {}) } } : {}),
     ...(sharedConversationInvocationRecordId !== undefined ? { sharedConversationInvocationRecordId: {
       ...currentProgress.sharedConversationInvocationRecordId, ...sharedConversationInvocationRecordId,
     } } : {}),
