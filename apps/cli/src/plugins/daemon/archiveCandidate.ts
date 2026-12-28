@@ -3,6 +3,7 @@ import { readPluginArchiveIntegrity } from '@/plugins/distribution/integrity';
 import { downloadRemoteFileWithLimits, resolvePluginRemoteArchiveMaxBytes } from '@/plugins/discovery/remote/fetch';
 import { canonicalizeRemotePluginArchiveUrl, isRemotePluginArchiveLocator } from '@/plugins/store/install/trustIdentity';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { DaemonPluginChangePreparationError } from './changeService';
 
 function readRemoteArchiveUrl(locator: string): string | null {
   if (!isRemotePluginArchiveLocator(locator)) return null;
@@ -42,7 +43,13 @@ export async function materializeArchive(params: Readonly<{
   }
 
   const sourcePath = expandHomeDirPath(params.locator.trim());
-  const sourceStat = await lstat(sourcePath);
+  const sourceStat = await lstat(sourcePath).catch((cause: unknown) => {
+    params.signal?.throwIfAborted();
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {
+      throw new DaemonPluginChangePreparationError('plugin_source_unavailable', 'The local plugin archive is no longer available', { cause });
+    }
+    throw cause;
+  });
   if ((!sourceStat.isFile() && !sourceStat.isSymbolicLink()) || (maximumBytes !== null && sourceStat.size > maximumBytes)) {
     throw new Error(`Local plugin archive exceeds the configured size limit (${maximumBytes} bytes) or is not a file`);
   }
