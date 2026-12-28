@@ -117,6 +117,8 @@ import { createActionOperationRunner } from '../../../../../cli/src/daemon/actio
 import { createActionOperationStore } from '../../../../../cli/src/daemon/actionOperations/actionOperationStore';
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { buildReviewCommentsOutboundMessage } from '@happier-dev/protocol/messages/structured/reviewCommentsInput';
+import { resolveSubagentLaunchStructuredSend } from '@happier-dev/protocol/messages/structured/subagentLaunchV1';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocCollaborationActionOutputSchemasV1,
     DocEditAcceptTransportInputV1Schema, DocEditDeclineTransportInputV1Schema,
@@ -11859,7 +11861,7 @@ describe('plugin-surface action branch selection', () => {
         } finally { await activation.composition.unload(); show.mockRestore(); hide.mockRestore(); }
     });
 
-    it.each(['catalog', 'reference', 'denied', 'stale', 'wrong-row', 'machine-missing'] as const)('admits Account client message menu context and keeps reference refusals at dispatch (%s)', async entry => {
+    it.each(['catalog', 'reference', 'review', 'routed', 'denied', 'stale', 'wrong-row', 'machine-missing'] as const)('admits Account client message menu context and keeps reference refusals at dispatch (%s)', async entry => {
         const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
         const previousScope = getStorage().getState().profileScope;
@@ -11881,14 +11883,25 @@ describe('plugin-surface action branch selection', () => {
         const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
         const { SessionMessageV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
         const session = createSessionFixture({ id: reference.sessionId, encryptionMode: 'plain' });
+        const outbound = entry === 'review'
+            ? buildReviewCommentsOutboundMessage({ sessionId: reference.sessionId, drafts: [],
+                additionalMessage: 'Please check this. '.repeat(2_000) })
+            : entry === 'routed' ? resolveSubagentLaunchStructuredSend({
+                kind: 'agent_team_create', teamId: 'qa-team', description: 'Coordinate QA work.',
+            }) : null;
+        const role = outbound ? 'user' : 'agent';
+        const expectedText = outbound?.displayText ?? 'Selected answer';
+        const available = entry === 'catalog' || entry === 'reference' || outbound !== null;
         const row = SessionMessageV1Schema.parse({ id: reference.messageId, seq: 1, localId: null, createdAt: 1,
-            messageRole: 'agent', messageActionReference: reference,
-            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Selected answer' } } } });
+            messageRole: role, messageActionReference: reference,
+            content: { t: 'plain', v: { role, content: { type: 'text', text: outbound?.text ?? expectedText },
+                ...(outbound ? { meta: { displayText: outbound.displayText,
+                    ...('metaOverrides' in outbound ? outbound.metaOverrides : outbound.messageMeta) } } : {}) } } });
         network.setHttpResponder(createSessionReadBatchFetchBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path.endsWith('/messages/action-reference/resolve') && entry === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
             if (path.endsWith('/messages/action-reference/resolve')) return Response.json({ status: 'available', message: {
-                sessionId: reference.sessionId, messageId: reference.messageId, observedRevision: reference.observedRevision, seq: 1, messageRole: 'agent',
+                sessionId: reference.sessionId, messageId: reference.messageId, observedRevision: reference.observedRevision, seq: 1, messageRole: role,
             } });
             if (path === '/v2/sessions/message-session') return Response.json(createPlainSessionByIdResponseFixture(session));
             if (path === '/v1/sessions/message-session/messages') return Response.json({ messages: [{ ...row, ...(entry === 'wrong-row' ? { id: 'another-message' } : {}),
@@ -11955,7 +11968,7 @@ describe('plugin-surface action branch selection', () => {
                 const dispatched = await controller.invokeReference({
                     pluginId: CALLER_PLUGIN_ID, localId: activation.action.id,
                 }, {});
-                if (entry === 'reference') {
+                if (available) {
                     expect(dispatched).toMatchObject({ kind: 'settled', outcome: { ok: true, result: {} } });
                 } else {
                     expect(dispatched).toMatchObject({ kind: 'settled', outcome: {
@@ -11963,10 +11976,10 @@ describe('plugin-surface action branch selection', () => {
                     } });
                 }
             }
-            if (entry === 'catalog' || entry === 'reference') {
+            if (available) {
                 expect(handlerEntered).toBe(true);
                 expect(receivedMessage).toMatchObject({ sessionId: reference.sessionId, messageId: reference.messageId,
-                    observedRevision: reference.observedRevision, visibleText: 'Selected answer' });
+                    observedRevision: reference.observedRevision, visibleText: expectedText });
                 expect(alert).not.toHaveBeenCalled();
                 expect(network.httpRequests.filter(request => new URL(request.url).pathname === '/v1/sessions/message-session/messages')).toHaveLength(1);
                 expect(daemonRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)).toHaveLength(0);

@@ -1,4 +1,5 @@
 import { normalizeRawMessage } from '../raw/index.js';
+import { readMessageDisplayText } from './messageDisplayText.js';
 import { readUnsupportedContentMeta } from './unsupportedContentMeta.js';
 import { MESSAGE_ACTION_VISIBLE_TEXT_MAX_UTF8_BYTES, MessageActionDurableResolutionV1Schema, MessageActionReferenceV1Schema, projectMessageActionProvenanceCategoryV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -48,12 +49,15 @@ function resolveTextSnapshot(params: Readonly<{
     params.currentMessage.messageId, null, 0, params.currentMessage.decryptedContent,
     { seq: params.currentMessage.seq, messageRole: params.role },
   );
-  const visibleText = content?.type === 'text' && typeof content.text === 'string'
+  const text = content?.type === 'text' && typeof content.text === 'string'
     ? content.text
     : normalized?.role === params.role && !readUnsupportedContentMeta(normalized.meta) && !normalized.structuredPresentation
       ? normalized.role === 'user' ? normalized.content.text
         : normalized.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n')
       : null;
+  const visibleText = text !== null && params.role === 'user'
+    ? readMessageDisplayText({ text, displayText: readRecord(decrypted?.meta)?.displayText })
+    : text;
   if (
     visibleText === null
     || (content?.type !== 'text' && visibleText.length === 0)
