@@ -46,7 +46,7 @@ import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/execut
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentProviderTeardownContentV1Schema, DeploymentPlatformContentV1Schema, OwnServerDeploymentInputBasisV1Schema, DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { canTransitionDeploymentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentProviderTeardownContentV1Schema, DeploymentPlatformContentV1Schema, OwnServerDeploymentInputBasisV1Schema, DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { projectDeploymentReceiptFactsV1, readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { ArtifactJsonUpdateHttpInputV1Schema, DeploymentTransitionInputV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
@@ -233,16 +233,19 @@ async function saveHomeProfileFixture(serverUrl: string): Promise<void> {
     } });
 }
 
-const stageLogWriteBoundary = vi.hoisted(() => ({ diskFull: false }));
+const stageLogWriteBoundary = vi.hoisted(() => ({ diskFull: false, onBuildOutput: undefined as (() => void) | undefined }));
 vi.mock('node:fs', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs')>();
     return { ...actual, writeSync: (...args: Parameters<typeof actual.writeSync>) => {
         const data: unknown = args[1];
-        if (stageLogWriteBoundary.diskFull && typeof data === 'object' && data !== null && data instanceof Uint8Array
-            && Buffer.from(data).includes('controller build stdout')) {
+        const isBuildOutput = (stageLogWriteBoundary.diskFull || stageLogWriteBoundary.onBuildOutput)
+            && data instanceof Uint8Array && Buffer.from(data).includes('controller build stdout');
+        if (isBuildOutput && stageLogWriteBoundary.diskFull) {
             throw Object.assign(new Error('Stage log disk is full'), { code: 'ENOSPC' });
         }
-        return Reflect.apply(actual.writeSync, actual, args);
+        const written = Reflect.apply(actual.writeSync, actual, args);
+        if (isBuildOutput) stageLogWriteBoundary.onBuildOutput?.();
+        return written;
     } };
 });
 
@@ -2041,6 +2044,7 @@ describe('installed deployment storage and target composition', () => {
                     targetSchema: { type: 'object', properties: {}, additionalProperties: false },
                     linkSchema: { type: 'object', properties: {}, additionalProperties: false }, nativeSelectorSchema: selector,
                     ...(scenario === 'teardown with data target' ? { role: 'data' } : { role: 'runtime',
+                        ...(pagesBuildProgress ? { statusIntervalMs: 10 } : {}),
                         ...(assignedDomain ? { generatedDomains: true } : {}),
                         actions: { inspect: 'inspect', link: 'link', deploy: 'deploy', observe: 'observe', uploadDeploy: 'upload-deploy',
                             ...(retainedTraffic ? { promote: 'promote', rollback: 'rollback' } : {}),
@@ -2065,10 +2069,8 @@ describe('installed deployment storage and target composition', () => {
                 export function readBackgroundProbe() { return backgroundProbe; }
                 export function waitForBackgroundCompletion() { return backgroundCompletion; }
                 ${pagesBuildProgress ? `
-                const buildOutputWritten = Promise.withResolvers();
-                const releaseUpload = Promise.withResolvers();
-                export function waitForBuildOutput() { return buildOutputWritten.promise; }
-                export function finishUpload() { releaseUpload.resolve(); }
+                const releaseBuild = Promise.withResolvers();
+                export function finishBuild() { releaseBuild.resolve(); }
                 ` : ''}
                 export function readObservationCount() { return observationCount; }
                 export function readRuntimeWatchCounts() { return { opened: runtimeWatchCount, disposed: runtimeWatchDisposals }; }
@@ -2104,6 +2106,10 @@ describe('installed deployment storage and target composition', () => {
                         sourceRevision: input.providerDeploymentId, text: 'Next live line\\n', nextCursor: null, truncated: true } };
                     return ${followOnly ? `{ kind: 'unavailable', reason: 'follow_only' }` : `{ kind: 'page', page: {
                         sourceRevision: input.providerDeploymentId, text: 'Runtime ready\\n', truncated: true, nextCursor: null } }`};` : ''}
+                    ${pagesBuildProgress && role === 'observe' ? `if (input.providerDeploymentId !== 'provider-deployment')
+                        throw new Error('Expected the deployment accepted by the Pages upload');
+                    return { v: 1, state: 'succeeded', observedAtMs: Date.now(),
+                        providerDeploymentId: input.providerDeploymentId, urls: ['https://app.example.test'] };` : ''}
                     ${backgroundObservation && role === 'observe' ? `if (++observationCount === 1) return {
                         v: 1, state: 'queued', providerDeploymentId: 'existing-provider-deployment', observedAtMs: 2 };` : ''}
                     ${scenario === 'terminal provider receipt observe' && role === 'observe' ? `return {
@@ -2130,15 +2136,17 @@ describe('installed deployment storage and target composition', () => {
                     ${controllerBuildOutput && role === 'uploadDeploy' ? `
                     const tool = await context.services.exec.systemTools.resolve({ toolId: 'build-fixture', purpose: 'Reproduce controller build output' });
                     const child = await context.services.exec.spawn({ executable: tool.executable, cwd: ${JSON.stringify(configuration.happyHomeDir)},
-                        args: ['-c', 'alias.controller-build=!echo controller build stdout; echo "${controllerBuildFailure ? '[ERROR] Missing entry-point to Worker script' : 'controller build stderr'}" >&2; exit ${controllerBuildFailure ? 1 : 0}', 'controller-build'] },
+                        args: ['-c', 'alias.controller-build=!echo controller build stdout; echo "${controllerBuildFailure ? '[ERROR] Missing entry-point to Worker script' : 'controller build stderr'}" >&2; ${pagesBuildProgress ? 'read -r release || exit 1; ' : ''}exit ${controllerBuildFailure ? 1 : 0}', 'controller-build'] },
                         { outputDelivery: 'invocation', signal: context.signal });
-                    try { const result = await child.wait();
+                    try {
+                        ${pagesBuildProgress ? `await releaseBuild.promise;
+                        await child.write(Buffer.from('continue\\n'));
+                        await child.closeStdin();` : ''}
+                        const result = await child.wait();
                         if (result.termination.observed.kind !== 'exit' || result.termination.observed.exitCode !== ${controllerBuildFailure ? 1 : 0})
                             throw new Error('Unexpected build fixture termination');
                     } finally { await child.dispose(); }
-                    ${pagesBuildProgress ? `buildOutputWritten.resolve();
-                    await releaseUpload.promise;
-                    return { v: 1, state: 'queued', observedAtMs: Date.now(), providerDeploymentId: 'provider-deployment' };` : ''}
+                    ${pagesBuildProgress ? `return { v: 1, state: 'queued', observedAtMs: Date.now(), providerDeploymentId: 'provider-deployment' };` : ''}
                     ${controllerBuildFailure ? `throw new PluginError({ code: 'deployment_failed', details: { phase: 'build' } });` : ''}
                     ` : ''}
                     ${roleFails ? `throw new PluginError({ code: '${roleErrorCode}', details: ${JSON.stringify(sourceAdmissionFailure ? sourceAdmission : { phase: 'send' })} });` : `return {v:1,state:'succeeded',providerDeploymentId:'${role === 'observe' ? 'existing-provider-deployment' : 'provider-deployment'}',observedAtMs:1,steps:[{id:'build',label:'Provider build',state:'succeeded',streamRef:'masked-provider-stream'}],urls:['https://app.example.test']};`}
@@ -2189,8 +2197,12 @@ describe('installed deployment storage and target composition', () => {
             if (scenario === 'teardown with data target') row.targetLink.role = 'data';
             row.targetLink.targetKind = targetKind; row.targetLink.machines = []; row.targetLink.members = [];
             row.targetLink.createdByAccountId = 'owner';
+            if (pagesBuildProgress) {
+                row.targetLink.state = 'configured';
+                delete row.targetLink.activeDeploymentId;
+            }
             // Unlike upload, a daemon-hosted observer uses the target's admitted installation.
-            if (scenario === 'compact repository missing SCM provider' || scenario === 'retained receipt observe' || backgroundObservation || retainedTraffic || providerTeardown) Object.assign(row.targetLink,
+            if (scenario === 'compact repository missing SCM provider' || scenario === 'retained receipt observe' || backgroundObservation || pagesBuildProgress || retainedTraffic || providerTeardown) Object.assign(row.targetLink,
                 { machineId: 'machine-a', installationId: 'installation-a' });
             row.content = { credentialPrincipal: { kind: 'account', accountId: 'owner',
                 purpose: { consumer: { pluginId, localId: 'link' }, purpose: 'manage' },
@@ -3498,6 +3510,12 @@ describe('installed deployment storage and target composition', () => {
                     }
                     settling = false;
                     const transition = DeploymentTransitionInputV1Schema.parse(request.data);
+                    if (pagesBuildProgress) {
+                        expect(transition.expectedRevision).toBe(receipt.revision);
+                        if (!canTransitionDeploymentV1(receipt.state, transition.state)) {
+                            return { status: 409, data: { ok: false, error: 'deployment_conflict' } };
+                        }
+                    }
                     // The Home transition owner refuses the captured Link revision after another activation.
                     if (settlementObservationRefused || settlementPointerChanged
                         && transition.expectedTargetLinkRevision !== row.targetLink.revision)
@@ -3524,6 +3542,7 @@ describe('installed deployment storage and target composition', () => {
                         expect(transition.actionOperationId).toBe('platform-operation');
                         expect(transition.machineId).toBe('machine-a');
                         receipt.state = transition.state;
+                        if (pagesBuildProgress && transition.state === 'succeeded') receipt.settledAtMs = Date.now();
                         receipt.revision++;
                         receipt.contentHeaderVersion = transition.contentUpdate.expectedHeaderVersion + 1;
                         receipt.contentBodyVersion = transition.contentUpdate.expectedBodyVersion + 1;
@@ -4037,17 +4056,23 @@ describe('installed deployment storage and target composition', () => {
             stageLogWriteBoundary.diskFull = controllerLogWriteFailure;
             const logContext = { ...ownerContext, surface: 'cli' as const, authority: 'present_user' as const,
                 actionCaller: { kind: 'host' as const }, runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home' };
+            const buildOutputWritten = Promise.withResolvers<void>();
+            if (pagesBuildProgress) stageLogWriteBoundary.onBuildOutput = buildOutputWritten.resolve;
             const running = invokeRoot();
             if (pagesBuildProgress) {
                 const module = runtime.modulesByPluginId.get(pluginId);
-                if (typeof module?.waitForBuildOutput !== 'function' || typeof module?.finishUpload !== 'function')
+                if (typeof module?.finishBuild !== 'function')
                     throw new Error('Expected the Pages upload fixture');
                 try {
                     const reachedBuild = await Promise.race([
-                        Promise.resolve(module.waitForBuildOutput()).then(() => true),
+                        buildOutputWritten.promise.then(() => true),
                         running.then(() => false),
                     ]);
                     expect(reachedBuild, JSON.stringify(reachedBuild ? undefined : await running)).toBe(true);
+                    const waitSignal = AbortSignal.timeout(10);
+                    await expect(operations.handlers.getV2({ operationId: receipt.actionOperationId, waitForTerminal: true },
+                        { signal: waitSignal })).rejects.toMatchObject({ message: 'Operation observation disconnected' });
+                    expect(receipt.state).toBe('running');
                     expect.soft(uploadProgress.map(progress => progress.steps.map(({ id, label, state }) => ({ id, label, state })))).toEqual([
                         [{ id: 'source', label: 'Clone', state: 'running' }, { id: 'build', label: 'Build', state: 'pending' }],
                         [{ id: 'source', label: 'Clone', state: 'succeeded' }, { id: 'build', label: 'Build', state: 'running' }],
@@ -4065,11 +4090,17 @@ describe('installed deployment storage and target composition', () => {
                         } } } });
                     }
                 } finally {
-                    module.finishUpload();
+                    stageLogWriteBoundary.onBuildOutput = undefined;
+                    module.finishBuild();
                     await running;
                 }
             }
             const result = await running;
+            if (pagesBuildProgress) {
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'pending' } });
+                await expect(operations.runner.waitForCompletion({ accountId: 'owner', machineId: 'machine-a' },
+                    receipt.actionOperationId)).resolves.toMatchObject({ state: 'succeeded', result: { state: 'succeeded' } });
+            }
             if (scenario === 'receipt Home unavailable') {
                 expect(reserved).toBe(true);
                 expect(result).toMatchObject({
@@ -4103,7 +4134,10 @@ describe('installed deployment storage and target composition', () => {
                 if (controllerBuildFailure) expect(persisted.platform.observation).not.toHaveProperty('providerDeploymentId');
                 else expect(persisted.platform.observation.providerDeploymentId).toBe('provider-deployment');
                 if (pagesBuildProgress) {
-                    expect.soft(receipt.state).toBe('queued');
+                    expect.soft(receipt.state).toBe('succeeded');
+                    expect.soft(uploadProgress.at(-1)?.platform.observation).toMatchObject({
+                        state: 'queued', providerDeploymentId: 'provider-deployment',
+                    });
                     expect.soft(persisted.steps).toEqual([
                         expect.objectContaining({ id: 'source', state: 'succeeded' }),
                         expect.objectContaining({ id: 'build', state: 'succeeded', settledAtMs: expect.any(Number) }),
@@ -4143,7 +4177,8 @@ describe('installed deployment storage and target composition', () => {
                     text: expect.stringContaining('controller build stdout\n'),
                 } } } });
                 expect(JSON.stringify(page)).toContain(controllerBuildFailure ? '[ERROR] Missing entry-point to Worker script\\n' : 'controller build stderr\\n');
-                expect(childInvocations).toBe(1);
+                // Pages uploads once, then observes the returned deployment once, even after the caller disconnects.
+                expect(childInvocations).toBe(pagesBuildProgress ? 2 : 1);
                 expect(providerSends).toBe(0);
                 return;
             }

@@ -481,9 +481,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         const observed = providerRefusal
             ? receiptFailureContent(observedReceiptContent(content, observation), providerRefusal, 'observe')
             : observedReceiptContent(content, observation);
-        // Observation records provider progress without reclaiming an unknown receipt's released effect slot.
-        const state = receipt.deployment.state === 'outcome_unknown' && deploymentInProgressStates().includes(observation.state)
-            ? receipt.deployment.state : observation.state;
+        // Provider progress can arrive behind the controller's recorded build or after Home released the effect slot.
+        const currentState = receipt.deployment.state;
+        const retainsCurrentState = currentState === 'running' && observation.state === 'queued'
+            || currentState === 'outcome_unknown' && deploymentInProgressStates().includes(observation.state);
+        const state = retainsCurrentState ? currentState : observation.state;
         // A provider's read timestamp is liveness, not new receipt content.
         if (receipt.deployment.state === state && sameStrictJsonValue(
             { ...content.platform.observation, observedAtMs: 0 }, { ...observed.platform.observation, observedAtMs: 0 })
