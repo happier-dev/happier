@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "Состояние записи недоступно.",
   "plugins.database.catalogue.connections": "Подключения",
   "plugins.database.catalogue.description": "Сохранённые подключения и запросы, сохранённые для них.",
+  "plugins.database.catalogue.discoveryUnavailable": "Не удалось прочитать некоторые подключения к базам данных.",
   "plugins.database.catalogue.empty": "Нет сохранённых подключений",
   "plugins.database.catalogue.emptyDetail": "Подключите базу, чтобы просматривать таблицы, выполнять SQL и следить за производительностью.",
   "plugins.database.catalogue.emptyDetailTeams": "Подключите базу или выберите команду выше, чтобы увидеть, чем она с вами делится.",

@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "L’estat de la captura no està disponible.",
   "plugins.database.catalogue.connections": "Connexions",
   "plugins.database.catalogue.description": "Connexions desades i les consultes desades per a cadascuna.",
+  "plugins.database.catalogue.discoveryUnavailable": "No s’han pogut llegir algunes connexions a bases de dades.",
   "plugins.database.catalogue.empty": "No hi ha connexions desades",
   "plugins.database.catalogue.emptyDetail": "Connecta’n una per explorar-ne les taules, executar SQL i veure com rendeix.",
   "plugins.database.catalogue.emptyDetailTeams": "Connecta’n una o tria un equip a dalt per veure què comparteix amb tu.",

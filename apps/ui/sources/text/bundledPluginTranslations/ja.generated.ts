@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "キャプチャの状態を取得できません。",
   "plugins.database.catalogue.connections": "接続",
   "plugins.database.catalogue.description": "保存済みの接続と、それに対して保存されたクエリです。",
+  "plugins.database.catalogue.discoveryUnavailable": "一部のデータベース接続を読み込めませんでした。",
   "plugins.database.catalogue.empty": "保存済みの接続はありません",
   "plugins.database.catalogue.emptyDetail": "接続すると、テーブルの閲覧、SQL の実行、パフォーマンスの確認ができます。",
   "plugins.database.catalogue.emptyDetailTeams": "接続するか、上でチームを選ぶと、共有されているものが表示されます。",

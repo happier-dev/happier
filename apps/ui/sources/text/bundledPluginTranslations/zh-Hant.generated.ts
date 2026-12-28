@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "無法取得擷取狀態。",
   "plugins.database.catalogue.connections": "連線",
   "plugins.database.catalogue.description": "已儲存的連線，以及針對它們儲存的查詢。",
+  "plugins.database.catalogue.discoveryUnavailable": "無法讀取部分資料庫連線。",
   "plugins.database.catalogue.empty": "沒有已儲存的連線",
   "plugins.database.catalogue.emptyDetail": "連線一個資料庫，即可瀏覽資料表、執行 SQL 並查看效能。",
   "plugins.database.catalogue.emptyDetailTeams": "連線一個資料庫，或在上方選擇團隊以查看其與你共用的內容。",

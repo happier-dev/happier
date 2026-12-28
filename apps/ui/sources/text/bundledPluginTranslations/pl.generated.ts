@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "Stan rejestrowania jest niedostępny.",
   "plugins.database.catalogue.connections": "Połączenia",
   "plugins.database.catalogue.description": "Zapisane połączenia i zapytania zapisane dla nich.",
+  "plugins.database.catalogue.discoveryUnavailable": "Nie udało się odczytać niektórych połączeń z bazami danych.",
   "plugins.database.catalogue.empty": "Brak zapisanych połączeń",
   "plugins.database.catalogue.emptyDetail": "Połącz bazę, aby przeglądać tabele, uruchamiać SQL i sprawdzać wydajność.",
   "plugins.database.catalogue.emptyDetailTeams": "Połącz jedną albo wybierz zespół powyżej, aby zobaczyć, co ci udostępnia.",
