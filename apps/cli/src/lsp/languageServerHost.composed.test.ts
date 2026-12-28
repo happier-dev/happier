@@ -35,6 +35,25 @@ vi.mock('node:fs/promises', async () => {
     // The workspace source reads a regular file through an opened handle: gate that open.
     return { ...actual, readFile: vi.fn(actual.readFile), open: vi.fn(actual.open) };
 });
+const closeWriteFailure = vi.hoisted(() => ({ onClose: undefined as ((params: unknown) => void) | undefined }));
+// Fail the real transport write after the edits have settled, keeping the process owner intact.
+vi.mock('@/plugins/runtime/exec/jsonRpc', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/plugins/runtime/exec/jsonRpc')>();
+    return { ...actual, createJsonRpcProcessClient: (params: Parameters<typeof actual.createJsonRpcProcessClient>[0]) =>
+        actual.createJsonRpcProcessClient({ ...params, async write(frame) {
+            if (closeWriteFailure.onClose) {
+                const text = typeof frame === 'string' ? frame : Buffer.from(frame).toString('utf8');
+                const body = text.slice(text.indexOf('\r\n\r\n') + 4);
+                const message = JSON.parse(body);
+                if (message.method === 'textDocument/didClose') {
+                    closeWriteFailure.onClose(message.params);
+                    throw new Error('Language server transport closed');
+                }
+            }
+            await params.write(frame);
+        } }),
+    };
+});
 function fixtureProjectChecker(rootPath: string, scenario: string, count?: number) {
     return createLanguageServerProjectChecker({ async acquireExec(input) {
         // Executable resolution is the OS boundary; the actual process owner,
@@ -745,20 +764,23 @@ describe('language intelligence composed host', () => {
             }
         });
     });
-    it('undoes direct edits then command edits on the same file and a source move through the restore Action', async () => {
+    it('undoes direct edits then command edits and a source move even if the last document close fails', async () => {
         await withTempDir('happier-lsp-command-undo-', async rootPath => {
             await writeFile(join(rootPath, 'a.ts'), 'old');
             await writeFile(join(rootPath, 'b.ts'), 'old');
             const f = await fixture(rootPath, 1, { semanticEdits: true, commandDirectEdits: true });
+            const failedCloses: unknown[] = [];
             try {
                 const listed = DaemonLspQueryResponseSchema.parse(await f.query('codeActions', 'a.ts', { text: 'disk', position: { line: 0, character: 0 } }));
                 if (listed.status !== 'ok' || listed.kind !== 'codeActions') throw new Error('Expected code actions');
+                closeWriteFailure.onClose = params => { failedCloses.push(params); };
                 const outcome = await f.executor.execute('code.codeAction.apply', { machineId: 'machine', rootPath, path: 'a.ts',
                     operation: { kind: 'codeAction', action: listed.actions[0], expectedHash: listed.fileHash! },
                 }, { surface: 'ui', authority: 'present_user' });
                 if (!outcome.ok) throw new Error('Code action failed');
                 const applied = DaemonLspApplyResponseSchema.parse(outcome.result);
                 if (!('ok' in applied) || !applied.ok) throw new Error('Expected writer receipts');
+                expect(failedCloses).toEqual([{ textDocument: { uri: pathToFileURL(join(rootPath, 'a.ts')).href } }]);
                 expect(applied.results.map(result => result.path)).toEqual(['b.ts', 'a.ts', 'b.ts']);
                 expect(await readFile(join(rootPath, 'b.ts'), 'utf8')).toBe('fixed');
                 expect(await readFile(join(rootPath, 'moved.ts'), 'utf8')).toBe('old');
@@ -768,7 +790,7 @@ describe('language intelligence composed host', () => {
                 expect(await readFile(join(rootPath, 'a.ts'), 'utf8')).toBe('old');
                 expect(await readFile(join(rootPath, 'b.ts'), 'utf8')).toBe('old');
                 await expect(readFile(join(rootPath, 'moved.ts'))).rejects.toMatchObject({ code: 'ENOENT' });
-            } finally { await f.host.dispose(); }
+            } finally { closeWriteFailure.onClose = undefined; await f.host.dispose(); }
         });
     });
     it.runIf(process.platform === 'linux')('preserves truncation and refuses the native command edit when valid receipt paths exceed the reply budget', async () => {

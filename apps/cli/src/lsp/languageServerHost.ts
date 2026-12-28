@@ -185,6 +185,15 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
             if (hosted.closing === closing) hosted.closing = undefined;
         }
     }
+    async function closeTransientDocuments(documents: ReadonlyArray<{ id: string; session: ServerSession; path: string }>): Promise<void> {
+        await Promise.all(documents.map(async ({ id, session, path }) => {
+            try {
+                await closeDocument(id, session, path);
+            } catch (error) {
+                logger.debug('[LSP] Transient cleanup failed', { error });
+            }
+        }));
+    }
     function localPath(session: ServerSession, root: RootState, path: string): string {
         const absolute = resolveWorkspacePath({ rootPath: root.path, platform }, path);
         const local = relative(session.workspaceRoot, absolute).replaceAll('\\', '/');
@@ -575,12 +584,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 return errorResponse(error);
             }
             finally {
-                await Promise.all(transient.map(async ({ id, session, path }) => { try {
-                    await closeDocument(id, session, path);
-                }
-                catch (error) {
-                    logger.debug('[LSP] Transient cleanup failed', { error });
-                } }));
+                await closeTransientDocuments(transient);
             }
         },
         async apply(input, context) {
@@ -697,7 +701,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 if (results.length) return { ok: true, results: [...results, { path: input.path, status: 'failed', reason: context?.signal?.aborted ? 'cancelled' : error instanceof LanguageServerSessionError ? error.code : 'request_failed' }], ...(context?.signal?.aborted ? { cancelled: [input.path] } : {}) };
                 return errorResponse(error);
             } finally {
-                await Promise.all(retained.map(({ id, session, path }) => closeDocument(id, session, path)));
+                await closeTransientDocuments(retained);
             }
         },
         async watch(input, context) {
