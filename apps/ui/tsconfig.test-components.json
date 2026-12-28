@@ -6186,6 +6186,7 @@
     "sources/components/ui/markdown/editor/RichMarkdownEditorPanel.ready.web.test.tsx",
     "sources/components/ui/markdown/editor/RichMarkdownEditorPanel.test.tsx",
     "sources/components/ui/markdown/editor/RichMarkdownEditorPanel.transitionRef.test.tsx",
+    "sources/components/ui/markdown/editor/bridge/__tests__/markdownSurvival.test.ts",
     "sources/components/ui/markdown/editor/bridge/__tests__/tiptapWebViewBundle.generated.test.ts",
     "sources/components/ui/markdown/editor/bridge/__tests__/tiptapWebViewEntry.commandPayload.test.ts",
     "sources/components/ui/markdown/editor/bridge/__tests__/tiptapWebViewEntry.find.test.ts",
