@@ -6,6 +6,7 @@ import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { isVoiceAgentNotFoundError } from '@/voice/agent/voiceAgentErrorGuards';
 import { readPersistedVoiceConversationRuntimeState } from '@/voice/binding/voiceConversationBindingPersistence';
+import { readPersistentVoiceTranscriptEpoch } from '@/voice/persistence/voiceTranscriptMemory';
 import {
   sessionExecutionRunGet,
   sessionExecutionRunList,
@@ -36,7 +37,7 @@ export function createVoiceRunRecovery(
   appendAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
   commit: (sessionId: string) => Promise<string>;
   ensureRunning: (sessionId: string) => Promise<void>;
-  replaceEndedRun: (sessionId: string) => Promise<void>;
+  reconcileRunForRetry: (sessionId: string) => Promise<void>;
   getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
   isActive: (sessionId: string) => boolean;
   resetCachedHandle: (sessionId: string) => void;
@@ -81,12 +82,17 @@ export function createVoiceRunRecovery(
     args.onHandleChanged?.(sessionId, undefined);
   };
 
-  /** For Retry: a kept Run that ended meanwhile is started again like any other, Session included. One that still runs is kept. */
-  const replaceEndedRun = async (sessionId: string): Promise<void> => {
+  const reconcileRunForRetry = async (sessionId: string): Promise<void> => {
     const handle = args.voiceAgentBySessionId.get(sessionId);
-    if (!handle || await readVoiceRunState({ accountLifetime: handle.accountLifetime, rpcSessionId: handle.rpcSessionId,
-      runId: handle.voiceAgentId, signal: handle.signal }) === 'running') return;
-    if (args.voiceAgentBySessionId.get(sessionId) === handle) resetCachedHandle(sessionId);
+    if (!handle) return;
+    const { accountLifetime, signal } = handle;
+    const [transcriptEpoch, state] = await Promise.all([
+      readPersistentVoiceTranscriptEpoch({ accountLifetime, signal }),
+      readVoiceRunState({ accountLifetime, signal, rpcSessionId: handle.rpcSessionId, runId: handle.voiceAgentId }),
+    ]);
+    if (transcriptEpoch === handle.transcriptEpoch && state === 'running') return;
+    if (args.voiceAgentBySessionId.get(sessionId) !== handle) return;
+    resetCachedHandle(sessionId);
     await getVoiceAgentHandle(sessionId);
   };
 
@@ -342,7 +348,7 @@ export function createVoiceRunRecovery(
     ensureRunning: async (sessionId: string) => {
       await getVoiceAgentHandle(sessionId);
     },
-    replaceEndedRun,
+    reconcileRunForRetry,
     getVoiceAgentHandle,
     isActive: (sessionId: string) => args.voiceAgentBySessionId.has(sessionId),
     resetCachedHandle,

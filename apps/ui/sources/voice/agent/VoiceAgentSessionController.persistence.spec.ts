@@ -66,6 +66,7 @@ const publishedSessionIds = new Set<string>();
 let sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
 const purposes = createConnectedPurposeCatalogHttpBoundary();
 const transcriptMemory = createAccountKvHttpFixture();
+let refuseTranscriptMemoryRead = false;
 let runActionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHttpBoundaries>> = [];
 let offlineRunReadMachineId: string | undefined;
 const refusedRunReadMachines: string[] = [];
@@ -77,7 +78,7 @@ let resumeCountAtRunReadRefusal = 0;
 let daemonStreamSequence = 0;
 const daemonStart = vi.fn(async (params?: any) => ({ ok: true, runId: params?.runId ?? 'run_1', created: !params?.runId }));
 const daemonTurn = vi.fn(async () => ({ assistantText: 'ok', actions: [] }));
-const daemonStreamStart = vi.fn(() => ({ streamId: `turn-${++daemonStreamSequence}` }));
+const daemonStreamStart = vi.fn((_request: unknown) => ({ streamId: `turn-${++daemonStreamSequence}` }));
 const daemonCommit = vi.fn(async () => ({ commitText: 'commit' }));
 const daemonWelcome = vi.fn(async () => ({ assistantText: '' }));
 const readSessions = vi.fn(async () => {});
@@ -260,6 +261,9 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
     const response = await boundary.handle(new URL(String(input)), init);
     if (response) return response;
   }
+  if (refuseTranscriptMemoryRead && url.pathname === '/v1/kv/bulk') {
+    return Response.json({ error: 'service_unavailable' }, { status: 503 });
+  }
   const memoryResponse = await transcriptMemory.handleFetch(input, init);
   if (memoryResponse) return memoryResponse;
   const purposeResponse = await purposes.handle(input, init);
@@ -362,7 +366,7 @@ installDisconnectedServerSocketBoundary((socket) => {
             runId: admission.runId, resume: admission.resume }) };
         }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
-          return { ok: true, result: daemonStreamStart() };
+          return { ok: true, result: daemonStreamStart(request.params) };
         }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
           const reply = await daemonTurn();
@@ -574,6 +578,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
   });
 
   beforeEach(async () => {
+    refuseTranscriptMemoryRead = false;
     transcriptMemory.reset();
     await transcriptMemory.handleFetch('https://voice-persistence.example.test/v1/kv', { method: 'POST',
       body: JSON.stringify({ mutations: [{ key: VOICE_TRANSCRIPT_MEMORY_KEY, version: -1,
@@ -698,6 +703,79 @@ describe('VoiceExecutionTransport (persistence)', () => {
       resumeHandle: expect.objectContaining({ kind: 'provider_session.v1', providerSessionId: 'vs_1' }),
       transcriptContractVersion: 2,
     });
+  });
+
+  it.each([false, true])('retries a failed Voice call with the Account conversation period (Forget on another device: %s)', async forget => {
+    if (!forget) {
+      state.settings.voice.providers.local_conversation.config.agent.resumabilityMode = 'provider_resume';
+      // Start would retire the running Run on this carrier, which has no transcript-source support.
+      delete state.sessions.sys_voice.metadata.agentRuntimeFacetsV1;
+    }
+    const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
+    const { invalidatePersistentVoiceTranscript } = await import('@/voice/persistence/invalidatePersistentVoiceTranscript');
+    const controller = createVoiceExecutionTransport();
+    const sessionId = VOICE_AGENT_GLOBAL_SESSION_ID;
+    const { run: original } = await daemonRunGet();
+    const previous = buildExecutionRunPublicState({ ...original, status: 'running' });
+    const next = buildExecutionRunPublicState({ ...original, runId: 'run_after_forget', resumeHandle: undefined,
+      transcript: { persistenceMode: 'persistent', epoch: 2 } });
+    daemonRunGet.mockImplementation(async (_sessionId, input) => ({ run: input.runId === next.runId ? next : previous }));
+    await controller.ensureRunning(sessionId);
+
+    daemonStreamStart.mockImplementationOnce(() => {
+      throw Object.assign(new Error('Turn refused before delivery'), { rpcErrorCode: 'execution_run_not_allowed' });
+    });
+    await expect(controller.sendTurn(sessionId, 'First attempt')).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+    expect(controller.isActive(sessionId)).toBe(true);
+    if (forget) {
+      // Another device commits the Account KV change without this device's cached Run.
+      expect(await invalidatePersistentVoiceTranscript(storage.getState().settingsScope)).toBe(2);
+      daemonStart.mockResolvedValueOnce({ ok: true, runId: next.runId, created: true });
+    }
+    daemonRunList.mockResolvedValue({ runs: [previous] });
+    const readsBeforeRetry = transcriptMemory.readRequests().length;
+    const startsBeforeRetry = daemonStart.mock.calls.length;
+
+    await controller.reconcileRunForRetry(sessionId);
+    await expect(controller.sendTurn(sessionId, 'Retry')).resolves.toMatchObject({ assistantText: 'ok' });
+    expect(daemonStreamStart).toHaveBeenLastCalledWith(expect.objectContaining({ runId: forget ? next.runId : previous.runId }));
+    expect(readSessionOwnerMetadataView(state.sessions.sys_voice)?.voiceAgentRunV1).toMatchObject({
+      runId: forget ? next.runId : previous.runId, transcriptEpoch: forget ? 2 : 1,
+    });
+    const periodRead = { method: 'POST', path: '/v1/kv/bulk' };
+    // Only a replacement needs Start's own current-period admission read.
+    expect(transcriptMemory.readRequests().slice(readsBeforeRetry)).toEqual(forget ? [periodRead, periodRead] : [periodRead]);
+    if (forget) {
+      expect(daemonStart).toHaveBeenLastCalledWith(expect.objectContaining({ runId: undefined,
+        transcript: { persistenceMode: 'persistent', epoch: 2 } }));
+      expect(daemonStart.mock.lastCall?.[0]?.resumeHandle).toBeUndefined();
+    } else {
+      expect(daemonRunStop).not.toHaveBeenCalled();
+      expect(daemonStart).toHaveBeenCalledTimes(startsBeforeRetry);
+    }
+  });
+
+  it('refuses both retries while the Home cannot report the Account conversation period', async () => {
+    const { VOICE_AGENT_GLOBAL_SESSION_ID: sessionId, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
+    const controller = createVoiceExecutionTransport();
+    await controller.ensureRunning(sessionId);
+    daemonStreamStart.mockImplementationOnce(() => {
+      throw Object.assign(new Error('Turn refused before delivery'), { rpcErrorCode: 'execution_run_not_allowed' });
+    });
+    await expect(controller.sendTurn(sessionId, 'First attempt')).rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+
+    refuseTranscriptMemoryRead = true;
+    const first = await Promise.allSettled([controller.reconcileRunForRetry(sessionId)]);
+    const second = await Promise.allSettled([controller.reconcileRunForRetry(sessionId)]);
+    const refused = { status: 'rejected', reason: expect.objectContaining({ name: 'AccountKvReadUnavailableError' }) };
+    expect([first[0], second[0]]).toEqual([refused, refused]);
+    expect(controller.isActive(sessionId)).toBe(true);
+
+    refuseTranscriptMemoryRead = false;
+    await controller.reconcileRunForRetry(sessionId);
+    await expect(controller.sendTurn(sessionId, 'Retry after reconnect')).resolves.toMatchObject({ assistantText: 'ok' });
+    expect(daemonStreamStart).toHaveBeenLastCalledWith(expect.objectContaining({ runId: 'run_1' }));
+    expect(daemonStart).toHaveBeenCalledTimes(1);
   });
 
   it.each([0, 1])('only reuses a legacy global daemon Run without an epoch in period zero (current period %s)', async epoch => {

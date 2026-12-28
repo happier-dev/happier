@@ -692,8 +692,7 @@ async function ensureLocalConversationBindingForSession(
       ),
       binding?.persistence,
     ]);
-    // The computer may have restarted since the call failed. Listening starts when somebody can take the words.
-    if (failedBefore) await voiceAgentSessions.replaceEndedRun(controlSessionId);
+    if (failedBefore) await voiceAgentSessions.reconcileRunForRetry(controlSessionId);
   } catch (error) {
     if (!localVoicePreparationAttemptGuard.isCurrent(attempt)) {
       return false;
