@@ -1610,6 +1610,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         supportTitle: "支持 Happier 的開發",
         supportBody: "Happier 是獨立開發的開放原始碼專案。如果它對你有幫助，成為支持者能讓專案持續發展。",
         supportAction: "支持 Happier",
+        costsCovered: ({ month, percent }: { month: string; percent: string }) => `${month}：已支應 ${percent} 的成本`,
         notNow: "暫時不要",
         star: "加星",
         starring: "正在加星…",

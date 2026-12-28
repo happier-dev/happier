@@ -200,7 +200,7 @@ export function PlansPromptsPreviewDevSection() {
         title="Preview Supporter Prompt"
         subtitle={t('supporterAsk.supportTitle')}
         icon={icon('heart')}
-        onPress={() => showStarAskCornerPreview({ kind: 'supporter_prompt' })}
+        onPress={() => showStarAskCornerPreview({ kind: 'supporter_prompt', covered: { month: '2026-10', percent: 8 } })}
       />
       <Item
         testID="dev-preview-keep-or-let-go"

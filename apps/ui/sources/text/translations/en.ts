@@ -26916,6 +26916,7 @@ const enSupporterAsk = {
         supportTitle: "Support Happier's development",
         supportBody: "Happier is an open-source app, built independently. If it's useful to you, becoming a Supporter helps keep it going.",
         supportAction: "Support Happier",
+        costsCovered: ({ month, percent }: { month: string; percent: string }) => `${month}: ${percent} of costs covered`,
         notNow: "Not now",
         star: "Star",
         starring: "Starring…",

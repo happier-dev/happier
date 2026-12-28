@@ -1396,6 +1396,7 @@ export const de: TranslationStructure = {
         supportTitle: "Unterstütze die Entwicklung von Happier",
         supportBody: "Happier ist quelloffen und wird unabhängig entwickelt. Wenn es dir hilft, kannst du als Supporter zur Weiterentwicklung beitragen.",
         supportAction: "Happier unterstützen",
+        costsCovered: ({ month, percent }: { month: string; percent: string }) => `${month}: ${percent} der Kosten gedeckt`,
         notNow: "Jetzt nicht",
         star: "Stern geben",
         starring: "Stern wird vergeben…",

@@ -11,6 +11,7 @@ import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, Bil
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { CoveredGauge } from '@/components/plans/CoveredGauge';
 import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
@@ -52,6 +53,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { readCostsCovered, type CostsCovered } from '@/sync/api/supporters/readCostsCovered';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
 import { fetchAccountPlanCheckoutPrice, fetchAccountPlanSwitchEstimate, fetchAccountSupporter } from '@/sync/api/account/apiAccountPlan';
@@ -137,13 +139,28 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const entry = React.useMemo(() => showVoice || !plan.data ? plan
         : { ...plan, data: withoutHostedVoiceAllowance(plan.data) }, [plan, showVoice]);
     const supporterRingVisible = useAccountSupporterRingVisible(props.supporter);
-    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} focused={focused} isOfficialCloud={isOfficialCloud}
+    const costsCovered = useCostsCovered(presented && (props.supporter || paidPlans));
+    return <PlanSupporterBody {...props} entry={entry} costsCovered={costsCovered} paidPlans={paidPlans} focused={focused} isOfficialCloud={isOfficialCloud}
         supporterRingVisible={supporterRingVisible}
         loadSwitchEstimate={fetchAccountPlanSwitchEstimate} loadCheckoutPrice={fetchAccountPlanCheckoutPrice} />;
 });
 
+/** One public read each time the page opens. */
+function useCostsCovered(enabled: boolean): CostsCovered | null {
+    const [covered, setCovered] = React.useState<CostsCovered | null>(null);
+    React.useEffect(() => {
+        if (!enabled) return undefined;
+        let current = true;
+        void readCostsCovered().then((value) => { if (current) setCovered(value); });
+        return () => { current = false; };
+    }, [enabled]);
+    return covered;
+}
+
 export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     entry: AccountPlanEntry;
+    /** Last approved month of `finances.json`; nothing is drawn without one. */
+    costsCovered?: CostsCovered | null;
     supporterRingVisible: boolean;
     loadSwitchEstimate?: typeof fetchAccountPlanSwitchEstimate;
     loadCheckoutPrice?: typeof fetchAccountPlanCheckoutPrice;
@@ -1035,6 +1052,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </ItemGroup>
             ) : null}
 
+            {/* Below every control, so it moves nothing a person may be pressing when the public file answers. */}
+            {props.costsCovered ? (
+                <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.covered}>
+                    <CoveredGauge covered={props.costsCovered} />
+                </View></BareSectionContent></ItemGroup>
+            ) : null}
+
             {paidPlans ? (
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.foot} testID="plan-philosophy-foot">
                     <Text style={styles.trustText} testID="plan-trust-line">{t('planSurface.trustLine')}</Text>
@@ -1344,6 +1368,12 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     // The plans' notes: under the print, on its text edge, a glyph column so the lines share one edge.
+    covered: {
+        width: '100%',
+        maxWidth: 300,
+        paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s16,
+    },
     // The full philosophy closes the page: a quiet paragraph on the page's text edge.
     foot: {
         paddingTop: theme.space.s8,

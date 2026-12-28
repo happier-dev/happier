@@ -125,6 +125,8 @@ function estimate(state: PlansSpecimenState, data: AccountPlanResponseV1) {
     };
 }
 
+const SAMPLE_COSTS_COVERED = { month: '2026-10', percent: 8 } as const;
+
 const refuse = async () => ({ ok: false, errorCode: 'checkout_unavailable', error: 'checkout_unavailable' } as const);
 
 /** A Free person on a Home whose Plus and Team seats take no new subscriptions (plan B "Beta full"). */
@@ -226,5 +228,5 @@ export function PlansSpecimen(props: Readonly<{ state: PlansSpecimenState }>) {
     const actions = React.useMemo(() => ({ ...createDefaultActionExecutor(), execute: refuse, executeConfirmed: refuse }), []);
     const paidPlans = state !== 'selfhosted';
     return <PlanSupporterBody plans={paidPlans} supporter entry={entry} loadSwitchEstimate={loadSwitchEstimate} actions={actions}
-        paidPlans={paidPlans} isOfficialCloud={paidPlans} supporterRingVisible={entry.data.supporterRing} />;
+        paidPlans={paidPlans} isOfficialCloud={paidPlans} supporterRingVisible={entry.data.supporterRing} costsCovered={SAMPLE_COSTS_COVERED} />;
 }

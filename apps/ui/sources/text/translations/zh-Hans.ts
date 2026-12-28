@@ -1631,6 +1631,7 @@ export const zhHans: TranslationStructure = {
         supportTitle: "支持 Happier 的开发",
         supportBody: "Happier 是独立开发的开源项目。如果它对你有帮助，成为支持者可以帮助项目持续发展。",
         supportAction: "支持 Happier",
+        costsCovered: ({ month, percent }: { month: string; percent: string }) => `${month}：已覆盖 ${percent} 的成本`,
         notNow: "暂不",
         star: "点星",
         starring: "正在点星…",

@@ -1615,6 +1615,7 @@ export const ja: TranslationStructure = {
         supportTitle: "Happier の開発を支援する",
         supportBody: "Happier は独立して開発されているオープンソースのプロジェクトです。お役に立っているなら、サポーターになることで開発の継続を支援できます。",
         supportAction: "Happier を支援する",
+        costsCovered: ({ month, percent }: { month: string; percent: string }) => `${month}：費用の${percent}をカバー`,
         notNow: "今はしない",
         star: "スターを付ける",
         starring: "スターを付けています…",

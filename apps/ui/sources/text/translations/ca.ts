@@ -1597,6 +1597,7 @@ export const ca: TranslationStructure = {
         supportTitle: "Dona suport al desenvolupament de Happier",
         supportBody: "Happier és de codi obert i es desenvolupa de manera independent. Si et resulta útil, pots fer-te membre de suport perquè continuï endavant.",
         supportAction: "Dona suport a Happier",
+        costsCovered: ({ month, percent }: { month: string; percent: string }) => `${month}: ${percent} dels costos coberts`,
         notNow: "Ara no",
         star: "Dona una estrella",
         starring: "Donant una estrella…",

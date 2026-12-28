@@ -49,6 +49,7 @@ import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeatu
 
 import { PlanHistoryBody, PlanHistorySection } from './PlanHistorySection';
 import { t } from '@/text';
+import { FINANCES_URL, readCostsCovered } from '@/sync/api/supporters/readCostsCovered';
 import { PlanSupporterScreen } from './PlanSupporterScreen';
 
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
@@ -2198,7 +2199,8 @@ describe('PlanSupporterScreen', () => {
         try {
             await flush();
             expect(planReads).toBe(1);
-            expect(externalReads).toHaveLength(0);
+            // The page itself reads only the public money figures, without a credential; the wall waits for the press.
+            expect(externalReads.splice(0)).toEqual([{ url: 'https://stats.happier.dev/finances.json', authenticated: false }]);
             expect(selfHosted.getTextContent()).toContain('····');
             expect(selfHosted.getTextContent()).toContain('Show supporters');
 
@@ -2209,6 +2211,50 @@ describe('PlanSupporterScreen', () => {
         } finally {
             await selfHosted.unmount();
         }
+    });
+
+    const finances = (months: string[]) => ({
+        schemaVersion: 1, currency: 'USD', months: months.map((month) => ({ month })),
+        goals: [{ id: 'servers', coveredPercent: 61 }, { id: 'everything', coveredPercent: 8 }],
+    });
+
+    it('names the last approved month and its share of costs covered, from one read for every surface that asks', async () => {
+        respond = () => Response.json(freeOnCloud([]));
+        let reads = 0;
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.href === FINANCES_URL) { reads++; return Response.json(finances(['2026-09', '2026-10'])); }
+            return url.pathname === '/v1/account/plan' ? respond() : Response.json({});
+        });
+        // The supporter prompt's own read, still under way while the page opens.
+        const prompt = readCostsCovered();
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('October: 8% of costs covered'));
+        expect(await prompt).toEqual({ month: '2026-10', percent: 8 });
+        expect(reads).toBe(1);
+        await screen.unmount();
+    });
+
+    it.each([
+        ['no approved month', () => Response.json(finances([]))],
+        ['no file', () => new Response('Not found', { status: 404 })],
+        ['a malformed file', () => new Response('<html>')],
+        ['no connection', () => { throw new TypeError('offline'); }],
+    ])('draws no share of costs with %s', async (_name, answer) => {
+        respond = () => Response.json(freeOnCloud([]));
+        let reads = 0;
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.href === FINANCES_URL) { reads++; return answer(); }
+            return url.pathname === '/v1/account/plan' ? respond() : Response.json({});
+        });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        await flush();
+        expect(screen.findAllHostsByTestId('supporter-offer-block').length).toBeGreaterThan(0);
+        expect(reads).toBe(1);
+        expect(screen.findAllHostsByTestId('costs-covered')).toHaveLength(0);
+        await screen.unmount();
     });
 
     it('captions the unowned pass as a preview', async () => {
