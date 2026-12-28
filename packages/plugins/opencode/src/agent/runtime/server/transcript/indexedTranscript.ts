@@ -350,7 +350,6 @@ export function readOpenCodeTranscriptBackwardWindow<TItem>(params: Readonly<{
     if (fit <= 0 || (fittingBytes > remainingBytes && reversedItems.length > 0)) {
       nextIndex = index + 1;
       nextSubIndex = baseSubIndex;
-      truncated = true;
       break;
     }
     if (fittingBytes > remainingBytes) truncated = true;
@@ -359,7 +358,6 @@ export function readOpenCodeTranscriptBackwardWindow<TItem>(params: Readonly<{
     if (fit < availableItems.length) {
       nextIndex = index + 1;
       nextSubIndex = baseSubIndex + fit;
-      truncated = true;
       break;
     }
   }
