@@ -296,6 +296,7 @@ import type { ApprovalStaleReason, ReportApprovalOriginStale } from '../approval
 import type { SessionResumeRequestV1 } from '../sessions/control/sessionResumeRequestV1.js';
 import type { SessionGoalSetRequestV1 } from '../sessions/work/state/sessionWorkStateRpc.js';
 import { WaitActionInputV1Schema } from './specs/wait.js';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from './operations/actionIdsV1.js';
 import { isPlanClientActionId, type PlanClientActionId, type SessionExportInput } from './specs/plans.js';
 import { ActionOperationActionIdV1Schema, ActionOperationActionInputSchemasV1 } from './specs/actionOperations.js';
 import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './executor/actionFailureEnvelope.js';
@@ -9179,9 +9180,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const unwrap = (result: ActionExecuteResult) => result.ok ? result.result : result;
           const result = await executeWaitActionV1(request, {
             operation: async (target, options) => {
-              const observed = await executeHostChild('action.operations.get', {
+              const input = {
                 serverId: target.serverId, machineId: target.machineId, operationId: target.operationId, waitForTerminal: true,
-              }, { ...ctx, ...(options.signal ? { signal: options.signal } : {}) });
+              };
+              const context = { ...ctx, ...(options.signal ? { signal: options.signal } : {}) };
+              const sessionChild = ctx.actionCaller?.kind === 'session' ? ctx.executeOrdinaryChildAction : undefined;
+              const observed = sessionChild
+                ? await executeChild(ACTION_OPERATION_GET_ACTION_ID_V1, input, context, false,
+                  (id, childInput, child) => sessionChild(id, childInput, { actionRequestId: child.actionRequestId, signal: child.signal }))
+                : await executeHostChild(ACTION_OPERATION_GET_ACTION_ID_V1, input, context);
               if (!observed.ok) return observed;
               const response = observed.result;
               if (response && typeof response === 'object' && 'kind' in response && response.kind === 'found' && 'operation' in response) {

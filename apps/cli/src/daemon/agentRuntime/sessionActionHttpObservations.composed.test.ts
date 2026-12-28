@@ -232,6 +232,84 @@ async function admittedClientActionFixture(callConnectedClientRpc?: ClientAction
   return { runtime, action: { pluginId: triageManifest.id, localId: 'tasks/open-create-v1' }, effects: () => effects };
 }
 
+it('waits from the Agent shell for the same operation the Session can get', async () => {
+  const { openSessionMcpBoundary } = await import('@/cli/commands/sessionMcpBoundary.testkit');
+  const { resolveAdmittedActionCliCommand } = await import('@/cli/commandRegistry');
+  const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
+  const { captureStdoutJsonOutput } = await import('@/testkit/logger/captureOutput');
+  const { createExternalActionMachineRpcExecution } = await import('@/api/externalActionExecutionAuthorization');
+  const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+  const { createActionOperationStore } = await import('@/daemon/actionOperations/actionOperationStore');
+  const { createActionOperationRpcHandlers } = await import('@/daemon/actionOperations/actionOperationRpcHandlers');
+  const { RpcError } = await import('@happier-dev/protocol/rpcErrors');
+  const f = await fixture();
+  const machineId = storage.state.machineId;
+  const ownedId = 'c3ca80e1-109e-44d0-a9c8-773a4484f2d8';
+  const foreignId = 'c3ca80e1-109e-44d0-a9c8-773a4484f2d9';
+  const store = createActionOperationStore({ now: () => 3 });
+  for (const [operationId, accountId] of [[ownedId, storage.account.id], [foreignId, storage.otherAccount.id]]) {
+    store.project({ version: 1, operationId, revision: 1, actionId: 'projects.script.run', state: 'succeeded',
+      scope: { accountId, machineId, sessionId }, title: 'Run a Project script', createdAt: 1, startedAt: 1,
+      settledAt: 2, cancellation: 'supported' });
+  }
+  const handlers = createActionOperationRpcHandlers({ store, machineId, resolveAccountId: async () => storage.account.id,
+    runner: { requestCancellation: async () => { throw new Error('A read cannot cancel the operation'); } } });
+  const { witness } = f.operation('wait', null);
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: (operation, signal) =>
+    f.execute(operation, { sessionId, isCurrent: async () => true, signal }) });
+  const host = createHappierMcpServer({ sessionId, getServerBinding: () => ({ serverId, serverUrl: serverHttpBaseUrl }),
+    rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+    updateMetadata() {}, getActiveTurnAdmissionWitness: () => witness,
+  }, { authorityScope: 'session', actionsSettingsProvider: f.actionsSettingsProvider });
+  const shell = await openSessionMcpBoundary(false, { execute: async (actionId, input) =>
+    await host.executeTool({ toolName: 'action_execute', args: { actionId, input } }) });
+  const deliver = async (request: Parameters<typeof machineRpc.callExactMachineRpc>[0]) => {
+    expect(request.method).toBe(ACTION_OPERATION_RPC_METHODS_V2.get);
+    const method = `${request.machineId}:${request.method}`;
+    const execution = request.externalAction && createExternalActionMachineRpcExecution({ ...request.externalAction,
+      method, requestId: request.requestId, params: request.request });
+    expect(execution).toBeTruthy();
+    if (!execution) throw new Error('Expected the Session Machine proof');
+    let phase: string | undefined;
+    const verified = await verifyExternalActionMachineRpcExecution(execution, { method, params: request.request,
+      requestId: request.requestId, resolveCurrentSessionMachine: async () => machineId,
+      onRefusal: refusal => { phase = refusal; } });
+    if (!verified) throw Object.assign(new RpcError('Action forbidden', 'action_forbidden'), {
+      ok: false, error: 'Action forbidden', errorCode: 'action_forbidden',
+      failureCause: { phase, errorClass: 'HttpStatusError', errorCode: 'action_forbidden', httpStatus: 401 },
+    });
+    return await handlers.getV2(request.request, { signal: request.signal });
+  };
+  const exact = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(deliver);
+  const routed = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(deliver);
+  const wait = async (operationId: string) => {
+    const input = { target: { kind: 'action_operation', serverId, machineId, operationId }, condition: { kind: 'terminal' } };
+    const argv = ['wait', '--json', '--input-json', JSON.stringify(input)];
+    const command = await resolveAdmittedActionCliCommand(argv);
+    if (!command) throw new Error('Expected the compiled Wait command');
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    try { await runCompiledActionCliCommand({ command, argv }); return output.json(); }
+    finally { output.restore(); process.exitCode = previousExitCode; }
+  };
+  try {
+    const get = (operationId: string) => host.executeTool({ toolName: 'action_execute',
+      args: { actionId: 'action.operations.get', input: { serverId, machineId, operationId } } });
+    expect(await get(ownedId)).toMatchObject({ ok: true, result: { kind: 'found', operation: { operationId: ownedId } } });
+    expect(await get(foreignId)).toMatchObject({ ok: true, result: { kind: 'not_found' } });
+    expect(await wait(ownedId)).toMatchObject({ ok: true, data: { disposition: 'matched',
+      snapshot: { operationId: ownedId, state: 'succeeded' } } });
+    expect(await wait(foreignId)).toMatchObject({ ok: true, data: { disposition: 'target_unavailable' } });
+  } finally {
+    exact.mockRestore();
+    routed.mockRestore();
+    await shell.close();
+    await host.mcp.close();
+    await daemon.close();
+    await f.close();
+  }
+});
+
 it('FX217 keeps wire-only Project discovery separate from private Account projection', async () => {
   const f = await fixture();
   try {

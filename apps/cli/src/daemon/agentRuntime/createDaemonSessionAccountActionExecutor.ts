@@ -15,6 +15,8 @@ import { isSessionActionRpcMethodV1, type SessionActionRpcOriginV1 } from '@happ
 import { readProjectExecutionOutputMachineAdmissionMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionIdSchema, isActionSpecReadActionIdV1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isWorkspaceSyncStopAction, prepareWorkspaceSyncStopPlacement } from '@/workspaces/sync/resolveWorkspaceSyncStopController';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -420,6 +422,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     }
     const requesterAppReview = requiresRequesterAppReview(actionSpec, operation.input, caller.data, operationSurface);
     let executionPlacement = resolveActionExecutionPlacementForInput(actionSpec, operation.input, caller.data, operationSurface);
+    const waitsForOperation = operation.actionId === 'wait'
+      && WaitActionInputV1Schema.safeParse(operation.input).data?.target.kind === 'action_operation';
     if (operation.actionId.startsWith('scm.')) {
       if (requiresExplicitScmMachineTarget(operation.actionId)) {
         return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
@@ -675,7 +679,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         })), authority.signal) : undefined;
       if (needsCallerWorkspace && !workflowTarget) return refuse('external_authorization_preparation_failed');
       const prepare = params.prepareExternalActionAuthorization;
-      const prepared = prepare && !proposesPluginInstallApproval && !sessionOriginRpc && !usesRequesterSignIn
+      // Operation Wait coordinates the observation. Its Get child requests the Machine effect.
+      const prepared = prepare && !waitsForOperation && !proposesPluginInstallApproval && !sessionOriginRpc && !usesRequesterSignIn
         // The admitted owner uses the CLI's captured Account data provider.
         // Machine-purpose proofs are not credentials for private Task KV/resources.
         && !taskDiscussion?.anchorTask
@@ -876,7 +881,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         },
       } : {}),
       ...(operation.actionId === WORKFLOW_AUTHORING_ACTION_ID.draftSave || readsUsageAppCalls
-        || runsManagedUpdates
+        || runsManagedUpdates || waitsForOperation
         || operation.actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID ? {
         executeOrdinaryChildAction: (actionId, input, options) => {
           const parsed = StrictJsonValueSchema.safeParse(input);
@@ -887,7 +892,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             && options?.externalActionTarget?.kind === 'machine' ? options.externalActionTarget.machineId : undefined;
           const pinnedTarget = isPinnedCurrentUiContributedChildActionV1(operation.actionId, actionId, sideChatUiRoute ?? undefined)
             && options?.externalActionTarget?.kind === 'machine' ? options.externalActionTarget.machineId : undefined;
-          const allowed = readsUsageAppCalls ? costsTarget !== undefined
+          const allowed = waitsForOperation ? actionId === ACTION_OPERATION_GET_ACTION_ID_V1
+            : readsUsageAppCalls ? costsTarget !== undefined
             : operation.actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
               ? pinnedTarget !== undefined || isMountedTeamCredentialUsageChildActionV1(operation.actionId, actionId)
             : runsManagedUpdates ? isManagedUpdatesChildActionV1(operation.actionId, actionId)
