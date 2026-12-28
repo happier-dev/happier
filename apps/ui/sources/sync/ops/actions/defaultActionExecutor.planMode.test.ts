@@ -539,14 +539,19 @@ describe('default Action executor mode and catalog contracts', () => {
       ...homes.requestsFor(`/v2/sessions/${sessionId}?accessProjectionVersion=1`)];
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every(request => request.serverId === serverId)).toBe(true);
-    // A still-applied carrier is not permission to override the Home supervisor's
-    // independent unavailable fact. This refusal must issue no second native start.
-    storage.setState({ endpointStatus: 'offline' });
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    setRuntimeFetch((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin === serverUrl) return Promise.reject(new TypeError('Failed to fetch'));
+      return readBatchRequest(input, init);
+    });
+    await apiSocket.recheckHome();
+    expect(storage.getState().endpointStatus).toBe('offline');
     expect(isAppliedActiveServerRuntimeAvailable()).toBe(true);
     const unavailable = await createDefaultActionExecutor().execute('session.open', {
       sessionId, serverId, intent: 'resume',
     }, { ...context(), expectedAccountId: 'alice' });
-    expect(unavailable).toMatchObject({ ok: false, errorCode: 'transport_unavailable' });
+    expect(unavailable).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
     expect(outgoing.filter(request => request.method.endsWith(`:${RPC_METHODS.SPAWN_HAPPY_SESSION}`)
       || request.method.endsWith(`:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`))).toHaveLength(1);
     expect(storage.getState().sessions[sessionId]?.metadata?.sessionExplicitStopV1).toMatchObject({ requestId: 'verified-home-stop' });
