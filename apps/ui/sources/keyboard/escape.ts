@@ -47,6 +47,7 @@ type EscapeLayerEntry = Readonly<{
     id: number;
     priority: number;
     allowEditableTarget: boolean;
+    passive: boolean;
     onEscape: (event: unknown) => EscapeLayerResult;
     onBrowserBack?: () => void;
     scope?: EscapeLayerScope;
@@ -73,6 +74,8 @@ type EscapeKeyBlockerEntry = Readonly<{
 export type EscapeLayerOptions = Readonly<{
     priority: number;
     enabled?: boolean;
+    /** Escape closes it, but it takes no other key from the page beneath (a tooltip). */
+    passive?: boolean;
     allowEditableTarget?: boolean;
     focusReturnRef?: FocusReturnRef;
     focusFallbackRef?: FocusReturnRef;
@@ -127,7 +130,7 @@ export function getMaxEscapeKeyBlockerPriority(): number {
         if (blocker.priority > max) max = blocker.priority;
     }
     for (const layer of escapeLayers) {
-        if (layer.priority > max) max = layer.priority;
+        if (!layer.passive && layer.priority > max) max = layer.priority;
     }
     return max;
 }
@@ -149,6 +152,7 @@ export function registerEscapeLayer(options: EscapeLayerOptions): () => void {
         id,
         priority: options.priority,
         allowEditableTarget: options.allowEditableTarget === true,
+        passive: options.passive === true,
         scope: options.scope,
         onBrowserBack: options.onBrowserBack,
         onEscape: (event) => {
@@ -278,6 +282,7 @@ export function useEscapeLayer(options: EscapeLayerOptions): EscapeLayerScope {
         options.enabled,
         options.focusFallbackRef,
         options.focusReturnRef,
+        options.passive,
         options.priority,
         contextFallbackRef,
         handlesBrowserBack,

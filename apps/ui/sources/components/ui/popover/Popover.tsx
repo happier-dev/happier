@@ -2448,6 +2448,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const escapeLayer = useEscapeLayer({
         enabled: Platform.OS === 'web' && open && typeof onRequestClose === 'function',
         priority: ESCAPE_LAYER_PRIORITIES.popover,
+        passive: props.passive,
         allowEditableTarget: true,
         onBrowserBack: props.passive ? undefined : requestBackClose,
         onEscape: () => {

@@ -5,6 +5,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { ESCAPE_LAYER_PRIORITIES, registerEscapeLayer } from '@/keyboard/escape';
+import AnchoredTooltip from '@/components/ui/overlays/AnchoredTooltip';
 import type { InboxItem, InboxItemView } from '@/components/inbox/inboxItems';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { useInboxItemNavigation, type InboxItemTriageVerb } from './useInboxItemNavigation';
@@ -121,6 +122,24 @@ describe('Inbox selection through the shared keyboard runtime', () => {
         expect(opened).toEqual([]);
         await act(async () => key('e', focused('button')));
         expect(triaged).toEqual([{ key: 'first', action: 'settle' }]);
+    });
+
+    it('keeps moving while the tooltip of the button in focus is open', async () => {
+        const anchorRef = React.createRef<never>();
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe />
+            <AnchoredTooltip anchorRef={anchorRef} label="Important" /></KeyboardShortcutProvider>);
+        await act(async () => key('ArrowDown'));
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus?.id).toBe('next');
+    });
+
+    it('leaves a letter key to the Session row in focus while an item is open', async () => {
+        const toggled = vi.fn();
+        await renderScreen(<KeyboardShortcutProvider handlers={{ 'sessions.triage.toggleRead': toggled }}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => key('ArrowDown'));
+        await act(async () => key('u'));
+        expect(toggled).toHaveBeenCalledTimes(1);
+        expect(triaged).toEqual([]);
     });
 
     it('keeps local navigation available and respects the letter-key preference', async () => {

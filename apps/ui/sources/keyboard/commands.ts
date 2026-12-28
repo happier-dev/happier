@@ -23,16 +23,7 @@ function readCatalogActionCommandTitle(command: Readonly<{ id: string; titleKey:
 
 /** Focus-owned triage commands share discovery between Keyboard settings and Search. */
 export const triageKeyboardCommands: readonly KeyboardCommand[] = [
-    ...([
-        ['settle', 'inbox.work.rows.settle', 'e'],
-        ['snooze', 'sessionsList.reminders.title', 'h'],
-        ['read.toggle', 'inbox.work.rows.toggleRead', 'u'],
-        ['archive', 'sessionInfo.archiveSession', '#'],
-    ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
-        id: `inbox.item.${verb}`, settingsTitleKey,
-        defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, conflictScope: 'inbox' })),
-        when: context => !context.isEditableTarget && !context.ownsMoveKeys,
-    })),
+    // The Session list registers its handlers only while it holds the focus, so its row comes before the open Inbox item.
     ...([
         ['settle', 'inbox.work.rows.settle', 'e'],
         ['snooze', 'sessionsList.reminders.title', 'h'],
@@ -46,6 +37,16 @@ export const triageKeyboardCommands: readonly KeyboardCommand[] = [
         id: `sessions.triage.${verb}`, settingsTitleKey,
         defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, platforms: ['web'], conflictScope: 'sessionListSelection' })),
         when: context => !context.isEditableTarget,
+    })),
+    ...([
+        ['settle', 'inbox.work.rows.settle', 'e'],
+        ['snooze', 'sessionsList.reminders.title', 'h'],
+        ['read.toggle', 'inbox.work.rows.toggleRead', 'u'],
+        ['archive', 'sessionInfo.archiveSession', '#'],
+    ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
+        id: `inbox.item.${verb}`, settingsTitleKey,
+        defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, conflictScope: 'inbox' })),
+        when: context => !context.isEditableTarget && !context.ownsMoveKeys,
     })),
 ];
 
