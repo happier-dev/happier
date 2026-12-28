@@ -125,6 +125,7 @@ export async function preparePortableGitWorkspaceTransfer(
             'create',
             bundlePath,
             'HEAD',
+            '--branches',
         ]);
         const bundledHeadRevision = await readPortableBundleHeadRevision({
             repositoryRoot,
@@ -194,9 +195,11 @@ export async function materializePortableGitWorkspaceBundle(input: Readonly<{
             'fetch',
             '--no-tags',
             '--no-write-fetch-head',
+            '--update-head-ok',
             '--quiet',
             bundlePath,
             'HEAD',
+            'refs/heads/*:refs/heads/*',
         ]);
         if (metadata.checkoutKind === 'branch') {
             await runGitOrThrow(input.targetPath, [
