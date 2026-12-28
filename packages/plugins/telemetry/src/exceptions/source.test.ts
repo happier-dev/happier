@@ -317,6 +317,26 @@ describe('built-in Happier exceptions Triage source', () => {
       .toMatchObject({ kind: 'unresolved', failure: { code: 'source_access_denied' } });
   });
 
+  it('settles an empty Environment when its collector has exception capture disabled', async () => {
+    const account = context();
+    const invocation = {
+      ...account,
+      accountScope: { serverId: 'home', accountId: 'distinct-member' },
+      services: { ...account.services, actions: {
+        async execute(action: string | { localId: string }) {
+          if (action === 'deployments.environments.list') {
+            return { ok: true, items: [{ id: 'empty', serverId: 'home', telemetryMachineId: 'collector' }], nextCursor: null };
+          }
+          if (typeof action === 'object') return { kind: 'disabled' };
+          throw new Error('Unexpected collector request');
+        },
+      } },
+    } as unknown as PluginInvocationContext;
+    const action = TELEMETRY_EXCEPTION_SOURCE_ACTIONS[TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ.localId];
+    const result = await action.run({ environmentIds: ['empty'] }, invocation as Parameters<typeof action.run>[1]);
+    expect(environmentFactsResult.parse(result)).toEqual([{ environmentId: 'empty', openCount: 0, complete: true }]);
+  });
+
   it('keeps facts from the admitted collector when personal Collection reads fail', async () => {
     const { issue, invocation } = memberWithUnavailablePersonalIssues();
     const action = TELEMETRY_EXCEPTION_SOURCE_ACTIONS[TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ.localId];

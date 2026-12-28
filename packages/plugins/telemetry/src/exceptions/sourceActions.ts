@@ -124,6 +124,10 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
           const page = await readEnvironmentIssues(context, { serverId, environmentId, collector }, {
             selection: 'page', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(issueCursor ? { cursor: issueCursor } : {}),
           });
+          if (page.kind === 'disabled') {
+            summary.collector = 'absent';
+            break;
+          }
           if (page.kind !== 'page' || page.items.some(item => item.environmentId !== environmentId)) break;
           for (const row of page.items) include(remote, row, exceptionLocalRefV1(row.id, undefined, environmentId));
           issueCursor = page.nextCursor;

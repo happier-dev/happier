@@ -72,7 +72,7 @@ import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_
     TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
     TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -113,7 +113,7 @@ describe('current Source deployment authority', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('opens the owner’s grouped issues for a shared Environment guest with or without a computer', async () => {
+    it.each([false, true])('checks grouped issues after a running app share (with own computer: %s)', async withComputer => {
         const [owner, guest, outsider] = await Promise.all(Array.from({ length: 3 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
         const project = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
@@ -131,6 +131,7 @@ describe('current Source deployment authority', () => {
             } });
         };
         const collector = await createMachine(owner.id);
+        if (withComputer) await createMachine(guest.id);
         const content = async (kind: string) => {
             const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Private project' })),
@@ -142,6 +143,7 @@ describe('current Source deployment authority', () => {
         const environment = await db.deploymentEnvironment.create({ data: {
             projectSourceId: project.source.id, createdByAccountId: owner.id, protection: 'nonProduction',
             purpose: 'standard', deployerMode: 'managers', controllerMachineId: collector.id, telemetryMachineId: collector.id,
+            telemetryExceptionsEnabled: true,
             ...await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
         } });
         const link = await db.deploymentTargetLink.create({ data: {
@@ -151,10 +153,9 @@ describe('current Source deployment authority', () => {
             machines: { create: { machineId: collector.id, installationId: collector.installationId!, position: 0, state: 'active' } },
         } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
-        const share = await db.artifactGrant.create({ data: {
-            artifactId: link.contentArtifactId!, principalKind: 'account', accountId: guest.id,
-            accessLevel: 'view', createdByAccountId: owner.id,
-        } });
+        await makeShareEligibleForTest(owner.id, guest.id);
+        const artifactId = link.contentArtifactId!;
+        const principal = { kind: 'account' as const, accountId: guest.id };
         const issue: ExceptionIssueRecord = {
             id: 'grouped-exception', environmentId: environment.id, fingerprint: 'private-fingerprint',
             title: 'Checkout failed', status: 'open', count: 3, firstSeenAtMs: 1,
@@ -170,6 +171,7 @@ describe('current Source deployment authority', () => {
         await withAuthenticatedTestApp(app => {
             registerDeploymentRoutes(app);
             registerExternalActionRoutes(app);
+            artifactsRoutes(app);
         }, async app => {
             const caller = async (accountId: string) => {
                 const bearer = await auth.createToken(accountId, undefined, {
@@ -190,7 +192,9 @@ describe('current Source deployment authority', () => {
                         binding: { accountId, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1,
                             target, requestId: crypto.randomUUID(), authentication: { kind: 'account', tokenEpoch: 0 } },
                     });
-                    return app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`, headers,
+                    return app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
+                        headers: formatQualifiedPluginActionId(action) === TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1
+                            ? { ...headers, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : headers,
                         payload: { v: 1, machineId, envelope: { ...envelope, telemetryCollectorCodec: true } } });
                 };
                 const invocation = {
@@ -210,11 +214,12 @@ describe('current Source deployment authority', () => {
                             expect(action).toEqual(parseQualifiedPluginActionId(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1));
                             const admission = await admitCollector(action, input, options.machineId);
                             if (admission.statusCode !== 200) return { kind: 'unavailable' };
-                            expect(ExternalActionExecutionAuthorizationV1Schema.parse(admission.json()).binding).toMatchObject({
+                            const { binding } = ExternalActionExecutionAuthorizationV1Schema.parse(admission.json());
+                            expect(binding).toMatchObject({
                                 accountId, custodianAccountId: owner.id, machineId: collector.id,
                                 deploymentTelemetryRead: [{ environmentId: environment.id }],
                             });
-                            // The installed collector is the only substituted network boundary.
+                            // This fixture stands in for the installed collector after Home's admission.
                             return input.selection === 'exact'
                                 ? input.issueId === issue.id ? { kind: 'present', item: collectorIssue } : { kind: 'absent' }
                                 : { kind: 'page', items: [collectorIssue], changeCursor: 1 };
@@ -222,15 +227,19 @@ describe('current Source deployment authority', () => {
                     } },
                 } as unknown as PluginInvocationContext;
                 return {
+                    share: () => app.inject({ method: 'PUT', url: `/v1/artifacts/${artifactId}/access/grants`,
+                        headers, payload: { artifactId, principal, accessLevel: 'view' } }),
+                    withdraw: () => app.inject({ method: 'DELETE', url: `/v1/artifacts/${artifactId}/access/grants`,
+                        headers, payload: { artifactId, principal } }),
                     scan: () => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 10 } }, invocation),
                     get: (localRef: Parameters<typeof getTelemetryException>[0]['localRef']) =>
                         getTelemetryException({ v: 1, instance, localRef }, invocation),
                     transition: (action: 'resolve' | 'reopen') => admitCollector(
-                        parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),
+                        parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!,
                         { serverId, environmentId: environment.id, issueId: issue.id, action }, collector.id),
-                    readEvents: () => admitCollector(parseQualifiedPluginActionId(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1),
+                    readEvents: () => admitCollector(parseQualifiedPluginActionId(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)!,
                         { serverId, environmentId: environment.id, since: 0, until: 1000 }, collector.id),
-                    readTrace: () => admitCollector(parseQualifiedPluginActionId(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1),
+                    readTrace: () => admitCollector(parseQualifiedPluginActionId(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)!,
                         { source: { kind: 'environment', serverId, environmentId: environment.id }, traceId: 'trace-1' }, collector.id),
                     inventory: async () => (await app.inject({ method: 'GET', url: '/v1/deployments/environments',
                         headers, query: { serverId } })).json(),
@@ -238,44 +247,45 @@ describe('current Source deployment authority', () => {
                         headers, payload: { serverId, environmentIds: [environment.id], includeTelemetryRoute: true } })).json(),
                 };
             };
-            const ownerList = await (await caller(owner.id)).scan();
+            const ownerCaller = await caller(owner.id);
+            const share = await ownerCaller.share();
+            expect(share.statusCode, share.body).toBe(200);
+            const ownerList = await ownerCaller.scan();
             if (ownerList.kind !== 'complete' || !ownerList.observations[0]) throw new Error('Owner issue missing');
             const localRef = readTriageEntryRouteSegmentV1(buildTriageEntryRouteSegmentV1({
                 source: TELEMETRY_EXCEPTION_SOURCE_V1, ...ownerList.observations[0].localRef,
             }));
             if (!localRef) throw new Error('Owner issue link is invalid');
-            for (const withComputer of [false, true]) {
-                if (withComputer) await createMachine(guest.id);
-                const invited = await caller(guest.id);
-                expect(await invited.inventory()).toMatchObject({ ok: true, items: [{ id: environment.id, contentRedacted: true }],
-                    runtimeTargetLinks: [{ id: link.id }] });
-                const listed = await invited.scan();
-                expect.soft(listed).toMatchObject({ kind: 'complete',
-                    observations: [{ localRef: { entryId: issue.id }, snapshot: { title: issue.title } }] });
-                if (listed.kind === 'complete' && listed.observations[0]) {
-                    expect.soft(listed.observations[0].localRef).toMatchObject({
-                        collisionScope: localRef.collisionScope, entryId: localRef.entryId,
-                    });
-                }
-                expect.soft(await invited.get(localRef)).toMatchObject({ kind: 'present',
-                    detailData: { memberCollectorId: collector.id, environmentId: environment.id } });
-                expect.soft(await invited.routing()).toMatchObject({ ok: true, items: [{ environmentId: environment.id,
-                    read: true, deploy: false, telemetryRoute: { collectorMachineId: collector.id } }] });
-                for (const action of ['resolve', 'reopen'] as const) {
-                    const admitted = await invited.transition(action);
-                    expect(admitted.statusCode, admitted.body).toBe(200);
-                }
-                expect((await invited.readTrace()).statusCode).toBe(200);
-                // Sharing the running app opens its issues, not the audience and usage data of the redacted Environment.
-                expect((await invited.readEvents()).statusCode).toBe(403);
+            const invited = await caller(guest.id);
+            expect(await invited.inventory()).toMatchObject({ ok: true, items: [{ id: environment.id, contentRedacted: true }],
+                runtimeTargetLinks: [{ id: link.id }] });
+            const listed = await invited.scan();
+            expect.soft(listed).toMatchObject({ kind: 'complete',
+                observations: [{ localRef: { entryId: issue.id }, snapshot: { title: issue.title } }] });
+            if (listed.kind === 'complete' && listed.observations[0]) {
+                expect.soft(listed.observations[0].localRef).toMatchObject({
+                    collisionScope: localRef.collisionScope, entryId: localRef.entryId,
+                });
             }
-            expect((await (await caller(owner.id)).readEvents()).statusCode).toBe(200);
+            expect.soft(await invited.get(localRef)).toMatchObject({ kind: 'present',
+                detailData: { memberCollectorId: collector.id, environmentId: environment.id } });
+            expect.soft(await invited.routing()).toMatchObject({ ok: true, items: [{ environmentId: environment.id,
+                read: true, deploy: false, telemetryRoute: { collectorMachineId: collector.id } }] });
+            for (const action of ['resolve', 'reopen'] as const) {
+                const admitted = await invited.transition(action);
+                expect(admitted.statusCode, admitted.body).toBe(200);
+            }
+            expect((await invited.readTrace()).statusCode).toBe(200);
+            // Sharing the running app opens its issues, not the audience and usage data of the redacted Environment.
+            expect((await invited.readEvents()).statusCode).toBe(403);
+            expect((await ownerCaller.readEvents()).statusCode).toBe(200);
             const uninvited = await caller(outsider.id);
             expect(await uninvited.scan()).toMatchObject({ kind: 'complete', observations: [] });
             expect((await uninvited.get(localRef)).kind).not.toBe('present');
             expect(await uninvited.routing()).toMatchObject({ ok: true, items: [] });
             expect((await uninvited.transition('resolve')).statusCode).toBe(403);
-            await db.artifactGrant.delete({ where: { id: share.id } });
+            const revoked = await ownerCaller.withdraw();
+            expect(revoked.statusCode, revoked.body).toBe(200);
             const withdrawn = await caller(guest.id);
             expect(await withdrawn.scan()).toMatchObject({ kind: 'complete', observations: [] });
             expect((await withdrawn.get(localRef)).kind).not.toBe('present');

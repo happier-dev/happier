@@ -789,6 +789,29 @@ it.each(['detail', 'insights'] as const)('opens shared Capture from %s with priv
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });
 
+it('opens the redacted Environment at its Telemetry address without reading Capture', async () => {
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const account = await captureLazyActionAccountContext(scope.serverId);
+  const detail = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: 'owner-collector' }) });
+  const accessPath = '/v1/deployments/environments/access';
+  const before = homes.requestsFor(accessPath).length;
+  homes.answer(scope.serverId, `POST ${accessPath}`, { status: 403, body: { ok: false, error: 'action_access_forbidden' } });
+  const { controller } = controllerFor({ detail, readEnvironment: async () => ({
+    ok: true, value: { ...detail, content: null },
+  }) });
+  const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+    demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+    destination={{ tab: 'telemetry', section: null }} deploy={null} review={noReview}
+    onOpenReceipt={() => {}} lifetime={account.accountLifetime} />);
+  try {
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('project-deployments.environment.redacted')).not.toBeNull();
+    });
+    expect(homes.requestsFor(accessPath).slice(before).map(request => request.input))
+      .not.toContainEqual(expect.objectContaining({ includeTelemetryRoute: true }));
+  } finally { await screen.unmount(); controller.retire(); account.dispose(); }
+});
+
 it('waits for the serving receipt to confirm delivery of managed telemetry before asking for first data', async () => {
   const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
   const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');

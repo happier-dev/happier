@@ -173,6 +173,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { DeploymentTabState } from './DeploymentTabState';
 import type { DeploymentVariablesPanel as DeploymentVariablesPanelType } from './DeploymentVariablesPanel';
+import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
 import { DeploymentDataCard } from './DeploymentDataCard';
 import { deploymentDatabaseMoveReview } from './DeploymentDatabaseMoveSheet';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
@@ -669,7 +670,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       void refreshEnvironment();
     }, [refreshEnvironment]);
 
-    if (tab === 'telemetry' && props.lifetime && !detail?.content && detail?.environment.deletedAtMs === undefined) {
+    if (tab === 'telemetry' && props.lifetime && !detail && environment.snapshot.status === 'unavailable') {
       const loading = <SurfaceStateCard kind="loading" title={t('common.loading')} />;
       return <ItemList testID="project-deployments.environment.state">
         <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
@@ -677,7 +678,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           <DeploymentEnvironmentSourceCapture lifetime={props.lifetime} environmentId={props.environmentId}
             projectSourceId={props.controller?.scope.projectSourceId}
             active={props.demand.mounted && props.demand.visible}
-            fallback={environment.snapshot.status === 'loading' ? loading : <SurfaceStateCard kind="unavailable"
+            fallback={<SurfaceStateCard kind="unavailable"
               title={t('deploymentTelemetry.unavailable.title')} diagnosticCode={environment.snapshot.failure?.code} />} />
         </React.Suspense>
       </ItemList>;
@@ -762,6 +763,13 @@ export const DeploymentEnvironmentDetail = React.memo(
             {...(discoveredDatabases ? { discoveredDatabases } : {})}
             {...(discoveredState ? { discoveredState } : {})}
           />
+          {detail.environment.telemetryMachineId && detail.environment.deletedAtMs === undefined ? (
+            <TelemetryExceptionSummary
+              active={props.demand.mounted && props.demand.visible}
+              environmentId={detail.environment.id}
+              lifetime={props.lifetime ?? null}
+            />
+          ) : null}
         </ItemList>
       );
     }

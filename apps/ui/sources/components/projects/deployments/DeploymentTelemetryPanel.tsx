@@ -28,6 +28,7 @@ import {
   type CaptureListDetail,
 } from '@happier-dev/plugins-telemetry/capture-views';
 import { CaptureQueryDetail, formatHappierDuration, mergeCaptureHistory } from '@happier-dev/plugin-ui/components';
+import { isPluginUiAccessDeniedCode } from '@happier-dev/plugin-ui/actionSettlement';
 import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -722,8 +723,10 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       kind="unavailable"
       title={offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')}
       reason={offline ? t('deploymentTelemetry.offline.body')
-        : (state.failure && readDeploymentReadRefusalRecovery(state.failure.code, state.failure.context, undefined, state.failure.failureCause?.errorCode)?.remedy)
-          ?? t('deploymentTelemetry.unavailable.reason').replace(/^./u, first => first.toLocaleUpperCase(locale))}
+        : state.failure && isPluginUiAccessDeniedCode(state.failure.failureCause?.errorCode ?? state.failure.code)
+          ? t('ui.pluginUi.actionDenied')
+          : (state.failure && readDeploymentReadRefusalRecovery(state.failure.code, state.failure.context, undefined, state.failure.failureCause?.errorCode)?.remedy)
+            ?? t('deploymentTelemetry.unavailable.reason').replace(/^./u, first => first.toLocaleUpperCase(locale))}
       diagnosticCode={offline ? null : state.failure?.code}
       diagnosticDetail={!offline && state.failure ? formatActionFailureDetails(state.failure) : undefined}
       action={{ label: t('common.retry'), onPress: retry, testID: 'project-deployments.telemetry.retry' }}

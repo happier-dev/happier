@@ -8,6 +8,7 @@ import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_I
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { CaptureEndpoints } from '@happier-dev/plugins-telemetry/capture-views';
@@ -299,6 +300,19 @@ type Answer = ReturnType<typeof answers>;
 const isTraceAnswer = (answer: Answer): answer is Extract<Answer, { findings: readonly unknown[] }> => 'findings' in answer;
 
 describe('Environment Telemetry tabs', () => {
+  it('presents a denied Environment Telemetry read as an access refusal', async () => {
+    const { invoke } = collector(call => {
+      if (call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+      }
+      return answers(call);
+    });
+    const screen = await mount(invoke, 'reader');
+    try {
+      expect(screen.getTextContent()).toContain(t('ui.pluginUi.actionDenied'));
+    } finally { await screen.unmount(); }
+  });
+
   it('explains how to recover from a signed release comparison refusal', async () => {
     const { invoke, calls } = collector(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
       ? { ok: false, errorCode: 'invalid_envelope', error: 'invalid_envelope' }
