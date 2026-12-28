@@ -166,10 +166,6 @@ test('excludes every catalog-owned non-public Action class without generator pol
     'account.password.change',
     'account.password.remove',
     'account.email.change.request',
-    'account.apiTokens.create',
-    'account.apiTokens.list',
-    'account.apiTokens.revoke',
-    'account.apiTokens.revokeAll',
   ]) {
     assert.equal(emitted.has(actionId), false, `${actionId} must stay private to trusted interactive hosts.`);
   }

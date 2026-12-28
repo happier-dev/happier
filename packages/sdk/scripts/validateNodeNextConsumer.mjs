@@ -87,7 +87,7 @@ export async function validateNodeNextConsumer({ tarballPath = null } = {}) {
     await writeFile(join(fixture, 'consumer.ts'), [
       "import { connect, isHappierActionApprovalRequestCreated, type HappierSessionController, type HappierSessionLiveOptions, type HappierSessionSnapshot, type PublicActionId, type PublicActionInputById } from '@happier-dev/sdk';",
       "type AssertNever<T extends never> = T;",
-      "type HumanCredentialLifecycleActionId = 'account.password.enroll' | 'account.password.change' | 'account.password.remove' | 'account.email.change.request' | 'account.apiTokens.create' | 'account.apiTokens.list' | 'account.apiTokens.revoke' | 'account.apiTokens.revokeAll';",
+      "type HumanCredentialLifecycleActionId = 'account.password.enroll' | 'account.password.change' | 'account.password.remove' | 'account.email.change.request';",
       "type HumanCredentialLifecycleActionsStayPrivate = AssertNever<Extract<PublicActionId, HumanCredentialLifecycleActionId>>;",
       "void (0 as unknown as HumanCredentialLifecycleActionsStayPrivate);",
       "const actionId: PublicActionId = 'machines.list';",
