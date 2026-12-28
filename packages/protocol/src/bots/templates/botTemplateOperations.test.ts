@@ -202,6 +202,14 @@ describe('template Actions through the executor', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_request' });
     expect(f.boundary.rows.size).toBe(1);
   });
+  it('saves a draft whose stored addresses carry another computer’s name for this Home', async () => {
+    const f = fixture();
+    const elsewhere = { ...sourceSessionRef, serverId: 'env_other-computer' };
+    expect(await f.run('template.draft', { sourceSessionRef: elsewhere, content })).toMatchObject({ ok: true });
+    expect(await f.run('template.draft', { sourceSessionRef, draftArtifactId: draftId, content,
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 } })).toMatchObject({ ok: true, result: { draftArtifactId: draftId, sourceSessionRef } });
+    expect(f.boundary.rows.size).toBe(1);
+  });
   it('does not recreate a deleted default draft when saving a reviewed revision', async () => {
     const f = fixture();
     const expectedRevision = { headerVersion: 1, bodyVersion: 1 };

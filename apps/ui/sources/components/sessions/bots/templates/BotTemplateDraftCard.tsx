@@ -23,31 +23,32 @@ import { usePresentBotTemplate } from './openBotTemplate';
 /** The face the Work update card's mark slot carries for Bot results (matches the saved-skill card). */
 const DRAFT_CARD_FACE_SIZE = 24;
 
-export function BotTemplateDraftCard(props: Readonly<{ tool: ToolCall }>) {
+export function BotTemplateDraftCard(props: Readonly<{ tool: ToolCall; serverId?: string }>) {
   const result = readBotTemplateDraftResult(props.tool);
-  return result ? <DraftOutcome result={result} /> : null;
+  return result ? <DraftOutcome result={result} serverId={props.serverId ?? result.sourceSessionRef.serverId} /> : null;
 }
 
 function DraftOutcome({
   result,
-}: Readonly<{ result: BotTemplateDraftResultV1 }>) {
+  serverId,
+}: Readonly<{ result: BotTemplateDraftResultV1; serverId: string }>) {
   const theme = useWorkTheme();
   const present = usePresentBotTemplate(
     result.sourceSessionRef.sessionId,
-    result.sourceSessionRef.serverId,
+    serverId,
   );
   const executorOptions = React.useMemo(
     () => ({ openBotTemplate: present }),
     [present],
   );
   const { execute } = useMountedActionExecution(
-    result.sourceSessionRef.serverId,
+    serverId,
     { executorOptions },
   );
   const review = async () => {
     const opened = await execute('template.open', {
       draftArtifactId: result.draftArtifactId,
-      sourceSessionRef: result.sourceSessionRef,
+      sourceSessionRef: { ...result.sourceSessionRef, serverId },
       presentation: 'pane',
     });
     if (!opened.ok) {

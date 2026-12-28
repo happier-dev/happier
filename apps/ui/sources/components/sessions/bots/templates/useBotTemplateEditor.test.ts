@@ -61,9 +61,11 @@ describe('template pane and page Account buffer', () => {
                     : sourceReads(`${serverUrl}${path}`, init) });
         await home.hydrateAccountSettings();
         const serverId = home.home.id;
+        // Written by an Agent on a computer that knows this Home by a name of its own.
+        const storedServerId = 'env_other-computer';
         sourceResponse = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'source',
-            metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId, artifactId } } } }));
-        const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'source' },
+            metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId: storedServerId, artifactId } } } }));
+        const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId: storedServerId, sessionId: 'source' },
             releaseArtifactId: '08798d24-e9f7-4d6d-855d-400acfcf0296',
             content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Original'), runsAs: { kind: 'session' as const },

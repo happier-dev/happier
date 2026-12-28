@@ -30,6 +30,7 @@ export function createCliBotTemplateActionDeps(
   host: Pick<CliSessionActionTransport, 'resolveTransportForSession' | 'readTransportSessionOwnerMetadata'> & Readonly<{
     artifactCallerContext(context: ActionExecutorContext): ActionExecutorContext;
     homeAccountId: string | null;
+    actionHomeId: string;
     isSameActionHomeId(serverId: string): boolean;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     registryPort?: PromptLibraryStackActionPortV1;
@@ -170,7 +171,8 @@ export function createCliBotTemplateActionDeps(
       readDraftSource: async source => {
         const { metadata } = await readOwnedSession(source);
         const { readSessionStateFieldFromMetadata } = await import('@happier-dev/agents');
-        return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata };
+        return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata,
+          serverId: host.actionHomeId };
       },
       writeSourceDraftRef: async (source, ref) => {
         const credentials = params.credentials ?? refuse('not_authenticated');

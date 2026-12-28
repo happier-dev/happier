@@ -11,9 +11,9 @@ import { t } from '@/text';
 import { readSessionTemplateDraftRef, type SessionBotTemplateSource } from './openBotTemplate';
 
 /** The Bot's existing menu addresses its private draft; Artifact admission owns deletion. */
-export function useDeleteBotTemplate(session: SessionBotTemplateSource) {
-    const ref = session.access?.role === 'owner' && readSessionBotV1(session.metadata?.bot)?.kind === 'bot'
-        ? readSessionTemplateDraftRef(session) : null;
+export function useDeleteBotTemplate(session: SessionBotTemplateSource, serverId: string | null) {
+    const ref = serverId && session.access?.role === 'owner' && readSessionBotV1(session.metadata?.bot)?.kind === 'bot'
+        ? readSessionTemplateDraftRef(session, serverId) : null;
     return useDeleteBotTemplateDraft(ref);
 }
 

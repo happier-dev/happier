@@ -424,7 +424,7 @@ describe('createAccountArtifactStore', () => {
       return { status: 200, data: { artifactId: path.split('/')[3], ownerAccountId: 'owner', access: 'owner', grants: [], changed: true } };
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'cli-global',
-      mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'http://127.0.0.1:24599' }));
+      mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'http://127.0.0.1:24599' }));
     const context = { surface: 'cli' as const, serverId: 'home', authority: 'present_user' as const, bypassApprovals: true };
     const content = { v: 1 as const, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
@@ -433,10 +433,12 @@ describe('createAccountArtifactStore', () => {
     const drafted = await executor.execute('template.draft', { sourceSessionRef, content }, { ...context, surface: 'agent', authority: 'account_automation' });
     if (!drafted.ok) throw new Error(JSON.stringify(drafted));
     expect(drafted).toMatchObject({ ok: true,
-      result: { draftArtifactId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, sourceSessionRef } });
+      result: { draftArtifactId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+        // Every other device opens the draft by the Home's own id, not by this computer's name for it.
+        sourceSessionRef: { ...sourceSessionRef, serverId: 'srv_home' } } });
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(session.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
-      templateDraftRef: { serverId: 'home', artifactId },
+      templateDraftRef: { serverId: 'srv_home', artifactId },
     } } });
     expect(writes).toEqual(['source-pointer', 'artifact-create']);
     const provenance = rows.get(artifactId)?.provenance;

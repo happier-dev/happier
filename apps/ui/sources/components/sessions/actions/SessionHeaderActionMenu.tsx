@@ -507,7 +507,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     props.destinationsInMenu === true ? props.collaborationHeader?.target ?? null : null,
   );
   const giveBotCopy = useOpenBotTemplate(session, sessionServerId ?? '', true);
-  const deleteBotTemplate = useDeleteBotTemplate(session);
+  const deleteBotTemplate = useDeleteBotTemplate(session, sessionServerId ?? null);
   const workspaceOpen = useWorkspaceOpenActions(buildScopedSessionRouteHref({
     sessionId: props.sessionId, serverId: sessionServerId ?? null,
   }));

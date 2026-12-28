@@ -49,7 +49,7 @@ export function showBotTemplateDraftNew(scope: ServerAccountScope, owner: Artifa
             const source = selectHomeQualifiedSession(storage.getState(), sessionId, serverId, getActiveServerSnapshot().serverId);
             if (!source) throw new Error('session_target_unavailable');
             const result = await requestBotTemplateDraft(execution.execute, source, serverId, destination.owner ?? undefined, open,
-                Boolean(readSessionTemplateDraftRef(source)));
+                Boolean(readSessionTemplateDraftRef(source, serverId)));
             if (!result.ok) throw result;
         } catch (error) {
             if (execution.isCurrent()) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('botTemplates.unavailable'), { closedCodesOnly: true }));

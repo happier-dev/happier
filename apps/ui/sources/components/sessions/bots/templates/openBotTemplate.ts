@@ -33,10 +33,14 @@ import { readUiBotTemplatePet } from '@/sync/ops/actions/botTemplateActionDeps';
 export { buildBotTemplateEditorRoute, createBotTemplateEditorDetailsTab, readBotTemplateEditorResource } from './botTemplateEditorDestination';
 export type SessionBotTemplateSource = Pick<Session, 'id' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'access'>;
 
-/** Every authored entry reads the owner-private address, never a whole Artifact inventory. */
-export function readSessionTemplateDraftRef(session: SessionBotTemplateSource) {
+/**
+ * Every authored entry reads the owner-private address, never a whole Artifact inventory. A draft lives in its
+ * Session's own Home; the stored id can be the name only the computer that wrote it uses for that Home.
+ */
+export function readSessionTemplateDraftRef(session: SessionBotTemplateSource, serverId: string) {
     const metadata = readSessionOwnerMetadataView(session);
-    return metadata ? readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null : null;
+    const ref = metadata ? readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') : null;
+    return ref ? { serverId, artifactId: ref.artifactId } : null;
 }
 
 /**
@@ -135,11 +139,11 @@ export function useOpenBotTemplate(session: SessionBotTemplateSource | null, ser
     const current = React.useRef(session);
     current.current = session;
     const available = session !== null && readSessionBotV1(session.metadata?.bot)?.kind === 'bot'
-        && (readSessionTemplateDraftRef(session) !== null || session.access?.capabilities.submitAgentInput === true);
+        && (readSessionTemplateDraftRef(session, serverId) !== null || session.access?.capabilities.submitAgentInput === true);
     const invoke = React.useCallback(async (invocation?: CurrentUiContextCommandInvocation) => {
         const source = current.current;
         if (!source) return;
-        const ref = readSessionTemplateDraftRef(source);
+        const ref = readSessionTemplateDraftRef(source, serverId);
         const execute: typeof actions.execute = (actionId, input, operation) => invocation
             ? invocation.execute(actions, actionId, input, operation) : actions.execute(actionId, input, operation);
         let owner: ArtifactTeamOwner | undefined;

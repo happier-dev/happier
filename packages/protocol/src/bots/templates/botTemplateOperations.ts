@@ -30,6 +30,8 @@ export type BotTemplateOperationPortV1 = Readonly<{
   readDraftSource(source: SourceRef, context: ActionExecutorContext): Promise<Readonly<{
     draftRef: DraftRef | null;
     metadata: Readonly<Record<string, unknown>>;
+    /** The id every device knows this Home by, when the caller used one only its own computer knows. */
+    serverId?: string;
   }>>;
   writeSourceDraftRef(source: SourceRef, ref: DraftRef, context: ActionExecutorContext): Promise<void>;
   /** Already admitted parent operands; the existing Artifact sharing owner owns key preparation. */
@@ -222,9 +224,10 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       if (args.actionId === 'template.draft') {
         const input = BotTemplateActionInputSchemasV1['template.draft'].parse(args.input);
         if (input.copy && (input.draftArtifactId || input.expectedRevision)) return failure('invalid_request');
-        const { draftRef: ref, metadata } = await port.readDraftSource(input.sourceSessionRef, args.context);
+        const { draftRef: ref, metadata, serverId = input.sourceSessionRef.serverId } = await port.readDraftSource(input.sourceSessionRef, args.context);
         signal?.throwIfAborted();
-        if (!input.copy && ref && ref.serverId !== input.sourceSessionRef.serverId) return failure('invalid_request');
+        // This Home just admitted the Session, so its id alone names the source; stored Home ids can differ by writer.
+        const sourceSessionRef: SourceRef = { ...input.sourceSessionRef, serverId };
         const addressedDraft = input.draftArtifactId !== undefined && input.expectedRevision !== undefined;
         const draftArtifactId = input.copy ? port.randomId() : input.draftArtifactId ?? ref?.artifactId ?? port.randomId();
         const isDefaultDraft = !input.copy && ref?.artifactId === draftArtifactId;
@@ -232,7 +235,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         const existing = isDefaultDraft || addressedDraft ? await port.artifacts.read(draftArtifactId, { signal }) : null;
         if (!existing && input.expectedRevision) return failure(addressedDraft && !isDefaultDraft ? 'invalid_request' : 'artifact_not_found');
         const previous = existing ? readBotTemplateAuthorDraftV1(existing) : null;
-        if (previous && !sameStrictJsonValue(previous.sourceSessionRef, input.sourceSessionRef)) return failure('invalid_request');
+        if (previous && previous.sourceSessionRef.sessionId !== sourceSessionRef.sessionId) return failure('invalid_request');
         if (existing && input.owner && !sameStrictJsonValue(input.owner, existing.owner)) return failure('invalid_request');
         if (existing && input.expectedRevision && !sameStrictJsonValue(existing.revision, input.expectedRevision)) return failure('version_mismatch');
         const portableDraft = input.copy || (existing?.owner ?? input.owner)?.kind === 'team';
@@ -242,13 +245,13 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         if (!portableDraft && isDefaultDraft && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.startsAs.skills.length) {
           candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
         }
-        let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: input.sourceSessionRef,
+        let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef,
           releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content: input.content, candidates };
         if (portableDraft) {
           draft = { ...draft, content: projectBotTemplateDraftPublicationV1(draft).content, candidates: emptyCandidates };
         }
         if (!input.copy && !ref && !addressedDraft) {
-          await port.writeSourceDraftRef(input.sourceSessionRef, { serverId: input.sourceSessionRef.serverId, artifactId: draftArtifactId }, args.context);
+          await port.writeSourceDraftRef(input.sourceSessionRef, { serverId, artifactId: draftArtifactId }, args.context);
         }
         signal?.throwIfAborted();
         const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(draft, existing), body: JSON.stringify(draft),

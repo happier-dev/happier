@@ -94,13 +94,17 @@ export async function readUiBotTemplateAuthorDraft(input: Readonly<{
 }>, signal?: AbortSignal): Promise<Readonly<{ draft: BotTemplateDraftV1; revision: BotTemplateDraftResultV1['revision'];
     team?: BotTemplateDraftTeamPresentation }>> {
     const account = await captureLazyActionAccountContext(input.serverId, signal);
+    // The Bot lives in the Home its draft was read from; the stored id can be another computer's name for it.
+    const inHome = (draft: BotTemplateDraftV1): BotTemplateDraftV1 => ({ ...draft,
+        sourceSessionRef: { ...draft.sourceSessionRef, serverId: input.serverId } });
     try {
         if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
         const resource: HomeHubArtifactV1 | null = await account.homeHubArtifactTransport.read(input.artifactId, { signal });
         account.assertCurrent(); signal?.throwIfAborted();
         if (input.allowTeamView && resource?.owner?.kind === 'team') {
-            const draft = readBotTemplateArtifactV1(resource);
-            if (draft?.state !== 'draft') return unavailable('invalid_request');
+            const stored = readBotTemplateArtifactV1(resource);
+            if (stored?.state !== 'draft') return unavailable('invalid_request');
+            const draft = inHome(stored);
             let canEdit = false;
             if (resource.canManageGrants === true) {
                 try {
@@ -115,7 +119,7 @@ export async function readUiBotTemplateAuthorDraft(input: Readonly<{
             return { draft, revision: resource.revision, team: { name: resource.ownerDisplayName,
                 canEdit, canDelete: canEdit && resource.canDelete === true } };
         }
-        const draft = readBotTemplateAuthorDraftV1(resource);
+        const draft = inHome(readBotTemplateAuthorDraftV1(resource));
         return { draft, revision: resource!.revision };
     } finally { account.dispose(); }
 }

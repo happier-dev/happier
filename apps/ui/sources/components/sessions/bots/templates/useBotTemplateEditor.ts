@@ -13,7 +13,7 @@ const buffers = new Map<string, Promise<BotTemplateEditorBuffer>>();
 
 export function useBotTemplateEditor(artifactId: string, serverId: string) {
     const execution = useMountedActionExecution(serverId);
-    const { binding } = execution;
+    const { binding, resolution } = execution;
     const [attempt, retry] = React.useReducer(value => value + 1, 0);
     const key = binding ? JSON.stringify([binding.scope.serverId, binding.scope.accountId, artifactId]) : null;
     const [read, setRead] = React.useState<Readonly<{
@@ -64,7 +64,9 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
         return saved.success ? { ok: true, revision: saved.data.revision } : { ok: false, code: 'invalid_action_output' };
     }, [artifactId, execution]);
     const currentRead = read?.key === key && read.accountLifetime.isCurrent() ? read : null;
-    return { buffer: currentRead?.buffer ?? null, failed: currentRead?.failed ?? false,
+    return { buffer: currentRead?.buffer ?? null,
+        // No read starts for a Home this App can't open.
+        failed: currentRead?.failed ?? (resolution.kind !== 'bound' && resolution.kind !== 'resolving'),
         errorCode: currentRead?.errorCode, retry, save, execute: execution.execute, scope: binding?.scope ?? null };
 }
 

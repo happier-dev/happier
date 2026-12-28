@@ -52,14 +52,16 @@ it('deletes only the owner’s template draft after menu confirmation and hides 
             ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null });
     const draftId = 'ed10c191-207e-4076-99e9-8db2f392ae50';
     const releaseId = 'f77c79f3-beb6-4e4b-8e89-5f3957a48589';
+    // Written by an Agent on a computer that knows this Home by a name of its own.
+    const storedServerId = 'env_other-computer';
     const source = createSessionFixture({ id: 'source', serverId: home.home.id,
-        metadata: { path: '/Users/tester/project', host: 'tester.local', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId: home.home.id, artifactId: draftId } } } });
+        metadata: { path: '/Users/tester/project', host: 'tester.local', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId: storedServerId, artifactId: draftId } } } });
     const content = { v: 1 as const, identity: { name: 'Garden', description: 'Plant care' },
         startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
           workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
         needs: { software: [], connectedAccounts: [], mcpServers: [] } };
-    const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: home.home.id, sessionId: source.id },
+    const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: storedServerId, sessionId: source.id },
         releaseArtifactId: releaseId, content, candidates: { skills: [], memoryRules: [] } };
     const release = { v: 1 as const, state: 'released' as const,
         release: { v: 1 as const, version: '1.0.0', releasedAtMs: 1, changelog: '', content } };

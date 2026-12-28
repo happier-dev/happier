@@ -43,7 +43,7 @@ export function TranscriptToolResultCard(props: Readonly<{
             const fact = readSavedSkillResult(props.tool);
             return fact ? <SavedSkillResult fact={fact} sessionId={props.sessionId} serverId={props.serverId} /> : null;
         }
-        case 'template-draft': return <BotTemplateDraftCard tool={props.tool} />;
+        case 'template-draft': return <BotTemplateDraftCard tool={props.tool} serverId={props.serverId} />;
         case 'memory-mutation': return <MemoryMutationActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'artifact-update': return <ArtifactUpdateActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'design-proposal': return <React.Suspense fallback={null}>
