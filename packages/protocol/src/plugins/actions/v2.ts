@@ -5,7 +5,7 @@ export { PluginActionInvocationBindingV1Schema, type PluginActionInvocationBindi
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { InputOptionValueSchema } from '../../inputs/inputFields.js';
-import { isFixedInputField } from '../../inputs/inputFieldRuntime.js';
+import { isAutoCompletedFixedInputField } from '../../inputs/inputFieldRuntime.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 
 import {
@@ -385,7 +385,8 @@ export function overlayPluginActionAuthoredInputHintsV2(
   const fields = completed.fields.map(field => {
     const original = authoredByPath.get(field.path);
     if (!original) return field;
-    if (!isFixedInputField(field)) return original;
+    // A fixed value nothing fills in (the only kind of an optional object) stays the person's choice.
+    if (!isAutoCompletedFixedInputField(field)) return original;
     return { ...original, defaultValue: field.defaultValue, requiredWhen: field.requiredWhen, visibleWhen: field.visibleWhen };
   });
   return { ...completed, ...authored, fields };

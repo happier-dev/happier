@@ -123,6 +123,17 @@ describe('schema-derived Action input hints', () => {
       resolveEffectiveActionInputFields({ inputHints: baseline }, {}));
   });
 
+  it('keeps an authored choice whose only value selects an optional object', () => {
+    const authored = { fields: [{ path: 'carrier.kind', title: 'Private image', widget: 'select' as const,
+      options: [{ value: 'default-password', label: 'Default password' }] }] };
+    const hints = normalizePluginActionInputHintsV2(authored, { type: 'object', properties: {
+      carrier: { type: 'object', required: ['kind', 'user'], properties: { kind: { const: 'default-password' }, user: { type: 'string' } } },
+    } });
+    const inputHints = normalizePluginActionInputHintsV2(overlayPluginActionAuthoredInputHintsV2(ActionInputHintsSchema.parse(hints), authored));
+    expect(seedInputByFieldHints({ inputHints }, {})).toEqual({});
+    expect(resolveEffectiveActionInputFields({ inputHints }, {}).map(field => field.path)).toContain('carrier.kind');
+  });
+
   it.each([
     ['action.operations.get', 'waitForTerminal', { serverId: 'home', machineId: 'machine', operationId: 'operation' }],
     ['machines.storage.trash.restore', 'beside', { machineId: 'machine', entryIds: ['entry'] }],
