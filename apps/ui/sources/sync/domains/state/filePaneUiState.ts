@@ -16,7 +16,7 @@ type PersistedPaneScope = z.infer<typeof PersistedPaneScopeSchema>;
  * older App saved, or one opened before its Account was known, has only its scope and waits for `takeOver`.
  */
 function createAccountPaneState() {
-    const stored = createPersistentUiState('pane-scopes-v1', value => PersistedPaneScopeSchema.parse(value));
+    const stored = createPersistentUiState('pane-scopes-v1', value => PersistedPaneScopeSchema.parse(value), { syncWebKeys: 'subscribed' });
     const keyOf = (scopeId: string) => {
         const account = readPaneOwnerAccount(scopeId);
         return account ? `${serverAccountScopeKeySuffix(account)}:${scopeId}` : scopeId;

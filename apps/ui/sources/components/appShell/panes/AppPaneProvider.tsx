@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useMemo, useRef, useState } from 'react';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
-import { UiStatePersistenceError } from '@/sync/domains/state/persistentUiState';
+import { UiStatePersistenceError, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import type { PaneDriver, PaneScopeId } from './types';
 import { registerSessionTerminalWorkspaceOwner, notifySessionTerminalWorkspaceChanged, retireProjectTerminalPresentationForHome } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
 import { EMPTY_TERMINAL_WORKSPACE, getVisibleSessionTerminalWorkspacePane, readSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
@@ -143,15 +143,24 @@ function resolveOverlayFocusClear(
     }
 }
 
+const EMPTY_PERSISTED_PANE_SCOPES: ReturnType<typeof paneUiState.readAll> = {};
+const unobservedPaneScopes = {
+    subscribe: () => () => {},
+    readAll: () => EMPTY_PERSISTED_PANE_SCOPES,
+};
+
 export const AppPaneProvider = React.memo((props: Readonly<{ children: React.ReactNode;
     presentedPaneTab?: Readonly<{ scopeId: string; tabKey: string; detached?: boolean }> }>) => {
     // Restoration belongs to this landing. Resizing a live view preserves its
     // current panes; a fresh phone landing never turns saved columns into sheets.
     const [restoreOpenPanes] = useState(() => getDeviceType() !== 'phone');
-    const persistedScopesValue = React.useSyncExternalStore(paneUiState.subscribe, paneUiState.readAll, paneUiState.readAll);
+    const { scopeId: presentedScopeId, detached } = props.presentedPaneTab ?? {};
+    const scopeStore = presentedScopeId ? unobservedPaneScopes : paneUiState;
+    const persistedScopesValue = React.useSyncExternalStore(scopeStore.subscribe, scopeStore.readAll, scopeStore.readAll);
+    const presentedScope = usePersistentUiStateValue(paneUiState, detached ? null : presentedScopeId ?? null);
     const persistedScopes = useMemo(
-        () => normalizePersistedPaneScopes(persistedScopesValue, restoreOpenPanes),
-        [persistedScopesValue, restoreOpenPanes],
+        () => normalizePersistedPaneScopes(presentedScopeId && presentedScope ? { [presentedScopeId]: presentedScope } : persistedScopesValue, restoreOpenPanes),
+        [persistedScopesValue, presentedScope, presentedScopeId, restoreOpenPanes],
     );
     const [paneOwners] = useState<PaneOwners>(() => new Map());
     const [state, setState] = useState(() => {
@@ -415,13 +424,11 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
     }), []);
 
     React.useEffect(() => {
-        if (props.presentedPaneTab) return;
         if (Object.keys(persistedScopes).length === 0) return;
         dispatch({ type: 'mergePersistedScopes', scopes: persistedScopes });
-        // Hydration is also the canonical normalization checkpoint for legacy
-        // pane shapes and invalid inherited group references.
-        persistScopes(stateRef.current.scopes);
-    }, [dispatch, persistedScopes, persistScopes, props.presentedPaneTab]);
+        // The layout owner also normalizes legacy panes and invalid inherited group references.
+        if (!presentedScopeId) persistScopes(stateRef.current.scopes);
+    }, [dispatch, persistedScopes, persistScopes, presentedScopeId]);
 
     // On arrival and once an Account is known (again), what waited for it is filed under it.
     const accountsKey = JSON.stringify([activeAccountScope, ...[...fileFindSeedAccountBindings.values()].map(binding => binding.scope)]);

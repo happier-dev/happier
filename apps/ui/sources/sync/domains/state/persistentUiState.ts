@@ -11,7 +11,9 @@ export class UiStatePersistenceError extends Error {
 }
 
 /** Keyed projections over the existing device KV owner, never another settings blob. */
-export function createPersistentUiState<T>(namespace: string, parse: (value: unknown) => T, options?: Readonly<{ syncWebKeys: boolean }>) {
+export function createPersistentUiState<T>(
+    namespace: string, parse: (value: unknown) => T, options?: Readonly<{ syncWebKeys: boolean | 'subscribed' }>,
+) {
     const prefix = `ui-state:${namespace}:`;
     const values = new Map<string, T>();
     let snapshot: Readonly<Record<string, T>> | undefined;
@@ -81,27 +83,30 @@ export function createPersistentUiState<T>(namespace: string, parse: (value: unk
         }
         return snapshot ??= Object.fromEntries(values);
     };
-    const publish = (key: string) => {
+    const publish = (key: string, keyedOnly = false) => {
         snapshot = undefined;
-        for (const listener of listeners) listener();
+        if (!keyedOnly) for (const listener of listeners) listener();
         for (const listener of keyedListeners.get(key) ?? []) listener();
+        if (keyedOnly) return;
         for (const [selectedPrefix, subscriptions] of prefixListeners) {
             if (key.startsWith(selectedPrefix)) for (const listener of subscriptions) listener(key);
         }
     };
     let webObservationStarted = false;
-    function ensureWebObservation() {
-        if (webObservationStarted || !options?.syncWebKeys || isEmbedWindowContext()
-            || typeof window === 'undefined' || typeof document === 'undefined') return;
+    function ensureWebObservation(fromKeySubscription = false) {
+        const keyedOnly = options?.syncWebKeys === 'subscribed';
+        if (webObservationStarted || (keyedOnly ? !fromKeySubscription : !options?.syncWebKeys)
+            || isEmbedWindowContext() || typeof window === 'undefined' || typeof document === 'undefined') return;
         const web = window;
         const browserPrefix = getPersistenceStorageWebKey(prefix);
         web.addEventListener('storage', event => {
             if (!event.key?.startsWith(browserPrefix) || event.storageArea !== web.localStorage) return;
             const key = event.key.slice(browserPrefix.length);
+            if (keyedOnly && !keyedListeners.has(key)) return;
             const previous = values.get(key);
             values.delete(key);
             loadedKeys.delete(key);
-            if (!Object.is(previous, read(key))) publish(key);
+            if (!Object.is(previous, read(key))) publish(key, keyedOnly);
         });
         webObservationStarted = true;
     }
@@ -128,7 +133,7 @@ export function createPersistentUiState<T>(namespace: string, parse: (value: unk
         publish(key);
     };
     const subscribeKey = (key: string, listener: () => void) => {
-        ensureWebObservation();
+        ensureWebObservation(true);
         let subscriptions = keyedListeners.get(key);
         if (!subscriptions) keyedListeners.set(key, subscriptions = new Set());
         subscriptions.add(listener);
