@@ -7,6 +7,7 @@ import { buildMessageRouteId } from '@happier-dev/session-core/messages';
 import { createSessionFixture, createSessionMessagesFixture, createTestSessionTranscriptSource, makeToolCall, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createAgentTransitionDividerMessageFixture } from '../../../../../../packages/session-core/src/testkit/sessionAgentTransitionFixtures.js';
 import { TranscriptFindProvider } from './find/TranscriptFindContext';
 import { installMessageViewCommonModuleMocks, revealTranscriptMessageActions } from './messageViewTestHelpers';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
@@ -29,6 +30,7 @@ const { getStorage, useSessionPendingMessages } = await import('@/sync/domains/s
 const { createTranscriptFindModel } = await import('./find/useTranscriptFind');
 const { MessageView } = await import('./MessageView');
 const { ChatList } = await import('./ChatList');
+const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
 const { ToolCallsGroupUnitToolRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitToolRow');
 const { ToolCallsGroupUnitHeaderRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitHeaderRow');
 const { ToolCallsGroupViewWithSessionCommon } = await import('./turns/toolCalls/ToolCallsGroupView');
@@ -47,6 +49,60 @@ beforeEach(async () => { environment = await restoreServerAccountForTest({ serve
 afterEach(async () => { standardCleanup(); await environment.dispose(); });
 
 describe('MessageView tool Find identity', () => {
+    it('uses the origin Session for Timeline and Find when a replay fork reuses a sequence', async () => {
+        const sessionId = 'fork-attribution-child';
+        const parentSessionId = 'fork-attribution-parent';
+        const serverId = environment.home.id;
+        const metadata = { path: '/workspace', host: 'runner', flavor: 'codex', permissionMode: 'read-only' } as const;
+        const session = createSessionFixture({ id: sessionId, serverId, metadata: { ...metadata,
+            forkV1: { v: 1, parentSessionId, parentCutoffSeqInclusive: 30, createdAtMs: 40, strategy: 'replay' },
+        } });
+        const denied = (id: string, createdAt: number): ToolCallMessage => ({
+            kind: 'tool-call', id, realID: id, seq: 4, localId: null, createdAt, children: [],
+            tool: makeToolCall({ id, name: 'Bash', state: 'error', input: { command: 'pwd' },
+                permission: { id, status: 'denied' } }),
+        });
+        const parentTool = denied('parent-denied', 4);
+        const childTool = denied('child-denied', 44);
+        const divider = createAgentTransitionDividerMessageFixture({ id: 'parent-divider', seq: 30, createdAt: 30 });
+        const transcript = (messages: Message[]) => createSessionMessagesFixture({
+            messageIdsOldestFirst: messages.map(message => message.id),
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+            isLoaded: true,
+        });
+        const store = getStorage();
+        store.getState().applySessions([createSessionFixture({ id: parentSessionId, serverId, metadata }), session]);
+        store.setState(state => ({
+            settings: { ...state.settings, transcriptGroupingMode: 'linear', transcriptToolCalls: 'shown',
+                transcriptGroupToolCalls: false, toolViewTimelineChromeMode: 'activity_feed',
+                toolViewTimelineFeedDefaultExpanded: true },
+            sessionMessagesHistoryStartLoaded: { ...state.sessionMessagesHistoryStartLoaded, [sessionId]: true },
+            sessionMessages: { ...state.sessionMessages,
+                [parentSessionId]: transcript([parentTool, divider]), [sessionId]: transcript([childTool]),
+            },
+        }));
+
+        const screen = await renderScreen(<AppPaneProvider>
+            <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+                <ChatList session={session} sessionSurfaceKey="fork-attribution" />
+            </AppSessionTranscriptSourceProvider>
+        </AppPaneProvider>);
+        try {
+            const readOnlyDenial = 'errors.permissionDeniedReadOnlyMode';
+            const timelineLabels = new Map(screen.findAllByType(ToolTimelineRow).map(row => [
+                row.props.tool.id,
+                row.findAll(node => typeof node.type === 'string' && (
+                    node.props.testID === 'tool-timeline-row-permission-blocked'
+                )).map(node => node.props.accessibilityLabel),
+            ]));
+            expect.soft(timelineLabels.get(parentTool.id)).toEqual(['errors.permissionDenied']);
+            expect.soft(timelineLabels.get(childTool.id)).toEqual([readOnlyDenial]);
+            const { model } = screen.findByType(TranscriptFindSurface).props;
+            await act(async () => { model.open(); model.setQuery(readOnlyDenial); await model.settled(); });
+            expect(model.getOverview()).toMatchObject({ messageIds: [childTool.id], currentMessageId: childTool.id });
+        } finally { await screen.unmount(); }
+    });
+
     it('highlights a completed Read in hidden tool steps while the other turn stays hidden', async () => {
         const sessionId = 'find-hidden-tools';
         const serverId = environment.home.id;

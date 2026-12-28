@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, TextInput, View, type LayoutChangeEvent } from 'react-native';
 import type { FindController } from '@happier-dev/plugin-ui/presentation';
-import { resolveHistoricalAgentIdAtSeq, type Message } from '@happier-dev/session-core/messages';
+import type { Message } from '@happier-dev/session-core/messages';
 
 import { FindBar } from '@/components/ui/find/FindBar';
 import { FindBarPlacement, useFindBarPresence, useFindBarPresentation, findBarBandFromLayout } from '@/components/ui/find/FindBarPlacement';
@@ -28,9 +28,9 @@ import { useTranscriptWorkflowRunCardsAvailable } from '../source/useTranscriptW
 import { readTranscriptToolResultCardKind } from '../references/transcriptToolResultCardModel';
 import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { resolveTranscriptWorkflowRunReference } from '../references/transcriptWorkflowRunReference';
-import type { ChatTranscriptListItem } from '../chatListTypes';
+import type { ChatTranscriptListItem, TranscriptForkMessageMetadataById } from '../chatListTypes';
 import { collectTranscriptNavigationMessageIdsForItem } from '../viewport/lifecycle/transcriptRowClassification';
-import { useSessionTranscriptAgentAttributionIndex } from '../attribution/SessionTranscriptAgentAttributionContext';
+import { resolveHistoricalTranscriptAgentId, useSessionTranscriptAgentAttributionIndex } from '../attribution/SessionTranscriptAgentAttributionContext';
 import type { TranscriptFindCorpus, TranscriptFindModel } from './useTranscriptFind';
 import { TranscriptFindProvider } from './TranscriptFindContext';
 import { TranscriptFindRuler, type TranscriptFindMessageLayout } from './TranscriptFindRuler';
@@ -46,6 +46,7 @@ type Props = Readonly<{
     /** Canonical list items before viewport windowing, including collapsed groups. */
     items: readonly ChatTranscriptListItem[];
     loadedMessages?: readonly Message[];
+    forkMessageMetadataById?: TranscriptForkMessageMetadataById | null;
     readLoadedMessages?: () => readonly Message[];
     publishCorpus(corpus: TranscriptFindCorpus): void;
     /** Where a message's row sits in the list content (the list's own layout; no row is mounted). */
@@ -271,7 +272,8 @@ function TranscriptFindActive(props: Props & Readonly<{
                 ...(usesSessionMessages && props.source.navigate === null ? { readReviewComments } : {}),
                 ...(message.kind === 'tool-call' ? { metadata, accountScope, permissionDisabledReason,
                     toolViewTimelineChromeMode,
-                    historicalAgentId: resolveHistoricalAgentIdAtSeq(attribution, message.seq),
+                    historicalAgentId: resolveHistoricalTranscriptAgentId(attribution, message.seq,
+                        props.forkMessageMetadataById?.[message.id]?.originSessionId ?? props.sessionId),
                     messages: message.children,
                     workflowRun: detail?.state === 'loaded' ? detail.snapshot : null,
                     workflowRunCardTitle: workflowCards.titlesByMessageId.get(message.id) } : {}),
@@ -281,7 +283,7 @@ function TranscriptFindActive(props: Props & Readonly<{
         return next;
     }, [messages, thinkingDisplayMode, debugInformationEnabled, sessionRestart, props.sessionId, props.serverId, props.source.navigate,
         canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope,
-        permissionDisabledReason, attribution, toolViewTimelineChromeMode, workflowCards.titlesByMessageId]);
+        permissionDisabledReason, attribution, props.forkMessageMetadataById, toolViewTimelineChromeMode, workflowCards.titlesByMessageId]);
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({
         messages, history, displayContexts,
         hasPendingText: workflowCards.pending || workflowMessages.some((message) => !workflowDetails.get(message.id) || workflowDetails.get(message.id)?.state === 'loading')

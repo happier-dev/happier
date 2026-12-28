@@ -260,6 +260,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const agentAttributionIndex = useSessionTranscriptAgentAttributionIndexForMessages(
         props.messagesById,
         props.messageIdsOldestFirst,
+        props.forkMessageMetadataById,
     );
 
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();
@@ -2409,6 +2410,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                 <TranscriptFindSurface model={transcriptFind} source={transcriptSource} sessionId={props.sessionId}
                     serverId={props.sessionServerId ?? transcriptSource.serverId}
                     viewportRef={transcriptViewportFocusRef} items={props.items} readLoadedMessages={readFindLoadedMessages} publishCorpus={publishFindCorpus}
+                    forkMessageMetadataById={props.forkMessageMetadataById}
                     measureMessage={measureFindMessage} contentHeight={listContentHeight}
                     onClearanceChange={handleFindClearanceChange}
                     olderLoadFailed={olderPagination.loadFailed} onRetryOlderLoad={olderPagination.retryLoad}>
