@@ -319,11 +319,12 @@ function resolveSessionEncryptionContext(
   rawSession?: SessionEncryptionContextSource,
   predecessorHistory?: RecoverySelectedResealHistory,
 ): SessionEncryptionContextResolution {
+  const stepSessionKey = openHeldWorkflowStepSessionKey(credentials, rawSession);
+  const stepSessionContext = stepSessionKey ? createSessionDataKeyEncryptionContext(stepSessionKey) : null;
+  if (stepSessionContext) return { ctx: stepSessionContext };
+
   const published = rawSession?.dataEncryptionKey;
   if (published !== null && published !== undefined) {
-    const stepSessionKey = openHeldWorkflowStepSessionKey(credentials, rawSession);
-    const stepSessionContext = stepSessionKey ? createSessionDataKeyEncryptionContext(stepSessionKey) : null;
-    if (stepSessionContext) return { ctx: stepSessionContext };
     if (!credentials.encryption) return { ctx: null, failure: 'unknown' };
     const opened = openSessionDataEncryptionKey({
       credential: credentials,

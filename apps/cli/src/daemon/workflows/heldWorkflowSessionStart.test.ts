@@ -803,7 +803,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         respawn: { version: 1, directory: process.cwd() }, metadata: { machineId, path: process.cwd(), flavor: 'claude' },
         scopedSessionRequester: { homeServerIdentityId: homeId, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
           sessionKeyDigest: keyDigest, start: authorization } });
-      f.home.servesKeyCopy = true;
+      // This Home serves only the sealed installation copy on the signed Runtime request.
       const seed = await readOrCreateInstallationXWingSeed(f.installation);
       const holder = { homeId, accountId: 'bob', automationId: '44444444-4444-4444-8444-444444444444', triggerId: '55555555-5555-4555-8555-555555555555', machineId, installationId };
       const { material, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed);
