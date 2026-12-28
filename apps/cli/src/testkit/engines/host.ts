@@ -390,6 +390,7 @@ const MCP_TOOLS: McpToolPolicyContext = {
 };
 
 type EngineSessionConversation = EngineConversation & {
+  send(text: string, requestedPermission?: PermissionMode): Promise<void>;
   readMetadata(): Metadata | null;
   readMetadataWrites(): readonly (Metadata | null)[];
   endRuntime(): Promise<void>;
@@ -600,16 +601,17 @@ export async function openSession(
   void running.catch(() => undefined);
   let inputs = closedTranscript.filter(row => row instanceof EngineAppInputRow).length;
   let read = 0;
-  const deliver = (message: string, pending: object = {}) => {
+  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode) => {
     const seq = ++inputs;
     const localId = `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
     if (!homeSession) written.push(new EngineAppInputRow(message, localId));
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending, meta: {
-      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(admittedPermission) } } } } as UserMessage);
+      ...(requestedPermission ? { permissionMode: requestedPermission } : {}),
+      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(requestedPermission ?? admittedPermission) } } } } as UserMessage);
     return localId;
   };
-  const send = async (message: string) => { deliver(message); };
+  const send = async (message: string, requestedPermission?: PermissionMode) => { deliver(message, {}, requestedPermission); };
   // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
   const sendWhileBusy = async (message: string, choice: BusyChoice) => {
     const pendingRequestedAction = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});

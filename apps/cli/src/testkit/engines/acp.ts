@@ -264,6 +264,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               authMethods: wire.authMethod ? [{ id: wire.authMethod, name: 'Local sign-in' }] : [],
               ...(wire.steering === 'injected' ? { _meta: { steering: { supported: true } } } : {}),
             } });
+          } else if (method === 'thread/read' && agentId === 'codex') {
+            // Codex has a saved rollout only after ACP has dispatched a turn.
+            if (prompts.some(prompt => prompt.conversation === params.threadId)) {
+              write(socket, { id, result: { thread: { id: params.threadId } } });
+            } else {
+              write(socket, { id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
+            }
           } else if (method === 'authenticate' && params.methodId === wire.authMethod) write(socket, { id, result: {} });
           else if (method === 'session/new' && refusal !== null) write(socket, { id, error: refusal });
           else if (method === 'fixture/gemini_home' && wire.journal === 'gemini') {
@@ -402,6 +409,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     const relay = writeAcpTestAgentScript({ dir: cwd, fileName: 'relay.cjs', source: `
       if (process.argv.includes('--help')) { console.log('--acp'); process.exit(0); }
       if (process.argv.includes('--version')) { console.log('99.0.0'); process.exit(0); }
+      if (process.argv[2] === 'features' && process.argv[3] === 'list') process.exit(0);
       if (${wire.recordLaunchArguments === true}) {
         require('node:fs').appendFileSync(${JSON.stringify(launchArgumentsPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
       }
@@ -447,7 +455,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         }
         return { command: process.execPath, args: [relay] };
       },
-      authorizeLaunch: async () => { throw new Error('Only the relay is launched'); },
+      async authorizeLaunch(request: Parameters<Parameters<typeof createStableRunnerPluginExecService>[0]['authorizeLaunch']>[0]) {
+        if (agentId !== 'codex' || request.executable.kind !== 'systemTool' || request.executable.id !== 'codex-cli') {
+          throw new Error('Only the relay is launched');
+        }
+        return { command: process.execPath, args: [relay, ...(request.args ?? [])], cwd,
+          env: { ...env, ...request.env }, release: () => undefined };
+      },
       authorizeResolvedAgentNativeLaunch: async (launch: Parameters<NonNullable<Parameters<typeof createStableRunnerPluginExecService>[0]['authorizeResolvedAgentNativeLaunch']>>[0]) => {
         launchEnv = launch.env ?? {};
         return {
