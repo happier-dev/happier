@@ -30,6 +30,31 @@ afterEach(async () => {
     rpc.reset();
 });
 
+it('shows cold Software and Browser Extension inventory as unavailable after a failed Machine list read', async () => {
+    const home = await account.restore({ serverIdentityId: 'srv_store_cold_machine_list', machines: [] });
+    const scope = storage.getState().settingsScope!;
+    await act(async () => {
+        storage.setState({ machineListByServerId: {}, machineListStatusByServerId: { [scope.serverId]: 'loading' } });
+    });
+    const input: StoreInstalledInput = { scope, machine: null, projectKey: null };
+    const demand = { presented: true };
+    const hook = await renderHook(() => {
+        const admitted = useInstalledScope(input);
+        return {
+            software: storeKinds.software.useInstalled(input, demand, admitted),
+            browserExtension: storeKinds.browserExtension.useInstalled(input, demand, admitted),
+        };
+    });
+    const coverage = () => Object.values(hook.getCurrent()).map(family => family.coverage);
+    expect(coverage()).toEqual(['loading', 'loading']);
+    await act(async () => { storage.getState().markMachineListUnavailable(home.serverId); });
+    const unavailable = { unavailable: expect.objectContaining({ kind: 'unknown', inventoryStatus: 'error' }) };
+    expect(coverage()).toEqual([unavailable, unavailable]);
+    await act(async () => { await account.publishMachines(home.serverId, []); });
+    expect(coverage()).toEqual(['available', 'available']);
+    expect(Object.values(hook.getCurrent()).map(family => family.rows)).toEqual([[], []]);
+});
+
 it('uses the registry outcome when a bundled Agent has no packaged description', async () => {
     const { getResolvedAgentCatalogEntries } = await import('@/agents/backendCatalog/agentCatalogProjection');
     const entry = getResolvedAgentCatalogEntries({ enabledAgentIds: [] })[0]!;

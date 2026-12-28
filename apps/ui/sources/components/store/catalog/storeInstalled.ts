@@ -17,7 +17,7 @@ import { useMachineDisplaysByServerId } from '@/sync/store/hooks';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountInstalledPluginsAdmission } from '@/sync/domains/plugins/availability/reader';
 import { useAllProfileMachineInventorySnapshots, type MachineInventoryFactsSelector } from '@/sync/domains/machines/useMachineInventorySnapshots';
-import type { ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
+import { readMachineInventoryStatus, type ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
 import { readMachineInventoryRowReadiness, resolvePortableMachineAdministrationTarget, type PortableMachineAdministrationTargetResolution } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -106,9 +106,13 @@ export function useInstalledMachines(input: StoreInstalledInput, demand: StoreDe
     ], [displays, scope?.serverId]);
     const snapshots = useAllProfileMachineInventorySnapshots(demand.presented && scope !== null,
         scope ? { scope, machineId: input.machine?.machineId ?? null } : undefined, inventoryFacts);
-    const snapshot = snapshots.find(candidate => candidate.kind === 'resolved' && scope
-        && candidate.accountId === scope.accountId
-        && areServerProfileIdentifiersEquivalent(candidate.serverIdentityId, scope.serverId));
+    const snapshot = snapshots.find(candidate => {
+        if (!scope || candidate.kind === 'missingIdentity'
+            || !areServerProfileIdentifiersEquivalent(candidate.serverIdentityId, scope.serverId)) return false;
+        if (candidate.kind === 'resolved') return candidate.accountId === scope.accountId;
+        const status = readMachineInventoryStatus([candidate], candidate.serverIdentityId);
+        return status === 'error' || status === 'signedOut';
+    });
     const machineResolution = React.useMemo(() => {
         if (!input.machine || !scope) return null;
         const machines = snapshot?.kind === 'resolved' ? snapshot.machines : EMPTY_MACHINES;
@@ -394,7 +398,7 @@ export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDem
             coverage: native.completeness !== 'complete' ? { partial: native }
             : detailState?.status === 'idle' || detailState?.status === 'loading' ? 'loading'
             : detailState?.status === 'error' || detailState?.status === 'not-supported' ? { partial: detailState }
-            : held.snapshot?.kind === 'resolved' && held.snapshot.settled !== true ? { partial: held.snapshot }
+            : held.snapshot && (held.snapshot.kind !== 'resolved' || held.snapshot.settled !== true) ? { partial: held.snapshot }
                 : !held.snapshot && demand.presented ? 'loading' : 'available' };
     }, [admitted.scope, admitted.coverage, held.failure, held.snapshot, demand.presented, input.machine, input.projectKey, reader, native,
         detailById, gitPluginNames, selectedTarget, executionTarget, details.machineCapabilities.state, details.refreshOnDemand]);
