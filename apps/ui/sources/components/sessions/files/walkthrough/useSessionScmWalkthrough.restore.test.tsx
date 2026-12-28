@@ -530,6 +530,31 @@ describe('saved output restoration', () => {
             [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection: { agentTargetKey: profile.modelSelector!.backendTargetKey!,
                 providerConnectionId: null, modelId: profile.modelSelector!.modelId! } } } });
     }
+    it('allows a new PR description request after reopening a saved form with no start receipt', async () => {
+        inventory([draftResult('previous-description', true)]);
+        await offerPrDraftModel();
+        getStorage().setState({ settings: { ...getStorage().getState().settings, experiments: true, featureToggles: { 'execution.runs': true } } });
+        const { owner, form } = await mountPendingDraft(null);
+        await form.unmount();
+        // This is the saved form a new App process receives before any local Start.
+        await act(async () => owner.getCurrent().setPullRequest(current => current?.bodyDraft ? {
+            ...current, body: 'My description',
+            bodyDraft: { ...current.bodyDraft, attempt: { bodyAtRequest: '', baselineResultId: null, baselineRevision: null, started: null } },
+        } : current));
+        const reopened = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main',
+            body: 'My description', setBody: () => {} }));
+        await vi.waitFor(() => expect(reopened.getCurrent().canDraft).toBe(true));
+        expect(reopened.getCurrent()).toMatchObject({ drafting: false, candidate: null });
+        expect(owner.getCurrent().draft.pullRequest?.body).toBe('My description');
+
+        const admitted = draftResult('new-description', false, true);
+        boundary.results[admitted.resultId] = { success: true, result: admitted };
+        boundary.draft = async () => admitted.output;
+        await act(async () => { await reopened.getCurrent().draft(); });
+        expect(owner.getCurrent().draft.pullRequest?.bodyDraft?.attempt).toMatchObject({ resultId: admitted.resultId });
+        expect(owner.getCurrent().draft.pullRequest?.body).toBe('My description');
+    });
+
     it('keeps an unknown PR draft pending and rereads its exact receipt to apply once without another Start', async () => {
         const uncertain = draftResult('draft-uncertain', false, true);
         inventory([draftResult('before-draft', true)]);
@@ -545,6 +570,7 @@ describe('saved output restoration', () => {
         await vi.waitFor(() => expect(boundary.methods).toContain(RPC_METHODS.SCM_DIFF_SUMMARY_DRAFT_PULL_REQUEST));
         await mounted.form.unmount();
         const form = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        expect(form.getCurrent()).toMatchObject({ drafting: true, canDraft: false });
         boundary.results[uncertain.resultId] = { success: true, result: uncertain };
         await act(async () => { response.resolve(uncertain.output); await pending; });
         expect(owner.getCurrent().draft.pullRequest?.bodyDraft?.attempt).toMatchObject({ resultId: uncertain.resultId });

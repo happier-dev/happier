@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
     getSessionDraftSnapshot,
@@ -19,6 +20,7 @@ const EMPTY: SessionScmDraft = Object.freeze({ commitMessage: '', pullRequest: n
  */
 export function useSessionScmDraft(input: Readonly<{ sessionId: string; serverId?: string | null }>): Readonly<{
     available: boolean;
+    scope: ServerAccountScope | null;
     draft: SessionScmDraft;
     setCommitMessage: (value: string) => void;
     setPullRequest: (value: SessionScmPullRequestDraftV1 | null | ((current: SessionScmPullRequestDraftV1 | null) => SessionScmPullRequestDraftV1 | null)) => void;
@@ -59,7 +61,7 @@ export function useSessionScmDraft(input: Readonly<{ sessionId: string; serverId
     }, [address, scope]);
 
     return React.useMemo(
-        () => ({ available: scope !== null, draft, setCommitMessage, setPullRequest }),
+        () => ({ available: scope !== null, scope, draft, setCommitMessage, setPullRequest }),
         [draft, scope, setCommitMessage, setPullRequest],
     );
 }
