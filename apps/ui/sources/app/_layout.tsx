@@ -1029,7 +1029,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         ? realtimeRouteContent
         : <AppActivityOwner>{realtimeRouteContent}</AppActivityOwner>;
 
-    const rootAuthenticated = initState?.authenticatedDisplay ?? (initState?.credentials != null);
     const rootShellBody = primaryRealm && isPersonalHomeBootstrapRuntimeHost()
         ? <DeferredPersonalHomeBootstrapRuntimeMount>{routeContent}</DeferredPersonalHomeBootstrapRuntimeMount>
         : routeContent;
@@ -1038,7 +1037,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
             {(effectiveOnLayout) => (
                 <RootShellChromeFrame
                     onLayout={effectiveOnLayout}
-                    isAuthenticated={rootAuthenticated}
                     fullChrome={fullChrome}
                 >
                     {rootShellBody}
@@ -1048,7 +1046,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     ) : (
         <RootShellChromeFrame
             onLayout={onShellLayout}
-            isAuthenticated={rootAuthenticated}
             fullChrome={fullChrome}
         >
             {rootShellBody}
@@ -1193,7 +1190,6 @@ function SignedInNewSessionDockedHost(props: React.PropsWithChildren) {
 /** Breakpoint geometry updates this frame without rebuilding the boot/provider/route tree. */
 function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
     onLayout?: (event: LayoutChangeEvent) => void;
-    isAuthenticated: boolean;
     fullChrome: boolean;
 }>>) {
     const { isAuthenticated } = useAuth();
@@ -1202,7 +1198,7 @@ function RootShellChromeFrame(props: React.PropsWithChildren<Readonly<{
     const isTablet = useIsTablet();
     const desktopHost = isDesktopHost();
     const chromeHost = !props.fullChrome ? 'none' : resolveAppShellChromeHost({
-        isAuthenticated: props.isAuthenticated,
+        isAuthenticated,
         isDesktopHost: desktopHost,
         isTablet,
         isTerminalConnectRoute,

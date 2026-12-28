@@ -176,6 +176,38 @@ describe('app/_layout desktop windows', () => {
         expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
     });
 
+    it('moves narrow desktop chrome with inline sign-in and sign-out', async () => {
+        options.mockedPathname = '/';
+        shellChromeState.isDesktopHost = true;
+        shellChromeState.isTablet = false;
+        desktopWindowBridgeState.getDesktopWindowChromePolicy.mockResolvedValue({ strategy: 'native-macos-traffic-lights' });
+        await fixture.prepareRootFixture();
+        const { useAuth } = await import('@/auth/context/AuthContext');
+        const { createRenewableSignIn } = await import('@/dev/testkit/fixtures/accountToken');
+        let auth: ReturnType<typeof useAuth> | undefined;
+        options.shellRouteProbe = function InlineAuth() {
+            auth = useAuth();
+            return null;
+        };
+        const screen = await fixture.renderSettledRootLayout();
+        await vi.waitFor(() => expect(auth?.isAuthenticated).toBe(false));
+        expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(0);
+        expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(0);
+
+        await React.act(async () => {
+            await auth!.loginWithCredentials(createRenewableSignIn('root-layout-account'));
+        });
+        await vi.waitFor(() => expect(screen.findByType(fixture.components.UpdatesSummaryProvider)?.props.enabled).toBe(true));
+        expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(1);
+        await vi.waitFor(() => expect(screen.findAllHostsByTestId('desktop-window-controls-slot')).toHaveLength(1));
+        expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(1);
+
+        await React.act(async () => { await auth!.logout(); });
+        await vi.waitFor(() => expect(screen.findByType(fixture.components.UpdatesSummaryProvider)?.props.enabled).toBe(false));
+        expect(screen.findAllHostsByTestId('desktop-narrow-shell-chrome')).toHaveLength(0);
+        expect(screen.findAllByType(fixture.components.UpdatesEntry)).toHaveLength(0);
+    });
+
     it('renders an explicit narrow-desktop fallback host instead of folding it into focus-mode fallback', async () => {
         options.mockedPathname = '/';
         bootCredentialsState.authenticated = true;
