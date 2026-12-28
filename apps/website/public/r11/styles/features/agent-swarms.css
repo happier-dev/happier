@@ -1,8 +1,8 @@
 /* Agent swarms only: ten live scenes (src/r11/scenes/agent-swarms), then what the shared look leaves to the page. */
-.ed--agent-swarms :is(.sw-fl, .sw-st, .sw-pg, .sw-dl, .sw-pi, .sw-is, .sw-cb, .sw-um, .sw-fr, .sw-wl) :is(p, ul, li, dl, dd, h3) { margin: 0; padding: 0; list-style: none; max-width: none; }
-.ed--agent-swarms :is(.sw-fl, .sw-st, .sw-pg, .sw-dl, .sw-pi, .sw-is, .sw-cb, .sw-um, .sw-fr, .sw-wl) { position: relative; }
-.ed--agent-swarms :is(.sw-fl, .sw-st, .sw-pg, .sw-pi, .sw-is, .sw-cb, .sw-um, .sw-fr, .sw-wl) canvas { display: block; width: 100%; }
-.ed--agent-swarms :is(.sw-fl, .sw-pg, .sw-dl, .sw-pi, .sw-is, .sw-cb, .sw-um, .sw-fr, .sw-wl) :is(b, h3) { font-weight: 500; }
+.ed--agent-swarms :is(.sw-fl, .sw-st, .sw-pg, .sw-dl, .sw-pi, .sw-is, .sw-si, .sw-um, .sw-fr, .sw-wl) :is(p, ul, li, dl, dd, h3) { margin: 0; padding: 0; list-style: none; max-width: none; }
+.ed--agent-swarms :is(.sw-fl, .sw-st, .sw-pg, .sw-dl, .sw-pi, .sw-is, .sw-si, .sw-um, .sw-fr, .sw-wl) { position: relative; }
+.ed--agent-swarms :is(.sw-fl, .sw-st, .sw-pg, .sw-pi, .sw-is, .sw-si, .sw-um, .sw-fr, .sw-wl) canvas { display: block; width: 100%; }
+.ed--agent-swarms :is(.sw-fl, .sw-pg, .sw-dl, .sw-pi, .sw-is, .sw-si, .sw-um, .sw-fr, .sw-wl) :is(b, h3) { font-weight: 500; }
 .ed--agent-swarms .ed-edge .ed-more { padding-inline: var(--gutter); }
 /* A section that is one colour from edge to edge */
 .ed--agent-swarms :is(#prove-and-widen, #choose-your-workers, #up-and-down, #questions, #follow-and-stop) { overflow: clip; margin-top: clamp(84px, 8vw, 128px); padding-block: clamp(72px, 7vw, 112px); }
@@ -14,12 +14,13 @@
 .ed--agent-swarms #choose-your-workers { background: #1d5636; }
 .ed--agent-swarms #questions { background: #2c3a4f; margin-top: 0; }
 .ed--agent-swarms #follow-and-stop { background: #15142f; }
-.ed--agent-swarms #up-and-down { background: #141c33; padding-bottom: 0; }
-.ed--agent-swarms #up-and-down .ed-edge { padding-bottom: clamp(72px, 7vw, 112px); background: #2a3d5a; }
-.ed--agent-swarms #up-and-down .sw-cb > canvas { background: #141c33; }
-:root[data-theme="light"] .ed--agent-swarms #up-and-down { background: #dce8f4; }
-:root[data-theme="light"] .ed--agent-swarms #up-and-down .ed-edge { background: #8fb3c4; }
-:root[data-theme="light"] .ed--agent-swarms #up-and-down .sw-cb > canvas { background: #dce8f4; }
+/* The building site has its own daylight in both themes: dark words on yellow, then light ones on the ground. */
+.ed--agent-swarms #up-and-down { padding-bottom: 0; background: #f3c766; }
+.ed--agent-swarms #up-and-down :is(h2, .ed-lede) { color: #2b1c0b; }
+.ed--agent-swarms #up-and-down .ed-edge { padding-bottom: clamp(72px, 7vw, 112px); background: #7d4f2a; }
+.ed--agent-swarms #up-and-down .sw-si > canvas { background: #f3c766; }
+.ed--agent-swarms #up-and-down .sc-facts { color: rgba(255, 255, 255, .86); border-color: rgba(255, 255, 255, .26); }
+.ed--agent-swarms #up-and-down .sc-facts b { color: #fff; }
 .ed--agent-swarms #prove-and-widen { background: #10405a; padding-bottom: 0; }
 .ed--agent-swarms #prove-and-widen .ed-edge { padding-bottom: clamp(72px, 7vw, 112px); background: #175c7c; }
 
@@ -124,11 +125,18 @@
 .ed--agent-swarms .sw-is__n b { font-size: 16px; color: #fff; }
 .ed--agent-swarms .sw-is__f { display: grid; justify-items: center; gap: 18px; padding: 30px var(--gutter) 0; }
 
-/* The cable railway */
-.ed--agent-swarms .sw-cb > canvas { height: clamp(480px, 60svh, 590px); }
-.ed--agent-swarms .sw-cb__s { position: absolute; left: 0; top: 0; font-size: 16.5px; white-space: nowrap; color: var(--fg); }
-.ed--agent-swarms .sw-cb__l h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.ed--agent-swarms .sw-cb__l li { position: absolute; left: 0; top: 0; max-width: 168px; font-size: 15px; font-weight: 500; line-height: 1.3; letter-spacing: -.01em; text-align: center; text-wrap: balance; width: max-content; color: var(--fg); pointer-events: none; }
+/* The building site. The two lists stand under it; where it moves, every line rides on its own drawing or part. */
+.ed--agent-swarms .sw-si > canvas { height: clamp(500px, 62svh, 590px); }
+.ed--agent-swarms .sw-si__s { position: absolute; left: 0; top: 0; font-size: 15.5px; white-space: nowrap; color: #2b1c0b; }
+.ed--agent-swarms .sw-si__s:last-of-type { color: #fff; }
+.ed--agent-swarms .sw-si__l { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 44px; max-width: 1040px; margin: 0 auto; padding: 30px var(--gutter) 0; color: #fff; }
+.ed--agent-swarms .sw-si__l h3 { margin-bottom: 8px; font-size: 16.5px; color: #fff; }
+.ed--agent-swarms .sw-si__l li { padding: 5px 0; font-size: 15px; line-height: 1.35; color: rgba(255, 255, 255, .86); }
+.ed--agent-swarms .sw-si.is-live .sw-si__l { display: block; padding: 0; }
+.ed--agent-swarms .sw-si.is-live h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ed--agent-swarms .sw-si.is-live li { position: absolute; left: 0; top: 0; width: max-content; max-width: 138px; padding: 0; font-size: 15px; font-weight: 500; line-height: 1.3; text-align: center; text-wrap: balance; color: #fff; pointer-events: none; opacity: 0; }
+.ed--agent-swarms .sw-si.is-live div + div li { max-width: 158px; color: #2b1c0b; }
+.ed--agent-swarms .sw-si.is-live li[data-sign] { max-width: none !important; padding: 11px 18px; border-radius: 9px; font-size: 16.5px; color: #1f6d45 !important; background: #fffaf0; box-shadow: 0 8px 18px -8px rgba(60, 30, 0, .6); }
 
 /* Umbrellas */
 .ed--agent-swarms .sw-um > canvas { height: clamp(520px, 60svh, 600px); }
@@ -217,15 +225,15 @@
   .ed--agent-swarms .sw-pi__g { right: 20px; top: 26px; }
   .ed--agent-swarms .sw-pi__b button { font-size: 14px; padding: 0 12px 0 10px; }
   .ed--agent-swarms .sw-is > canvas { height: 590px; }
+  .ed--agent-swarms .sw-si > canvas { height: 330px; }
+  .ed--agent-swarms .sw-si__s { font-size: 13.5px; }
+  .ed--agent-swarms .sw-si__l { column-gap: 20px; }
+  .ed--agent-swarms .sw-si__l h3 { font-size: 16px; }
   .ed--agent-swarms .sw-wl__v > canvas { height: 330px; }
   .ed--agent-swarms .sw-wl__h > i { width: 44px; height: 44px; }
   .ed--agent-swarms .sw-wl__h b { display: none; }
   .ed--agent-swarms .sw-wl__n { width: 176px; padding: 16px 12px 12px !important; }
   .ed--agent-swarms .sw-wl__n :is(span, b) { min-height: 4.1em; font-size: 14.5px; }
-  .ed--agent-swarms .sw-cb > canvas { height: 430px; }
-  .ed--agent-swarms .sw-cb__l { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 26px var(--gutter) 0; }
-  .ed--agent-swarms .sw-cb__l h3 { position: static; width: auto; height: auto; clip-path: none; margin-bottom: 8px; font-size: 16.5px; }
-  .ed--agent-swarms .sw-cb__l li { position: static; width: auto; max-width: none; padding: 6px 0; text-align: left; font-weight: 400; font-size: 14.5px; color: var(--fg-2); }
   .ed--agent-swarms .sw-um > canvas { height: 640px; }
   .ed--agent-swarms .sw-um__u span { font-size: 13px; left: calc(50% + 12px); bottom: 14px; }
   .ed--agent-swarms .sw-um__q { left: 50%; top: 376px; bottom: auto; width: 270px; transform: translateX(-50%); }

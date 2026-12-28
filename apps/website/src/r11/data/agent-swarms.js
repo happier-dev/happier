@@ -1,5 +1,5 @@
 // Agent swarms (/features/agent-swarms): one lead, crews under it, crews under those. Ten live scenes (../scenes/agent-swarms) tell it,
-// each one familiar thing: a flock, the app's own /swarm, penguins, stacking dolls, a football team, two islands, a cable railway,
+// each one familiar thing: a flock, the app's own /swarm, penguins, stacking dolls, a football team, two islands, a building site,
 // umbrellas, a fair, a washing line.
 // Truth: .project/plans/2026-12-20-goal-directed-work (COORDINATION.md, PLAN.md) and 2026-12-11-presets-and-crews; apps/docs
 // sessions/orchestrator, sessions/work, agents/crews, extending/subagents; the default depth is the account setting workDepthLimit. The pictures
@@ -10,10 +10,10 @@ import * as dolls from '../scenes/agent-swarms/dolls.js';
 import * as fair from '../scenes/agent-swarms/fair.js';
 import * as flock from '../scenes/agent-swarms/flock.js';
 import * as islands from '../scenes/agent-swarms/islands.js';
-import * as lift from '../scenes/agent-swarms/lift.js';
 import * as penguins from '../scenes/agent-swarms/penguins.js';
 import * as pitch from '../scenes/agent-swarms/pitch.js';
 import * as rain from '../scenes/agent-swarms/rain.js';
+import * as site from '../scenes/agent-swarms/site.js';
 import * as start from '../scenes/agent-swarms/start.js';
 import * as washing from '../scenes/agent-swarms/washing.js';
 
@@ -148,7 +148,7 @@ export default {
       id: 'up-and-down',
       title: 'A brief goes down.<br>Finished work comes up.',
       lede: 'Nobody in the swarm has to guess, and you don’t get a ping from every worker.',
-      ...scene('cable-railway', lift, [
+      ...scene('building-site', site, [
         ['Workers know the house rules', 'They start with the lead’s roles and notes, so nobody explains the project twice.'],
         ['Results you can open', 'A report shows how the checks went and links to its pull request, screenshot or preview.'],
         ['One report, not ten', 'Workers report to their lead. You hear about it when the job is done or needs you.'],
@@ -195,7 +195,7 @@ export default {
             '<strong>Show only what needs you</strong>, and answer right on the row.',
             '<strong>A crew inside the crew</strong> folds away under its own lead.',
           ],
-          pic: pic('list', [648, 82, 2134, 1396], 'The lead’s session beside Agents: twelve agents in one tree, two that need you, QA’s question with Answer, and the Invoices team folded under its own lead.', [2030, 372, 752, 850]),
+          pic: pic('list', [648, 82, 2134, 1396], 'The lead’s session beside Agents: twelve agents in one tree, two that need you, QA’s question “Should CHF refunds round the same way?” with Answer, and the Invoices team folded under its own lead.', [2030, 372, 752, 850]),
         },
       ],
     },
