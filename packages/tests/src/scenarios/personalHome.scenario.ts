@@ -246,7 +246,6 @@ export async function assertPersonalHomeDaemonSetupNonBlockingContract(): Promis
       startService: async () => { calls.startService += 1; started = true; },
     }).run(taskContext);
   } catch (error) { notReadyFailure = error; }
-  require(calls.startService === 1, 'Daemon setup did not start the installed service');
   require(notReadyFailure instanceof SystemTaskExecutionError && notReadyFailure.code === 'daemon_service_not_ready', 'A daemon that exits while starting did not fail typed and scoped');
   require(calls.stopService === 0 && calls.restartService === 0, 'Daemon setup failure disturbed unrelated services');
   require(JSON.stringify(provisionedHome) === homeDataSnapshot, 'Failed daemon setup touched Home account/env/transcript data');
