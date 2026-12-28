@@ -45,6 +45,31 @@ it('settles an OpenCode V2 output limit with the partial result and accepts the 
   }
 }));
 
+it('shows cancelled compaction when OpenCode V2 reports an interruption after Stop', () => withOpenCodeV2Engine(async engine => {
+  const conversation = await openSession(engine, 'Answer after compacting.');
+  const compactions = () => conversation.readAppTranscriptSources().rows.flatMap(row =>
+    row.role === 'event' && row.content.type === 'context-compaction' ? [row.content] : []);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    // OpenCode 2 reports the Stop as a typed compaction failure followed by execution.interrupted.
+    const compaction = { sessionID: '$conversation', reason: 'auto' };
+    await engine.vendor.replay!([{ type: 'session.compaction.started', properties: compaction }]);
+    await vi.waitFor(() => expect(compactions()).toEqual([expect.objectContaining({ phase: 'started' })]));
+    await engine.vendor.replay!([
+      { type: 'session.compaction.failed', properties: { ...compaction, error: {
+        type: 'compaction.interrupted', message: 'Compaction was interrupted',
+      } } },
+      { type: 'session.execution.interrupted', properties: { sessionID: '$conversation', reason: 'user' } },
+    ], true);
+    await conversation.stop();
+    expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+    await vi.waitFor(() => expect(compactions()).toEqual([
+      expect.objectContaining({ phase: 'started' }),
+      expect.objectContaining({ phase: 'cancelled', lifecycleId: compactions()[0]?.lifecycleId }),
+    ]));
+  } finally { await conversation.dispose(); }
+}));
+
 it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCode V1 paragraphs through a Run (%s)', idle => withOpenCodeEngine(async engine => {
   const thoughtDeltas: string[] = [];
   const answerDeltas: string[] = [];

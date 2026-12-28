@@ -2454,8 +2454,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (!eventSessionId || eventSessionId !== state.providerSessionId) return;
         const started = type === 'session.next.compaction.started';
         const error = asRecord(properties.error);
-        const diagnostic = error ? createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
-          readOpenCodeProviderErrorMessage(error) || 'OpenCode compaction failed', error) : undefined;
+        const terminal = error?.type === 'compaction.interrupted' ? { phase: 'cancelled' as const }
+          : error ? {
+            phase: 'failed' as const,
+            diagnostic: createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
+              readOpenCodeProviderErrorMessage(error) || 'OpenCode compaction failed', error),
+          } : { phase: 'completed' as const };
         if (activeHostCompaction) {
           if (!started && !activeHostCompaction.terminal) {
             const { compactionId, trigger } = activeHostCompaction;
@@ -2465,9 +2469,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               ...projectOpenCodeRuntimeScope(params.scope),
               emittedAtMs: Date.now(),
               compactionId,
-              phase: error ? 'failed' : 'completed',
               trigger,
-              ...(diagnostic ? { diagnostic } : {}),
+              ...terminal,
             });
           }
           return;
@@ -2484,9 +2487,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           ...projectOpenCodeRuntimeScope(params.scope),
           emittedAtMs: Date.now(),
           compactionId,
-          phase: started ? 'started' : error ? 'failed' : 'completed',
           trigger,
-          ...(diagnostic ? { diagnostic } : {}),
+          ...(started ? { phase: 'started' as const } : terminal),
         });
       }
       return;
