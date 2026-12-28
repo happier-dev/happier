@@ -485,6 +485,8 @@ export const SessionListCacheEntryV1Schema = z.object({
     flavor: z.optional(z.nullable(z.string())),
     externalSessionV1: z.optional(z.nullable(CompatibleLinkedExternalSessionV1Schema)),
     hiddenSystemSession: z.optional(z.boolean()),
+    // Which hidden row it is. Without it a cold-restored Voice conversation can't be continued.
+    systemSessionKind: SessionOwnerDisplayV1Schema.shape.systemSessionKind,
     // The Bot marker (`metadata.bot`), flattened like the fields above. Without it a cold-restored
     // Bot reads as an ordinary Session until its metadata changes, so the Bots roster loses it.
     bot: z.optional(z.boolean()),

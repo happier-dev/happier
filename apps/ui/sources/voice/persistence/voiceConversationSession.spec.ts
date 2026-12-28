@@ -1908,7 +1908,8 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
 
     const refreshCount = listResponse.mock.calls.length;
     const result = await ensureVoiceConversationSessionForVoiceHome().catch((error: unknown) => error);
-    expect(listResponse.mock.calls.length - refreshCount).toBe(0);
+    // Only the question whether there is a conversation to continue; the new one isn't looked up there.
+    expect(listResponse.mock.calls.length - refreshCount).toBe(1);
     expect(spawnResponse).toHaveBeenCalled();
     expect(result).toBe('voice-home-session');
 

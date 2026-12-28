@@ -167,10 +167,11 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
                 : providerOwnedResolution.targetSessionAddress,
         };
     }
-    const conversationSelection = resolveVoiceConversationSelection({
+    const conversationSelection = await resolveVoiceConversationSelection({
         settings: params.settings ?? {},
         conversationSelection: params.conversationSelection,
         requestedConversationSessionAddress: requestedCarrierAddress,
+        signal: params.signal,
     });
     params.onConversationSelection?.(conversationSelection);
     if (conversationSelection.kind === 'continue') {

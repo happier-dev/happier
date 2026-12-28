@@ -926,10 +926,12 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     }
     assertVoiceConversationAccountCurrent(accountLifetime);
     const implicitSelection = conversationSelection === undefined;
-    conversationSelection = resolveVoiceConversationSelection({
+    conversationSelection = await resolveVoiceConversationSelection({
         settings: storage.getState().settings,
         conversationSelection,
+        signal,
     });
+    assertVoiceConversationAccountCurrent(accountLifetime);
     onConversationSelection?.(conversationSelection);
     let retained = conversationSelection.kind === 'continue' ? conversationSelection.conversationSessionAddress : null;
     if (retained) {

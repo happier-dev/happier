@@ -374,10 +374,14 @@ describe('warmCacheAdapters', () => {
             id: 'layout-1-hidden-system',
             metadataLayoutVersion: 1,
             metadataUnavailable: false,
-            metadata: { path: '/home/u/voice', hiddenSystemSession: true },
+            metadata: { path: '/home/u/voice', hiddenSystemSession: true, systemSessionKind: 'voice_custody' },
         });
-        const reloadedHidden = buildSessionListRenderableFromCacheEntry(buildSessionListCacheEntryFromRenderable(hidden));
+        const storedHidden = SessionListCacheEntryV1Schema.parse(JSON.parse(JSON.stringify(buildSessionListCacheEntryFromRenderable(hidden))));
+        const reloadedHidden = buildSessionListRenderableFromCacheEntry(storedHidden);
         expect(isUserFacingSession(reloadedHidden)).toBe(false);
+        // Which hidden row it is comes back too, also when a row without its metadata is stored over it.
+        expect(reloadedHidden.metadata?.systemSessionKind).toBe('voice_custody');
+        expect(buildSessionListCacheEntryFromRenderable({ ...hidden, metadata: null }, storedHidden).systemSessionKind).toBe('voice_custody');
     });
 
     it('keeps the settled content fact across a cold restore so an own readable row never reads as locked', async () => {
