@@ -72,7 +72,6 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
         return <NativeCloudControllerReadiness {...controllerProps}
             testID={readiness.testId}
             readyLabel={translate(readyLabelKey)}
-            usesConnectedAccount={usesConnectedAccount}
             installLabel={translate(readiness.installKey)}
             updateLabel={translate(readiness.updateKey)}
             signInLabel={translate(readiness.signInKey)}

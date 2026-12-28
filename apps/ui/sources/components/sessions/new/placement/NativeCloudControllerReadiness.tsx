@@ -21,16 +21,14 @@ type ProbeOutcome = Readonly<{
     failure?: string;
 }>;
 
-function inventoryStatus(outcome: ProbeOutcome | null, usesConnectedAccount: boolean) {
+function inventoryStatus(outcome: ProbeOutcome | null) {
     if (!outcome) return 'checking';
     if (outcome.failure === 'forbidden' || outcome.failure === 'permission_denied') return 'denied';
     if (outcome.failure === 'machine_rpc_unavailable') return 'unreachable';
     if (outcome.item?.cloudSupport === 'agent_cli_update_required') return 'updateRequired';
     switch (outcome.item?.readiness) {
         case 'ready': return outcome.item.cloudSupport === 'supported' ? 'ready' : 'readinessUnknown';
-        case 'needsSignIn': return usesConnectedAccount
-            ? outcome.item.cloudSupport === 'supported' ? 'ready' : 'readinessUnknown'
-            : 'signInRequired';
+        case 'needsSignIn': return 'signInRequired';
         case 'notInstalled': return 'installRequired';
         case 'unsupported': return 'unavailable';
         default: return 'readinessUnknown';
@@ -44,7 +42,6 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
     installLabel: string;
     updateLabel: string;
     signInLabel: string;
-    usesConnectedAccount?: boolean;
     payerLabel?: string;
     payerScopeLabel?: (scope: AgentBackendInventoryItem['cloudPayerScope']) => string;
 }>) {
@@ -84,7 +81,7 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
                         : controller === 'rpcUnavailable' ? 'unreachable'
                             : !reachable ? 'unavailable'
                                 : key === null ? 'unavailable'
-                                    : inventoryStatus(outcome, props.usesConnectedAccount === true);
+                                    : inventoryStatus(outcome);
     const fixable = status === 'installRequired' || status === 'signInRequired' || status === 'updateRequired';
     const outdated = status === 'updateRequired' ? outcome?.item : undefined;
     const manualUpdate = outdated?.cloudUpdate?.supported === false ? outdated : null;

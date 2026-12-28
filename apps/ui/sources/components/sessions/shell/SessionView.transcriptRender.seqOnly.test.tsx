@@ -944,6 +944,35 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await screen.unmount();
     });
 
+    it.each([
+        [{ status: 'unavailable', code: 'provider_endpoint_auth_required' }, 'session.agentAuthRequired.message'],
+        [{ status: 'unavailable', code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }, 'externalSessions.cloudTranscriptDisconnected'],
+        [{ status: 'unsupported', code: 'cloud_transcript_unsupported' }, 'externalSessions.cloudTranscriptUnsupported'],
+    ] as const)('shows the specific Cloud refresh refusal over committed rows (%j)', async (observation, body) => {
+        sessionState = { ...sessionState, serverId: 'srv_transcript_primary', seq: 1 };
+        committedMessagesState = [{
+            id: 'm-retained', kind: 'agent-text', role: 'agent', createdAt: 1, text: 'Retained answer', content: [],
+        }];
+        transcriptIdsState = ['m-retained'];
+        routerPathnameState.current = '/session/s1';
+
+        const screen = await renderSessionView({ routeServerId: 'srv_transcript_primary' });
+        try {
+            await act(async () => shellStorage.getState().setSessionCloudTranscriptObservation('s1', observation));
+            const { WarningActionBanner } = await import('./view/WarningActionBanner');
+            const banner = screen.tree.root.findAllByType(WarningActionBanner)
+                .find(candidate => candidate.props.testID === 'session.externalTranscript.loadIssue');
+
+            expect(screen.findAllByType('ChatList')).toHaveLength(1);
+            expect(banner?.props.title).toBe('externalSessions.transcriptRetainedRefreshFailedTitle');
+            expect(banner?.props.body).toBe(body);
+            expect(banner?.props.actionLabel).toBe('common.refresh');
+        } finally {
+            await act(async () => shellStorage.getState().setSessionCloudTranscriptObservation('s1', null));
+            await screen.unmount();
+        }
+    });
+
     it('does not call a pending-only failed transcript a retained transcript', async () => {
         sessionState = { ...sessionState, serverId: 'srv_transcript_primary' };
         committedMessagesState = [];

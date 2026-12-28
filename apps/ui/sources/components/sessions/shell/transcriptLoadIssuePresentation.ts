@@ -88,7 +88,9 @@ export function presentTranscriptLoadIssue(
         : t('externalSessions.cloudTranscriptUnavailable'),
       body: issue.status === 'unsupported' ? t('externalSessions.cloudTranscriptUnsupported')
         : issue.code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE ? t('externalSessions.cloudTranscriptDisconnected')
-          : t('externalSessions.cloudTranscriptRefreshFailed'),
+          : issue.code === 'provider_endpoint_auth_required'
+            ? t('session.agentAuthRequired.message', { agent: context.agentName?.trim() || t('externalSessions.browseThisAgent') })
+            : t('externalSessions.cloudTranscriptRefreshFailed'),
       retryable: true,
     };
   }
