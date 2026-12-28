@@ -13,6 +13,8 @@ import { callExactMachineRpc } from '../../../../apps/cli/src/session/transport/
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { waitFor } from '../../src/testkit/timing';
+import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -110,6 +112,33 @@ syncBuiltinESMExports();
         });
     }, { surface: 'coreAction' });
 
+    // A stopped Session keeps the choice, and its next start checks it: one saved above the limit while it was
+    // stopped, and one from before its computer had a limit. Neither runs until the mode is within the limit.
+    // Only the person starts a Session again after a Stop.
+    const isActive = async (sessionId: string) =>
+        (await fetchSessionV2(fixture.server.baseUrl, account.auth.token, sessionId)).active;
+    const stop = async (sessionId: string) => {
+        await expect(account.execute('session.stop', { sessionId })).resolves.toMatchObject({ ok: true });
+        await waitFor(async () => !(await isActive(sessionId)),
+            { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session stops at Home' });
+    };
+    const reopen = (sessionId: string) => account.withPersonActionClient(execute =>
+        execute('session.open', { sessionId, intent: 'resume' }), { surface: 'coreAction' });
+    const startsOnlyWithinLimit = async ({ sessionId }: { sessionId: string }) => {
+        const refused = await reopen(sessionId);
+        expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+        expect(JSON.stringify(refused)).toContain('limits.permissionCeiling');
+        expect(await isActive(sessionId)).toBe(false);
+        await expect(setMode({ sessionId }, 'read-only')).resolves.toMatchObject({ ok: true });
+        const started = await reopen(sessionId);
+        expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+        await waitFor(() => isActive(sessionId), { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session starts again' });
+        expect(await account.readSessionMetadata(sessionId)).toMatchObject({ permissionMode: 'read-only' });
+    };
+    await stop(restrictedSession.sessionId);
+    await expect(setMode(restrictedSession, 'yolo')).resolves.toMatchObject({ ok: true });
+    await startsOnlyWithinLimit(restrictedSession);
+
     // The Session goes on while Happier is off on its computer. Nobody there can check the limit, so nothing is saved.
     const readSaved = async () => {
         const { active, metadataVersion } = await fetchSessionV2(fixture.server.baseUrl, account.auth.token, unrestrictedSession.sessionId);
@@ -122,4 +151,9 @@ syncBuiltinESMExports();
         expect(unreachable, JSON.stringify(unreachable)).toMatchObject({ ok: false, details: { reason: 'machine_offline' } });
         expect(await readSaved()).toEqual(before);
     });
+
+    await stop(unrestrictedSession.sessionId);
+    await permitted.restart(() => writeFile(join(workspace, 'Unrestricted.json'), JSON.stringify({
+        schemaVersion: 3, organization: 'Unrestricted', limits: { permissionCeiling: 'default' } })));
+    await startsOnlyWithinLimit(unrestrictedSession);
 });

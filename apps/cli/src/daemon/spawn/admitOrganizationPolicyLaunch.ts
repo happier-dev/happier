@@ -29,16 +29,18 @@ export function admitOrganizationPolicyLaunch(input: Readonly<{
     if (agentId && getOrganizationPolicyLimits(input.policy)?.permissionCeiling !== undefined) {
         const current = input.readExistingSessionMetadata?.();
         if (current !== null) {
-            const { mode } = resolvePermissionModeSeedForAgentStart({
+            const { mode, source } = resolvePermissionModeSeedForAgentStart({
                 agentId, backendTarget: input.backendTarget, sessionModeDescriptor: input.sessionModeDescriptor,
                 explicitPermissionMode: input.permissionMode, accountSettings: input.accountSettings,
             });
-            const permission = current === undefined ? { mode, updatedAt: input.permissionModeUpdatedAt }
+            const requested = { mode, updatedAt: input.permissionModeUpdatedAt };
+            // A start that names no mode keeps the saved one. A default is only for a Session without any.
+            const permission = current === undefined ? requested
                 : resolvePermissionModeForStartup({ current, next: {}, mode: 'attach', nowMs: Date.now(),
-                    override: { mode, updatedAt: input.permissionModeUpdatedAt } });
-            permissionMode = permission?.mode;
+                    override: source === 'explicit' ? requested : null }) ?? requested;
+            permissionMode = permission.mode;
             // Legacy metadata can carry a mode before its first timestamped edit.
-            permissionModeUpdatedAt = permission?.updatedAt === null ? 0 : permission?.updatedAt;
+            permissionModeUpdatedAt = permission.updatedAt === null ? 0 : permission.updatedAt;
         }
     }
     const decision = evaluateOrganizationPolicyLaunchCeiling(input.policy,
