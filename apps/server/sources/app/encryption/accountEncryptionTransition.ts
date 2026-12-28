@@ -1,3 +1,5 @@
+import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
+import { cancelAccountPendingDeploymentsInTx } from '@/app/deployments/deploymentPendingService';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
     type AccountEncryptionCurrentness,
@@ -274,6 +276,10 @@ export async function applyAccountEncryptionTransitionInTx(
         throw new Error(
             "Account encryption transition lost its Account currentness fence",
         );
+    }
+    if (sourceMode.mode !== params.toMode) {
+        await cancelAccountPendingDeploymentsInTx(tx, params.accountId);
+        await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date());
     }
     const updated = await tx.account.findUniqueOrThrow({
         where: { id: params.accountId },

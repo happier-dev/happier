@@ -8,7 +8,7 @@ import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, DeploymentPendingDeployV1Schema,
     DeploymentReceiptResultV1Schema, DeploymentEnvironmentGetResultV1Schema, sealSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1, openSessionDataKeyBundleV0, computeDeploymentTransitionRequestDigestV1,
-    type DeploymentTransitionInputV1, type DeploymentDeployAdmissionInputV1 } from '@happier-dev/protocol';
+    type DeploymentTransitionInputV1, type DeploymentDeployAdmissionInputV1, buildDeploymentAccountChangeV1 } from '@happier-dev/protocol';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -25,6 +25,7 @@ import { createDeploymentEnvironmentV1, createDeploymentV1 } from '@happier-dev/
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { acquireAccountEncryptionTransitionFenceInTx, applyAccountEncryptionTransitionInTx } from '@/app/encryption/accountEncryptionTransition';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
@@ -706,6 +707,39 @@ describe('protected deployment pending storage', () => {
             expect(settledHistory.json().items).toHaveLength(4);
             expect(settledHistory.json().items.filter((row: { state: string }) => row.state === 'queued'))
                 .toEqual([expect.objectContaining({ requestKey: winner.input.requestKey })]);
+
+            const running = settledHistory.json().items.find((row: { requestKey: string }) => row.requestKey === winner.input.requestKey);
+            const beforeWait = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: pushEnvironmentId } });
+            const waitingInput = await preparePending('e'.repeat(40), beforeWait.revision);
+            const pendingIntent = { sourceIntent: { ...intentContent.sourceIntent, sha: 'e'.repeat(40) },
+                requestKey: waitingInput.requestKey, targetLinkId: pushCoordinates.targetLinkId, actionOperationId: waitingInput.actionOperationId };
+            const waiting = await signedDeploy({ ...waitingInput, ...pushCoordinates,
+                pendingDeploy: DeploymentPendingDeployV1Schema.parse(mode === 'plain' ? { t: 'plain', v: pendingIntent }
+                    : { t: 'encrypted', c: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(pendingIntent, contentKey))) }) });
+            expect(waiting.statusCode, waiting.body).toBe(200);
+            expect(waiting.json()).toMatchObject({ ok: true, kind: 'pending' });
+            const saved = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: pushEnvironmentId } });
+            expect(saved.pendingDeployContent).not.toBeNull();
+            const hosted = await db.automation.create({ data: { accountId: owner.id, name: 'Hosted Workflow',
+                templateCiphertext: '{}', armedWorkflowGrant: { v: 1, issuerMode: 'hosted_escrow' } } });
+
+            await inTx(async tx => {
+                const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, owner.id, 'exclusive');
+                if (fence.status !== 'ready') throw new Error('Expected an Account ready to switch');
+                await applyAccountEncryptionTransitionInTx(tx, { accountId: owner.id, expectedVersion: fence.account.version,
+                    toMode: mode === 'plain' ? 'e2ee' : 'plain', contentKey: { kind: 'preserve' } });
+            });
+
+            const changed = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: pushEnvironmentId } });
+            expect(changed).toMatchObject(shared ? { pendingDeployContent: saved.pendingDeployContent, revision: saved.revision }
+                : { pendingDeployContent: null, revision: saved.revision + 1 });
+            const publication = buildDeploymentAccountChangeV1({ projectSourceId: source.source.id,
+                environmentId: pushEnvironmentId, revision: changed.revision });
+            expect(await db.accountChange.findFirst({ where: { accountId: owner.id, entityId: publication.entityId } }))
+                .toMatchObject({ hint: publication.hint });
+            expect(await db.deployment.findUnique({ where: { id: running.id } }))
+                .toMatchObject({ state: 'queued' });
+            expect(await db.automation.findUnique({ where: { id: hosted.id } })).toMatchObject({ armedWorkflowGrant: null });
         });
     });
 

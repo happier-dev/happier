@@ -2836,6 +2836,12 @@ switch until the queue drains.
 
 Account mode changes go through `POST /v1/account/encryption/migrate`.
 The Account encryption PATCH accepts only key enrollment operations.
+A mode switch uses the existing pending Deploy cancellation in the same
+transaction for Environments owned by the Account. A waiting intent uses the
+Environment's Artifact content mode, so a new Deploy captures the intent again
+after the switch. Team Environments keep their own custody. The switch also
+withdraws the Account's hosted Workflow arms through the existing withdrawal
+owner.
 
 Account mode and Session transcript mode are separate: an Account transition does not
 re-encrypt Session messages or change a Session's persisted `encryptionMode`.
