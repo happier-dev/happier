@@ -28,6 +28,7 @@ import {
     SessionSnapshotReadError,
 } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 
@@ -283,21 +284,30 @@ export function deliverDueSessionDataKeyEnvelopes(
             }
             if (page.teamMembers?.length) {
                 const { prepareMembershipHistoryEnvelopesDetached } = await import('../teams/membershipSessionDataKeyEnvelopesApi');
+                const prepared: string[] = [];
                 const results = await Promise.allSettled(page.teamMembers.map(member => limitRequest(async () => {
                     check();
                     try {
-                        await prepareMembershipHistoryEnvelopesDetached({
+                        const { preparedCount } = await prepareMembershipHistoryEnvelopesDetached({
                             scope: authority.scope,
                             availability: 'available',
                             address: { serverId: authority.scope.serverId, teamId: member.teamId },
                             target: { kind: 'team', teamMembershipId: member.teamMembershipId },
                             recipientAccountId: member.recipientAccountId,
                         });
+                        if (preparedCount > 0) prepared.push(member.teamMembershipId);
                     } catch (error) {
                         // A membership or its credential may have changed since discovery.
                         if (!(error instanceof SessionAccessApiError) || (error.status !== 403 && error.status !== 404)) throw error;
                     }
                 })));
+                // The Home wakes only the recipients; an open page of a prepared member reads again. Nothing else changed.
+                if (prepared.length > 0) publishHomeAccountChange(authority.scope.serverId, prepared, {
+                    changeKinds: ['account'], accountSettingsAffects: false, profileCatalogAffects: false,
+                    publicProfileAffects: false, connectedAccountProfileAffects: false, machineResourcesAffect: false,
+                    teamSharedResourcesAffect: false, workflowDefinitionsAffect: false, workflowTriggersAffect: false,
+                    workflowPluginSourcesAffect: false, sessionReadinessChanges: { sessionIds: [], machineIds: [] },
+                });
                 const failure = results.find(result => result.status === 'rejected');
                 if (failure?.status === 'rejected') firstKeyFailure ??= failure.reason;
             }

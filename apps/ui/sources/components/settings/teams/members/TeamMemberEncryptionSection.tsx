@@ -10,6 +10,7 @@ import {
     type MembershipSessionDataKeyEnvelopeTarget,
 } from '@/sync/api/teams/membershipSessionDataKeyEnvelopesApi';
 import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { TeamMembershipHistoryPreparationResultV1, TeamMembershipHistoryReadinessV1 } from '@happier-dev/protocol/teams/membershipHistoryPreparationV1';
 import { getTeamMembershipHistoryReadiness, prepareTeamMembershipHistory } from '@/sync/ops/teams/teamMembershipHistoryOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
@@ -289,6 +290,12 @@ export function TeamMemberEncryptionSection(props: Readonly<{
             generation.current += 1;
         };
     }, [discover, availabilityState, scopeKey]);
+
+    // The automatic catch-up may prepare this person's history while the page is open. A pass started here reports itself.
+    const followsCatchUp = availabilityState === 'available' && state.kind !== 'preparing';
+    React.useEffect(() => followsCatchUp ? subscribeHomeAccountChange((event) => {
+        if (event.serverId === serverId && event.entityIds?.includes(membershipId)) discover(true);
+    }) : undefined, [followsCatchUp, serverId, membershipId, discover]);
 
     const prepare = React.useCallback(() => {
         const previousState = state;

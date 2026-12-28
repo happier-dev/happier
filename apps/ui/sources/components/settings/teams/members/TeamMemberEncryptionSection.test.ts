@@ -607,6 +607,47 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         expect(announcements).toHaveBeenCalledTimes(2);
         expect(Modal.confirm).toHaveBeenCalledTimes(ask ? 1 : 0);
     });
+
+    it('shows the history as ready once the automatic catch-up has prepared it while the page is open', async () => {
+        const recipientContent = tweetnacl.box.keyPair();
+        const recipientSigning = tweetnacl.sign.keyPair();
+        let prepared = false;
+        let managerKeys!: ReturnType<typeof tweetnacl.box.keyPair>;
+        const request = vi.fn(async (url: string, init?: RequestInit) => {
+            const path = new URL(url).pathname;
+            if (path === '/v2/sessions/data-key/envelopes/due') return Response.json({ items: [], embeds: [], nextCursor: null,
+                teamMembers: [{ teamId: 'team-1', teamMembershipId: 'membership-catch-up', recipientAccountId: 'recipient-1' }] });
+            expect(path).toBe('/v2/teams/team-1/members/membership-catch-up/sessions/data-key/envelopes');
+            if (init?.method === 'PATCH') {
+                prepared = true;
+                return Response.json({ appliedCount: 1 });
+            }
+            return Response.json({ status: 'ready', recipientAccountId: 'recipient-1', currentRecipient: CURRENT_RECIPIENT,
+                contentKey: { status: 'available', accountSigningPublicKey: encodeHex(recipientSigning.publicKey),
+                    contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
+                    contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+                        accountSigningSecretKey: recipientSigning.secretKey, contentPublicKey: recipientContent.publicKey,
+                    }), 'base64') },
+                items: prepared ? [] : [{ sessionId: 'session-1', callerDataKeyEnvelope: encryptDataKeyForRecipientV0(
+                    new Uint8Array(32).fill(7), encodeBase64(managerKeys.publicKey, 'base64')), ...SESSION_1_BOUND_METADATA }],
+                exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 }, nextCursor: null,
+            });
+        });
+        const setup = await setupMountedMemberRequest(request, { accountEncryption: 'e2ee' });
+        managerKeys = setup.managerKeys;
+        const context = createMountedContext(setup.profile.id, vi.fn(), 'membership-catch-up');
+        const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, { context }));
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).not.toBeNull());
+
+        const { deliverDueSessionDataKeyEnvelopes } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
+        await act(async () => {
+            await deliverDueSessionDataKeyEnvelopes({ scope: context.scope, scopeGeneration: 1, requestConcurrencyLimit: 2 });
+        });
+        expect(prepared).toBe(true);
+
+        await vi.waitFor(() => expect(screen.findRow('team-member-encryption-prepare')).toBeNull());
+        expect(screen.findRow('team-member-encryption-status')?.props.detail).toBe(t('teams.members.encryption.ready'));
+    });
     it.each([
         [
             'Team',
