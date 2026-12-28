@@ -1028,6 +1028,7 @@
   "plugins.triage.surface.actions.sendToSession": "Отправить в сессию…",
   "plugins.triage.surface.actions.startNeedsTask": "В этом действии не указана задача, поэтому оно открывает редактор.",
   "plugins.triage.tasks.share": "Поделиться…",
+  "plugins.triage.resource.connect": "Подключите репозиторий в PRs & Issues, затем попробуйте открыть pull request ещё раз.",
   "plugins.triage.resource.unavailable": "Эти сведения недоступны",
   "plugins.triage.resource.unavailableDescription": "Откройте этот ресурс на GitHub или повторите попытку, когда подключение станет доступно.",
   "plugins.triage.resource.open": "Открыть",

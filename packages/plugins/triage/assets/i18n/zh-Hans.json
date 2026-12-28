@@ -1028,6 +1028,7 @@
   "plugins.triage.surface.actions.sendToSession": "发送到会话…",
   "plugins.triage.surface.actions.startNeedsTask": "此操作未指定任务，因此会打开编辑器。",
   "plugins.triage.tasks.share": "共享…",
+  "plugins.triage.resource.connect": "请在 PRs & Issues 中连接该仓库，然后重试此拉取请求。",
   "plugins.triage.resource.unavailable": "这些详情暂不可用",
   "plugins.triage.resource.unavailableDescription": "请在 GitHub 上打开此资源，或在连接可用后重试。",
   "plugins.triage.resource.open": "打开",

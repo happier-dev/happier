@@ -1029,6 +1029,7 @@
   "plugins.triage.surface.actions.sendToSession": "Send to a Session…",
   "plugins.triage.surface.actions.startNeedsTask": "This action names no task, so it opens the composer.",
   "plugins.triage.tasks.share": "Share…",
+  "plugins.triage.resource.connect": "Connect the repository in PRs & Issues, then try the pull request again.",
   "plugins.triage.resource.unavailable": "These details are unavailable",
   "plugins.triage.resource.unavailableDescription": "Open this resource on GitHub, or try again when its connection is available.",
   "plugins.triage.resource.open": "Open",

@@ -1028,6 +1028,7 @@
   "plugins.triage.surface.actions.sendToSession": "An eine Session senden…",
   "plugins.triage.surface.actions.startNeedsTask": "Diese Aktion nennt keine Aufgabe, daher öffnet sie den Editor.",
   "plugins.triage.tasks.share": "Teilen…",
+  "plugins.triage.resource.connect": "Verbinde das Repository in PRs & Issues und versuche den Pull Request dann noch einmal.",
   "plugins.triage.resource.unavailable": "Diese Details sind nicht verfügbar",
   "plugins.triage.resource.unavailableDescription": "Öffne diese Ressource auf GitHub oder versuche es erneut, wenn die Verbindung verfügbar ist.",
   "plugins.triage.resource.open": "Öffnen",

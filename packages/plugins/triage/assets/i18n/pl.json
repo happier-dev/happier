@@ -1028,6 +1028,7 @@
   "plugins.triage.surface.actions.sendToSession": "Wyślij do sesji…",
   "plugins.triage.surface.actions.startNeedsTask": "Ta akcja nie określa zadania, więc otwiera edytor.",
   "plugins.triage.tasks.share": "Udostępnij…",
+  "plugins.triage.resource.connect": "Połącz repozytorium w PRs & Issues, a potem spróbuj ponownie otworzyć pull request.",
   "plugins.triage.resource.unavailable": "Te szczegóły są niedostępne",
   "plugins.triage.resource.unavailableDescription": "Otwórz ten zasób na GitHubie lub spróbuj ponownie, gdy połączenie będzie dostępne.",
   "plugins.triage.resource.open": "Otwórz",

@@ -1028,6 +1028,7 @@
   "plugins.triage.surface.actions.sendToSession": "セッションに送信…",
   "plugins.triage.surface.actions.startNeedsTask": "このアクションにはタスクが指定されていないため、コンポーザーを開きます。",
   "plugins.triage.tasks.share": "共有…",
+  "plugins.triage.resource.connect": "PRs & Issues でリポジトリを接続してから、もう一度プルリクエストを開いてください。",
   "plugins.triage.resource.unavailable": "詳細を表示できません",
   "plugins.triage.resource.unavailableDescription": "GitHub でこのリソースを開くか、接続が利用可能になってから再試行してください。",
   "plugins.triage.resource.open": "開く",

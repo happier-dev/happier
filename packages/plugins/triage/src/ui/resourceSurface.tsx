@@ -41,13 +41,19 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
   const mountId = React.useId();
   const text = usePluginTranslation();
   const [resolveGeneration, setResolveGeneration] = React.useState(0);
-  const [result, setResult] = React.useState<Readonly<{ resource: PluginUiResourceIntentV1; launch: TriageEntryDetailLaunchInputV1 | null; failure?: PluginError }> | null>(null);
+  const [result, setResult] = React.useState<Readonly<{
+    resource: PluginUiResourceIntentV1;
+    launch: TriageEntryDetailLaunchInputV1 | null;
+    remedy?: string;
+    failure?: PluginError;
+  }> | null>(null);
   React.useEffect(() => {
     const controller = new AbortController();
     void host.executeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { signal: controller.signal }).then(raw => {
       const value = TriageResolveResourceActionResultV1Schema.parse(raw);
-      if (!controller.signal.aborted) setResult({ resource, launch: value.kind === 'resolved'
-        ? buildTriageEntryDetailLaunchInput({ sourceInstance: value.sourceInstance, entryRef: value.entryRef }) : null });
+      if (!controller.signal.aborted) setResult(value.kind === 'resolved'
+        ? { resource, launch: buildTriageEntryDetailLaunchInput({ sourceInstance: value.sourceInstance, entryRef: value.entryRef }) }
+        : { resource, launch: null, remedy: value.remedy });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setResult({ resource, launch: null,
         ...(isPluginError(error) ? { failure: error } : {}) });
@@ -165,7 +171,8 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
       <TriageDetailReadFailure failure={failure} retry={retry} />
       <Row>{openSource}</Row>
     </Stack>;
-    return <ErrorState title="These details are unavailable" titleKey="plugins.triage.resource.unavailable" action={
+    return <ErrorState title="These details are unavailable" titleKey="plugins.triage.resource.unavailable"
+      {...(result?.remedy ? { descriptionKey: 'plugins.triage.resource.connect', description: result.remedy } : {})} action={
       <Row gap="small"><Button title="Retry" titleKey="plugins.triage.surface.actions.retry" variant="secondary" onPress={retry} />
         {openSource}</Row>
     } />;

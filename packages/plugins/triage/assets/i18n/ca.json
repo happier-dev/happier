@@ -1028,6 +1028,7 @@
   "plugins.triage.surface.actions.sendToSession": "Envia a una sessió…",
   "plugins.triage.surface.actions.startNeedsTask": "Aquesta acció no indica cap tasca, així que obre el compositor.",
   "plugins.triage.tasks.share": "Comparteix…",
+  "plugins.triage.resource.connect": "Connecta el repositori des de PRs & Issues i torna a provar la pull request.",
   "plugins.triage.resource.unavailable": "Aquests detalls no estan disponibles",
   "plugins.triage.resource.unavailableDescription": "Obre aquest recurs a GitHub o torna-ho a provar quan la connexió estigui disponible.",
   "plugins.triage.resource.open": "Obre",

@@ -1028,6 +1028,7 @@
   "plugins.triage.surface.actions.sendToSession": "傳送到工作階段…",
   "plugins.triage.surface.actions.startNeedsTask": "此動作未指定任務，因此會開啟編輯器。",
   "plugins.triage.tasks.share": "分享…",
+  "plugins.triage.resource.connect": "請在 PRs & Issues 中連接該儲存庫，然後重試此拉取請求。",
   "plugins.triage.resource.unavailable": "這些詳細資料目前無法使用",
   "plugins.triage.resource.unavailableDescription": "請在 GitHub 上開啟此資源，或在連線可用後重試。",
   "plugins.triage.resource.open": "開啟",
