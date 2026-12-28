@@ -1918,6 +1918,7 @@ export const ruDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const ruApprovalSummaries = {
+    "Clean up left-behind processes. This cleanup does not provide Start again.": "Завершить оставшиеся процессы. После этого запустить их снова отсюда нельзя.",
     "Check the exact backup for recovery into a new private database.": "Проверить выбранную резервную копию перед восстановлением в новой приватной базе данных.",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "Восстановить и проверить резервную копию в новой приватной базе данных. Существующие службы сохранят текущую базу данных.",
     "Check the backup and take a safety backup first. Nothing is replaced yet.": "Проверить резервную копию и сначала создать страховочную копию. Пока ничего не будет заменено.",

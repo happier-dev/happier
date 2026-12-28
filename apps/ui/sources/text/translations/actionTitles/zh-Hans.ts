@@ -1918,6 +1918,7 @@ export const zhHansDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const zhHansApprovalSummaries = {
+    "Clean up left-behind processes. This cleanup does not provide Start again.": "清理遗留进程。清理后无法从这里重新启动它们。",
     "Check the exact backup for recovery into a new private database.": "检查选定的备份能否恢复到新的私有数据库。",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "在新的私有数据库中恢复并验证备份。现有服务继续使用当前数据库。",
     "Check the backup and take a safety backup first. Nothing is replaced yet.": "检查备份，并先创建一份安全备份。暂时不会替换任何内容。",

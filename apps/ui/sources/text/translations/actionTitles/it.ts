@@ -1918,6 +1918,7 @@ export const itDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const itApprovalSummaries = {
+    "Clean up left-behind processes. This cleanup does not provide Start again.": "Termina i processi rimasti attivi. Dopo non potrai riavviarli da qui.",
     "Check the exact backup for recovery into a new private database.": "Verifica il backup selezionato prima di ripristinarlo in un nuovo database privato.",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "Ripristina e verifica il backup in un nuovo database privato. I servizi esistenti mantengono il database attuale.",
     "Check the backup and take a safety backup first. Nothing is replaced yet.": "Verifica il backup e crea prima una copia di sicurezza. Per ora non viene sostituito nulla.",

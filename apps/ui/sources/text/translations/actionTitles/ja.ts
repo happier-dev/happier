@@ -1918,6 +1918,7 @@ export const jaDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const jaApprovalSummaries = {
+    "Clean up left-behind processes. This cleanup does not provide Start again.": "残存プロセスを終了します。終了後、ここからもう一度起動することはできません。",
     "Check the exact backup for recovery into a new private database.": "選んだバックアップを新しい非公開データベースに復元できるか確認します。",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "新しい非公開データベースにバックアップを復元し、検証します。既存のサービスは今のデータベースを使い続けます。",
     "Check the backup and take a safety backup first. Nothing is replaced yet.": "バックアップを確認し、先に安全のためのバックアップを作成します。まだ何も置き換えません。",

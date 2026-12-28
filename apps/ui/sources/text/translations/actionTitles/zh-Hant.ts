@@ -1918,6 +1918,7 @@ export const zhHantDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const zhHantApprovalSummaries = {
+    "Clean up left-behind processes. This cleanup does not provide Start again.": "清理殘留處理程序。清理後無法從這裡重新啟動。",
     "Check the exact backup for recovery into a new private database.": "檢查選取的備份能否還原到新的私人資料庫。",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "在新的私人資料庫中還原並驗證備份。現有服務繼續使用目前的資料庫。",
     "Check the backup and take a safety backup first. Nothing is replaced yet.": "檢查備份，並先建立一份安全備份。暫時不會取代任何內容。",
