@@ -94,7 +94,7 @@ export async function runResourceProposalFromUi(
         }
         return null;
       }
-      const result = readResourceProposalProcessResult(model, outcome.result);
+      const result = readResourceProposalProcessResult(actionId, outcome.result);
       return result ? { kind: 'stopped', result } : null;
     } finally {
       account.dispose();

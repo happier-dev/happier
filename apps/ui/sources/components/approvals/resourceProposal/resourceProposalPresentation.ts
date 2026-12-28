@@ -430,7 +430,7 @@ export function deriveResourceProposalDisplay(
     }
     case 'executed': {
       if (model.kind === 'processes') {
-        const result = readResourceProposalProcessResult(model, approval.execution?.result);
+        const result = readResourceProposalProcessResult(model.actionId, approval.execution?.result);
         return result
           ? { kind: 'stopped', result }
           : { kind: 'failed', error: null };
@@ -465,8 +465,8 @@ export function deriveResourceProposalDisplay(
 }
 
 /** Cleanup reports ended/skipped sets; adapt them once to the shared process receipt's outcomes. */
-export function readResourceProposalProcessResult(model: ResourceProposalModel, raw: unknown): MachineProcessesActionResultV1 | null {
-  if (model.actionId !== 'machines.processes.leftBehind.cleanUp') {
+export function readResourceProposalProcessResult(actionId: ResourceProposalModel['actionId'], raw: unknown): MachineProcessesActionResultV1 | null {
+  if (actionId !== 'machines.processes.leftBehind.cleanUp') {
     return readExecutionResult(raw, value => MachineProcessesActionResultV1Schema.safeParse(value));
   }
   const result = readExecutionResult(raw, value => MachineProcessesCleanUpResultV1Schema.safeParse(value));

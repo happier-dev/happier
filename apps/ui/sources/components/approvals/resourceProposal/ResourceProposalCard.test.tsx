@@ -265,9 +265,9 @@ async function seed(request: ApprovalRequestV2, artifactId = 'approval-1') {
   expect(response?.ok).toBe(true);
 }
 
-const readApproval = () =>
+const readApproval = (artifactId = 'approval-1') =>
   ApprovalRequestSchema.parse(
-    JSON.parse(home.artifacts(homeId).readPlainBody('approval-1') ?? 'null'),
+    JSON.parse(home.artifacts(homeId).readPlainBody(artifactId) ?? 'null'),
   );
 const calls = (method: string) =>
   daemonRpc.mock.calls
@@ -660,6 +660,7 @@ describe('resource proposal card', () => {
     ).items;
     expect(declined.map((item) => item.ref.itemId)).toEqual([...ids]);
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
+    expect(readApproval().actionArgs).toBeNull();
   });
 
   it('withholds approval while an item changed since the agent proposed it', async () => {
@@ -1395,14 +1396,32 @@ describe('resource proposal card', () => {
   it('starts a stopped process again through the process owner’s Start again', async () => {
     const stopArgs = { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' as const, owner: { kind: 'browser_sidecar' as const } } }] };
     const base = proposal();
-    const request = ApprovalRequestV2Schema.parse({
-      ...base, actionId: 'machines.processes.stop', actionArgs: stopArgs,
-      executionOriginV1: { ...base.executionOriginV1, actionId: 'machines.processes.stop' },
-      status: 'executed', updatedAtMs: 3,
-      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', narrowedInput: StrictJsonValueSchema.parse(stopArgs) },
-      execution: { executedAtMs: 3, ok: true, result: { status: 'ended', outcomes: [{ ref: 'cHJvYzox', outcome: 'ended', freedBytes: GB }] } },
+    const actionId = 'machines.processes.stop';
+    const request = signed(ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs: stopArgs,
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+    }));
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK
+      ? { checks: [{ ref: stopArgs.targets[0].ref, ...stopArgs.targets[0].expect, present: true, identityEqual: true, memoryBytes: GB }] }
+      : boundary(call));
+    const review = await render(request);
+    await vi.waitFor(() => expect(review.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false));
+    await review.pressByTestIdAsync('approval-prompt-approve');
+    await vi.waitFor(() => expect(readApproval()).toMatchObject({ status: 'approved' }));
+    const approved = readApproval();
+    const replay = resolveApprovalRequestExecutionInput(approved);
+    expect(replay).toMatchObject({ ok: true, input: stopArgs });
+    const { projectSettledApprovalExecution } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+    const { request: settled } = projectSettledApprovalExecution({
+      request: approved, actionId, dispatchEffectAttempted: true, executedAtMs: Date.now(),
+      exec: { ok: true, result: { status: 'ended', outcomes: [{ ref: 'cHJvYzox', outcome: 'ended', freedBytes: GB }] } },
     });
-    const screen = await render(request);
+    const receipt = ApprovalRequestV2Schema.parse(settled);
+    expect(receipt.actionArgs).toBeNull();
+    await review.unmount();
+    await seed(receipt, 'approval-reloaded');
+    const screen = await render(ApprovalRequestV2Schema.parse(readApproval('approval-reloaded')), false, 'approval-reloaded');
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-start-again-cHJvYzox')).toBeTruthy());
     expect(screen.getTextContent()).toContain('resourceProposal.stoppedFreed');
     await screen.pressByTestIdAsync('resource-proposal-start-again-cHJvYzox');
