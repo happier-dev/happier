@@ -6,7 +6,16 @@ import type { TeamCredentialResourceDiscoverInputV1, TeamCredentialResourceReadI
 import { projectTeamCredentialCatalogBrokerReadiness } from './brokerReadiness';
 import { projectTeamCredentialCatalogApplications, projectTeamCredentialCatalogModels } from './catalogModels';
 import { isTeamCredentialModelAllowed } from './providerModelProjection';
-import { readTeamCredentialCatalogInTx, readTeamCredentialDiscoveryInTx } from './resourceRead';
+import { readTeamCredentialCatalogInTx, readTeamCredentialDiscoveryInTx, type TeamCredentialCatalogProjectionRequest } from './resourceRead';
+
+function isSelectedBrokerModelDenied(
+    requests: readonly TeamCredentialCatalogProjectionRequest[],
+    selection: TeamCredentialResourceDiscoverInputV1['brokerModel'],
+): boolean {
+    if (!selection) return false;
+    const source = requests.find(request => request.resourceId === selection.resourceId && request.deliveryMode === 'brokered');
+    return source !== undefined && !isTeamCredentialModelAllowed(source.allowedModelIds, selection.modelId);
+}
 
 export async function readCredentialEntitlement(
     app: Fastify,
@@ -21,15 +30,11 @@ export async function readCredentialEntitlement(
         authentication,
     }));
     if (!catalog.ok) return catalog;
-    if (brokerModelId !== undefined) {
-        const brokerModel = catalog.projectionRequests.find(request =>
-            request.resourceId === input.resourceId && request.deliveryMode === 'brokered');
-        if (brokerModel && !isTeamCredentialModelAllowed(brokerModel.allowedModelIds, brokerModelId)) {
-            return { ok: false, error: 'model_not_allowed' } as const;
-        }
+    const brokerModel = brokerModelId && input.resourceId ? { resourceId: input.resourceId, modelId: brokerModelId } : undefined;
+    if (isSelectedBrokerModelDenied(catalog.projectionRequests, brokerModel)) {
+        return { ok: false, error: 'model_not_allowed' } as const;
     }
     const current = await projectTeamCredentialCatalogBrokerReadiness(app, catalog);
-    const brokerModel = brokerModelId && input.resourceId ? { resourceId: input.resourceId, modelId: brokerModelId } : undefined;
     const page = input.application && current.projectionRequests.length > 0
         ? await projectTeamCredentialCatalogModels(app, { ...current, brokerModel }, input.application)
         : current.page;
@@ -49,6 +54,10 @@ export async function discoverCredentialEntitlements(
         authentication,
     }));
     if (!catalog.ok) return catalog;
+    // A list of several accounts keeps the others; its projection leaves the denied model out.
+    if (input.resourceIds?.length === 1 && isSelectedBrokerModelDenied(catalog.projectionRequests, brokerModel)) {
+        return { ok: false, error: 'model_not_allowed' } as const;
+    }
     const current = await projectTeamCredentialCatalogBrokerReadiness(app, catalog);
     if (input.applications) {
         const applicationPages = await projectTeamCredentialCatalogApplications(app, { ...current, brokerModel }, input.applications);

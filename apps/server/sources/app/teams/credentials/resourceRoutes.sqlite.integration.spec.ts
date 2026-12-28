@@ -3717,6 +3717,17 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const refused = await post('/v1/teams/credential-resources/entitled/list', recipient.id, exactBrokerModel);
         expect(refused.statusCode, refused.body).toBe(403);
         expect(refused.json()).toEqual({ error: 'model_not_allowed' });
+        const discover = (resourceIds: readonly string[]) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, {
+            teamIds: [team.id], resourceIds, applications: [application],
+            brokerModel: { resourceId: combinedResource.id, modelId: 'gpt-5' },
+        });
+        const exactDiscovery = await discover([combinedResource.id]);
+        expect(exactDiscovery.statusCode, exactDiscovery.body).toBe(403);
+        expect(exactDiscovery.json()).toEqual({ error: 'model_not_allowed' });
+        // In a list of several accounts the others stay.
+        const listed = await discover([combinedResource.id, directResource.id]);
+        expect(listed.statusCode, listed.body).toBe(200);
+        expect(listed.json().resources.map((resource: { id: string }) => resource.id)).toContain(directResource.id);
         await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: combinedResource.id } });
         const withdrawn = await post('/v1/teams/credential-resources/entitled/list', recipient.id, exactBrokerModel);
         expect(withdrawn.json()).not.toEqual({ error: 'model_not_allowed' });

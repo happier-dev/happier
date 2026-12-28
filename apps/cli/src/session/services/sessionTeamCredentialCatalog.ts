@@ -206,10 +206,10 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
   return [...mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: input.applications.length > 0 }).values()];
 }
 
-/** One canonical recipient lookup, with legacy application reads for older Homes and explicit model filters. */
+/** One canonical recipient lookup, with per-application reads for older Homes. */
 export async function readSessionTeamCredentialResourceCatalog(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const exactOffer = input.teamIds?.length === 1 && input.applications.length > 0 ? input.resourceId : undefined;
-  const exactBatchId = input.applications.length > 1 && !input.brokerModel ? exactOffer : undefined;
+  const exactBatchId = input.applications.length > 1 ? exactOffer : undefined;
   const resourceIds = input.resourceIds?.length ? [...new Set(input.resourceIds)] : exactBatchId ? [exactBatchId] : undefined;
   const selected = resourceIds ? await readSelectedSessionTeamCredentialResources(input, resourceIds) : null;
   const resources = selected ?? await readSessionTeamCredentialApplicationPages(input);

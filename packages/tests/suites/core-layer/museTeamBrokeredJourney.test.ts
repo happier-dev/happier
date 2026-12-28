@@ -11,10 +11,10 @@ import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol';
 import { ProviderBrokerOpenResponseV1Schema, PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
   PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceSummaryV1Schema,
-  TeamCredentialResourceAudienceInputV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+  TeamCredentialResourceAudienceInputV1Schema, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema,
-  DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+  DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema, DaemonProviderTeamCredentialRequestPolicySupportRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createLightSqliteHarness, createAccountTokenForTests,
   type LightSqliteHarness } from '../../../../apps/server/sources/testkit/lightSqliteHarness';
 import { resolvePeerMediationGrantSigningConfig } from '../../../../apps/server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1';
@@ -32,6 +32,7 @@ import { writeSessionTeamCredentialBindingsInTx } from '../../../../apps/server/
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { createConnectedAccountPurposeBindingOwner } from '../../../../apps/cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountModelObserver } from '../../../../apps/cli/src/providers/modelManagement/connectedAccountModelObservation';
+import { projectDaemonProviderTeamCredentialRequestPolicySupportV1 } from '../../../../apps/cli/src/providers/modelManagement/runtimeServices';
 import { projectConnectedAccountCatalog } from '../../../../apps/cli/src/providers/modelManagement/connectedAccountCatalog';
 import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '../../../../apps/cli/src/providers/broker/applicationProjection';
 import { normalizeSessionTeamCredentialLaunch } from '../../../../apps/cli/src/session/services/sessionTeamCredentialLaunch';
@@ -97,11 +98,11 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
   const credential = await db.serviceAccountToken.findFirstOrThrow({ where: {
     accountId: owner.id, ...createServiceAccountTokenIdentityFields({ ref: account, authenticationModeId: 'api-key' }),
   } });
-  async function post(path: string, token: string, input: unknown) {
+  async function post(path: string, token: string, input: unknown, expectedStatus = 200) {
     const response = await fetch(`${homeUrl}${path}`, { method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input) });
     const result: unknown = await response.json();
-    expect(response.status, JSON.stringify(result)).toBe(200);
+    expect(response.status, JSON.stringify(result)).toBe(expectedStatus);
     return result;
   }
   const actionPath = (action: Parameters<typeof homeDomainActionPathForMethod>[0]) => homeDomainActionPathForMethod(action, 'POST');
@@ -111,19 +112,13 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
     binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId),
     value: 'Team Muse',
   });
-  const resource = TeamCredentialResourceSummaryV1Schema.parse(await post(actionPath('teams.credentials.create'), ownerToken!,
-    TeamCredentialResourceCreateInputV1Schema.parse({ teamId: team.id, resourceId, displayName,
-      source: { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id },
-      deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
-      brokerPlacement: { kind: 'machine', machineId: broker.id }, requestPolicy: null, allMembersAllowedRoutes: null,
-      groupGrants: [], memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ['brokered'] }], usageLimits: [] })));
 
   const registry = readCurrentContributionRegistry();
   const piDeclaration = getBundledAgentDeclaration('pi');
   if (!piDeclaration?.providerRequirements) throw new Error('Pi has no provider requirements');
   const applications = projectAgentProviderBrokerApplications({ registry, agentTargetKey: piTarget,
-    acceptedProtocols: piDeclaration.providerRequirements.acceptsProtocols }).filter(candidate => candidate.protocol === 'openai-responses');
-  const application = applications.find(candidate => resolveManagedProviderBrokerPurpose({ registry, application: candidate, service })?.purpose === 'meta-upstream');
+    acceptedProtocols: piDeclaration.providerRequirements.acceptsProtocols });
+  const application = applications.find(candidate => candidate.protocol === 'openai-responses' && resolveManagedProviderBrokerPurpose({ registry, application: candidate, service })?.purpose === 'meta-upstream');
   if (!application) throw new Error('Pi has no declared Meta application');
   const unexpected = async (): Promise<never> => { throw new Error('Catalog must not materialize owner credentials'); };
   // Account metadata storage, daemon RPC, native model probe and carrier are IO
@@ -146,25 +141,52 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
   home.machineDaemonPresence = { in: () => ({ fetchSockets: async () => machines.map(machine => ({
     data: { clientType: 'machine-scoped', userId: machine.accountId, machineId: machine.id },
   })) }) };
+  let eligibilityReads = 0;
+  const project = (request: Parameters<typeof projectConnectedAccountCatalog>[0]['request']) =>
+    projectConnectedAccountCatalog({ registry, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+      resolveSelection: purposes.resolveBindingIntentSelection, observeModels, request });
   home.forwardRpcForUser = async ({ method, params }: Parameters<Fastify['forwardRpcForUser']>[0]) => {
     if (method === `${broker.id}:${RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY}`) {
+      eligibilityReads++;
       const request = DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema.parse(params);
-      expect(request).toMatchObject({ machineId: broker.id, teamId: team.id, resourceId: resource.id,
+      expect(request).toMatchObject({ machineId: broker.id, teamId: team.id, resourceId,
         source: { kind: 'connected_account', target: { kind: 'account', account } } });
       return { ok: true, result: DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema.parse(
         await credentialIsPresent() ? { status: 'eligible' } : { status: 'unavailable', reason: 'source_unavailable' },
       ) };
     }
+    if (method === `${broker.id}:${RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_REQUEST_POLICY_SUPPORT}`) {
+      const request = DaemonProviderTeamCredentialRequestPolicySupportRequestV1Schema.parse(params);
+      const projection = await project({ machineId: request.machineId, agentTargetKey: piTarget,
+        application, sourceCatalog: true, connectedAccountTarget: request.source.kind === 'connected_account' ? request.source.target : undefined });
+      const models = projection.groups.flatMap(group => group.rows.flatMap(row => {
+        if (!group.sourceRevision || !row.application || !('implementationIdentity' in row.application)) return [];
+        const model = projectDaemonProviderTeamCredentialRequestPolicySupportV1({
+          application: row.application, descriptor: row.descriptor, sourceRevision: group.sourceRevision,
+        });
+        return model ? [model] : [];
+      }));
+      return { ok: true, result: { status: 'success', models } };
+    }
     expect(method).toBe(`${broker.id}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`);
     const request = DaemonProviderModelProjectionRequestV1Schema.parse(params);
-    const projection = await projectConnectedAccountCatalog({ registry, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
-      resolveSelection: purposes.resolveBindingIntentSelection, observeModels, request });
+    const projection = await project(request);
     return { ok: true, result: projection.error ? { status: 'error', error: projection.error }
       : { status: 'success', agentTargetKey: request.agentTargetKey, groups: projection.groups } };
   };
-  const readCatalog = () => readSessionTeamCredentialResourceCatalog({ applications: [application], teamIds: [team.id],
-    executionMachineId: worker.id,
-    homeDomainAction: request => post(actionPath(request.actionId), recipientToken!, request.input) });
+  const resource = TeamCredentialResourceSummaryV1Schema.parse(await post(actionPath('teams.credentials.create'), ownerToken!,
+    TeamCredentialResourceCreateInputV1Schema.parse({ teamId: team.id, resourceId, displayName,
+      source: { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: credential.id },
+      deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
+      brokerPlacement: { kind: 'machine', machineId: broker.id },
+      requestPolicy: { allowedModelIds: [modelId], allowedProtocolKinds: null, reasoningEffort: null }, allMembersAllowedRoutes: null,
+      groupGrants: [], memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ['brokered'] }], usageLimits: [] })));
+  type CatalogScope = Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
+    'applications' | 'teamIds' | 'resourceId' | 'resourceIds' | 'brokerModel'>;
+  const readCatalog = (scope: CatalogScope = { applications: [application], teamIds: [team.id] }, expectedStatus = 200) =>
+    readSessionTeamCredentialResourceCatalog({ ...scope, executionMachineId: worker.id,
+      homeDomainAction: request => post(typeof request.input === 'object' && request.input !== null && 'resourceIds' in request.input ? TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 : actionPath(request.actionId),
+      recipientToken!, request.input, expectedStatus) });
   const resources = await readCatalog();
   expect(resources).toHaveLength(1);
   expect(resources[0]).toMatchObject({ id: resource.id, mayBroker: true, mayReceiveDirect: false,
@@ -208,8 +230,14 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
         deliveryMode: 'brokered' as const,
       }] };
   const normalize = () => normalizeSessionTeamCredentialLaunch({ options: launchOptions, agentId: 'pi', agentTargetKey: piTarget,
-    executionMachineId: worker.id, contributions: registry, applications: [application], readCatalog });
+    executionMachineId: worker.id, contributions: registry, applications, readCatalog });
+  const beforeLaunch = eligibilityReads;
   const admitted = await normalize();
+  expect(applications.length).toBeGreaterThan(1);
+  expect(eligibilityReads - beforeLaunch).toBe(1);
+  await expect(readCatalog({ teamIds: [team.id], resourceId: resource.id, applications,
+    brokerModel: { resourceId: resource.id, modelId: 'not-shared-by-owner' } }, 403))
+    .rejects.toMatchObject({ code: 'model_not_allowed' });
   const binding = admitted.options.teamCredentialBindings?.find(intent => intent.slot.kind === 'provider_model');
   expect(binding).toMatchObject({ resourceId: resource.id, teamId: team.id, deliveryMode: 'brokered',
     providerModelSelection: { agentTargetKey: piTarget, modelId, executionMachineId: worker.id, application },
@@ -278,7 +306,9 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
       resourceId: resource.id, expectedRevision: resources[0]!.resourceRevision, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
     }));
     expect(await readCatalog()).toEqual([]);
-    await expect(normalize()).rejects.toMatchObject({ code: 'resource_unavailable' });
+    await expect(normalize()).rejects.toMatchObject(entry === 'model'
+      ? { code: 'session_team_credential_binding_rejected', reason: 'access_removed' }
+      : { code: 'resource_unavailable' });
   } finally {
     await new Promise<void>((resolve, reject) => endpoint.close(error => error ? reject(error) : resolve()));
     await runtime.dispose();
