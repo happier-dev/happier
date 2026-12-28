@@ -354,6 +354,7 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   it('threads caller cancellation into the native Home tunnel acquisition boundary', async () => {
     serveHomeFeatures(null);
     const controller = new AbortController();
+    const shutdown = vi.fn(async () => undefined);
     const observedSignals: Array<AbortSignal | undefined> = [];
     const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
       createSession: async () => ({
@@ -368,14 +369,94 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
             release: async () => undefined,
           };
         },
-        shutdown: async () => undefined,
+        shutdown,
       }),
       classifyFailure: () => ({ fallbackAllowed: false }),
     }, controller.signal);
 
     expect(acquired.ok).toBe(true);
     expect(observedSignals).toEqual([controller.signal]);
+    controller.abort();
+    expect(shutdown).not.toHaveBeenCalled();
     if (acquired.ok) await acquired.close();
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a pending dedicated dial by shutting down the native endpoint', async () => {
+    serveHomeFeatures(null);
+    const controller = new AbortController();
+    const boundary = nativeEnrollmentBoundary();
+    let dialStarted!: () => void;
+    let rejectDial!: (error: Error) => void;
+    const started = new Promise<void>(resolve => { dialStarted = resolve; });
+    const dial = new Promise<never>((_, reject) => { rejectDial = reject; });
+    const native: NodeIrohNativeModule = {
+      ...boundary,
+      ensureHomeTunnel: () => { dialStarted(); return dial; },
+      shutdownEndpoint: vi.fn(async () => {
+        rejectDial(new IrohError('transport_closed', 'Endpoint closed'));
+      }),
+    };
+    const acquired = acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    }, controller.signal);
+
+    try {
+      await started;
+      controller.abort();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(native.shutdownEndpoint).toHaveBeenCalledOnce();
+      await expect(acquired).resolves.toMatchObject({ ok: false });
+      expect(native.shutdownEndpoint).toHaveBeenCalledOnce();
+    } finally {
+      rejectDial(new IrohError('transport_closed', 'Fixture stopped'));
+      const result = await acquired;
+      if (result.ok) await result.close();
+    }
+  });
+
+  it('releases a borrowed dial after cancellation while leaving its endpoint active', async () => {
+    serveHomeFeatures(null);
+    const controller = new AbortController();
+    const boundary = nativeEnrollmentBoundary();
+    let dialStarted!: () => void;
+    let finishDial!: () => void;
+    let leaseReleased!: () => void;
+    const started = new Promise<void>(resolve => { dialStarted = resolve; });
+    const finish = new Promise<void>(resolve => { finishDial = resolve; });
+    const released = new Promise<void>(resolve => { leaseReleased = resolve; });
+    const native: NodeIrohNativeModule = {
+      ...boundary,
+      ensureHomeTunnel: async input => {
+        dialStarted();
+        await finish;
+        return await boundary.ensureHomeTunnel(input);
+      },
+      releaseHomeTunnel: async () => { leaseReleased(); },
+    };
+    const session = await createNodeIrohHomeTunnelSession({ native, keylessEndpoint: 'account_client' });
+    const unpublish = publishServerHttpRuntimeOrigin('http://127.0.0.1:48123', 'iroh', {
+      descriptor: DESCRIPTOR, acquire: () => session.ensureHomeTunnel({ descriptor: DESCRIPTOR }),
+    });
+    const createSession = vi.fn(async () => { throw new Error('Expected the published endpoint'); });
+    const acquired = acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
+      createSession,
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    }, controller.signal);
+    try {
+      await started;
+      controller.abort();
+      await expect(acquired).resolves.toMatchObject({ ok: false });
+      finishDial();
+      await released;
+      expect(createSession).not.toHaveBeenCalled();
+      expect(native.shutdownEndpoint).not.toHaveBeenCalled();
+    } finally {
+      finishDial();
+      unpublish();
+      await session.shutdown();
+    }
   });
 
   it('always shuts down the native session when lease release fails', async () => {

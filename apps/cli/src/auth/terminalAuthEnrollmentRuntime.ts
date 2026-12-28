@@ -145,11 +145,18 @@ export async function acquireTerminalAuthEnrollmentRuntime(
           ...(relayConfig.relayPolicy !== 'disabled' && endpoint.relayUrls ? { relayUrls: endpoint.relayUrls } : {}) });
         session = createdSession;
       }
-      const lease = await session.ensureHomeTunnel({
-        descriptor: requestedDescriptor,
-        ...(signal ? { signal } : {}),
-      });
-      return { ...lease, value: lease.runtimeOrigin };
+      // A pending native dial settles when its dedicated endpoint shuts down.
+      const onAbort = () => { void shutdownCreatedSession().catch(() => undefined); };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        const lease = await session.ensureHomeTunnel({
+          descriptor: requestedDescriptor,
+          ...(signal ? { signal } : {}),
+        });
+        return { ...lease, value: lease.runtimeOrigin };
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+      }
     },
     classifyFailure: (error, stage) => {
       if (stage === 'application_origin_probe') return { fallbackAllowed: !signal?.aborted };
