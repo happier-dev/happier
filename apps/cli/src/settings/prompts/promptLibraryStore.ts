@@ -102,7 +102,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     await assertCredentialCurrent();
     return context;
   };
-  const readRows = async () => {
+  const readRows = async (): Promise<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>> => {
     try { return PromptLibraryRowsListResponseV1Schema.parse(await request(PROMPT_LIBRARY_ROWS_ROUTE_V1)); }
     catch (error) { recordPromptPreparationFailure('prompt-library.read', error); throw error; }
   };
@@ -278,8 +278,8 @@ export function createCliPromptLibraryStore(input: Readonly<{
   return {
     assertCurrent, readStorageContext, readPromptLibraryCatalog, readCatalog, readSourceSnapshot, writeRecord, readRows,
     /** Raw census reads never activate destinations or run retained-source maintenance. */
-    readRow: async (key: PromptLibraryCatalogKeyV1) => PromptLibraryRowReadResponseV1Schema.parse(
-      await request(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(key)}`)),
+    readRow: async (key: PromptLibraryCatalogKeyV1): Promise<ReturnType<typeof PromptLibraryRowReadResponseV1Schema.parse>> =>
+      PromptLibraryRowReadResponseV1Schema.parse(await request(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(key)}`)),
     mutateRoleOverride: async (mutation: RoleOverrideMutationV1): Promise<void> => {
       // Resolve the publication owner before issuing effects, so withdrawal after the receipt is synchronous.
       const { refreshActivePromptLibraryCatalogAfterChange } = await import('./hydratePromptLibraryCatalog');

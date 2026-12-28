@@ -12,7 +12,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
 import { TeamCredentialNativeBindingReadRequestV1Schema, TeamCredentialNativeBindingReadResponseV1Schema,
-  type TeamCredentialNativeBindingReadRequestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+  type TeamCredentialDirectMaterialMineResponseV1, type TeamCredentialNativeBindingReadRequestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 
 export { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
 
@@ -51,7 +51,10 @@ export async function fetchTeamCredentialDirectMaterial(params: Readonly<{
   request: TeamCredentialDirectMaterialOpenRequestV1;
   resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
   signal?: AbortSignal;
-}>) {
+}>): Promise<TeamCredentialDirectMaterialMineResponseV1 | {
+  status: 'operation_error';
+  error: ReturnType<typeof TeamCredentialResourceErrorV1Schema.parse>;
+}> {
   const request = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(params.request);
   if (!request.success) throw new TeamCredentialDirectMaterialHttpContractError();
   const url = route(params);
