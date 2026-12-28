@@ -48,8 +48,8 @@ vi.mock('./useDeploymentProject', () => ({
   useDeploymentProject: () => ({ controller: {} }),
 }));
 
-vi.mock('./useDeploymentReads', () => ({
-  projectDeploymentEnvironmentTabResult: (_snap: unknown, items: unknown[]) => ({ status: collectionState.status, items }),
+vi.mock('./useDeploymentReads', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./useDeploymentReads')>(),
   useDeploymentCollection: () => ({
     snapshot: { status: collectionState.status, value: { items: collectionState.items, coverage: 'complete' } },
     hasNextPage: false,

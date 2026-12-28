@@ -4,6 +4,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 
+import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -24,6 +25,58 @@ afterEach(async () => {
 });
 
 describe('Deployment Insights inventory', () => {
+    it.each(['failed', 'partial', 'paged', 'empty'] as const)('uses the inventory state on the desktop index: %s', async (state) => {
+        const homeId = `srv_${'c'.repeat(32)}`;
+        const serverId = await homes.addHome({
+            serverIdentityId: homeId, currentAccount: true, name: 'Insights Home',
+            serverUrl: 'https://insights-index.test', accountId: 'insights-viewer', accountEncryptionMode: 'plain',
+        });
+        const account = await captureLazyActionAccountContext(serverId);
+        const open = vi.fn();
+        const environment = createDeploymentEnvironmentHeaderV1({
+            id: 'older', serverId: homeId, projectSourceId: 'site', owner: { kind: 'account', accountId: 'insights-viewer' },
+            createdByAccountId: 'insights-viewer', contentArtifactId: 'art-older', telemetryPlacement: 'hosted',
+        });
+        await account.createArtifactDocument({
+            artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+            body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content),
+        });
+        homes.answer(serverId, inventoryPath, { select: (_input, request) => {
+            if (state === 'failed') return { status: 503, body: { error: 'unavailable' } };
+            const older = new URL(request.url).searchParams.has('cursor');
+            return { body: { ok: true, coverage: state === 'partial' ? 'partial' : 'complete',
+                nextCursor: state === 'paged' && !older ? 'older' : null,
+                items: older ? [environment] : [] } };
+        } });
+        const screen = await renderScreenWithHappierUi(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <DeploymentInsights lifetime={account.accountLifetime} placement="page" subPath="" columnVisible open={open} />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        try {
+            if (state === 'empty') {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('telemetry-insights.empty.enable')).not.toBeNull());
+                await screen.pressByTestIdAsync('telemetry-insights.empty.enable');
+                expect(open).toHaveBeenCalledWith('enable');
+            } else if (state === 'paged') {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('telemetry-insights.pages.older')).not.toBeNull());
+                expect(screen.findByTestId('telemetry-insights.empty.enable')).toBeNull();
+                expect(screen.findByTestId('telemetry-insights.enable')).toBeNull();
+                await screen.pressByTestIdAsync('telemetry-insights.pages.older');
+                await waitForHomeGovernance(() => expect(open).toHaveBeenCalledWith('environment/site/older/product'));
+            } else {
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('projects.deployments.allLoadErrorTitle')));
+                expect(screen.findByTestId('telemetry-insights.empty.enable')).toBeNull();
+                expect(screen.findByTestId('telemetry-insights.enable')).toBeNull();
+                if (state === 'partial') expect(screen.getTextContent()).toContain(t('common.retry'));
+            }
+        } finally {
+            await screen.unmount();
+            account.dispose();
+        }
+    });
+
     it('shows measured counts and admitted zero, and no line for what Home does not know, on the signed inventory page', async () => {
         const homeId = `srv_${'b'.repeat(32)}`;
         const serverId = await homes.addHome({
