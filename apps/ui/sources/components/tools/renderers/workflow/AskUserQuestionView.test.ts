@@ -804,6 +804,35 @@ describe('AskUserQuestionView', () => {
         } });
     });
 
+    const optionalMultipleChoice = {
+        id: 'extras', question: 'Which extras?', required: false, selection: 'multiple',
+        minSelections: 2, allowCustom: true,
+        options: [{ id: 'logs', label: 'Logs' }, { id: 'metrics', label: 'Metrics' }],
+    };
+
+    it('can send a required answer with the optional multiple choice omitted', async () => {
+        const screen = await renderView(makeTool({ input: { questions: [{
+            id: 'destination', question: 'Where?', required: true, selection: 'single',
+            options: [{ id: 'archive', label: 'Archive' }],
+        }, optionalMultipleChoice] } }));
+        const submit = () => screen.findByProps({ testID: 'ask-user-question.submit' });
+        expect(submit().props.accessibilityState.disabled).toBe(true);
+        await pressPressableByLabel(screen, 'Archive');
+        expect.soft(submit().props.accessibilityState.disabled).toBe(false);
+        await pressPressableByLabel(screen, 'Logs');
+        expect(submit().props.accessibilityState.disabled).toBe(true);
+        await pressPressableByLabel(screen, 'Logs');
+        await act(async () => changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:1' }),
+            'A custom extra', 'optional custom answer'));
+        expect(submit().props.accessibilityState.disabled).toBe(true);
+        await act(async () => changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:1' }),
+            '', 'clear optional custom answer'));
+        await pressTestInstanceAsync(submit(), 'send required answer');
+        expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({
+            id: 'toolu_1', requestCreatedAt: 1, answers: { destination: ['archive'] },
+        });
+    });
+
     it('requires the declared selected-option count independently of custom text', async () => {
         const screen = await renderView(makeTool({ input: { questions: [{
             id: 'components', question: 'Which components?', required: true, selection: 'multiple',
@@ -2209,7 +2238,10 @@ describe('AskUserQuestionView', () => {
     it('answers several waiting questions in the composer tray and sends them with its one Send', async () => {
         const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
         // Two waiting needs-you questions, as the agent raises them; the tray's list comes from the composer's own producer.
-        const waiting = (turnId: string) => ({ ...pendingQuestion({}), turnId, arguments: makeFreeformTool().input });
+        const waiting = (turnId: string) => {
+            const input = makeFreeformTool().input as { questions: readonly unknown[] };
+            return { ...pendingQuestion({}), turnId, arguments: { questions: [...input.questions, optionalMultipleChoice] } };
+        };
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: waiting('turn-1'), toolu_2: waiting('turn-2') } } };
         const questionRequests = listPendingUserActionRequests(readSessionFixture()).filter(isComposerTrayQuestion);
         expect(questionRequests.map(({ id }) => id).sort()).toEqual(['toolu_1', 'toolu_2']);

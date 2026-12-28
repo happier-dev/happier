@@ -954,20 +954,21 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         );
     }
 
-    // Check if all questions have at least one selection
-    const allQuestionsAnswered = questions.every((_, qIndex) => {
-        const q = questions[qIndex];
-        if (q.selection === 'multiple' && !isStructuredQuestionSelectionCountValid(q, selections.get(qIndex)?.size ?? 0)) return false;
-        if (q.selection === 'multiple' && q.minSelections === 0) return true;
-        if (!q.required) return true;
-        const options = Array.isArray(q?.options) ? q.options : [];
+    const allQuestionsAnswered = questions.every((q, qIndex) => {
+        const selectionCount = selections.get(qIndex)?.size ?? 0;
         const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
+        if (q.selection === 'multiple') {
+            if (!q.required && selectionCount === 0 && freeform.value.length === 0) return true;
+            if (!isStructuredQuestionSelectionCountValid(q, selectionCount)) return false;
+            if (q.minSelections === 0) return true;
+        }
+        if (!q.required) return true;
+        const options = Array.isArray(q.options) ? q.options : [];
         const hasTyped = freeform.value.length > 0 || Boolean(q.freeform?.allowEmpty);
         if (options.length === 0) {
             return hasTyped;
         }
-        const selected = selections.get(qIndex);
-        const hasSelection = Boolean(selected && selected.size > 0);
+        const hasSelection = selectionCount > 0;
         return q.freeform ? (hasSelection || hasTyped) : hasSelection;
     });
 
@@ -1021,7 +1022,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 const exactValues = freeform.value.length > 0 && !q.canonical
                     ? [...selectedAnswerValues, freeform.value]
                     : selectedAnswerValues;
-                if (exactValues.length > 0 || freeform.value.length > 0 || q.minSelections === 0) answers[q.answerKey] = exactValues;
+                if (exactValues.length > 0 || freeform.value.length > 0 || (q.required && q.minSelections === 0)) {
+                    answers[q.answerKey] = exactValues;
+                }
                 if (q.canonical && freeform.value.length > 0) answerDetails[q.answerKey] = { freeText: freeform.value };
                 return;
             }
