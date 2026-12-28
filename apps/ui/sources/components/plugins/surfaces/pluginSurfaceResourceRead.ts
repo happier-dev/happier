@@ -333,7 +333,8 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
             try {
                 if (merged.signal?.aborted || input.isCurrent?.() === false) return resourceAbortPayload(input.isCurrent);
                 const entry = input.hostResourceStore.getEntry(hostReference.data);
-                await readPluginResourceStoreSnapshot(entry, merged.signal);
+                // Leaving while a refresh runs would cancel it, and every reopening would show the same old version.
+                await readPluginResourceStoreSnapshot(entry, merged.signal, false, true);
                 if (merged.signal?.aborted) return resourceAbortPayload(input.isCurrent);
                 const snapshot = entry.getSnapshot();
                 if (!snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);

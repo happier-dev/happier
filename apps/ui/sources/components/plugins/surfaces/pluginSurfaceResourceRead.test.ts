@@ -17,6 +17,7 @@ import type { MachinePluginUiResourceReadResult, machinePluginUiResourceRead } f
 
 import {
     createPluginContextualResourceReadClient,
+    createPluginSurfaceResourceReadHandler,
     type PluginSurfaceResourceReadTransport,
 } from './pluginSurfaceResourceRead';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -433,4 +434,41 @@ it.each([
         },
     });
     expect(client.delivery).toBe(expectedDelivery);
+});
+
+it('answers a one-time host read with what finished while nobody was watching', async () => {
+    const resource = { hostRead: 'workflow.run.invocations.list', input: { runId: '1283b2cc-47fb-4324-b19a-3053514b5001', includeContent: true } } as const;
+    let version = 1;
+    let offline = false;
+    let abandoned = 0;
+    const store = createPluginUiResourceStore({ client: {
+        async readResource(_resource, options) {
+            const body = String(version);
+            await new Promise(resolve => setTimeout(resolve, 10));
+            if (options?.signal?.aborted) abandoned += 1;
+            if (offline) throw Object.assign(new Error('offline'), { code: 'plugin_resource_transport_unavailable' });
+            return { contentType: 'text/plain', digest: `sha256:${body.repeat(64)}` as const, bytes: new TextEncoder().encode(body) };
+        },
+        async watchResource() { return { close: () => {} }; },
+    } });
+    const open = async () => {
+        const answer = await createPluginSurfaceResourceReadHandler({ pluginId: 'acme.preview', hostResourceStore: store })(
+            { requestId: 'read', method: 'readResource', payload: { resource } });
+        const { bytesBase64 } = answer as { bytesBase64: string };
+        return atob(bytesBase64);
+    };
+    try {
+        const entry = store.getEntry(resource);
+        const leave = entry.subscribe(() => {}, true);
+        await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ pending: 'idle', value: expect.anything() }));
+        leave();
+
+        version = 2;
+        expect([await open(), await open()]).toEqual(['2', '2']);
+        expect(abandoned).toBe(0);
+
+        // Without a connection the kept version is still better than nothing.
+        offline = true;
+        await expect(open()).resolves.toBe('2');
+    } finally { store.dispose(); }
 });
