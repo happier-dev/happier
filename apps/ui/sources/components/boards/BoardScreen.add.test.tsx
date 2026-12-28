@@ -744,6 +744,8 @@ it.each(['needs_you', 'running'] as const)('says a saved Board could not read it
         await screen.measure();
         await waitForHomeGovernance(() => expect(runReads).toBeGreaterThan(0));
         await screen.expectReady(retry);
+        // The read has ended: the error line with its Retry stands alone, nothing is still being checked.
+        await screen.expectReady('board-pending', false);
         expect(document.body.textContent).not.toContain(t('boards.empty.sourcedTitle'));
 
         failing = false;

@@ -468,7 +468,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const countQualifier = readBoardCountQualifier(membership);
     // A board with nothing on it: no source at all, or a source that matches nothing (now: what arrives later replaces this).
     const empty = membership.settled && cards.length === 0 && widgets.length === 0;
-    const pending = !membership.settled && cards.length === 0 && widgets.length === 0;
+    const pending = !membership.settled && membership.filterRunRead?.status !== 'failed' && cards.length === 0 && widgets.length === 0;
     // Only this board's refused save shows here; another board's failure belongs on that board.
     const failure = resolveBoardSaveFailure(saveState, board.id);
 
