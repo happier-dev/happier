@@ -6,6 +6,7 @@ import { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, ACTIO
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   readPresentationNotice,
+  readPresentationNotices,
   retirePresentationNotice,
 } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -270,6 +271,65 @@ describe('useReplaceUndoOnClose', () => {
     // The notice now reports the outcome and offers no Undo of its own.
     expect(readPresentationNotice()?.undo).toBeUndefined();
     expect(readPresentationNotice()?.severity).toBe('info');
+  });
+
+  it.each([true, false])('keeps the next closed Undo after the prior Undo settles (with result: %s)', async withResult => {
+    let firstAccountCurrent = true;
+    let finishFirstRestore: (response: unknown) => void = () => {};
+    const secondFile = { ...file, path: 'src/next.ts' };
+    const restorePaths: string[] = [];
+    rpc.call.mockImplementation(async ({ method, payload }) => {
+      const currentFile = payload.rootPath === '/repo' ? file : secondFile;
+      if (method === 'daemon.workspaceFiles.replace.preview.v1') {
+        return { ok: true, files: [currentFile], skipped: { notText: 0 }, hasMore: false, coverage: 'complete' };
+      }
+      if (payload.operation?.kind === 'restore') {
+        restorePaths.push(payload.operation.files[0].path);
+        if (currentFile === file) return await new Promise(resolve => { finishFirstRestore = resolve; });
+        return { ok: true, results: [{ path: currentFile.path, status: 'restored', hash: hash('a') }] };
+      }
+      return { ok: true, results: [{ path: currentFile.path, status: 'replaced', hash: hash('d'), matchCount: 1, edits }] };
+    });
+    async function closeAfterReplace(rootPath: string, lifetime: ServerAccountScopeLifetime) {
+      const hook = await renderHook(() => {
+        const model = useWorkspaceReplace({ scope: { ...scope, rootPath }, accountLifetime: lifetime, matcher, unsavedPaths });
+        useReplaceUndoOnClose(model, 'Machine');
+        return model;
+      });
+      await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+      await act(async () => { await hook.getCurrent().apply(); });
+      await hook.unmount();
+      const notice = readPresentationNotice();
+      expect(notice?.undo).toBeDefined();
+      return notice!;
+    }
+
+    const first = await closeAfterReplace('/repo', { ...account, isCurrent: () => firstAccountCurrent });
+    if (withResult) {
+      await act(async () => {
+        first.undo!.run();
+        retirePresentationNotice(first.key);
+      });
+      await waitForHomeGovernance(() => expect(restorePaths).toEqual([file.path]));
+    }
+    const second = await closeAfterReplace('/next', account);
+    expect(readPresentationNotices()).toEqual([second]);
+    await act(async () => {
+      if (withResult) {
+        finishFirstRestore({ ok: true, results: [{ path: file.path, status: 'restored', hash: hash('a') }] });
+        await waitForHomeGovernance(() => expect(readPresentationNotices().some(notice =>
+          notice.message === t('universalSearch.replace.undoneTitle'))).toBe(true));
+      } else {
+        firstAccountCurrent = false;
+        first.undo!.run();
+      }
+    });
+    expect(readPresentationNotices()).toContain(second);
+    await act(async () => {
+      second.undo!.run();
+      retirePresentationNotice(second.key);
+      await waitForHomeGovernance(() => expect(restorePaths.at(-1)).toBe(secondFile.path));
+    });
   });
 
   it.each([true, false])('reports Undo conflicts in the review and on close (some restored: %s)', async someRestored => {

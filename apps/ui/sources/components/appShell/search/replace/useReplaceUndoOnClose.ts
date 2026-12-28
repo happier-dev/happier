@@ -5,9 +5,8 @@ import {
   retirePresentationNotice,
 } from '@/components/sessions/presentation/presentationNotices';
 import { summarizeReplaceResults, type WorkspaceReplaceCloseOutcome, type WorkspaceReplaceModel, type WorkspaceReplaceSummary } from '@/sync/domains/workspaces/files/workspaceFileReplace';
+import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
-
-const NOTICE_KEY = 'universal-search:replace-undo';
 
 function formatReplaceUndoTitle(changed: number): string {
   return changed > 0
@@ -39,8 +38,9 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
   const { title, details } = formatReplaceResult(summary);
   if (!outcome.error && !summary.replacedFiles && !summary.undoChanged && !details) return;
   const undo = outcome.undo;
+  const key = `universal-search:replace-undo:${randomUUID()}`;
   publishPresentationNotice({
-    key: NOTICE_KEY,
+    key,
     severity: outcome.error || summary.failed ? 'error' : 'info',
     sticky: true,
     message: outcome.error === 'outcome_unknown'
@@ -51,13 +51,13 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
       label: t('universalSearch.replace.undo'),
       run: () => {
         void undo(approval => {
-          publishPresentationNotice({ key: NOTICE_KEY, severity: 'info', sticky: true,
+          publishPresentationNotice({ key, severity: 'info', sticky: true,
             message: t('approvals.waitingForYou'), approval });
         }).then((result) => {
-          if (!result) { retirePresentationNotice(NOTICE_KEY); return; }
+          if (!result) { retirePresentationNotice(key); return; }
           if (result.approval) return;
           publishPresentationNotice({
-            key: NOTICE_KEY,
+            key,
             severity: result.error ? 'error' : 'info',
             message: result.error === 'outcome_unknown'
               ? t('universalSearch.replace.outcomeUnknown', { machine })
