@@ -45,7 +45,7 @@ vi.mock('expo-router', async () => {
             React.useEffect(() => { replace(href); }, [href]);
             return null;
         },
-        usePathname() { return useAddress().pathname; },
+        usePathname() { return useAddress().pathname.split('/').map(decodeURIComponent).join('/'); },
         useSegments() {
             const { pathname } = useAddress();
             return React.useMemo(() => pathname.startsWith('/session/')
@@ -148,6 +148,9 @@ it.each([
     { path: '/session/session-a', expected: '/session/session-a' },
     { path: '/settings', expected: '/settings' },
     { path: '/sessions', expected: '/sessions' },
+    { path: '/workflows/builtin%3Afirst-review', expected: '/workflows/builtin%3Afirst-review' },
+    { path: '/workflows/plugin%3Aexample.workflows%2Ffirst-review', expected: '/workflows/plugin%3Aexample.workflows%2Ffirst-review' },
+    { path: '/workflows/00000000-0000-4000-8000-000000000904', expected: '/workflows/00000000-0000-4000-8000-000000000904' },
     { path: '/settings/add-phone', expected: '/settings/add-phone', stored: true },
     { path: '/session/session-a/sharing', expected: '/session/session-a/sharing', stored: true },
     { path: '/', expected: '/' },
