@@ -1,4 +1,5 @@
-import { WorkflowPaidWorkObservationV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
+import { WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -71,6 +72,7 @@ import {
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
     resolveWorkflowAutomationWorkerPublisher,
     type AutomationWorkerPublisherDependencies,
+    type ExactAutomationWorkerPublisher,
 } from "./automationWorkerPublisher";
 
 const InvocationContentWriteShape = {
@@ -143,6 +145,8 @@ const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
     z.strictObject({ operation: z.literal("summaries"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), request: WorkflowRunSummariesRequestV1Schema, pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("delivery.pull"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), originSessionId: z.string().check(z.minLength(1)), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive(), z.int())), pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("delivery.ack"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
+    z.strictObject({ operation: z.literal("origin-input.home"), publisherMachineId: z.string().check(z.minLength(1)),
+        runId: WorkflowRunIdV1Schema, input: z.optional(WorkflowRunHomeOriginInputV1Schema) }),
     z.strictObject({ operation: z.literal("origin-input.withdrawn"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), originSessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), invocationRecordId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative(), z.int()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema }),
     z.strictObject({ operation: z.literal("recovery.list"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.optional(z.string().check(z.minLength(1))), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive(), z.int())), pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("invocations.list"), knownProgressRevisions: WorkflowInvocationListRequestV1Schema.shape.knownProgressRevisions, knownContentRevisions: WorkflowInvocationListRequestV1Schema.shape.knownContentRevisions, publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive())), invocationId: z.optional(WorkflowInvocationRecordIdSchema), invocationIds: z.optional(z.array(WorkflowInvocationRecordIdSchema).check(z.minLength(1))), parentRecordId: z.optional(z.nullable(z.string())), parentRecordIds: z.optional(z.array(WorkflowInvocationRecordIdSchema).check(z.minLength(1))), memberOrdinal: z.optional(z.string().check(z.regex(/^(0|[1-9][0-9]*)$/))), lifecycles: z.optional(z.array(WorkflowInvocationLifecycleV1Schema).check(z.minLength(1))), progressEnvelopes: z.optional(z.literal(true)), pageByteLimit: PageByteLimitSchema }).check(z.superRefine((value, context) => {
@@ -230,6 +234,7 @@ export function registerWorkflowRunStorageRoutes(
             && isRestrictedAuthTokenKind(request.authTokenKind)) {
             return reply.code(401).send(null);
         }
+        let signedPublisher: ExactAutomationWorkerPublisher | undefined;
         if (executorOperation) {
             if (publisherMachineId === undefined) return reply.code(401).send(null);
             const publisher = request.restrictedMachineRunAdmission?.publisher ?? await resolveWorkflowAutomationWorkerPublisher({
@@ -244,6 +249,7 @@ export function registerWorkflowRunStorageRoutes(
                         ? { purpose: 'first_start' as const } : {}),
             });
             if (!publisher) return reply.code(401).send(null);
+            signedPublisher = publisher;
             if (body.operation === "admit" && body.machineId !== publisher.machineId) {
                 return reply.code(422).send({ error: "target_unavailable" });
             }
@@ -261,6 +267,16 @@ export function registerWorkflowRunStorageRoutes(
                     io: app.machineDaemonPresence })
                 : undefined;
             switch (body.operation) {
+                case 'origin-input.home': {
+                    if (!signedPublisher || signedPublisher.machineId !== body.publisherMachineId) return reply.code(401).send(null);
+                    return await sendWorkflowHomeOriginInput({
+                        accountId: request.userId, runId: body.runId, machineId: signedPublisher.machineId,
+                        installationId: signedPublisher.machineInstallationId, input: body.input,
+                        authentication: readSessionAccessAuthenticationFromRequest(request),
+                        openPublisher: app.openHomeCloudPublisher,
+                        reportPublicationFailure() { request.log.warn('Home Workflow input publication failed'); },
+                    });
+                }
                 case 'discussion.canvas.create': {
                     if (body.runId !== body.source.result.runId) {
                         return reply.code(403).send({ error: 'discussion_workflow_producer_mismatch' });

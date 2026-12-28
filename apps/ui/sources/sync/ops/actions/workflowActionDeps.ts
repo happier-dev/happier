@@ -225,6 +225,8 @@ export type UiWorkflowAction = WorkflowActionExecute
     & ((args: WorkflowActionExecuteArgs, confirmation: WorkflowStartConfirmation) => ReturnType<WorkflowActionExecute>)
     & Readonly<{
     actionAutomationChecks: ReturnType<typeof createWorkflowActorConsentPortV1> & Required<Pick<ActionAutomationPortV1, 'wait' | 'cancel'>>;
+    prepareSessionInitialTriggers: (input: Omit<Parameters<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>[0], 'caller' | 'project'>, signal?: AbortSignal) =>
+        ReturnType<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>;
     openOwnActionTriggers: ReturnType<typeof createAccountWorkflowTriggerActions>['openOwnActionTriggers'];
     prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
     checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
@@ -272,7 +274,8 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
     const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = references => read().openOwnActionTriggers(references);
     const turnOffPrivateProvisionWorkflows: UiWorkflowAction['turnOffPrivateProvisionWorkflows'] = signal => read().turnOffPrivateProvisionWorkflows(signal);
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows });
+    const prepareSessionInitialTriggers: UiWorkflowAction['prepareSessionInitialTriggers'] = (input, signal) => read().prepareSessionInitialTriggers(input, signal);
+    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -1308,6 +1311,15 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
     };
     return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers: triggers.openOwnActionTriggers, turnOffPrivateProvisionWorkflows,
+        prepareSessionInitialTriggers: async (input: Parameters<UiWorkflowAction['prepareSessionInitialTriggers']>[0], signal?: AbortSignal) => {
+            account.assertCurrent();
+            if (!ordinaryAccountCredential || !account.serverIdentityId) targetUnavailable();
+            return triggers.prepareSessionInitialTriggers({ ...input, caller: {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: account.serverId, serverIdentityId: account.serverIdentityId,
+                runtimeAccountId: account.accountId, signal,
+            } });
+        },
         resolveStartContext: async (rawArgs: WorkflowActionExecuteArgs<'workflow.run.start'>) => {
             const context = normalizeAccountCallerContext(rawArgs.context);
             const resolved = context ? await resolveStartContext({ ...rawArgs, context }) : context;

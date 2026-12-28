@@ -36,11 +36,15 @@ export async function enqueueAdmittedHomeCloudInput(params: Readonly<{
         localId,
         authentication: requester.authentication,
         sessionActionOrigin: requester.sessionActionOrigin,
-        homeCloudAction: { placement, requestId: requester.requestId },
+        homeCloudAction: { placement, requestId: requester.requestId, workflowInvocation: requester.workflowInvocation },
         requestedAction: params.requestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1,
+        ...(requester.workflowInvocation ? { reply: { mode: 'wait' } } : {}),
         content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
             text,
-            admission,
+            admission: {
+                ...admission,
+                provenance: requester.workflowInvocation ?? admission.provenance,
+            },
             meta: { ...params.messageMeta, sentFrom: 'unknown' },
         }) },
     });

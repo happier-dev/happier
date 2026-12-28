@@ -36,7 +36,8 @@ function useComposerAutomation(availability: Availability, prompt: string, initi
     return controls;
 }
 
-async function renderChip(params: Readonly<{ availability?: Availability; prompt?: string; scheduled?: readonly NewSessionAutomationTriggerDraft[]; canSave?: boolean; thisSessionUnavailable?: boolean }>) {
+async function renderChip(params: Readonly<{ availability?: Availability; prompt?: string; scheduled?: readonly NewSessionAutomationTriggerDraft[]; canSave?: boolean; thisSessionUnavailable?: boolean;
+    initialTriggerRunsOn?: Parameters<typeof createNewSessionTriggersActionChip>[0]['initialTriggerRunsOn'] }>) {
     const state: { initial: SessionInitialTriggerV1[]; scheduled: readonly NewSessionAutomationTriggerDraft[]; closed: number;
         controls: NewSessionAutomationControls | null } = { initial: [], scheduled: [], closed: 0, controls: null };
     function Probe() {
@@ -47,6 +48,7 @@ async function renderChip(params: Readonly<{ availability?: Availability; prompt
         state.controls = controls;
         const chip = createNewSessionTriggersActionChip({ initialTriggers, onInitialTriggersChange: setInitialTriggers,
             ...(params.availability === undefined ? {} : { newSessionAutomation: controls }), machineId: 'machine-a', serverId: null,
+            initialTriggerRunsOn: params.initialTriggerRunsOn,
             ...(params.thisSessionUnavailable ? { thisSessionUnavailable: true } : {}) });
         return chip.renderCollapsedPopover?.({ anchorRef: React.createRef(), onRequestClose: () => { state.closed += 1; } }) ?? null;
     }
@@ -179,6 +181,20 @@ describe('NewSessionAutomationSentence', () => {
         expect(state.initial).toMatchObject([{ trigger: { kind: 'sessionLifecycle', events: expect.arrayContaining(['parentTurnCompleted']) },
             target: { kind: 'inline', definition: { blocks: [{ document: { text: 'Summarize what changed' } }] } } }]);
         expect(state.closed).toBe(1);
+    });
+
+    it('keeps the Cloud follow-up message while waiting for a Runs on target', async () => {
+        const { screen, state, disabled } = await renderChip({
+            availability: 'cloud_unavailable',
+            prompt: 'Compose the first reply',
+            initialTriggerRunsOn: null,
+        });
+        await act(async () => screen.changeTextByTestId('new-session-automation-then', 'Summarize what changed'));
+        expect(screen.getTextContent()).toContain('workflows.triggers.editor.runsOn');
+        expect(screen.getTextContent()).toContain('pluginSurfaces.sourceRequired.title');
+        expect(disabled('new-session-automation-add')).toBe(true);
+        expect(screen.findHostByTestId('new-session-automation-then')?.props.value).toBe('Summarize what changed');
+        expect(state.initial).toEqual([]);
     });
 
     it('offers only "a new session" on a computer that refuses automations of the Session it starts', async () => {

@@ -1451,12 +1451,16 @@ export function projectSettledSessionInputMeta(params: Readonly<{
   authority: SessionInputAuthority;
   inputAdmissionReceipt: unknown;
   encryptionMode?: 'e2ee' | 'plain';
+  /** Home Pending verified the signed Run before accepting this provenance. */
+  retainWorkflowProvenance?: boolean;
 }>): Record<string, unknown> {
   const { meta, request, authority, inputAdmissionReceipt } = params;
   const requestedProvenance = readSessionMessageProvenance(meta, 'stored');
-  const provenance = request.v === 1
-    ? settleSessionMessageProvenanceV1({ request, requestedProvenance, inputAdmissionReceipt })
-    : settleSessionMessageProvenanceV2({ request, requestedProvenance, inputAdmissionReceipt });
+  const provenance = request.v === 2
+    ? settleSessionMessageProvenanceV2({ request, requestedProvenance, inputAdmissionReceipt })
+    : params.retainWorkflowProvenance && requestedProvenance?.kind === 'workflow_invocation'
+      ? requestedProvenance
+      : settleSessionMessageProvenanceV1({ request, requestedProvenance, inputAdmissionReceipt });
   // A retry in an encrypted Session needs the original proof to reproduce the ciphertext Home admitted.
   const wakeProof = params.encryptionMode === 'e2ee' ? meta?.[PENDING_SESSION_WAKE_PROOF_META_KEY] : undefined;
   return {

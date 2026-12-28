@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import { AuthTokenAuthenticationEvidenceV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { CallerInputConstraintsV1Schema } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
+import { readSessionMessageProvenance, SessionMessageProvenanceV2Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { z } from 'zod/mini';
 
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
@@ -20,6 +23,7 @@ const StoredHomeCloudRequesterSchema = z.strictObject({
         externalActionExecutionAuthorized: z.optional(z.literal(true)),
     }),
     sessionActionOrigin: z.optional(SessionActionRpcOriginV1Schema),
+    workflowInvocation: z.optional(SessionMessageProvenanceV2Schema),
 });
 
 export const homeCloudPendingRequester = Symbol('homeCloudPendingRequester');
@@ -41,17 +45,28 @@ export function storeHomeCloudPendingRequester(requester: HomeCloudRequester): z
             ...(authentication.externalActionExecutionAuthorized ? { externalActionExecutionAuthorized: true } : {}),
         },
         ...(requester.sessionActionOrigin ? { sessionActionOrigin: requester.sessionActionOrigin } : {}),
+        ...(requester.workflowInvocation ? { workflowInvocation: requester.workflowInvocation } : {}),
     };
 }
 
 export function readHomeCloudPendingRequester(value: unknown): HomeCloudRequester | undefined {
     const parsed = StoredHomeCloudRequesterSchema.safeParse(value);
     if (!parsed.success) return undefined;
-    const { accountId, requestId, authentication, sessionActionOrigin } = parsed.data;
+    const { accountId, requestId, authentication, sessionActionOrigin, workflowInvocation } = parsed.data;
     return {
         accountId,
         requestId,
         authentication: { ...authentication, authenticationEvidence: authentication.authenticationEvidence, env: process.env },
         ...(sessionActionOrigin ? { sessionActionOrigin } : {}),
+        ...(workflowInvocation ? { workflowInvocation } : {}),
     };
+}
+
+/** Only the workflow invocation admitted for this Pending occurrence may describe its turn. */
+export function matchesHomeCloudPendingWorkflowInvocation(
+    meta: unknown,
+    workflowInvocation: HomeCloudRequester['workflowInvocation'],
+): boolean {
+    return workflowInvocation !== undefined
+        && isDeepStrictEqual(readSessionMessageProvenance(meta, 'stored'), workflowInvocation);
 }

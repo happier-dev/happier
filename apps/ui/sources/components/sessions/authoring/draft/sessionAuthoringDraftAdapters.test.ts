@@ -32,6 +32,7 @@ import {
     buildNewSessionTempDataFromAuthoringDraft,
     hydrateSessionAuthoringDraftFromAutomationTemplate,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildNewSessionInitialAutomation } from '@/components/sessions/new/modules/newSessionAutomationWhen';
 import { decodeAutomationTemplate } from '@/sync/domains/automations/automationTemplateCodec';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { PluginUiJsonObjectV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -621,7 +622,7 @@ describe('sessionAuthoringDraftAdapters', () => {
         });
     });
 
-    it('keeps the chosen Section when a Cloud Session starts on Home compute', () => {
+    it.each([false, true])('starts a Session on Home compute with its Section and saved follow-up (authored: %s)', withFollowUp => {
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
         const executionTarget = { serverId: 'server-1', machineId: 'machine-1' };
         const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
@@ -638,14 +639,30 @@ describe('sessionAuthoringDraftAdapters', () => {
             agentTargetCatalog: [{ agentTarget, agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' } }],
         });
         if (authored.kind !== 'available') throw new Error(authored.reason);
-        // The person moves the same authored choices onto Home compute: no Machine, a chosen Section.
+        const message = buildNewSessionInitialAutomation({ kind: 'turnEnds' }, 'Review the changes again');
+        if (!message) throw new Error('Expected the follow-up to be authored');
+        const followUp = { ...message, project: { directory: '~',
+            sessionPlacement: { kind: 'pool', homeId: 'server-1', poolId: 'pool-1' },
+        } } as const;
         const draft = { ...authored.draft, executionTarget: null, sessionPlacement: null,
-            organizationPlacement: { folderId: 'section-release', tagIds: ['tag-1'] } };
-        expect(buildHomeCloudSessionSpawnFromAuthoringDraft({ draft, permissionMode: 'default',
-            configurationUpdatedAtMs: 1, creationKey: 'home-cloud-section', initialMessage: 'Check the README' })).toMatchObject({
+            organizationPlacement: { folderId: 'section-release', tagIds: ['tag-1'] },
+            initialTriggers: withFollowUp ? [followUp] : [] };
+        const saved = buildPersistedNewSessionDraftFromAuthoringDraft({
+            draft, machineId: null, updatedAt: 1, selectedSecretId: null,
+            selectedSecretIdByProfileIdByEnvVarName: {}, sessionOnlySecretValueEncByProfileIdByEnvVarName: {},
+            backendNewSessionOptionStateByTargetKey: {},
+        });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(saved);
+        const launch = buildHomeCloudSessionSpawnFromAuthoringDraft({
+            draft: { ...reopened, providerEnvironment: authored.draft.providerEnvironment }, permissionMode: 'default',
+            configurationUpdatedAtMs: 1, creationKey: 'home-cloud-section', initialMessage: 'Check the README',
+        });
+        expect(launch).toMatchObject({
             sessionPlacement: { kind: 'home' },
             organizationPlacement: { sectionId: 'section-release', tagIds: ['tag-1'] },
+            ...(withFollowUp ? { initialTriggers: [followUp] } : {}),
         });
+        if (!withFollowUp) expect(launch).not.toHaveProperty('initialTriggers');
     });
 
     const startCases: Array<{

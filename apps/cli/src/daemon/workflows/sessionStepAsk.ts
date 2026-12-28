@@ -25,7 +25,7 @@ export function readHeldSessionStepAsk(params: StepParams): HeldAsk | null {
  * "Ask me" at a trigger rules the work its Run starts. A Session this Run didn't create keeps its own mode, so where that
  * mode changes things by itself nobody would be asked: there the person sees each step's message first.
  */
-export function sessionStepAsksFirst(params: StepParams, existing: WorkflowSessionConversation, mode: string | undefined): boolean {
+export function sessionStepAsksFirst(params: StepParams, existing: Pick<WorkflowSessionConversation, 'origin'>, mode: string | undefined): boolean {
   const policy = params.origin?.actionPolicy;
   const { origin } = existing;
   const createdByThisRun = origin?.kind === 'run_step' ? origin.runId === params.runId

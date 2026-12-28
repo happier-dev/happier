@@ -33,6 +33,9 @@ import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionManagedCreationV1Schema } from './sessionCreationCorrespondenceV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
+import { SessionIdSchema } from '../idsV1.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { SessionInitialTriggerAdmissionV1Schema } from './sessionInitialTriggerAdmissionV1.js';
 import { SessionSectionPlacementV1Schema } from './sessionSpawnNewResultV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessionSeedOrigin.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
@@ -308,6 +311,10 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     unlistedTools,
     directory: ManagedSessionDirectoryIntentV1Schema,
     sessionPlacement: SessionSpawnNewHomePlacementV1Schema,
+    initialTriggers: z.optional(z.strictObject({
+      preparedFinalSessionId: asProtocolZod(SessionIdSchema),
+      definitions: z.array(SessionInitialTriggerAdmissionV1Schema),
+    })),
     organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
   }).check(z.superRefine((input, context) => {
     if (!readAgentSessionCloudLaunchV1(input.configuration)) {

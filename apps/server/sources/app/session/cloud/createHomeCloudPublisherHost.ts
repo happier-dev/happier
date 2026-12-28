@@ -21,7 +21,7 @@ type Publisher = Awaited<ReturnType<typeof registerAdmittedHomeCloudPublisher>>;
 
 /** Hold the native operations for the publishers this process successfully registers. */
 export function createHomeCloudPublisherHost(
-    params: Pick<RegistrationOptions, 'presence' | 'operations' | 'logSink' | 'classifyTurnFailure' | 'reportCleanupFailure'>,
+    params: Pick<RegistrationOptions, 'presence' | 'operations' | 'logSink' | 'classifyTurnFailure' | 'reportCleanupFailure' | 'poolTransport'>,
     replyChanges: Pick<typeof eventRouter, 'onSessionInputReplyChange'> = eventRouter,
 ) {
     const lifetime = new AbortController();

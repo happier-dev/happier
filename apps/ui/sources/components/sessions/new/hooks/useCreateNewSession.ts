@@ -405,6 +405,25 @@ function resolveStaticAgentId(params: Readonly<{
     return isBundledAgentId(params.agentType) ? params.agentType : null;
 }
 
+async function prepareHomeSessionInitialTriggers(
+    initialTriggers: NonNullable<SessionAuthoringDraft['initialTriggers']>,
+    preparedFinalSessionId: string,
+    scope: ServerAccountScope,
+    signal: AbortSignal,
+) {
+    const { createUiWorkflowAction } = await import('@/sync/ops/actions/workflowActionDeps');
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    try {
+        const definitions = await createUiWorkflowAction({ account }).prepareSessionInitialTriggers({
+            preparedFinalSessionId, initialTriggers,
+        }, signal);
+        account.assertCurrent();
+        return { preparedFinalSessionId, definitions };
+    } finally {
+        account.dispose();
+    }
+}
+
 function readLaunchIntent(params: Readonly<{
     launchIntentSignature: string;
     readLaunchIntentSignature?: (preparedInstructions?: NewSessionPreparedInstructions) => string;
@@ -1949,6 +1968,10 @@ export function useCreateNewSession(params: Readonly<{
                         }));
                         return;
                     }
+                    const { initialTriggers, ...start } = input;
+                    const firstTriggers = initialTriggers?.length
+                        ? await prepareHomeSessionInitialTriggers(initialTriggers, attempt.attemptId, executionAccountScope, sourceDraftCancellation.signal)
+                        : undefined;
                     if (sourceDraftCancellation.signal.aborted
                         || readLaunchIntent(latestParamsRef.current) !== submittedIntent.signature
                         || (sourceDraftExisted && current.draftScope && current.draftId
@@ -1964,7 +1987,9 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     submittedLaunch.attemptId(attempt.attemptId);
                     submittedLaunch.attempt(markNewSessionLaunchAttemptSpawning(attempt));
-                    const result = await executeSessionSpawnNewAction(input, {
+                    const result = await executeSessionSpawnNewAction({
+                        ...start, ...(firstTriggers ? { initialTriggers: firstTriggers } : {}),
+                    }, {
                         surface: 'ui',
                         serverId: resolvedTargetServerId,
                         expectedAccountId: executionAccountScope.accountId,

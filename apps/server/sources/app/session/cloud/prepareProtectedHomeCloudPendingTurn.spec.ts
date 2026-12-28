@@ -6,6 +6,8 @@ import {
     SessionInputAdmissionReceiptV1Schema,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
+import { SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+
 import { homeCloudPendingRequester } from '@/app/session/pending/homeCloudPendingRequester';
 
 import { prepareProtectedHomeCloudPendingTurn } from './prepareProtectedHomeCloudPendingTurn';
@@ -40,6 +42,29 @@ describe('a message in a cloud Session that runs in yolo', () => {
     it('still refuses a limited token of the owner', () => {
         expect(prepareProtectedHomeCloudPendingTurn(claimFrom('owner', NON_BYPASSING_SESSION_PERMISSION_MODES), 'yolo', 'automatic'))
             .toEqual({ kind: 'reject', code: 'permission_mode_not_granted' });
+    });
+
+    it('keeps an edited Pending input attributed to its sender', () => {
+        const claim = claimFrom('owner', null);
+        const admission = buildTrustedHostSessionInputAdmissionV1('cli');
+        // Pending edits retain the sender receipt and replace the private requester record.
+        const prepared = prepareProtectedHomeCloudPendingTurn({
+            ...claim,
+            message: {
+                ...claim.message,
+                content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+                    text: 'edited message',
+                    meta: {},
+                    admission: { ...admission, provenance: {
+                        v: 2, kind: 'workflow_invocation', runId: 'fixture-run', invocationRecordId: 'fixture-step',
+                    } },
+                }) },
+            },
+        }, 'yolo', 'automatic');
+        expect(prepared).toMatchObject({ kind: 'admit', text: 'edited message', finalContent: {
+            t: 'plain', v: { meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { kind: 'host', producer: 'cli' } } },
+        } });
+        expect(prepared).not.toHaveProperty('requester.workflowInvocation');
     });
 
     it('replays an admitted input with its settled authority', () => {

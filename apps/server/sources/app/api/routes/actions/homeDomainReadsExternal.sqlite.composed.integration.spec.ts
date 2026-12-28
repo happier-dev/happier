@@ -38,6 +38,10 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
+import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { SessionSpawnNewHomeActionSuccessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -57,10 +61,14 @@ import { migrateSavedSecretResourcesForAccountModeInTx } from '@/app/account/sav
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerHomeBillingRoutes } from '@/app/api/routes/home/homeBillingRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { startSocket } from '@/app/api/socket';
@@ -105,8 +113,15 @@ import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerAccountApiTokenManagementRoutes } from '../auth/registerAccountApiTokenManagementRoutes';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerSessionPatchRoute } from '../session/registerSessionPatchRoute';
-import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { connect } from '../../../../../../../packages/sdk/src/index.js';
+import { createWorkflowRunStorageClient } from '../../../../../../cli/src/daemon/workflows/workflowRunStorageClient';
+import { createProductionWorkflowRunCoordinator } from '../../../../../../cli/src/daemon/workflows/production';
+import { createAutomationClaimClient } from '../../../../../../cli/src/daemon/automation/automationClaimClient';
+import { executeClaimedRun } from '../../../../../../cli/src/daemon/automation/automationRunExecutor';
+import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
+import { signPluginInstallationPublisherHeader } from '../../../../../../cli/src/plugins/installations/publisherProof';
+import { observeWorkflowSessionInputResult } from '../../../../../../cli/src/daemon/workflows/stepExecution';
 
 const devinCredentialBoundary = vi.hoisted(() => ({
     refusal: undefined as 'materialize' | 'refresh' | undefined,
@@ -184,6 +199,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     let homeCloud: ReturnType<typeof createHomeCloudPublisherHost>;
     let accountId: string;
     const sourceMachineBySession = new Map<string, string>();
+    const availableFollowUpMachines = new Set<string>();
+    let listenForFollowUp: Promise<string> | undefined;
     const hostFailures: string[] = [];
     const reportCloudFailure = vi.fn((error: unknown) => {
         hostFailures.push(isPluginError(error) ? error.code : error instanceof Error ? error.name : 'unknown');
@@ -195,6 +212,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
 
     const createHomeCloud = (replyChanges?: EventRouter) => createHomeCloudPublisherHost({
         presence: replyChanges ? createSessionPublisherPresence() : presence,
+        poolTransport: { readMachinePresence: async ({ machineIds }) => ({
+            state: 'known', machineIds: new Set(machineIds ? machineIds.filter(id => availableFollowUpMachines.has(id)) : availableFollowUpMachines),
+        }) },
         operations: { host: { classifyRuntimeIssue, logger: {
             debug() {}, warn() {},
             infoFile(_message, fields) {
@@ -291,12 +311,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerHomePlanEditorRoutes(app);
         registerHostedAnalyticsRoutes(app, {});
         registerAccountUsageRoutes(app);
+        registerAccountEncryptionRoutes(app);
         registerSavedSecretResourceRoutes(app);
         registerSessionPatchRoute(app);
+        registerSessionListingRoutes(app);
         registerSessionMessageRoutes(app);
         registerSessionArchiveRoutes(app);
         registerSessionTurnMutationRoute(app);
         sessionPendingRoutes(app);
+        registerAutomationV3Routes(app);
+        registerWorkflowRunStorageRoutes(app);
         await app.ready();
     }, 480_000);
 
@@ -362,6 +386,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
         ...(['start', 'send'] as const).map(modelGrant => ({
             name: `checks the cloud model grant for ${modelGrant}`, modelGrant, refusal: undefined,
             agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
+        } as const)),
+        ...(['Pool', 'Project', 'guest Project'] as const).map(followUp => ({
+            name: `records one ${followUp} follow-up occurrence and sends it to the same Cloud Session`,
+            followUp, refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
         } as const)),
         { name: 'reopens Devin Cloud on Home', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
@@ -439,8 +468,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const devinCompletedBeforeTakeUp = homeRestart === 'devin_completed';
         const restartingDroid = homeRestart === 'droid_completed' || homeRestart === 'droid_without_answer' || homeRestart === 'droid_stop';
         const stopReopen = 'stopReopen' in delivery ? delivery.stopReopen : undefined;
+        const firstFollowUp = 'followUp' in delivery ? delivery.followUp : undefined;
         const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
-        const readsDevinTurn = replyCase || restartingDevin || (stopReopen !== undefined && agent === 'devin');
+        const readsDevinTurn = replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
         const readsDroidTurn = restartingDroid || (stopReopen !== undefined && agent === 'droid');
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
@@ -659,7 +689,68 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
             devinCredentialBoundary.sendThrows = sendThrows;
             devinCredentialBoundary.cancellationUnsupported = 'control' in delivery && delivery.control === 'unsupported';
-            const startSession = (startHeaders = headers) => invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+            const keys = tweetnacl.sign.keyPair();
+            const installation = {
+                version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
+                publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
+            };
+            const machineAccount = firstFollowUp === 'guest Project'
+                ? await db.account.create({ data: { encryptionMode: 'plain' } }) : owner;
+            const followUpMachine = firstFollowUp ? await db.machine.create({ data: {
+                id: randomUUID(), accountId: machineAccount.id, active: true,
+                installationId: installation.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                metadata: encodePlainMachineStoredContent({
+                    host: 'follow-up-fixture', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
+                }),
+                dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                metadataVersion: 1, lastActiveAt: new Date(), accessClass: 'full', driveReach: { kind: 'any' },
+            } }) : null;
+            const guestSignIn = followUpMachine && machineAccount.id !== owner.id ? await inTx(async tx => {
+                expect(await setEligibleMachineAccessGrantInTx(tx, {
+                    actorAccountId: machineAccount.id, machineId: followUpMachine.id,
+                    principal: { kind: 'account', accountId: owner.id }, level: 'view',
+                })).toMatchObject({ kind: 'saved' });
+                return ensureOtherComputerSignInInTx(tx, owner.id, followUpMachine.id);
+            }) : null;
+            if (followUpMachine) availableFollowUpMachines.add(followUpMachine.id);
+            const pool = firstFollowUp === 'Pool' && followUpMachine ? await db.machinePool.create({ data: {
+                id: randomUUID(), accountId: owner.id, name: storedPlainPrivateLabel('Follow-up computers'),
+                members: { create: [{ machineId: followUpMachine.id, priorityTier: 0 }] },
+            } }) : null;
+            const homeId = firstFollowUp ? await getOrCreateServerIdentityId() : '';
+            const poolTarget = pool ? { homeId, poolId: pool.id } : null;
+            const invocationDirectory = WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1;
+            const prepareFollowUp = async () => {
+                if (!followUpMachine) return undefined;
+                const inline = normalizeWorkflowIngress({
+                    version: 1, defaults: { conversation: { kind: 'origin_session' } }, blocks: ['Review the changes again'],
+                });
+                if (inline.kind !== 'parsed') throw new Error('Expected a valid inline prompt');
+                const rejectEarlyWrite = async (): Promise<never> => { throw new Error('Follow-ups commit with Session birth'); };
+                const workflowActions = createAccountWorkflowTriggerActions({
+                    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+                    randomBytes: length => new Uint8Array(length), newId: () => randomUUID(), resolveWorkflow: rejectEarlyWrite,
+                    automations: { list: rejectEarlyWrite, listDetails: rejectEarlyWrite, get: rejectEarlyWrite, create: rejectEarlyWrite,
+                        reconcile: rejectEarlyWrite, delete: rejectEarlyWrite },
+                });
+                const preparedFinalSessionId = randomUUID();
+                const definitions = await workflowActions.prepareSessionInitialTriggers({
+                    preparedFinalSessionId,
+                    caller: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                        runtimeAccountId: owner.id, serverId: homeId, serverIdentityId: homeId },
+                    initialTriggers: [{
+                        target: { kind: 'inline', definition: inline.definition },
+                        trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+                        project: poolTarget ? { directory: invocationDirectory, sessionPlacement: { kind: 'pool', ...poolTarget } }
+                            : { directory: '/follow-up-project', machineId: followUpMachine.id },
+                    }],
+                });
+                return { preparedFinalSessionId, definitions };
+            };
+            const initialTriggers = await prepareFollowUp();
+            const creationKey = firstFollowUp ? randomUUID() : undefined;
+            const startSession = (startHeaders = headers, followUps = initialTriggers) => invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
                 agentTarget, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
                     mode: { value: null, updatedAtMs: 0 }, model: { value: modelGrant ? modelId : null, updatedAtMs: modelGrant ? 1 : 0 },
@@ -672,6 +763,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     },
                 } },
                 initialInput: { text: 'first prompt' },
+                ...(followUps ? { creationKey, initialTriggers: followUps } : {}),
             }, startHeaders);
             const started = await startSession(modelGrant === 'start' ? await modelToken() : headers);
             if (modelGrant === 'start') {
@@ -694,6 +786,174 @@ describe('External Home-domain reads on an encrypted Account', () => {
             })).toBe(true);
             const { sessionId } = SessionSpawnNewHomeActionSuccessV1Schema.parse(execution.result);
             stop = () => invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, headers);
+            if (followUpMachine) {
+                const readFollowUps = () => db.automation.findMany({
+                    where: { accountId: owner.id, scopeSessionId: sessionId },
+                    select: { id: true, templateCiphertext: true, triggers: { select: { kind: true, enabled: true } } },
+                });
+                const saved = await readFollowUps();
+                expect(saved).toMatchObject([{ triggers: [{ kind: 'sessionLifecycle', enabled: true }] }]);
+                if (poolTarget) expect(JSON.parse(saved[0]!.templateCiphertext)).toMatchObject({ poolTarget });
+                await vi.waitFor(() => expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]));
+                const readTurns = () => db.sessionTurn.findMany({
+                    where: { sessionId }, orderBy: { startedAt: 'asc' },
+                    select: { turnId: true, status: true, initiator: true },
+                });
+                const readRuns = () => db.automationRun.findMany({
+                    where: { automationId: saved[0]!.id },
+                    select: { id: true, state: true, errorCode: true, causeSessionLifecycleEvent: true,
+                        assignments: { select: { machineId: true, admittedMachineInstallationId: true } },
+                        causeSourceSessionId: true, causeSourceTurnId: true },
+                });
+                await vi.waitFor(async () => expect(await readTurns()).toEqual([expect.objectContaining({ status: 'in_progress' })]));
+                expect(await readRuns()).toEqual([]);
+                devinSays('Answer to the opening message');
+                devinState = { status: 'running', status_detail: 'finished' };
+                await vi.waitFor(async () => expect(await readTurns()).toEqual([expect.objectContaining({ status: 'completed' })]), { timeout: 30_000 });
+                const [openingTurn] = await readTurns();
+                const expectedRun = expect.objectContaining({
+                    state: 'queued', errorCode: null,
+                    assignments: [{ machineId: followUpMachine.id, admittedMachineInstallationId: installation.installationId }],
+                    causeSessionLifecycleEvent: 'parentTurnCompleted',
+                    causeSourceSessionId: sessionId, causeSourceTurnId: openingTurn!.turnId,
+                });
+                expect(await readRuns()).toEqual([expectedRun]);
+                const retry = await startSession(headers, await prepareFollowUp());
+                expect(retry.json()).toMatchObject({ execution: { ok: true, result: { sessionId, disposition: 'rejoined' } } });
+                expect(await readFollowUps()).toEqual(saved);
+                expect(await readRuns()).toEqual([expectedRun]);
+                expect(submissions).toHaveLength(1);
+
+                const workerToken = await auth.createToken(owner.id, guestSignIn ? { otherComputer: { v: 1, machineId: followUpMachine.id } } : undefined, {
+                    signIn: guestSignIn ? { existing: guestSignIn } : { none: 'readiness' },
+                    kind: 'terminal', authority: 'account_automation',
+                });
+                listenForFollowUp ??= app.listen({ host: '127.0.0.1', port: 0 });
+                const httpOrigin = await listenForFollowUp;
+                const workerMachineId = followUpMachine.id;
+                const createPublisherHeader: NonNullable<Parameters<typeof createWorkflowRunStorageClient>[0]['createPublisherHeader']> =
+                    request => signPluginInstallationPublisherHeader({ ...request, identity: installation, machineId: workerMachineId });
+                try {
+                    await runWithServerHttpBaseUrl(httpOrigin, async () => {
+                        const claimClient = createAutomationClaimClient({ token: workerToken, createPublisherHeader });
+                        const signedStorage = createWorkflowRunStorageClient({
+                            token: workerToken, serverHttpBaseUrl: httpOrigin, machineId: workerMachineId, createPublisherHeader,
+                        });
+                        let followUpSend: Parameters<typeof signedStorage.execute>[0] | undefined;
+                        let followUpResult: unknown;
+                        const storage = { ...signedStorage, execute: async (...args: Parameters<typeof signedStorage.execute>) => {
+                            const result = await signedStorage.execute(...args);
+                            if (args[0].operation === 'origin-input.home' && args[0].input) {
+                                followUpSend = args[0];
+                                followUpResult = result;
+                                expect(result).toMatchObject({ kind: 'input', sessionId, result: { status: 'accepted' } });
+                            }
+                            return result;
+                        } };
+                        const claimed = await claimClient.claimRun({ machineId: workerMachineId, leaseDurationMs: 30_000, scope: 'workflow' });
+                        expect(claimed.run?.id).toBe((await readRuns())[0]?.id);
+                        if (!claimed.run || claimed.accountCurrentness.mode !== 'plain') throw new Error('Expected the signed plain Run claim');
+                        const witness = claimed.accountCurrentness;
+                        const resolveAccountEncryption = async () => ({ kind: 'available' as const, witness });
+                        const unexpected = async (): Promise<never> => { throw new Error('Unexpected non-Home Session path'); };
+                        const coordinate = createProductionWorkflowRunCoordinator({
+                            token: workerToken, accountId: owner.id, machineId: workerMachineId, storage,
+                            resolveAccountEncryption, isAcceptedAuthorizationCurrent: async () => true,
+                            resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+                            resolveMaterializationHost: async ({ workDepth }) => ({
+                                effects: { resolveTargetAvailability: async () => true },
+                                admitLeaf: async () => ({ ok: true, stamped: { workDepth } }),
+                            }),
+                            prepareAcceptedWorkspaceTarget: async ({ projectTarget }) => ({
+                                ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } },
+                            }),
+                            workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+                            execution: { credentials: { token: workerToken, encryption: null }, serverId: homeId, serverIdentityId: homeId,
+                                machineAdmissionTransport: unexpected, resolveExistingSessionConversation: unexpected,
+                                sessionInput: { enqueue: unexpected, observe: observeWorkflowSessionInputResult },
+                                detachedRun: { actionExecutor: { execute: unexpected }, buildActionContext: unexpected },
+                            },
+                        });
+                        devinPostState = { status: 'running', status_detail: 'working' };
+                        const worker = new AbortController();
+                        const completed = executeClaimedRun({
+                            machineId: workerMachineId, claimClient, claimed, heartbeatMs: 5_000, leaseDurationMs: 30_000,
+                            resolveAutomationAccountEncryption: resolveAccountEncryption, coordinateWorkflowRun: coordinate,
+                            signal: worker.signal,
+                        });
+                        void completed.catch(() => {});
+                        try {
+                            await vi.waitFor(() => expect(devinPrompts).toEqual([
+                                expect.objectContaining({ message: 'first prompt' }),
+                                expect.objectContaining({ message: expect.stringContaining('Review the changes again') }),
+                            ]), { timeout: 15_000 });
+                            await vi.waitFor(() => expect(followUpResult).toMatchObject({
+                                kind: 'input', sessionId, result: { status: 'accepted' },
+                            }));
+                            if (!followUpSend) throw new Error('Expected the signed follow-up to reach Home Pending');
+                            if (guestSignIn) {
+                                const custodianToken = await createAccountTokenForTests(machineAccount.id, {
+                                    kind: 'account', authority: 'present_user', signIn: 'new',
+                                });
+                                const wrongRequester = createWorkflowRunStorageClient({
+                                    token: custodianToken, serverHttpBaseUrl: httpOrigin, machineId: workerMachineId, createPublisherHeader,
+                                });
+                                await expect(wrongRequester.execute(followUpSend)).rejects.toMatchObject({ response: { status: 401 } });
+                                const denied = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                                    sessionId, message: 'A computer does not own its guest’s Session',
+                                }, { authorization: `Bearer ${custodianToken}` });
+                                const execution = denied.json().execution;
+                                expect(execution).toMatchObject({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable' } });
+                            }
+                            await expect(signedStorage.execute(followUpSend)).resolves.toMatchObject({
+                                kind: 'input', sessionId, result: { status: 'alreadyAccepted' },
+                            });
+                            devinSays('Answer to the follow-up');
+                            devinState = { status: 'running', status_detail: 'finished' };
+                            await vi.waitFor(async () => expect((await readTurns()).map(turn => turn.status)).toEqual([
+                                'completed', 'completed',
+                            ]), { timeout: 30_000 });
+                            const followUpTurn = (await readTurns()).at(-1)!;
+                            expect(followUpTurn.initiator).toBe('workflow');
+                            expect(await db.sessionMessage.findMany({
+                                where: { sessionId, acceptedTurnId: followUpTurn.turnId, messageRole: 'user' },
+                                select: { inputAdmissionReceipt: true },
+                            })).toEqual([expect.objectContaining({
+                                inputAdmissionReceipt: expect.objectContaining({ actorAccountId: owner.id }),
+                            })]);
+                            await completed;
+                            expect(await readRuns()).toEqual([expect.objectContaining({ state: 'succeeded', errorCode: null })]);
+                            const runId = claimed.run.id;
+                            const invocations = await db.workflowRunInvocation.findMany({
+                                where: { runId, lifecycle: 'completed' },
+                                select: { id: true, sequence: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentEnvelope: true },
+                            });
+                            const results = invocations.flatMap(row => {
+                                const opened = openWorkflowProgressStoredEnvelopeV1({
+                                    mode: 'plain',
+                                    binding: {
+                                        v: 1, purpose: 'invocation_progress', accountId: owner.id, runId,
+                                        recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId,
+                                        memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString(),
+                                    },
+                                    envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+                                });
+                                return opened.kind === 'available' ? [opened.content.result] : [];
+                            });
+                            expect(results).toContain('Answer to the follow-up');
+                        } finally {
+                            worker.abort();
+                            await completed.catch(() => {});
+                        }
+                        expect(requests.filter(request => request === `POST ${vendorPath}/messages`)).toHaveLength(1);
+                        expect(usesExpectedCredential).toBe(true);
+                    });
+                } finally {
+                    availableFollowUpMachines.delete(followUpMachine.id);
+                }
+                return;
+            }
+
             if (recovery) {
                 const second = (await startSession()).json().execution;
                 expect(second).toMatchObject({ ok: true });
@@ -1929,7 +2189,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 } });
             }
             if (branch === 'start_disconnect') {
-                const url = await app.listen({ host: '127.0.0.1', port: 0 });
+                listenForFollowUp ??= app.listen({ host: '127.0.0.1', port: 0 });
+                const url = await listenForFollowUp;
                 const input = { ...startInput, creationKey: randomUUID() };
                 const payload = JSON.stringify({ v: 1, requestId: `new-session-attempt-${randomUUID()}`, input });
                 const responseClosed = Promise.withResolvers<void>();

@@ -672,7 +672,7 @@ async function readLastSucceededTriggerRunTx(
 }
 
 /** Reads the host-stamped firing fact and scoped source; missing facts never imply depth zero. */
-async function readAutomationCauseWorkDepthTx(tx: Tx, run: Readonly<{
+export async function readAutomationCauseWorkDepthTx(tx: Tx, run: Readonly<{
     accountId: string;
     causeKind: string | null;
     causeTriggerKind: string | null;

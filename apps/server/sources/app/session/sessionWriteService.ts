@@ -96,6 +96,7 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/proto
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import {
     fenceExactCurrentPublisherAuthorityInTx,
+    readExactCurrentPublisherSessionInTx,
     hasExactCurrentPublisherAuthorityInTx,
     type HomeSessionPublisherAuthority,
 } from "./pending/hasExactCurrentPublisherAuthorityInTx";
@@ -4492,6 +4493,19 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         });
 }
 
+function prepareTurnLifecyclePoolSelections(
+    mutation: SessionTurnMutationV1, transport: SessionLifecyclePoolTransport,
+) {
+    return prepareSessionLifecyclePoolSelections({
+        sessionId: mutation.sessionId,
+        event: mutation.action === 'begin' ? 'parentTurnStarted'
+            : mutation.action === 'fail' ? 'parentTurnFailed'
+            : mutation.action === 'cancel' || mutation.action === 'end_session'
+                ? 'parentTurnCancelled' : 'parentTurnCompleted',
+        transport,
+    });
+}
+
 async function applySessionTurnMutationWithOwnerAccess(params: {
     actorUserId: string;
     turnMutation: SessionTurnMutationV1;
@@ -4507,14 +4521,7 @@ async function applySessionTurnMutationWithOwnerAccess(params: {
         })) : null;
     const admittedAccess = preflightAccess?.status === 'allowed' ? preflightAccess.access : undefined;
     const presetPoolSelections = params.poolTransport && hasLifecycleOccurrence && admittedAccess
-        ? await prepareSessionLifecyclePoolSelections({
-            sessionId: params.turnMutation.sessionId,
-            event: params.turnMutation.action === 'begin' ? 'parentTurnStarted'
-                : params.turnMutation.action === 'fail' ? 'parentTurnFailed'
-                : params.turnMutation.action === 'cancel' || params.turnMutation.action === 'end_session'
-                    ? 'parentTurnCancelled' : 'parentTurnCompleted',
-            transport: params.poolTransport,
-        }) : undefined;
+        ? await prepareTurnLifecyclePoolSelections(params.turnMutation, params.poolTransport) : undefined;
     const operation = async () => await inTx(
         async (tx) => await applySessionTurnMutationWithOwnerAccessInTx({
             tx,
@@ -4656,7 +4663,7 @@ export async function applySessionTurnMutation(params: {
         homeTurnRequester?: HomeTurnRequester;
         actorUserId?: never;
         authentication?: never;
-        poolTransport?: never;
+        poolTransport?: SessionLifecyclePoolTransport;
     }
 )): Promise<ApplySessionTurnMutationResult> {
     const actorUserId = params.homePublisher?.accountId
@@ -4667,18 +4674,26 @@ export async function applySessionTurnMutation(params: {
     }
     const turnMutation = mutation.data;
 
-    const apply = () => {
+    const apply = async () => {
         if (params.homePublisher) {
             const authority = params.homePublisher;
+            const hasLifecycleOccurrence = producesAutomationSessionLifecycleOccurrence(turnMutation.action);
+            const presetPoolSelections = params.poolTransport && hasLifecycleOccurrence
+                && await inReadSnapshot(tx => readExactCurrentPublisherSessionInTx(
+                    tx, authority, actorUserId, turnMutation.sessionId, undefined, { admittedWork: true },
+                ))
+                ? await prepareTurnLifecyclePoolSelections(turnMutation, params.poolTransport)
+                : undefined;
             const operation = () => inTx(tx => applySessionTurnMutationWithOwnerAccessInTx({
                 tx,
                 actorUserId,
                 turnMutation,
+                presetPoolSelections,
                 markParticipants: true,
                 principal: { kind: "home_publisher", authority, turnRequester: params.homeTurnRequester },
                 runtimeComposition: params.runtimeComposition,
             }));
-            return producesAutomationSessionLifecycleOccurrence(turnMutation.action)
+            return hasLifecycleOccurrence
                 ? rejoinAutomationOccurrenceInsertRace(operation)
                 : operation();
         }

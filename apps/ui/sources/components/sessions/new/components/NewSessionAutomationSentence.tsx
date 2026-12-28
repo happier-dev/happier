@@ -27,6 +27,9 @@ import { buildSimpleScheduleCron, formatClockTime, formatClockTimeInput,
 import { randomUUID } from '@/platform/randomUUID';
 import type { NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
 import { t } from '@/text';
+import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import type { NewSessionAutomationControls, NewSessionAutomationIncomplete } from '../hooks/screenModel/useNewSessionAutomationCreation';
 import { buildNewSessionInitialAutomation, newSessionAutomationWhenKinds } from '../modules/newSessionAutomationWhen';
@@ -141,6 +144,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
     newSession?: NewSessionAutomationControls;
     /** The chosen computer refuses automations that come with the Session it starts. */
     thisSessionUnavailable?: boolean;
+    initialTriggerRunsOn?: ServerAccountScopeLifetime | null;
     onAddThisSession: (entry: SessionInitialTriggerV1) => void | false | Promise<void | false>;
     onChooseWorkflow?: (when: TriggerWhenValue) => void;
     /** Added or handed to the editor: the popover's work is done. */
@@ -160,6 +164,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const [day, setDay] = React.useState<number>(DEFAULT_TIME.day);
     const [clockTime, setClockTime] = React.useState(() => formatClockTimeInput(DEFAULT_TIME));
     const [thenSend, setThenSend] = React.useState('');
+    const [project, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(null);
     const [refusal, setRefusal] = React.useState<string | null>(null);
 
     const here = target === 'thisSession';
@@ -223,14 +228,16 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const thisSessionClosed = here && props.thisSessionUnavailable;
     const thisSessionEntry = here && !thisSessionClosed && triggerWhen !== null
         ? buildNewSessionInitialAutomation(triggerWhen, thenSend) : null;
-    const complete = here ? thisSessionEntry !== null : definition !== null && !promptMissing;
+    const missingPlacement = here && props.initialTriggerRunsOn !== undefined && project === null;
+    const complete = here ? thisSessionEntry !== null && !missingPlacement : definition !== null && !promptMissing;
     const oncePreview = triggerWhen?.kind === 'schedule' && triggerWhen.once !== undefined
         ? thisSessionEntry?.trigger ?? definition ?? buildTriggerDefinition({ when: triggerWhen, enabled: true, sessionId: null })
         : null;
     const whenWords = oncePreview?.kind === 'schedule' && oncePreview.schedule.kind === 'once'
         ? lowerTriggerSentenceStart(formatTriggerSummary(oncePreview))
         : resolved === null || triggerWhen === null ? null : describeNewSessionAutomationWhen(resolved, triggerWhen);
-    const summary = refusal ?? (whenWords === null ? t('workflows.triggers.popover.invalidSchedule')
+    const summary = refusal ?? (missingPlacement ? t('pluginSurfaces.sourceRequired.title')
+        : whenWords === null ? t('workflows.triggers.popover.invalidSchedule')
         : promptMissing ? word('writePromptFirst')
             : here ? t('workflows.triggers.composerSentence.summaryHere', { when: whenWords })
                 : t('workflows.triggers.composerSentence.summaryNew', { when: whenWords }));
@@ -238,8 +245,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
         : [...rows, { clientId: randomUUID(), definition }];
     const add = async () => {
         if (here) {
-            if (thisSessionEntry === null) return;
-            if (await props.onAddThisSession(thisSessionEntry) === false) return;
+            if (thisSessionEntry === null || missingPlacement) return;
+            if (await props.onAddThisSession({ ...thisSessionEntry, ...(project ? { project } : {}) }) === false) return;
         } else {
             if (controls?.replaceTriggers === undefined || definition === null || promptMissing) return;
             controls.replaceTriggers(withDraft(controls.triggers));
@@ -297,6 +304,9 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 <FieldTextInput testID={`${testID}-then`} value={thenSend} multiline placeholder={word('thenSendPlaceholder')}
                     accessibilityLabel={word('thenSend')} onChangeText={setThenSend} />
             </View> : null}
+            {here && props.initialTriggerRunsOn !== undefined ? <TriggerRunsOnRow testID={`${testID}-runs-on`}
+                target={project} onChange={setProject} accountLifetime={props.initialTriggerRunsOn}
+                description={t('workflows.triggers.editor.runsOnAccountDescription')} /> : null}
             <View style={styles.summary}>
                 <Icon name="lightning" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                 <Text testID={`${testID}-summary`} variant="body" style={styles.summaryText}

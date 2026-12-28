@@ -27,7 +27,7 @@ import { AutomationStoredContentReadError } from "@/app/automations/automationSt
 import { admitSessionLifecycleAutomationRunsTx, type SessionLifecyclePoolSelections } from "@/app/automations/automationSessionLifecycleAdmission";
 import { resolveAutomationRecipeFeaturePolicy } from "@/app/automations/automationRecipeFeaturePolicy";
 import type { AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { teamOperationAuthenticationFromSessionAccess, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { publishSessionCreationInTx } from "./publishSessionCreationInTx";
 import type { SessionCreationExecutionAuthorization } from './apiTokenSessionCreationAuthorization';
 import { lockMachinePublicationInTx, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
@@ -551,6 +551,7 @@ export async function insertLayout1SessionRowInTx(
                     accountId: prepared.accountId,
                     input: boundInput.data,
                     newbornSession: session,
+                    authentication: teamOperationAuthenticationFromSessionAccess(params.authentication),
                     presetPoolSelections: params.presetPoolSelections?.get(prepared.accountId),
                 });
             }

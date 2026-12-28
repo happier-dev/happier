@@ -1,7 +1,7 @@
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowPaidWorkMonthV1Schema, WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -3613,8 +3613,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(sessionStartup ? { sessionStartup } : {}),
     });
     const resolveFrozenRole = (executionParams: Pick<Parameters<WorkflowStepExecutor>[0], 'role'>) => executionParams.role;
+    const homeOrigin = async (input: WorkflowRunHomeOriginInputV1 | undefined, signal: AbortSignal | undefined) =>
+      WorkflowRunHomeOriginResponseV1Schema.parse(await storage.execute({ operation: 'origin-input.home', runId: claim.runId,
+        ...(input ? { input } : {}) }, signal ? { signal } : {}));
     const conversations = createProductionWorkflowConversationOwner({
       credentials: params.execution.credentials,
+      homeOrigin,
       serverId: params.execution.serverId,
       machineId: params.machineId,
       createFreshConversation: freshConversation,
@@ -3929,6 +3933,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       executeStep: createWorkflowStepExecutorDispatcher({
         session: createWorkflowSessionStepExecutor({
           credentials: params.execution.credentials,
+          homeOrigin,
           workDepth: accepted.workDepth,
           resolveRoleInstructions,
           ...(action ? { action } : {}),

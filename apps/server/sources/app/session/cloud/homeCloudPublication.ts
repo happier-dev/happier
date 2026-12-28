@@ -31,6 +31,7 @@ export function createHomeCloudPublication(params: Readonly<{
     signal: AbortSignal;
     protectProviderContent(value: unknown): unknown;
     readAdmittedRequester(): HomeCloudRequester | undefined;
+    poolTransport?: Parameters<typeof createHomeCloudTurnPort>[2];
     classifyTurnFailure: SessionTurnLifecycleParams['classifyTurnFailure'];
     onRuntimeEnded(): void;
 }>) {
@@ -62,7 +63,7 @@ export function createHomeCloudPublication(params: Readonly<{
                 if (publicationFailure) params.reportPublicationFailure(error);
                 else publicationFailure = { error };
             };
-            const turnPort = createHomeCloudTurnPort(publisher, params.readAdmittedRequester);
+            const turnPort = createHomeCloudTurnPort(publisher, params.readAdmittedRequester, params.poolTransport);
             const turnBegins = createSessionTurnBeginPublication();
             const lifecycle = createSessionTurnLifecycle({
                 session: {

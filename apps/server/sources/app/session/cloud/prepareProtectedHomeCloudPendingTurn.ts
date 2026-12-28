@@ -15,7 +15,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 
-import { homeCloudPendingRequester } from '@/app/session/pending/homeCloudPendingRequester';
+import { homeCloudPendingRequester, matchesHomeCloudPendingWorkflowInvocation } from '@/app/session/pending/homeCloudPendingRequester';
 import type { MaterializeNextPendingMessageResult } from '@/app/session/pending/materializeNextPendingMessage';
 
 import type { HomeCloudRequester } from './homeCloudRequester';
@@ -77,8 +77,10 @@ export function prepareProtectedHomeCloudPendingTurn(
             return { kind: 'reject', code: 'model_not_granted' };
         }
     }
+    const { workflowInvocation, ...sender } = requester;
+    const retainWorkflowProvenance = matchesHomeCloudPendingWorkflowInvocation(meta, workflowInvocation);
     const settledMeta = settledAuthority ? meta : projectSettledSessionInputMeta({
-        meta, request, authority, inputAdmissionReceipt: receipt,
+        meta, request, authority, inputAdmissionReceipt: receipt, retainWorkflowProvenance,
     });
     const admitted = readSessionInputCausalPermissionAuthorityV1(settledMeta, 'stored');
     const originalSourceAuthority = requester.sessionActionOrigin?.causalPermissionAuthority?.sourceAuthority;
@@ -89,7 +91,7 @@ export function prepareProtectedHomeCloudPendingTurn(
     if (!causalPermissionAuthority) return { kind: 'reject', code: 'session_input_untrusted_assertion' };
     return {
         kind: 'admit',
-        requester,
+        requester: retainWorkflowProvenance ? requester : sender,
         text: prompt.text,
         finalContent: settledAuthority ? content : { t: 'plain', v: { ...fields, meta: settledMeta } },
         causalPermissionAuthority,

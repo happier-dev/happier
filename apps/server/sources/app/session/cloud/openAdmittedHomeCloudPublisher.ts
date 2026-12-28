@@ -31,6 +31,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     features: AgentSessionHostServices['features'];
     logSink: PluginInvocationLogSink;
     classifyTurnFailure: PublicationOptions['classifyTurnFailure'];
+    poolTransport?: PublicationOptions['poolTransport'];
     onRuntimeEnded(): void;
     reportCleanupFailure(error: unknown): void;
 }>) {
@@ -68,6 +69,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         signal,
         protectProviderContent: invocationServices.protectProviderContent,
         readAdmittedRequester: invocationServices.readAdmittedRequester,
+        poolTransport: params.poolTransport,
         classifyTurnFailure: params.classifyTurnFailure,
         onRuntimeEnded: params.onRuntimeEnded,
     });

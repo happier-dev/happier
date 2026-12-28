@@ -6,6 +6,10 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE } from '../crypto/accountScopedCipherEnvelope.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js';
+import { SessionInputEnqueueResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { WorkflowInvocationRecordIdSchema } from './workflowIdsV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -125,6 +129,21 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
       return true;
   }
 }
+export const WorkflowRunHomeOriginInputV1Schema = lazyZodSchema(() => z.strictObject({
+  invocationRecordId: WorkflowInvocationRecordIdSchema,
+  text: z.string().check(z.minLength(1)),
+  permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),
+}));
+export type WorkflowRunHomeOriginInputV1 = z.infer<typeof WorkflowRunHomeOriginInputV1Schema>;
+
+export const WorkflowRunHomeOriginResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('machine') }),
+  z.strictObject({ kind: z.literal('home'), sessionId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('refused'), code: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('input'), sessionId: z.string().check(z.minLength(1)), result: SessionInputEnqueueResultV1Schema }),
+]));
+export type WorkflowRunHomeOriginResponseV1 = z.infer<typeof WorkflowRunHomeOriginResponseV1Schema>;
+
 /** Storage operations sent by workflow owners and workers. */
 export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation:
@@ -132,7 +151,7 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
     | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'recovery.list'
     | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
-    | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'run-key.census' | 'run-key.commit';
+    | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'origin-input.home' | 'run-key.census' | 'run-key.commit';
 }> | Readonly<Record<string, unknown> & {
   operation: 'summaries';
   request: WorkflowRunSummariesRequestV1;

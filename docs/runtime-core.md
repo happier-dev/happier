@@ -448,6 +448,16 @@ the existing access-loss cleanup remains responsible for live-work retirement.
 
 ## Session input and inline references
 
+A first follow-up for a Home-hosted Cloud Session names the Project, saved
+computer, or Pool that will run its Workflow. Session birth saves the follow-up
+with the Session. Rejoining that start reuses the saved follow-up. The Home
+publisher uses the ordinary lifecycle trigger when its opening turn completes.
+
+A signed computer request carries the follow-up text back to Home. Home uses
+the held Run and installation assignment to identify the requesting Account
+and origin Session. Pending decides whether that Account may submit input to
+the Session, and the reply follows the original input keyed by Run and step.
+
 In a Direct Session, the native Agent transcript is authoritative on the
 computer. Home holds new inputs in Pending until delivery and keeps Session
 metadata. The native transcript and attached Run messages stay on the

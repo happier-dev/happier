@@ -363,7 +363,7 @@ export interface WorkflowTriggerActions {
   /** The Account's Allow ended: every Workflow a Broker may still start is turned off, or stays marked as not turned off yet. */
   turnOffPrivateProvisionWorkflows: (caller?: Caller) => Promise<void>;
   prepareSessionInitialTriggers: (input: Readonly<{
-    initialTriggers: readonly SessionInitialTriggerV1[]; project: WorkflowProjectTargetV1; preparedFinalSessionId: string; caller?: Caller;
+    initialTriggers: readonly SessionInitialTriggerV1[]; project?: WorkflowRunsOnTargetV1; preparedFinalSessionId: string; caller?: Caller;
   }>) => Promise<SessionInitialTriggerAdmissionV1[]>;
   sessionList: (raw: SessionTriggerListRequestV1, caller?: Caller) => Promise<ReturnType<typeof SessionTriggerListResultV1Schema.parse>>;
   sessionAdd: (raw: SessionTriggerAddRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
@@ -2882,7 +2882,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
     },
     prepareSessionInitialTriggers: async (input: Readonly<{ initialTriggers: readonly SessionInitialTriggerV1[];
-      project: WorkflowProjectTargetV1; preparedFinalSessionId: string; caller?: Caller }>): Promise<SessionInitialTriggerAdmissionV1[]> => {
+      project?: WorkflowRunsOnTargetV1; preparedFinalSessionId: string; caller?: Caller }>): Promise<SessionInitialTriggerAdmissionV1[]> => {
       const prepared: SessionInitialTriggerAdmissionV1[] = [];
       for (const raw of input.initialTriggers) {
         input.caller?.signal?.throwIfAborted();
@@ -2897,8 +2897,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           case 'ciFailed':
             refuse('target_unavailable');
         }
-        const context = triggerContext(draft, draft.target, input.project, input.caller);
-        await assertWrite(draft.target, context, input.project, input.caller, undefined, true);
+        const project = input.project ?? resolveWorkflowProjectTargetMachineV1(draft.project ?? refuse('invalid_input'));
+        const context = triggerContext(draft, draft.target, project, input.caller);
+        await assertWrite(draft.target, context, project, input.caller, undefined, true);
         const automationId = deps.newId('automation');
         const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
         const trigger = authoredTrigger.kind === 'sessionLifecycle'
@@ -2914,7 +2915,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           description: context.display?.description ?? null,
           enabled: true, workflowDefinitionId: draft.target.kind === 'workflow' ? draft.target.ref : null,
           executionRecipe: await deps.sealContext({ automationId, templateVersion: 1, context, caller: input.caller }),
-          assignments: [{ machineId: input.project.machineId, enabled: true }],
+          assignments: projectAssignments(project),
           triggers: [{ triggerId, trigger: admittedTrigger }],
         }));
       }

@@ -1471,14 +1471,14 @@ export function selectsHomeCloudSession(params: HomeCloudPlacementInput & Readon
 
 export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     params: SessionSpawnNewInputFromAuthoringParams,
-): SessionSpawnNewHomeActionInputV2 | null {
+): (Omit<SessionSpawnNewHomeActionInputV2, 'initialTriggers'> & Pick<SessionAuthoringDraft, 'initialTriggers'>) | null {
     const { draft } = params;
     const {
         sessionPlacement, directory, title, agentTarget, configuration, permissionMode, connectedServices,
         organizationPlacement, agentModeId, modelSelection, checkoutCreationDraft, multiProviderPoolId,
         transcriptStorage, capabilitySelection, approvalProfileId, ...otherAuthoring
     } = resolveSessionAuthoringSpawnInput(params);
-    const { creationKey, initialInput, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
+    const { creationKey, initialInput, initialTriggers, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
     if (sessionPlacement || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
         || resolveNewSessionTranscriptStorageV1(transcriptStorage, agentTarget) === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
         || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
@@ -1494,7 +1494,9 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
             sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
         } } : {}),
     });
-    return input.success ? input.data : null;
+    if (!input.success) return null;
+    const { initialTriggers: _prepared, ...launch } = input.data;
+    return { ...launch, ...(initialTriggers ? { initialTriggers } : {}) };
 }
 
 type OrdinarySessionStartParams = SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>

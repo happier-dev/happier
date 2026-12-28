@@ -94,6 +94,7 @@ import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/act
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
+import type { WorkflowRunHomeOriginInputV1, WorkflowRunHomeOriginResponseV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import {
@@ -140,10 +141,13 @@ function workflowSessionResumeOptions(
   };
 }
 
+type SendHomeOriginInput = (input: WorkflowRunHomeOriginInputV1 | undefined, signal: AbortSignal | undefined) => Promise<WorkflowRunHomeOriginResponseV1>;
+
 export type PreparedWorkflowSessionConversation = Readonly<{
   kind: 'workflow_session_conversation';
   existing: WorkflowSessionConversation | null;
   inputPath?: 'origin_session';
+  homeOriginSessionId?: string;
 }>;
 
 export type WorkflowSessionConversation = Readonly<{
@@ -766,6 +770,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     sessionId: string;
     machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;
   }>>;
+  homeOrigin?: SendHomeOriginInput;
   sessionInput?: Readonly<{
     enqueue: typeof enqueueWorkflowSessionInput;
     observe: typeof observeWorkflowSessionInputResult;
@@ -949,6 +954,15 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'cancelled': return projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }
     };
+    const sendHomeOriginInput = async (sessionId: string, text: string): Promise<WorkflowStepExecutionResult | undefined> => {
+      const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;
+      const permissionMode = requestedPermissionCeiling ? parsePermissionIntentAlias(requestedPermissionCeiling) : null;
+      const sent = await deps.homeOrigin?.({ invocationRecordId, text, ...(permissionMode ? { permissionMode } : {}) }, params.signal);
+      if (sent?.kind === 'refused') return { kind: 'failed', code: sent.code };
+      if (sent?.kind !== 'input' || sent.sessionId !== sessionId) return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
+      if (sent.result.status === 'rejected') return { kind: 'failed', code: sent.result.code };
+      if (sent.result.status === 'outcomeUnknown') return { kind: 'outcome_uncertain', code: sent.result.code };
+    };
     if (params.invocation.execution && !(params.invocation.execution.kind === 'action'
       && (params.invocation.execution.actionId === 'session.spawn_new' || params.invocation.execution.actionId === 'discussion.invite'))) {
       if (params.invocation.execution.kind === 'session_ready') {
@@ -958,11 +972,26 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (params.invocation.execution.kind !== 'session') {
         return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       }
-      const observed = originInput ? await observeOriginInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId, params.signal)
+      const resumedOrigin = originInput ? await deps.homeOrigin?.(undefined, params.signal) : undefined;
+      if (resumedOrigin?.kind === 'refused') return { kind: 'failed', code: resumedOrigin.code };
+      if (resumedOrigin?.kind === 'home' && resumedOrigin.sessionId !== params.invocation.execution.sessionId) {
+        return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
+      }
+      const observingHomeOrigin = resumedOrigin?.kind === 'home';
+      if (observingHomeOrigin && params.invocation.lifecycle === 'admitting' && !params.observationOnly
+        && params.invocation.input?.renderedText !== undefined) {
+        await params.beforeInputAdmission();
+        assertWorkflowAdmissionSignal(params.signal);
+        const failure = await sendHomeOriginInput(resumedOrigin.sessionId, params.invocation.input.renderedText);
+        if (failure) return failure;
+      }
+      const observed = originInput && !observingHomeOrigin
+        ? await observeOriginInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId, params.signal)
         : await observeSessionInput({
         credentials: deps.credentials,
         sessionId: params.invocation.execution.sessionId,
         localId: params.invocation.execution.localInputId,
+        ...(observingHomeOrigin ? { observeThroughHomeReplyWait: true } : {}),
         onAttentionRequired: observeAttention(params.invocation.execution.sessionId, params.invocation.execution.localInputId),
         ...(params.invocation.observationDeadline?.kind === 'at'
           ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
@@ -980,7 +1009,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           { kind: 'unavailable', ids: [observed.code] });
       }
       if (!observed.ok) return observed.code === 'cancelled'
-        ? await settleAcceptedInputAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
+        ? observingHomeOrigin ? settleBeforeAdmissionAfterAbort()
+          : await settleAcceptedInputAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
         : { kind: 'needs_attention', code: observed.code };
       return settleObservedInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId,
         observed.result, 'replyOutcome' in observed ? observed.replyOutcome : undefined);
@@ -1023,7 +1053,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const onOriginInputOffered = params.onOriginInputOffered;
     const inputDepth = keepsStepSessionDepth ? prepared.existing?.workDepth
       : deps.workDepth === undefined ? undefined : deps.workDepth + (prepared.existing ? 0 : 1);
-    if (prepared.inputPath === 'origin_session') {
+    if (prepared.inputPath === 'origin_session' && !prepared.homeOriginSessionId) {
       if (!onOriginInputOffered) {
         return { kind: 'failed', code: 'workflow_origin_input_offer_unavailable' };
       }
@@ -1072,6 +1102,59 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         const unanswered = await askBeforeSessionStepInput(deps.action, params, deps.workDepth ?? 0, shown);
         if (unanswered) return unanswered;
       }
+    }
+    if (prepared.homeOriginSessionId && deps.homeOrigin) {
+      const sessionId = prepared.homeOriginSessionId;
+      if (params.step.inputMode === 'none') {
+        if (!params.onSessionReady) return { kind: 'failed', code: 'workflow_session_creation_correspondence_unavailable' };
+        await params.onSessionReady({ kind: 'session_ready', sessionId });
+        return { kind: 'completed', result: '' };
+      }
+      const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;
+      const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: params.runId, invocationRecordId });
+      if (!params.observationOnly) {
+        // A Home retains its own runtime controls. Ask when the existing external
+        // trigger policy requires consent for an origin that can act autonomously.
+        if (sessionStepAsksFirst(params, {}, 'bypassPermissions')) {
+          const shown = describeSessionStepAsk(params, sessionId, text);
+          if (allowed) {
+            if (!sameStrictJsonValue(allowed.input, shown)) return { kind: 'failed', code: 'approval_unavailable' };
+          } else {
+            if (!deps.action) return { kind: 'failed', code: 'approval_context_unavailable' };
+            await params.beforeInputAdmission(text);
+            assertWorkflowAdmissionSignal(params.signal);
+            const unanswered = await askBeforeSessionStepInput(deps.action, params, deps.workDepth ?? 0, shown);
+            if (unanswered) return unanswered;
+          }
+        }
+        await params.beforeInputAdmission(text);
+        assertWorkflowAdmissionSignal(params.signal);
+        if (!onOriginInputOffered) return { kind: 'failed', code: 'workflow_origin_input_offer_unavailable' };
+        await onOriginInputOffered({ kind: 'session', sessionId, localInputId: localId }, text);
+        const failure = await sendHomeOriginInput(sessionId, text);
+        if (failure) return failure;
+      }
+      let materialized = false;
+      const observe = (snapshot: boolean) => observeSessionInput({
+        credentials: deps.credentials, sessionId, localId, observeThroughHomeReplyWait: true,
+        onAttentionRequired: observeAttention(sessionId, localId),
+        ...(snapshot ? { snapshotAtMs: Date.now() } : params.invocation.observationDeadline?.kind === 'at'
+          ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
+          : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
+        onInputMaterialized: async (acceptedAtMs) => {
+          materialized = true;
+          await params.onInputAccepted({ kind: 'session', sessionId, localInputId: localId }, acceptedAtMs);
+        },
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      let observed = await observe(params.observationOnly === true);
+      if (params.observationOnly && observed.ok && observed.result.kind === 'pending') {
+        if (!materialized) return { kind: 'needs_attention', code: 'workflow_admission_ack_uncertain' };
+        observed = await observe(false);
+      }
+      if (!observed.ok) return observed.code === 'cancelled'
+        ? settleBeforeAdmissionAfterAbort() : { kind: 'needs_attention', code: observed.code };
+      return settleObservedInput(sessionId, localId, observed.result, observed.replyOutcome);
     }
     let conversation: Awaited<ReturnType<typeof deps.materializeConversation>>;
     if (params.step.inputMode === 'none') {
@@ -1384,6 +1467,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
   credentials?: StoredCredentials;
   serverId?: string;
   machineId: string;
+  homeOrigin?: SendHomeOriginInput;
   createFreshConversation: CreateFreshWorkflowSessionConversation;
   resolveFrozenRole?: (params: Pick<Parameters<WorkflowStepExecutor>[0], 'step' | 'invocation' | 'role'>) => ResolvedRoleV1 | undefined;
   resolveSharedRunConversation: (params: Readonly<{
@@ -1485,6 +1569,12 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         if (!existing) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [selection.sessionId] });
       } else if (selection?.kind === 'origin_session') {
         if (!params.originSessionId) throw workflowConversationUnavailable('origin_session_missing');
+        const origin = await deps.homeOrigin?.(undefined, params.signal);
+        if (origin?.kind === 'refused') throw new WorkflowSessionCompositionError(origin.code);
+        if (origin?.kind === 'home') {
+          if (origin.sessionId !== params.originSessionId) throw new WorkflowSessionCompositionError('workflow_execution_target_mismatch');
+          return { kind: 'workflow_session_conversation', existing: null, inputPath: 'origin_session', homeOriginSessionId: origin.sessionId };
+        }
         existing = await readExisting({
           sessionId: params.originSessionId, machineId: deps.machineId,
           ...(params.signal ? { signal: params.signal } : {}),

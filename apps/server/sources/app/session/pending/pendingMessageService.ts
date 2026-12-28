@@ -21,7 +21,7 @@ import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameS
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
-import { readHomeCloudPendingRequester, storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
+import { matchesHomeCloudPendingWorkflowInvocation, readHomeCloudPendingRequester, storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -74,6 +74,7 @@ import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import { isWorkflowRunHeldForGuestInTx } from '@/app/workflows/workflowRunHeldByMachine';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
@@ -918,7 +919,8 @@ type PendingMessageInput = {
     resumeWhenAvailable?: boolean;
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
-    homeCloudAction?: Readonly<{ placement: HomeSessionRuntimePlacement; requestId: HomeCloudRequester['requestId'] }>;
+    homeCloudAction?: Readonly<{ placement: HomeSessionRuntimePlacement; requestId: HomeCloudRequester['requestId'];
+        workflowInvocation?: HomeCloudRequester['workflowInvocation'] }>;
 } & (
     | Readonly<{ ciphertext: string; content?: never }>
     | Readonly<{ content: PrismaJson.SessionPendingMessageContent; ciphertext?: never }>
@@ -1413,6 +1415,11 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 } as const;
             }
             if (usesHomeRunner) {
+                const provenance = readSessionMessageProvenance(readPlainMessageMeta(content), 'stored');
+                if (provenance?.kind === 'workflow_invocation'
+                    && !isDeepStrictEqual(provenance, params.homeCloudAction?.workflowInvocation)) {
+                    return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_untrusted_assertion' } as const;
+                }
                 if (admission.kind !== 'account' || targetExecutionRunId !== null || params.targetMachineId !== undefined) {
                     return { ok: false, ...bindingUnavailable } as const;
                 }
@@ -2200,6 +2207,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ? storeHomeCloudPendingRequester({
                     accountId: actorUserId,
                     requestId: params.homeCloudAction?.requestId ?? randomUUID(),
+                    workflowInvocation: params.homeCloudAction?.workflowInvocation,
                     authentication: admission.authentication,
                     sessionActionOrigin: admission.sessionActionOrigin,
                 })
@@ -2511,6 +2519,7 @@ function isExactPlainRequestToAuthorityReplacement(params: Readonly<{
     requestContent: SessionStoredMessageContent;
     finalContent: SessionStoredMessageContent;
     inputAdmissionReceipt: SessionInputAdmissionReceiptV1;
+    admittedWorkflowInvocation?: HomeCloudRequester['workflowInvocation'];
 }>): boolean {
     if (params.requestContent.t !== "plain" || params.finalContent.t !== "plain") return false;
     if (
@@ -2536,6 +2545,7 @@ function isExactPlainRequestToAuthorityReplacement(params: Readonly<{
         expectedMeta = projectSettledSessionInputMeta({
             meta: requestMeta, request, authority: expectedAuthority,
             inputAdmissionReceipt: params.inputAdmissionReceipt,
+            retainWorkflowProvenance: matchesHomeCloudPendingWorkflowInvocation(requestMeta, params.admittedWorkflowInvocation),
         });
     } catch {
         return false;
@@ -3159,6 +3169,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     authorAccountId: true,
                     content: true,
                     requestedAction: true,
+                    requesterBootstrap: true,
                     position: true,
                     predecessorLocalId: true,
                     requestEqualityEvidenceV1: true,
@@ -3483,6 +3494,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                         requestContent,
                         finalContent,
                         inputAdmissionReceipt: admissionReceipt,
+                        admittedWorkflowInvocation: 'kind' in params.publisherAuthority
+                            ? readHomeCloudPendingRequester(existing.requesterBootstrap)?.workflowInvocation : undefined,
                     }))
             ) return { ok: false, error: "conflict" } as const;
             if (existing.targetExecutionRunId !== null) {

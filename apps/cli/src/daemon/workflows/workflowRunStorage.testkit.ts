@@ -230,6 +230,10 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
       if ((state !== 'claimed' && state !== 'running' && !pausedCleanup) || cancelledRoot) throw storageError('currentness_conflict');
     };
     switch (kind) {
+      case 'origin-input.home':
+        if (operation.runId !== params.runId) throw notFound();
+        if (operation.input !== undefined) throw new Error('Machine Session fixture cannot receive Home input');
+        return { kind: 'machine' };
       case 'run-key.census':
         return keyCensus;
       case 'admit': {
@@ -665,7 +669,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   return {
     execute: async (operation) => {
       const result = await execute(operation);
-      if (!['get', 'list', 'run-key.census', 'invocations.list', 'invocations.current', 'invocations.get', 'wait', 'delivery.pull'].includes(String(operation.operation))) publishChange();
+      if (!['get', 'list', 'run-key.census', 'invocations.list', 'invocations.current', 'invocations.get', 'wait', 'delivery.pull', 'origin-input.home'].includes(String(operation.operation))) publishChange();
       return result;
     },
     observeChanges: (observedRunId, onChange) => {

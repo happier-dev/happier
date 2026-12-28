@@ -417,6 +417,8 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   snapshotAtMs?: number;
   deadlineMs?: number;
   timeoutAfterInputMs?: number;
+  /** Server-hosted Sessions offer their own reply wake instead of a Machine subscription. */
+  observeThroughHomeReplyWait?: boolean;
   /** Physical cancellation custody is independent of original reply publication. */
   observeReply?: boolean;
   /** Same-invocation Session target already authorized by the caller. */
@@ -441,6 +443,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     idOrPrefix: params.sessionId,
     localId: params.localId,
     observeReply: params.observeReply !== false,
+    ...(params.observeThroughHomeReplyWait ? { observeThroughHomeReplyWait: true } : {}),
     observation,
     ...(resolvedSessionTarget ? { resolvedSessionTarget } : {}),
     ...(resolvedSessionTarget?.accountEncryptionCurrentness === null ? { throughSignedStart: true as const } : {}),

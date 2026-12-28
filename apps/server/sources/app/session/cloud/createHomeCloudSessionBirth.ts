@@ -75,6 +75,8 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
         dataEncryptionKey: null,
         requestedEncryptionMode: 'plain',
         requestedStorageState: undefined,
+        preparedFinalSessionId: input.initialTriggers?.preparedFinalSessionId,
+        initialTriggers: input.initialTriggers?.definitions,
         organizationPlacement: input.organizationPlacement && {
             folderId: input.organizationPlacement.sectionId, tagIds: input.organizationPlacement.tagIds,
         },

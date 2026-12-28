@@ -27,6 +27,7 @@ function classifyRuntimeIssue(
 export function startHomeCloudPublisherHost(app: Fastify, presence: HostOptions['presence']) {
     const host = createHomeCloudPublisherHost({
         presence,
+        poolTransport: app.machineDaemonPresence ? { io: app.machineDaemonPresence } : undefined,
         operations: {
             host: {
                 logger: {

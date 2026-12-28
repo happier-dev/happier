@@ -5,6 +5,7 @@ import {
     type ActionExecutorContext,
 } from '@happier-dev/protocol/actions';
 import type { ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionMessageProvenanceV2 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import type { FastifyRequest } from 'fastify';
 import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
 
@@ -16,6 +17,7 @@ export type HomeCloudRequester = Readonly<{
     requestId: string;
     authentication: SessionAccessAuthentication;
     sessionActionOrigin?: SessionActionRpcOriginV1;
+    workflowInvocation?: SessionMessageProvenanceV2;
 }>;
 
 /** Capture the already verified Action caller for Session admission and subsequent effects. */

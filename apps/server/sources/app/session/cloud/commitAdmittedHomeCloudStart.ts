@@ -54,6 +54,10 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     const existing = await db.session.findUnique({
         where: { accountId_tag: { accountId: requester.accountId, tag: identity.sessionCreationTag } }, select: { id: true },
     });
+    if (!existing && input.initialTriggers?.definitions.length
+        && (!requester.authentication.verifiedPresentAccountCredential || origin)) {
+        throw new PluginError({ code: 'present_user_required', effectAttempted: false });
+    }
     const retained = existing && await readAdmittedHomeCloudOwnerMetadata({ sessionId: existing.id, ownerAccountId: requester.accountId });
     const descriptor = retained?.ownerEnvelope.v.nativeSession?.runtimeDescriptorV1;
     const source = descriptor ? { descriptor } : await prepareNewSession();
@@ -71,7 +75,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             }
         }
         const birth = await createHomeCloudSessionBirth({
-            homeId, input, authentication: requester.authentication,
+            homeId, input: existing ? { ...input, initialTriggers: undefined } : input, authentication: requester.authentication,
             descriptor: source.descriptor, providerSessionId: prepared?.providerSessionId,
             accountSettings: params.accountSettings ?? undefined,
             birth: {
