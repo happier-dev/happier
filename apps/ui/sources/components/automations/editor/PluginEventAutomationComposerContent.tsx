@@ -6,6 +6,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
+import { readMachineServicesEventRoleId } from '@happier-dev/plugins-machine-services/health-results';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useInstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { getPluginExecutionOriginCandidateOrigin, getPluginExecutionOriginCandidateVersion } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
@@ -598,6 +600,11 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         <CloudWatcherNote serverId={props.model.catalogServerId ?? null}
                                             machineId={getPluginMachineExecutionOriginRef(selectedWatcher).machineId}
                                             webhookOffered={homeApp != null || props.model.availableObservationTransports.includes('durablePush')} />
+                                    ) : null}
+                                    {selectedWatcher && props.model.observationTransport !== 'durablePush'
+                                        && readMachineServicesEventRoleId(selectedEvent.event.identity) !== null ? (
+                                        <MachineWatchOffNotice testID="automation-event-role-off" serverId={props.model.catalogServerId ?? null}
+                                            machineId={getPluginMachineExecutionOriginRef(selectedWatcher).machineId} watches="events" />
                                     ) : null}
 
                                     <Text style={styles.fieldLabel}>{t(props.folderSetup ? 'workflows.events.folder' : 'automations.form.trigger.source')}</Text>

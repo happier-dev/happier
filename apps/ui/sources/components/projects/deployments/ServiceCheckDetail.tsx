@@ -9,6 +9,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { SavedHealthWatcherPinRecovery, useSavedHealthWatcherPin } from './SavedHealthWatcherPinRecovery';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
@@ -74,7 +75,7 @@ import { ServiceCheckPlacement } from './ServiceCheckPlacement';
 import { canEditHomeCheck, showHomeCheckEditSheet } from './HomeCheckEditSheet';
 import { HomeHeartbeatAddress } from './HomeHeartbeatAddress';
 import { useEnvironmentName } from './useEnvironmentName';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers, useServiceCheckOfflineObservers, useServiceCheckRoleOffName } from './useServiceCheckOfflineObservers';
 import { homeCheckOf, sharedCheckWatcherMachineId, useServiceCheckActions } from './useServiceCheckActions';
 
 const k = 'projects.deployments.services' as const;
@@ -335,7 +336,7 @@ export function ServiceCheckDetail(
   const rowForPresence = React.useMemo(() => [row], [row]);
   // The pane says its Machine is offline at rest, not only once an editor opens (PAGE-ACCEPT-176 R10-D4).
   const offlineObservers = useServiceCheckOfflineObservers(rowForPresence, row.scope, true);
-  const stale = serviceCheckStale(row, offlineObservers);
+  const stale = serviceCheckStale(row, useServiceCheckIdleObservers(rowForPresence, row.scope));
   const failing =
     enabled &&
     !stale &&
@@ -375,6 +376,8 @@ export function ServiceCheckDetail(
     : { onPress: () => openEditor(field) };
   const observerId = settings?.observerMachineId ?? (row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null);
   const offlineObserver = observerId !== null && offlineObservers.has(observerId) ? observerId : null;
+  // A role that is off stops the check whether or not the Machine is online, so that is what is said.
+  const checksOff = useServiceCheckRoleOffName(row.scope.serverId, observerId) !== null;
   const showRecovery = (title: string, action: NonNullable<React.ComponentProps<typeof SurfaceStateCard>['action']>) => (
     <SurfaceStateCard testID="services.check.settings.recovery" size="line" kind="unavailable" title={title} action={action} />
   );
@@ -424,7 +427,9 @@ export function ServiceCheckDetail(
       ) : null}
       {pin.recoveryProps && !addressEdit ? <SavedHealthWatcherPinRecovery
         testID="services.check.pin-recovery" {...pin.recoveryProps} /> : null}
-      {offlineObserver && !addressEdit ? <ItemGroup surface="none" header="none">
+      {checksOff && !addressEdit ? <ItemGroup surface="none" header="none">
+        <MachineWatchOffNotice testID="services.check.roleOff" serverId={row.scope.serverId} machineId={observerId} watches="checks" />
+      </ItemGroup> : offlineObserver && !addressEdit ? <ItemGroup surface="none" header="none">
         <SurfaceStateCard testID="services.check.offline" size="line" kind="unavailable"
           title={t(`${k}.checkMachineOffline`, { machine: observer ?? t('approvals.machineNotKnown') })}
           action={{ label: t('runs.openMachine'), onPress: () => router.push(machinePageHref({ door: 'rail',

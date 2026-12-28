@@ -11,6 +11,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineDeploymentRoleCensus, useMachineServiceEnvironments, useMachineServiceSourceNames } from '@/components/machines/services/useMachineServiceEnvironments';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { machineServiceDisplayName } from '@/components/machines/services/machineServicesPresentation';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { showHealthCheckSetup } from '@/components/projects/deployments/AddCheckSetup';
 import { isSameDeploymentName } from '@/components/projects/deployments/DeploymentEnvironmentCollection';
@@ -146,6 +147,7 @@ function MachineChecksAndResponses(props: Readonly<{
         return state.rows.filter((row): row is ManagedConfiguredCheckRow =>
             row.kind === 'configuredCheck' && watchesMachine(row, machineId, deployedHere));
     }, [state.rows, environmentIds, machineId]);
+    const checkedHere = rows.some(row => row.definitionFacts.kind === 'available' && row.definitionFacts.observerMachineId === machineId);
     const family = state.families.find(candidate => candidate.kind === 'configuredCheck');
     const selection = React.useMemo<ServiceCheckSelection>(() => ({ selectedKey: null,
         onSelect: row => router.push(serviceCheckRowHref(row) as never), onSelectedRow: NO_OPEN }), [router]);
@@ -154,6 +156,9 @@ function MachineChecksAndResponses(props: Readonly<{
             <ItemGroup title={props.title} description={props.line} surface="none" testID="machine-detail.alwaysOn"
                 action={<AddMachineCheck serverId={serverId} machineId={machineId} homeId={census.value?.homeId ?? null}
                     environmentIds={environmentIds} active={active} />} />
+            {checkedHere ? <ItemGroup surface="none" header="none">
+                <MachineWatchOffNotice testID="machine-detail.checks.roleOff" serverId={serverId} machineId={machineId} watches="checks" />
+            </ItemGroup> : null}
             {servicesFamilyCoverage(family, rows.length > 0, 'machine-detail.checks', isConfiguredCheckResultsPartial)}
             {rows.length > 0 ? (
                 <ServiceCheckList testID="machine-detail.checks" rows={rows} scope={props.scope} selection={selection}

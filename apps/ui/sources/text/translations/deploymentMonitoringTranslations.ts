@@ -28,6 +28,11 @@ const en = {
   staleState: ({ time }: Time) => `Not checked since ${time}`,
   staleByline: ({ machine }: { machine: string }) =>
     `${machine} runs this check and is offline`,
+  roleOffByline: ({ machine }: { machine: string }) => `${machine} doesn’t run checks`,
+  roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+    `${machine} doesn’t run checks while its ${role} role is off.`,
+  roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+    `${machine} doesn’t watch for this while its ${role} role is off.`,
   failingSince: ({ time }: Time) => `since ${time}`,
   answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
     `Answers in ${latency}; usually ${usual}`,
@@ -141,6 +146,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Sense comprovar des de les ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} fa aquesta comprovació i està fora de línia`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} no fa comprovacions`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no fa comprovacions mentre el seu rol «${role}» està desactivat.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no vigila això mentre el seu rol «${role}» està desactivat.`,
     failingSince: ({ time }: Time) => `des de les ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Respon en ${latency}; normalment ${usual}`,
@@ -251,6 +261,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Nicht geprüft seit ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} führt diese Prüfung aus und ist offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} führt keine Prüfungen aus`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} führt keine Prüfungen aus, solange die Rolle „${role}“ dort aus ist.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} achtet nicht darauf, solange die Rolle „${role}“ dort aus ist.`,
     failingSince: ({ time }: Time) => `seit ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Antwortet in ${latency}; sonst ${usual}`,
@@ -361,6 +376,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Sin comprobar desde las ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} hace esta comprobación y está sin conexión`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} no hace comprobaciones`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no hace comprobaciones mientras su rol «${role}» está desactivado.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} no vigila esto mientras su rol «${role}» está desactivado.`,
     failingSince: ({ time }: Time) => `desde las ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Responde en ${latency}; normalmente ${usual}`,
@@ -471,6 +491,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Non vérifié depuis ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} effectue cette vérification et est hors ligne`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} n’effectue pas de vérifications`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} n’effectue pas de vérifications tant que son rôle « ${role} » est désactivé.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} ne surveille pas cela tant que son rôle « ${role} » est désactivé.`,
     failingSince: ({ time }: Time) => `depuis ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Répond en ${latency} ; habituellement ${usual}`,
@@ -583,6 +608,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Non controllato dalle ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} esegue questo controllo ed è offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} non esegue controlli`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} non esegue controlli finché il suo ruolo «${role}» è disattivato.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} non sorveglia questo evento finché il suo ruolo «${role}» è disattivato.`,
     failingSince: ({ time }: Time) => `dalle ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Risponde in ${latency}; di solito ${usual}`,
@@ -693,6 +723,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `${time} 以降チェックされていません`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} がこのチェックを実行していますがオフラインです`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine}はチェックを実行しません`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine}は「${role}」ロールがオフの間、チェックを実行しません。`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine}は「${role}」ロールがオフの間、これを監視しません。`,
     failingSince: ({ time }: Time) => `${time} から`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `${latency} で応答（通常 ${usual}）`,
@@ -801,6 +836,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Nie sprawdzano od ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} wykonuje to sprawdzenie i jest offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} nie wykonuje sprawdzeń`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} nie wykonuje sprawdzeń, dopóki jej rola „${role}” jest wyłączona.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} nie obserwuje tego, dopóki jej rola „${role}” jest wyłączona.`,
     failingSince: ({ time }: Time) => `od ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Odpowiada w ${latency}; zwykle ${usual}`,
@@ -909,6 +949,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Sem verificação desde as ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} faz esta verificação e está offline`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} não faz verificações`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} não faz verificações enquanto a função “${role}” estiver desativada.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} não vigia isto enquanto a função “${role}” estiver desativada.`,
     failingSince: ({ time }: Time) => `desde as ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Responde em ${latency}; normalmente ${usual}`,
@@ -1019,6 +1064,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `Не проверялось с ${time}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} выполняет эту проверку и сейчас не в сети`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} не выполняет проверки`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} не выполняет проверки, пока роль «${role}» на ней выключена.`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} не следит за этим, пока роль «${role}» на ней выключена.`,
     failingSince: ({ time }: Time) => `с ${time}`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `Отвечает за ${latency}; обычно ${usual}`,
@@ -1128,6 +1178,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `自 ${time} 起未检查`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} 负责此检查，目前离线`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} 不运行检查`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的“${role}”角色已关闭，因此不运行检查。`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的“${role}”角色已关闭，因此不监视此事件。`,
     failingSince: ({ time }: Time) => `自 ${time} 起`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `${latency} 响应；通常 ${usual}`,
@@ -1236,6 +1291,11 @@ export const deploymentMonitoringTranslations = {
     staleState: ({ time }: Time) => `自 ${time} 起未檢查`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} 負責此檢查，目前離線`,
+    roleOffByline: ({ machine }: { machine: string }) => `${machine} 不執行檢查`,
+    roleOffChecks: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的「${role}」角色已關閉，因此不執行檢查。`,
+    roleOffEvents: ({ machine, role }: { machine: string; role: string }) =>
+      `${machine} 的「${role}」角色已關閉，因此不監視此事件。`,
     failingSince: ({ time }: Time) => `自 ${time} 起`,
     answersIn: ({ latency, usual }: { latency: string; usual: string }) =>
       `${latency} 回應；通常 ${usual}`,

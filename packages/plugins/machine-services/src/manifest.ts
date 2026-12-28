@@ -5,7 +5,7 @@ import { definePlugin, HEALTH_CHECK_KINDS_V1, HealthCheckTcpConfigV1ProtocolSche
 import { PluginWebhookHeartbeatManageInputV1ProtocolSchema, PluginWebhookHeartbeatManageResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { httpRequestActions } from './httpRequest.js';
 import { systemdRuntime } from './systemd.js';
-import { savedBuiltinHealthCheckActionId } from './actionIds.js';
+import { MACHINE_SERVICES_ROLE_ID, savedBuiltinHealthCheckActionId } from './actionIds.js';
 import { healthCatalogActions } from './healthCatalog.js';
 import { savedHealthRemovalActions } from './healthRemoval.js';
 import { environmentHealthActions, retainedHealthActions } from './healthResults.js';
@@ -137,7 +137,7 @@ export const plugin = definePlugin({
             ...(id === HEALTH_STATUS_EVENT ? { setupSurface: { renderer: 'health-setup' } } : {}) } },
     } }])) },
     // Machine roles (OWNER-RULINGS 2026-11-12): local service health and events belong to the Deployments role.
-    machineRoles: { services: { title: { key: 'plugins.machineServices.text.machineServices', fallback: 'Machine services' }, description: { key: 'plugins.machineServices.text.savedHealthChecksAndServiceEventsOn', fallback: 'Saved health checks and service events on this Machine.' }, partOf: 'deployments',
+    machineRoles: { services: { title: { key: 'plugins.machineServices.text.machineServices', fallback: 'Machine services' }, description: { key: 'plugins.machineServices.text.savedHealthChecksAndServiceEventsOn', fallback: 'Saved health checks and service events on this Machine.' }, partOf: MACHINE_SERVICES_ROLE_ID,
         backgroundServices: ['health-observer', ...[...deploymentEventBackgroundServices, ...managedSetupEventBackgroundServices,
             ...mcpUpdateEventBackgroundServices, ...machineOutcomeEventBackgroundServices, ...folderArrivalEventBackgroundServices].map(service => service.declaration.id)] } },
     backgroundServices: [{ declaration: { id: 'health-observer', title: 'Saved health checks', placement: 'daemon' }, runner: runHealthCheckObserver },

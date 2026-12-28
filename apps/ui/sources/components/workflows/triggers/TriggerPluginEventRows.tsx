@@ -4,9 +4,11 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 
+import { readMachineServicesEventRoleId } from '@happier-dev/plugins-machine-services/health-results';
 import { isGithubChecksEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { PluginEventAutomationEditor, type PluginEventEditorPresentation } from '@/components/automations/editor/PluginEventAutomationEditor';
 import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
@@ -106,6 +108,8 @@ export function TriggerPluginEventRows(props: Readonly<{
         ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
     const source = props.when.value;
+    const watcherMachineId = source === null ? props.when.watcherMachineId ?? null
+        : source.observationTransport.kind === 'durablePush' ? null : source.observationTransport.watcherMaterializationRef.machineId;
     // The check a Home runs has its own page, with its own Edit; the Event editor only knows sources a machine watches.
     const homeCheck = props.eventEdit && eventRef && arePluginContributionIdentitiesEqual(eventRef, HOME_MONITOR_EVENT_REFS_V1.monitor)
         ? props.eventEdit : null;
@@ -146,6 +150,8 @@ export function TriggerPluginEventRows(props: Readonly<{
                 title={t(props.when.value || props.eventEdit || props.initialEventEditSeed ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={open} />}
+        {!editing && eventRef && readMachineServicesEventRoleId(eventRef) !== null ? <MachineWatchOffNotice testID={`${props.testID}-role-off`}
+            serverId={props.accountLifetime?.scope.serverId ?? props.serverId} machineId={watcherMachineId} watches="events" /> : null}
         {/* The saved source is what gets checked, so an edited one offers this again once it is saved. */}
         {!editing && props.eventEdit && props.when.value === null && eventRef && isGithubChecksEventV1(eventRef)
             ? <TriggerCheckNowRow key={`${props.eventEdit.automationId}:${props.eventEdit.triggerId}`} testID={`${props.testID}-check-now`}

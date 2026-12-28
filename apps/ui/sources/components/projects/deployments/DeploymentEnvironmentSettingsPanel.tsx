@@ -42,7 +42,7 @@ import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { environmentHealthObservationKey, refreshRetainedEnvironmentChecks } from './observeEnvironmentHealth';
 import { SharedServiceCheckIssues } from './SharedServiceCheckState';
 import { serviceCheckRowHref, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers, useServiceCheckRoleOffName } from './useServiceCheckOfflineObservers';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -777,14 +777,17 @@ function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; st
   const { theme } = useUnistyles();
   const { row, status } = props;
   const rows = React.useMemo(() => [row], [row]);
-  const stale = serviceCheckStale(row, useServiceCheckOfflineObservers(rows, props.scope));
+  const stale = serviceCheckStale(row, useServiceCheckIdleObservers(rows, props.scope));
+  const checksOffOn = useServiceCheckRoleOffName(props.scope?.serverId ?? null,
+    stale && row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null);
   const moment = props.observedAt === null ? null : formatServiceCheckMoment(props.observedAt);
   const k = 'projects.deployments.monitoring' as const;
   const tone = serviceCheckEnabled(row) && !stale && status ? serviceCheckStatusTone(status) : null;
   const meta = [
     !serviceCheckEnabled(row) ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
-      : status === 'notChecked' ? t(`${k}.waiting`)
+      : status === 'notChecked' ? checksOffOn ? null : t(stale ? `${k}.notChecked` : `${k}.waiting`)
       : props.addressRemoved ? t('projects.deployments.services.causeAddressRemoved') : status ? serviceCheckStatusWord(status) : null,
+    checksOffOn ? t(`${k}.roleOffByline`, { machine: checksOffOn }) : null,
     stale || !moment ? null : t(`${k}.checkedAt`, { time: moment }),
     props.detail,
   ].filter(Boolean).join(' · ');

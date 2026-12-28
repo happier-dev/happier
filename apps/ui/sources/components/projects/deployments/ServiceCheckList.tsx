@@ -34,7 +34,7 @@ import { ServiceCheckResponseTrend } from './ServiceCheckResponseTrend';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers, useServiceCheckRoleOffName } from './useServiceCheckOfflineObservers';
 import { sharedCheckWatcherMachineId, useServiceCheckActions } from './useServiceCheckActions';
 import {
   SERVICE_CHECK_ROW_BARS,
@@ -172,7 +172,7 @@ const cardFields = (inCard: boolean, fields: CheckFields): CheckFields =>
 type ServiceCheckListProps = Readonly<{
   rows: readonly ServiceCheckRow[];
   scope: ServerAccountScope | null;
-  /** Precomputed offline observer set from a parent that already observed presence for these rows. */
+  /** The Machines that check nothing now, from a parent that already read them for these rows. */
   offlineObservers?: ReadonlySet<string>;
   selection: ServiceCheckSelection;
   testID: string;
@@ -197,7 +197,7 @@ export function ServiceCheckList(props: ServiceCheckListProps) {
 }
 
 function ObservedServiceCheckList(props: ServiceCheckListProps) {
-  const offlineObservers = useServiceCheckOfflineObservers(props.rows, props.scope);
+  const offlineObservers = useServiceCheckIdleObservers(props.rows, props.scope);
   return <ServiceCheckListBody {...props} offlineObservers={offlineObservers} />;
 }
 
@@ -392,7 +392,7 @@ function ServiceCheckListBody(
         const facts = factsOf(row);
         const { title, status, valueText, ruleText } = facts;
         const result = !serviceCheckEnabled(row) ? [t(`${k}.paused`)]
-          : staleOf(row) ? [checkStaleStateLabel(facts) ?? serviceCheckStatusWord('notChecked')]
+          : staleOf(row) ? [checkStaleStateLabel(facts)]
           : [serviceCheckStatusWord(status), valueText, ruleText];
         return [title, ...result,
           row.kind === 'sharedCheck' ? sharedServiceCheckMeta(row) : null].filter(Boolean).join(', ');
@@ -613,8 +613,7 @@ const CheckState = React.memo(function CheckState(
     return (
       <Status tone="muted" label={t(`${k}.paused`)} presentation="inline" />
     );
-  const staleState = stale ? checkStaleStateLabel(props.facts) : null;
-  if (staleState !== null) return quiet(staleState);
+  if (stale) return quiet(checkStaleStateLabel(props.facts));
   const tone = serviceCheckStatusTone(props.facts.status);
   if (tone)
     return (
@@ -669,6 +668,7 @@ const CheckByline = React.memo(function CheckByline(
     props.scope?.serverId ?? null,
     facts.observerMachineId,
   );
+  const checksOffOn = useServiceCheckRoleOffName(props.scope?.serverId ?? null, stale ? facts.observerMachineId : null);
   const every = facts.every
     ? observer
       ? t(`${k}.checkEvery`, { period: facts.every, machine: observer })
@@ -687,7 +687,8 @@ const CheckByline = React.memo(function CheckByline(
     facts.latencyMs !== null &&
     facts.usualMs !== null;
   const line =
-    stale && observer
+    checksOffOn ? t(`${m}.roleOffByline`, { machine: checksOffOn })
+      : stale && observer
       ? t(`${m}.staleByline`, { machine: observer })
       : failing
         ? [

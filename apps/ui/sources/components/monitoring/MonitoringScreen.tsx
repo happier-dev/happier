@@ -9,7 +9,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
 import { ServiceCheckList, useServiceCheckSelection, type ServiceCheckSelection } from '@/components/projects/deployments/ServiceCheckList';
-import { useServiceCheckOfflineObservers } from '@/components/projects/deployments/useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers } from '@/components/projects/deployments/useServiceCheckOfflineObservers';
 import {
   servicesFamilyCoverage,
   servicesFamilyMore,
@@ -182,7 +182,7 @@ export const MonitoringBody = React.memo(function MonitoringBody(
     () => shared && shared.rows.length > 0 ? [...props.rows, ...shared.rows] : props.rows,
     [props.rows, shared],
   );
-  const offlineObservers = useServiceCheckOfflineObservers(rows, props.scope);
+  const offlineObservers = useServiceCheckIdleObservers(rows, props.scope);
   const summary = React.useMemo(
     () => serviceCheckMonitorSummary(rows, offlineObservers),
     [rows, offlineObservers],

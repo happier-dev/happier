@@ -12,6 +12,11 @@ export function isSyncedCoreMachineRoleActive(machine: Machine, roleId: CoreMach
     return readable(machine) && isMachineRoleActiveV1(machine.metadata, roleId);
 }
 
+/** Known to be switched off. A machine whose roles can't be read is neither on nor off, so nothing is said about it. */
+export function isSyncedCoreMachineRoleOff(machine: Machine | null, roleId: CoreMachineRoleIdV1): boolean {
+    return readable(machine) && !isMachineRoleActiveV1(machine.metadata, roleId);
+}
+
 export function readSyncedMachineRolesList(machine: Machine | null): MachineRolesListResultV1 {
     if (!machine) return { status: 'unavailable' };
     if (!readable(machine)) return { status: 'locked' };

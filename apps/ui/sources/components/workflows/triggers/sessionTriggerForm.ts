@@ -81,7 +81,9 @@ export type TriggerWhenValue =
     | AutomationActionTrigger
     | Readonly<{ kind: 'pluginEvent'; value: PluginEventTriggerInput | null; eventRef?: Readonly<{ pluginId: string; localId: string }>;
         observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null;
-        sourceStatus?: PluginEventSourceStatus }>
+        sourceStatus?: PluginEventSourceStatus;
+        /** The Machine a saved source is watched from; a new one names its own in `value`. */
+        watcherMachineId?: string }>
     | SessionLifecycleWhen
     /** A simple schedule, a raw cron, an interval, or one absolute occurrence. */
     | Readonly<{ kind: 'schedule'; schedule: SimpleSchedule | null; expression: string; everyMs?: number; timezone: string | null;
@@ -571,6 +573,8 @@ export function readTriggerWhen(
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,
         ...('sourceStatus' in trigger && trigger.sourceStatus ? { sourceStatus: trigger.sourceStatus } : {}),
+        ...('observation' in trigger && trigger.observation.kind !== 'durablePush' && trigger.observation.watcher
+            ? { watcherMachineId: trigger.observation.watcher.machineId } : {}),
         ...(observationOnly ? { observationOnly } : {}) };
     if (trigger.kind === 'prComment' || trigger.kind === 'ciFailed') {
         const deadline = 'watch' in trigger ? trigger.watch?.deadline

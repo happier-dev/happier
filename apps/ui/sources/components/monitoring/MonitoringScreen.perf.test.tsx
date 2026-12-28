@@ -33,7 +33,7 @@ vi.mock('@/components/projects/deployments/ServiceCheckList', () => ({
 }));
 
 vi.mock('@/components/projects/deployments/useServiceCheckOfflineObservers', () => ({
-  useServiceCheckOfflineObservers: () => new Set<string>(),
+  useServiceCheckIdleObservers: () => new Set<string>(),
 }));
 
 vi.mock('@/components/projects/deployments/serviceCheckPresentation', () => ({

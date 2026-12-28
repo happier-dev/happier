@@ -48,7 +48,7 @@ import {
   type ServiceCheckListFacts,
   serviceCheckEnabled,
 } from './serviceCheckPresentation';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers } from './useServiceCheckOfflineObservers';
 
 const m = 'projects.deployments.monitoring' as const;
 const NO_CHECKS: readonly ManagedConfiguredCheckRow[] = [];
@@ -90,7 +90,7 @@ function AllChecksWidget({ checks, scope, testID }: Readonly<{
   scope: Parameters<typeof useAccountConfiguredChecks>[0];
   testID: string;
 }>) {
-  const offline = useServiceCheckOfflineObservers(checks.rows, scope);
+  const offline = useServiceCheckIdleObservers(checks.rows, scope);
   return <AllChecksWidgetView rows={checks.rows} coverage={checks.coverage} continuation={checks.continuation}
     scope={scope} offline={offline} testID={testID} />;
 }
@@ -209,12 +209,12 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   useWidgetFrameBodyCaption([facts.kind, props.environmentName].filter(Boolean).join(' · ') || null);
   const presented = useLayoutPresentationActive();
   const watched = React.useMemo(() => presented ? [props.row] : NO_CHECKS, [presented, props.row]);
-  const offline = useServiceCheckOfflineObservers(watched, props.row.scope);
+  const offline = useServiceCheckIdleObservers(watched, props.row.scope);
   const stale = serviceCheckStale(props.row, offline);
   const enabled = serviceCheckEnabled(props.row);
   const tone = enabled && !stale ? serviceCheckStatusTone(facts.status) : null;
   const stateWord = !enabled ? t('projects.deployments.services.paused')
-    : stale ? checkStaleStateLabel(facts) ?? serviceCheckStatusWord('notChecked')
+    : stale ? checkStaleStateLabel(facts)
       : tone !== null || facts.status === 'unknown' || facts.status === 'notChecked' ? serviceCheckStatusWord(facts.status) : null;
   const meta = React.useMemo(() => stateWord === null ? null : tone
     ? <CorePluginUiPresentationScope><Status tone={tone} label={stateWord} presentation="inline" /></CorePluginUiPresentationScope>

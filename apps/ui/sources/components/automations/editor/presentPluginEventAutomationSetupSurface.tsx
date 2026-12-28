@@ -32,6 +32,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { useUnistyles } from 'react-native-unistyles';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { PluginMachineExecutionOriginPickerProvider, usePluginMachineExecutionOriginPagePickerState } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { Modal } from '@/modal';
@@ -345,6 +346,8 @@ export function SetupOriginRow(props: Readonly<{
     alternative?: SetupIssueRemedy;
 }>) {
     const { theme } = useUnistyles();
+    const checksOff = <MachineWatchOffNotice testID="plugin-event-automation-setup-surface-origin-role-off" serverId={props.serverId}
+        machineId={props.watcherChoices?.find(choice => choice.selected)?.machineId ?? props.machineId} watches="checks" />;
     const issue = props.issue || props.alternative ? <View style={{ alignItems: 'flex-start', gap: theme.space.s4 }}>
         {props.issue ? <SetupOriginIssue message={props.issue} {...(props.issueRemedy ? { remedy: props.issueRemedy } : {})} /> : null}
         {props.alternative ? <TextLinkButton testID="plugin-event-automation-setup-surface-origin-alternative"
@@ -368,13 +371,14 @@ export function SetupOriginRow(props: Readonly<{
             <SessionMachineField testID="plugin-event-automation-setup-surface-origin" serverId={props.serverId}
                 machines={machines} machineId={selected} title={props.label}
                 onSelectMachine={next => { if (next.id !== selected) props.chooseWatcher(next.id); }} />
-        </ItemGroup>{issue ? <View style={{ paddingBottom: theme.space.s16 }}>{issue}</View> : null}</ListPresentationProvider>;
+        </ItemGroup>{checksOff}{issue ? <View style={{ paddingBottom: theme.space.s16 }}>{issue}</View> : null}</ListPresentationProvider>;
     }
     // It stands on the form's own edge and rhythm, as the plugin's fields below it do: a label over its value.
     return (
         <View testID="plugin-event-automation-setup-surface-origin" style={{ gap: theme.space.s4, paddingBottom: theme.space.s16 }}>
             <Text variant="body" emphasis="medium" style={{ color: theme.colors.text.primary }}>{props.label}</Text>
             <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{machine ?? t('machine.unnamedMachine')}</Text>
+            {checksOff}
             {issue}
         </View>
     );

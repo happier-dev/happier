@@ -3,6 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { Text } from 'react-native';
 
 import { act } from 'react-test-renderer';
+import { resolveManagedMachineEnrollmentRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
@@ -146,6 +147,36 @@ it('shows and announces a stale check while its observing Machine is offline, an
   });
   expect(screen.getTextContent()).not.toContain('is offline');
   expect(rowLabel()).toContain('Passing, 142 ms');
+});
+
+const SANDBOX = resolveManagedMachineEnrollmentRolesV1({ kind: 'guestProcess' } as never)!;
+const SERVER = resolveManagedMachineEnrollmentRolesV1({ kind: 'dedicatedDaemonUser' } as never)!;
+const DEPLOY_TARGET = resolveManagedMachineEnrollmentRolesV1({ kind: 'dedicatedDaemonUser', role: 'deployTarget' } as never)!;
+
+// A check saved on a sandbox stood at "Waiting for the first check" for ever: its machine runs Sessions only.
+it.each([
+  ['a sandbox', SANDBOX, false],
+  ['a server', SERVER, false],
+  ['a deploy target', DEPLOY_TARGET, true],
+  ['a machine without saved roles', undefined, true],
+] as const)('waits for the first check only where one can come: %s', async (_name, rolesV1, runsChecks) => {
+  const base = createMachineFixture({ id: 'observer-roles', active: true, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain' });
+  const observer = { ...base, metadata: { ...base.metadata!, displayName: 'qa-box', ...(rolesV1 ? { rolesV1 } : {}) } };
+  const scope = await account.restore({ machines: [observer] });
+  const watched = (key: string, lastResults: unknown) => ({ ...(row(key, `${key}.acme.dev`, lastResults) as object), scope,
+    definitionFacts: { kind: 'available', observerMachineId: observer.id,
+      checks: [{ checkId: key, name: 'HTTP', targetLabel: `${key}.acme.dev`, titleTarget: { kind: 'host', label: `${key}.acme.dev` }, periodMs: 60_000, domainId: null }] } }) as never;
+  const screen = await renderScreen(<ServiceCheckList testID="monitoring.checks" rows={[watched('new', { kind: 'neverObserved' }), watched('old', results('up', 142))]}
+    scope={scope} selection={SELECTION} accessibilityLabel="Checks" />);
+  try {
+    const text = screen.getTextContent();
+    const label = (key: string) => screen.findHostByTestId(`services.checks.row.a-${key}.t-${key}`)?.props.accessibilityLabel;
+    expect(text.includes('Waiting for the first check')).toBe(runsChecks);
+    expect(text.includes('qa-box doesn’t run checks')).toBe(!runsChecks);
+    // Results kept from before the role was switched off are not today's answer.
+    expect(label('old').includes('Not checked since')).toBe(!runsChecks);
+    expect(label('old').includes('Passing')).toBe(runsChecks);
+  } finally { await screen.unmount(); }
 });
 
 it('announces Paused before a retained passing result and announces stale when resumed offline', async () => {
