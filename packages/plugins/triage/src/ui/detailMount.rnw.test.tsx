@@ -1333,7 +1333,7 @@ function readMountedCompanionOpener() {
 }
 
 async function mountEntrySessionCompanion(openedFrom: Readonly<{ subPath: string | null; launchInput?: JsonValue }> | undefined,
-    options: Readonly<{ ownScope?: boolean; paneHeader?: boolean }> = {}): Promise<PluginUiTestkit> {
+    options: Readonly<{ ownScope?: boolean; paneHeader?: boolean; openingError?: () => PluginError | undefined }> = {}): Promise<PluginUiTestkit> {
     const harness = currentHarness;
     if (harness === null) throw new Error('Mount the shell first');
     let fixture!: PluginUiTestkit;
@@ -1365,7 +1365,13 @@ async function mountEntrySessionCompanion(openedFrom: Readonly<{ subPath: string
                     lifecycle: 'active', runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
                 }),
-                executeAction: async (request): Promise<JsonValue> => await harness.executeAction(request),
+                executeAction: async (request): Promise<JsonValue> => {
+                    if (request.action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+                        const failure = options.openingError?.();
+                        if (failure !== undefined) throw failure;
+                    }
+                    return await harness.executeAction(request);
+                },
             },
         });
     });
@@ -3074,6 +3080,38 @@ describe('opening a row into the source detail', () => {
             await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
         });
         expect(currentHarness!.readDetailInstanceIds.slice(before)).toEqual([INSTANCE]);
+    });
+
+    it.each(['transient', 'permanent', 'absent'] as const)('settles a %s companion opening read', async status => {
+        const absentEntryIds: string[] = [];
+        const shell = await mountShell({ activeSurface: true, linkedSessionCount: 1, absentEntryIds });
+        await openTheRow(shell);
+        const opener = readMountedCompanionOpener();
+        if (status === 'absent') absentEntryIds.push('17');
+        let openingReads = 0;
+        const companion = await mountEntrySessionCompanion(opener, {
+            ownScope: true,
+            openingError: () => {
+                openingReads += 1;
+                if (status === 'absent' || openingReads > 1) return undefined;
+                return new PluginError({ code: status === 'transient' ? 'unavailable' : 'denied',
+                    retryable: status === 'transient',
+                    diagnostics: [{ code: 'fixture_entry_read_refused', severity: 'error' }] });
+            },
+        });
+        if (status === 'absent') {
+            await expect(companion.getByText('This entry is no longer at the source.')).resolves.toBeDefined();
+            await expect(companion.queryByText('Reading this entry')).resolves.toBeUndefined();
+        } else if (status === 'permanent') {
+            await expect(companion.getByText("The source refused this entry's details. Details below say why.")).resolves.toBeDefined();
+            await expect(companion.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+            await act(async () => { await companion.press(await companion.getByRole('button', { name: 'Details' })); });
+            await expect(companion.getByText('Code')).resolves.toBeDefined();
+        } else {
+            await act(async () => { await companion.press(await companion.getByRole('button', { name: 'Retry' })); });
+            await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
+        }
+        expect(openingReads).toBe(status === 'transient' ? 2 : 1);
     });
 
     it('continues linked Sessions in the companion and selects one beyond the first page', async () => {

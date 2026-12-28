@@ -1,9 +1,7 @@
 import * as React from 'react';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
-  Button,
   EmptyState,
-  ErrorState,
   LoadingState,
   defineUiSurface,
   useSurfaceContext,
@@ -17,6 +15,7 @@ import { readTriageSelectedObservationV1 } from '../window/selectedObservation.j
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
 import { useTriagePostMutationRow } from './useTriagePostMutationRow.js';
 import { TriageLinkedSessionsAttention } from './linkedSessions.js';
+import { TriageDetailReadFailure } from './region.js';
 import { TriageSessionPanel } from './sessionPanel.js';
 
 const EMPTY_LANES: readonly TriageListLaneV1[] = Object.freeze([]);
@@ -42,7 +41,7 @@ function TriageEntrySessionCompanion(): React.ReactElement {
     }
     return { sectionId: null, entryRef: parsed.input.entryRef, sourceInstanceId: parsed.input.sourceInstance.sourceInstanceId };
   }, [launchInput, subPath]);
-  const { row, readFailed } = useTriagePostMutationRow(null, EMPTY_LANES, selection);
+  const { row, readFailed, failure, completePostMutation } = useTriagePostMutationRow(null, EMPTY_LANES, selection);
   const source = React.useMemo(() => {
     const selected =
       row === null ? null : readTriageSelectedObservationV1(row);
@@ -70,12 +69,10 @@ function TriageEntrySessionCompanion(): React.ReactElement {
     );
   }
   if (readFailed && detail === null) {
-    return (
-      <ErrorState
-        titleKey="plugins.triage.surface.detail.accountError.title"
-        title="These details could not be read"
-      />
-    );
+    return <TriageDetailReadFailure failure={failure} retry={completePostMutation} />;
+  }
+  if (row?.presence.kind === 'absent') {
+    return <EmptyState titleKey="plugins.triage.surface.detail.entryAbsent" title="This entry is no longer at the source." />;
   }
   if (detail === null || detail.kind === 'reading') {
     return (
@@ -87,24 +84,7 @@ function TriageEntrySessionCompanion(): React.ReactElement {
     );
   }
   if (detail.kind === 'unreachable') {
-    return (
-      <ErrorState
-        titleKey="plugins.triage.surface.detail.accountError.title"
-        title="These details could not be read"
-        descriptionKey="plugins.triage.surface.detail.accountError.description"
-        description="This entry's details are unavailable right now. Try again when the connection is available."
-        action={
-          detail.failure?.retryable === false ? undefined : (
-            <Button
-              titleKey="plugins.triage.surface.actions.retry"
-              title="Retry"
-              variant="secondary"
-              onPress={detail.retry}
-            />
-          )
-        }
-      />
-    );
+    return <TriageDetailReadFailure failure={detail.failure} retry={detail.retry} />;
   }
   if (detail.kind === 'unavailable') {
     return (
