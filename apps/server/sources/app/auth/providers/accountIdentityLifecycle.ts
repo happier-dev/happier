@@ -468,7 +468,9 @@ export async function applySignedInMtlsIdentityInTx(tx: Tx, input: Readonly<{
     const current = await readMtlsIdentityForAccountInTx(tx, input.accountId);
     if ((current?.id ?? null) !== input.expectedIdentityId) throw new MtlsIdentitySnapshotStaleError();
     if (current?.providerUserId === input.identity.providerUserId) {
-        await applyMtlsIdentityChangesInTx(tx, [{ current, next: input.identity }]);
+        if (!sameMtlsIdentityEvidence(current, input.identity)) {
+            await updateMtlsIdentityEvidenceInTx(tx, [{ current, next: input.identity }]);
+        }
         return;
     }
     await linkIdentityInTx(tx, {

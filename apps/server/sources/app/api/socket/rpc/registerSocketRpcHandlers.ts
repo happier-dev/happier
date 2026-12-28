@@ -2348,13 +2348,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 && !verifiedExternalAction.binding.handoffPreflight
                 && verifiedExternalAction.binding.machineId === signedHandoff.sourceMachineId
                 && verifiedExternalAction.binding.installationId === signedHandoff.sourceInstallationId);
-            const isHandoffCurrent = machinePrefix && signedHandoff && verifiedExternalAction
+            const handoffMachineAdmission = machinePrefix && signedHandoff && verifiedExternalAction
                 && (verifiedExternalAction.binding.machineId === machinePrefix || isHandoffTargetRoot)
                 && resolveMachineRpcExternalActionEffectV1(method.slice(machinePrefix.length + 1), verifiedExternalAction.binding,
                     isHandoffTargetRoot ? handoffTarget : undefined)
                     === verifiedExternalAction.effectActionId
-                ? async () => Boolean(await readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix)) : undefined;
-            if (isHandoffCurrent && !await isHandoffCurrent()) {
+                ? await readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix) : undefined;
+            if (handoffMachineAdmission === null) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
@@ -2643,7 +2643,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     && (machine.installationId || machine.accountId !== actorAccountId || spendsNativeResetCredit))) {
                     // Reviewed composite effects use their already verified root;
                     // raw method policy must not reinterpret that proof as a new grant.
-                    const requiredRole = isHandoffCurrent || moveChildExecution && !deploymentArchiveChild ? 'use' as const : undefined;
+                    const requiredRole = handoffMachineAdmission || moveChildExecution && !deploymentArchiveChild ? 'use' as const : undefined;
                     // Client-supplied plugin bindings are raw Machine Action claims.
                     // Reuse the Action ingress policy in this same admission decision.
                     // The original Session host delivers its own Home-admitted root as that Action's
@@ -2664,13 +2664,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ? () => resetCreditRoot.machineId === machinePrefix
                             ? projectAdmittedExternalActionMachineFromRow(machine, resetCreditRoot, machinePrefix, resetCreditRoot.installationId)
                             : null
-                        : isHandoffCurrent && verifiedExternalAction
-                        ? () => readAdmittedExternalActionHandoffMachineInTx(db, verifiedExternalAction.binding, machinePrefix)
+                        : handoffMachineAdmission
+                        ? () => handoffMachineAdmission
                         : managedTarget?.success ? () => inReadSnapshot(tx => resolveManagedGuestActivityAdmissionInTx(tx, {
                         actorAccountId, machineId: machinePrefix, rpcMethod, target: managedTarget.data, requireOnline,
                     })) : undefined;
                     const scopedAdmission = await readScopedAdmission?.();
-                    const currentAdmission = isHandoffCurrent || resetCreditRoot ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
+                    const currentAdmission = handoffMachineAdmission || resetCreditRoot ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
                         machineId: machinePrefix, driveCallerMachineId,
                         operationRpcMethod: rpcMethod, ...requester,
                         ...(requiredRole ? { requiredRole } : actionPolicy ? { actionId: actionPolicy } : { rpcMethod }),
