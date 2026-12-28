@@ -738,22 +738,29 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const modelListeners = new Set<(snapshot: ReturnType<typeof readModels>) => void>();
   const selectedKeyCatalogConfidence = request.connectedAccounts?.some(row => row.purpose === CLAUDE_KIMI_PURPOSE)
     ? 'account_unverified' as const : undefined;
+  const withObservedEffort = (model: AgentSessionModel, value: string | null): AgentSessionModel => model.modelOptions
+    ? { ...model, modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
+      ? { ...option, currentValue: value } : option) }
+    : model;
   function readModels() {
     const binding = currentProviderBinding;
     const effort = binding ? null : observedEffort;
-    const currentReasoningEffort = binding?.connectionId && (currentModelId === null || currentModelId === binding.model.id)
-      ? { modelId: binding.model.id, providerConnectionId: binding.connectionId,
-          value: observedEffort?.modelId === binding.model.id ? observedEffort.value : null }
+    const currentBinding = binding && (currentModelId === null || currentModelId === binding.model.id) ? binding : null;
+    const boundEffort = observedEffort?.modelId === currentBinding?.model.id ? observedEffort?.value ?? null : null;
+    const currentReasoningEffort = currentBinding?.connectionId
+      ? { modelId: currentBinding.model.id, providerConnectionId: currentBinding.connectionId, value: boundEffort }
+      : undefined;
+    // A shared model publishes its running controls alongside the offered catalog.
+    const sharedModel = currentBinding?.source?.kind === 'team_resource'
+      ? models.find(model => model.id === currentBinding.model.id)
       : undefined;
     return {
       // Unbound Sessions still take their active option values from the native catalog.
-      models: effort ? models.map(model => (model.id === effort.modelId || model.extendedContextModelId === effort.modelId)
-        && model.modelOptions
-        ? { ...model, modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
-          ? { ...option, currentValue: effort.value } : option) }
-        : model) : models,
+      models: effort ? models.map(model => model.id === effort.modelId || model.extendedContextModelId === effort.modelId
+        ? withObservedEffort(model, effort.value) : model) : models,
       observedAt: 0,
       currentModelId,
+      ...(sharedModel ? { currentModel: withObservedEffort(sharedModel, boundEffort) } : {}),
       ...(currentReasoningEffort ? { currentReasoningEffort } : {}),
       ...(currentModelId === null ? {} : { currentModelEvidence: 'provider_observed' as const }),
       ...(selectedKeyCatalogConfidence ? { catalogConfidence: selectedKeyCatalogConfidence } : {}),
