@@ -49,7 +49,7 @@ describe('configured source currentness', () => {
     })).resolves.toEqual({ kind: 'current', instance });
   });
 
-  it('fails closed for a partial answer, changed generation, or duplicate active authority', async () => {
+  it('keeps partial, missing, and duplicate active authority unavailable', async () => {
     const instance = createTriageSourceV1Fixture().configuredInstance;
     const digest = deriveTriageConfiguredSourceInstanceDigestV1(instance);
     const execute = vi.fn();
@@ -66,15 +66,15 @@ describe('configured source currentness', () => {
     execute.mockResolvedValueOnce({ kind: 'read', status: 'truncated', instances: [] });
     await expect(read()).resolves.toEqual({ kind: 'unavailable' });
     execute.mockResolvedValueOnce({ kind: 'read', status: 'complete', instances: [] });
-    await expect(read()).resolves.toEqual({ kind: 'changed' });
+    await expect(read()).resolves.toEqual({ kind: 'unavailable' });
     execute.mockResolvedValueOnce({
       kind: 'read',
       status: 'complete',
       instances: [
         { v: 1, lifecycle: 'active', configured: instance },
-        { v: 1, lifecycle: 'active', configured: instance },
+        { v: 1, lifecycle: 'active', configured: { ...instance, configuration: { ...instance.configuration, token: 'other' } } },
       ],
     });
-    await expect(read()).resolves.toEqual({ kind: 'changed' });
+    await expect(read()).resolves.toEqual({ kind: 'unavailable' });
   });
 });

@@ -151,6 +151,25 @@ describe('PostgresWireTracker', () => {
         expect(executions.slice(5).every(item => item.transactionId === transactions[1]?.id)).toBe(true);
     });
 
+    it.each([
+        ['COMMIT', 'COMMIT WORK AND CHAIN', 'commit'],
+        ['ROLLBACK', 'ROLLBACK TRANSACTION AND /* continue */ CHAIN', 'rollback'],
+    ])('groups statements after %s AND CHAIN within the same Simple Query', (tag, closeSql, outcome) => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        tracker.frontend(frame('Q', 'BEGIN; SELECT 1; ' + closeSql + '; SELECT 2; COMMIT\0'));
+        tracker.backend(Buffer.concat(['BEGIN', 'SELECT 1', tag, 'SELECT 1', 'COMMIT']
+            .map(command => frame('C', command + '\0')).concat(ready())));
+
+        const executions = observations.filter(item => item.kind === 'execution');
+        const transactions = observations.filter(item => item.kind === 'transaction');
+        expect(transactions.map(item => ({ outcome: item.outcome, executionIds: item.executionIds }))).toEqual([
+            { outcome, executionIds: executions.slice(0, 3).map(item => item.id) },
+            { outcome: 'commit', executionIds: executions.slice(3).map(item => item.id) },
+        ]);
+        expect(executions.slice(3).map(item => item.transactionId)).toEqual([transactions[1]?.id, transactions[1]?.id]);
+    });
+
     it('distinguishes full and savepoint rollbacks inside a simple-query batch using the shared dialect', () => {
         const observations: WireObservation[] = []; const tracker = connected(observations);
         tracker.frontend(frame('Q', 'BEGIN; SAVEPOINT s; /* masked ; */ ROLLBACK WORK TO SAVEPOINT s; SELECT 1; COMMIT; BEGIN; SELECT 2; ROLLBACK; SELECT 3\0'));

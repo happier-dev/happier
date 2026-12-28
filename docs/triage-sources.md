@@ -634,7 +634,8 @@ pending and effective writes each batch changed rows within the Collection
 owner's row and encoded-byte limits. An unchanged settled scan writes nothing.
 Incomplete scans and absent rows never synthesize recovery. Initially resolved
 issues establish a baseline without creating an Inbox item. Each issue uses the
-same source-instance/fingerprint notice identity across transitions. The default
+same notice identity across transitions, keyed by its full entry reference and
+the watched-alert reason. The default
 investigation mode is Inbox; explicit automatic mode uses the existing qualified
 Triage configured-investigation handoff and native `alertEntry`, not a new
 Session launcher. Only an actual admitted/rejoined Event for that exact occurrence

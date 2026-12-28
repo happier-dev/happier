@@ -94,31 +94,45 @@ async function readAttemptSource(input: Readonly<{
     instance: input.source.instance,
     instanceDigest: deriveTriageConfiguredSourceInstanceDigestV1(input.source.instance),
   });
-  if (current.kind !== 'current' && current.kind !== 'retired') return current;
+  if (current.kind === 'unavailable') return current;
   return await input.isCurrent() ? current : null;
 }
 
 /** One finite scan + candidate. Admission safety, adoption and all wakes stay in the SDK. */
 export function createTriageIssueEventSourceAdapterV1(provider: TriageIssueObserverProviderV1): PluginCheckpointedEventSourceAdapterV1<TriageIssueEventSourceConfigV1, Candidate> {
+  const decode: PluginCheckpointedEventSourceAdapterV1<TriageIssueEventSourceConfigV1, Candidate>['decode'] = definition => {
+    if (definition.eventRef.pluginId !== provider.pluginId
+      || definition.eventRef.localId !== TRIAGE_ISSUE_EVENT_LOCAL_ID_V1
+      || definition.sourceContractVersion !== 1) return null;
+    const parsed = TriageIssueEventSourceConfigV1Schema.safeParse(definition.sourceConfig);
+    return parsed.success && parsed.data.instance.instance.source.pluginId === provider.pluginId
+      && parsed.data.instance.instance.source.localId === provider.sourceLocalId
+      && parsed.data.instance.instance.sourceInstanceId === definition.sourceInstanceId
+      ? parsed.data : null;
+  };
   return {
-    decode(definition) {
-      if (definition.eventRef.pluginId !== provider.pluginId
-        || definition.eventRef.localId !== TRIAGE_ISSUE_EVENT_LOCAL_ID_V1
-        || definition.sourceContractVersion !== 1) return null;
-      const parsed = TriageIssueEventSourceConfigV1Schema.safeParse(definition.sourceConfig);
-      return parsed.success && parsed.data.instance.instance.source.pluginId === provider.pluginId
-        && parsed.data.instance.instance.source.localId === provider.sourceLocalId
-        && parsed.data.instance.instance.sourceInstanceId === definition.sourceInstanceId
-        ? parsed.data : null;
+    decode,
+    sourceConfigKey(definition) {
+      const config = decode(definition);
+      return config ? deriveTriageConfiguredSourceInstanceDigestV1(config.instance) : undefined;
     },
     async observe(input) {
       const { context, source } = input;
-      const next = () => Date.now() + source.checkPeriodMs;
       const current = await readAttemptSource(input);
-      if (current?.kind !== 'current') return {
-        observations: [], complete: false, nextEligibleAt: null,
-        ...(current?.kind === 'retired' ? { status: { state: 'attention', code: 'triage_issue_source_removed' } } : {}),
-      };
+      if (current?.kind !== 'current') {
+        const code = current?.kind === 'changed' ? 'definitionStale'
+          : current?.kind === 'retired' ? 'triage_issue_source_removed' : undefined;
+        return { observations: [], complete: false, nextEligibleAt: null,
+          ...(code === undefined ? {} : { status: { state: 'attention', code } }),
+        };
+      }
+      let checkPeriodMs = source.checkPeriodMs;
+      for (const member of input.definitions) {
+        if (member === input.definition) continue;
+        const config = decode(member);
+        if (config) checkPeriodMs = Math.min(checkPeriodMs, config.checkPeriodMs);
+      }
+      const next = () => Date.now() + checkPeriodMs;
       const storage = context.services.storage.account;
       if (!storage) throw new PluginError({ code: 'triage_issue_checkpoint_unavailable', message: 'Account checkpoint storage is unavailable.' });
       const presentByFingerprint = new Map<string, Present>();
