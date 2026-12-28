@@ -4,7 +4,7 @@ import { collectDesignBlockLayer, placeDesignBlock, refreshDesignBlockInstance, 
 import { importDesignHtml } from './designMarkup.js';
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from './designParameters.js';
 import { DesignSystemV1Schema } from './designSystemV1.js';
-import { collectDesignLayerSubtree, DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, editLayers,
+import { collectDesignLayerSubtree, DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, editLayers, remapDesignLayerIds,
     type DesignWorkV1 } from './designWorkV1.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from '../render/compileDesignRenderDocument.js';
 import { duplicateDesignLayers } from '../ui/editor/designLayerCommands.js';
@@ -446,6 +446,32 @@ it.each(['agent replaced the heading', 'library replaced the text node'] as cons
     expect(refreshed.localChangesKept).toBe(1);
     expect(refreshed.droppedSlots).toEqual([]);
     expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(local.layerTree);
+});
+
+it.each(['plural with stable IDs', 'new title with fresh IDs', 'nested title with fresh IDs and a blank gap'] as const)('keeps the edited title beside the badge after a %s', scenario => {
+    const layerTree = importDesignHtml('<h1 data-design-param="title">Sale<em>Badge</em></h1>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+        parameters: [{ kind: 'text' as const, key: 'title', label: 'Title' }] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const heading = layerTree.nodes[layerTree.roots[0]!]!;
+    if (heading.kind !== 'element') throw new Error('Expected a heading');
+    const titleId = heading.children[0]!;
+    const local = editLayers(frame, [{ op: 'set_text', nodeId: `placed-${titleId}`, text: 'Launch' }], 2).frame;
+    const blankGap = scenario === 'nested title with fresh IDs and a blank gap';
+    const refreshedMarkup = blankGap
+        ? '<h1 data-design-param="title"><span>Campaign</span> <em>Badge</em></h1>'
+        : '<h1 data-design-param="title"><em>New badge</em>Campaign</h1>';
+    const latest = scenario === 'plural with stable IDs'
+        ? editLayers({ ...frame, layerTree }, [{ op: 'set_text', nodeId: titleId, text: 'Sales' }], 2).frame.layerTree
+        : remapDesignLayerIds(importDesignHtml(refreshedMarkup), i => `fresh-${i}`);
+    const refreshed = refreshDesignBlockInstance(local.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editLayers(local, refreshed.operations, 3).frame.layerTree;
+    const root = applied.nodes[applied.roots[0]!]!;
+    if (root.kind !== 'element') throw new Error('Expected a heading');
+    const direct = root.children.find(id => applied.nodes[id]?.kind === 'text')!;
+    expect.soft(applied.nodes[direct]).toEqual({ kind: 'text', text: blankGap ? ' ' : 'Launch' });
+    expect(refreshed.droppedSlots).toEqual(blankGap ? ['Title'] : []);
 });
 
 it.each(['fresh import, badge first', 'fresh import, badge last', 'stable IDs'] as const)('keeps the local title and the delimiter with %s', scenario => {

@@ -341,6 +341,12 @@ function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
     return textIds;
 }
 
+function appendedBindingText(before: string, next: string): string {
+    if (!before.trimEnd() || next.length <= before.length || !next.startsWith(before)) return '';
+    const suffix = next.slice(before.trimEnd().length);
+    return /^\s/u.test(suffix) ? suffix : '';
+}
+
 function matchReplacementBindingText(
     base: DesignLayerTreeV1, original: { elementId: string; textIds: ReadonlySet<string>; sourceId: string; before: string },
     next: DesignLayerTreeV1, replacement: { elementId: string; textIds: ReadonlySet<string> },
@@ -354,20 +360,24 @@ function matchReplacementBindingText(
     const nextElement = next.nodes[replacement.elementId];
     const direct = originalElement?.kind === 'element' && originalElement.children.includes(original.sourceId)
         && nextElement?.kind === 'element';
-    const oldIds = direct ? originalElement.children : original.textIds;
-    const nextIds = direct ? unclaimed.filter(id => nextElement.children.includes(id)) : unclaimed;
+    const oldIds = direct ? originalElement.children.filter(id => original.textIds.has(id)) : [...original.textIds];
+    const nextIds = direct ? nextElement.children.filter(id => replacement.textIds.has(id)) : [...replacement.textIds];
+    if (direct && oldIds.length === 1 && nextIds.length === 1) {
+        const nextId = nextIds[0]!;
+        const target = next.nodes[nextId];
+        if (target?.kind === 'text' && target.text.trim() && !claimedNextIds.has(nextId)) return nextId;
+    }
     // Multiple leaves need a unique matching default on both sides.
-    const matchesDefault = (candidate: string, text: string) => candidate === text || (
-        text.trimEnd().length > 0 && candidate.startsWith(text) && /^\s/u.test(candidate.slice(text.trimEnd().length))
-    );
+    const matchesDefault = (candidate: string, text: string) => candidate === text || Boolean(appendedBindingText(text, candidate));
     const candidates = nextIds.filter(id => {
+        if (claimedNextIds.has(id)) return false;
         const node = next.nodes[id];
         return node?.kind === 'text' && matchesDefault(node.text, original.before);
     });
     if (candidates.length !== 1) return;
     const candidate = next.nodes[candidates[0]!]!;
     if (candidate.kind !== 'text') return;
-    const matchingDefaults = [...oldIds].filter(id => {
+    const matchingDefaults = oldIds.filter(id => {
         const node = base.nodes[id];
         return node?.kind === 'text' && matchesDefault(candidate.text, node.text);
     });
@@ -642,8 +652,7 @@ export function refreshDesignBlockInstance(
                         droppedLocalSlots.add(key);
                         continue;
                     }
-                    const suffix = before && next.text.length > before.length && next.text.startsWith(before)
-                        ? next.text.slice(before.trimEnd().length) : '';
+                    const suffix = appendedBindingText(before, next.text);
                     keepText(key, elementId, targetId, text + (/\s$/u.test(text) ? suffix.trimStart() : suffix));
                 }
             }
