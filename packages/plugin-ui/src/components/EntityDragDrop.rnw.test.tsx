@@ -7,7 +7,10 @@ import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testS
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { DragSource } from './EntityDragDrop.js';
 
-async function source(onDropOutcome?: (outcome: import('@happier-dev/plugin-sdk').EntityDropOutcomeV1) => void) {
+async function source(
+  onDropOutcome?: (outcome: import('@happier-dev/plugin-sdk').EntityDropOutcomeV1) => void,
+  confirm?: Promise<void>,
+) {
   const context = createSurfaceContext();
   const requests: PluginUiUpdateEntityDragDropRequestV1[] = [];
   const destination: PluginUiEntityDropDestinationV1 = { targetId: 'queue', destination: { kind: 'center' },
@@ -18,6 +21,11 @@ async function source(onDropOutcome?: (outcome: import('@happier-dev/plugin-sdk'
   const hostApi = createHostApiStub(context, {
     updateEntityDragDrop: async request => {
       requests.push(request);
+      if (request.kind === 'commit' && confirm) {
+        publish?.({ current: true, phase: 'pending', admission: destination.admission, outcome: null, destinations: [destination] });
+        await confirm;
+        publish?.({ current: true, phase: 'settled', admission: destination.admission, outcome: { status: 'applied' }, destinations: [] });
+      }
       return request.kind === 'destinations' ? { accepted: true, destinations: [destination] } : { accepted: true };
     },
     watchEntityDragDrop: async (_input, listener) => { publish = listener; return { dispose() {} }; },
@@ -68,6 +76,24 @@ describe('hosted Organize grip through shared interaction', () => {
       expect(mounted.container.querySelector('[role="menu"]')).toBeNull();
       expect(document.activeElement).toBe(grip);
     } finally { mounted.unmount(); }
+  });
+
+  it('announces confirmation and removes the Drop hint while the owner is still waiting', async () => {
+    const confirmation = Promise.withResolvers<void>();
+    const { mounted, grip, requests } = await source(undefined, confirmation.promise);
+    try {
+      await key(grip, ' ');
+      expect(mounted.container.textContent).toContain('Drop');
+      await key(grip, 'Enter');
+      expect(requests.filter(request => request.kind === 'commit')).toHaveLength(1);
+      expect(mounted.container.querySelector('[role="status"]')?.textContent).toContain('Waiting to confirm');
+      expect(mounted.container.textContent).not.toContain('Drop');
+      await key(grip, 'ArrowDown');
+      expect(mounted.container.querySelector('[role="status"]')?.textContent).toContain('Waiting to confirm');
+      expect(mounted.container.textContent).not.toContain('Drop');
+      await React.act(async () => { confirmation.resolve(); });
+      expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe('');
+    } finally { confirmation.resolve(); mounted.unmount(); }
   });
 
   it('cancels a staged move without issuing an Action commit', async () => {
