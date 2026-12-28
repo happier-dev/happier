@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -8,6 +8,9 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '@happier-dev/protocol/sessions/replay-seed-budget';
 import { renderScreen as renderBaseScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -44,8 +47,8 @@ await import('@/app/(app)/settings/session/resume');
 await import('@/sync/ops/actions/defaultActionExecutor');
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 
-async function renderScreen(element: React.ReactElement) {
-    account = await createSecretSettingsTestHarness({ token: createAccountTokenForTests('account-a', { currentAccount: true }), settings: settingsParse({
+async function renderScreen(element: React.ReactElement, home?: Pick<NonNullable<Parameters<typeof createSecretSettingsTestHarness>[0]>, 'serverUrl' | 'serverIdentityId' | 'handleRequest'>) {
+    account = await createSecretSettingsTestHarness({ ...home, token: createAccountTokenForTests('account-a', { currentAccount: true }), settings: settingsParse({
         ...sessionSettingsEntryState.settingsState,
         experiments: true,
         featureToggles: { 'execution.runs': executionRunsEnabledState.enabled },
@@ -209,9 +212,9 @@ describe('Session resume settings (Replay summary runner controls)', () => {
 // "Summary + recent" without a chosen runner, or with execution runs off,
 // silently receives recent-only. The screen has to say so.
 describe('Session resume settings (summary strategy discloses its requirement)', () => {
-    async function renderResume() {
+    async function renderResume(home?: Parameters<typeof renderScreen>[1]) {
         const mod = await import('@/app/(app)/settings/session/resume');
-        return renderScreen(React.createElement(mod.default));
+        return renderScreen(React.createElement(mod.default), home);
     }
 
     // Unset means no summary: the screen asks for a runner (Auto or a model).
@@ -227,6 +230,50 @@ describe('Session resume settings (summary strategy discloses its requirement)',
         expect(screen.getTextContent()).toContain('settingsSession.replayResume.summaryRunner.requiresModelNotice');
         expect(screen.findAllByType(LlmTaskRunnerPicker).find(picker => picker.props.task === 'session_replay_summary')?.props)
             .toMatchObject({ value: null, unsetMeansAuto: false });
+    });
+
+    it('uses the reachable desktop for both runner controls when the recent laptop is offline', async () => {
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        sessionSettingsEntryState.settingsState.sessionReplayEnabled = true;
+        sessionSettingsEntryState.settingsState.sessionReplayStrategy = 'summary_plus_recent';
+        sessionSettingsEntryState.settingsState.sessionReplaySummaryRunnerV1 = { v: 1, mode: 'auto' };
+        const serverUrl = 'https://resume-runner.example.test';
+        const serverIdentityId = 'srv_resume_runner';
+        const laptop = createAnsweredMachineFixture({ id: 'recent-laptop', active: false, activeAt: 1 });
+        const desktop = createAnsweredMachineFixture({ id: 'online-desktop', active: true, activeAt: Date.now() });
+        const runnerRequests: unknown[] = [];
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'account-a',
+            machineId: desktop.id, actionId: 'agents.models.list', tokenEpoch: 0,
+            execute(input) {
+                runnerRequests.push(input);
+                return { items: [], llmTaskRunner: { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_ready_agent' } };
+            } });
+        const transport: string[] = [];
+        const screen = await renderResume({ serverUrl, serverIdentityId,
+            async handleRequest(path, init) {
+                const url = new URL(path, serverUrl);
+                const response = await boundary.handle(url, init);
+                if (url.pathname.startsWith('/v1/actions/agents.models.list') || url.pathname.startsWith('/v1/machines')) {
+                    transport.push(`${url.pathname} ${response?.status ?? 'unhandled'}`);
+                }
+                return response;
+            } });
+        const { serverId } = account!.scope;
+        await act(async () => {
+            storage.getState().applyMachines([laptop, desktop], true,
+                { sourceServerId: serverId, sourceAccountId: account!.scope.accountId });
+            storage.getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: laptop.id, path: '/recent' }] });
+        });
+
+        const pickers = screen.findAllByType(LlmTaskRunnerPicker);
+        expect(pickers.find(picker => picker.props.task === 'session_replay_summary')?.props)
+            .toMatchObject({ machineId: desktop.id, serverId, value: { mode: 'auto' } });
+        expect(pickers.find(picker => picker.props.task === 'side_question')?.props)
+            .toMatchObject({ machineId: desktop.id, serverId });
+        await waitForHomeGovernance(() => expect(runnerRequests, transport.join(', ')).toContainEqual(expect.objectContaining({
+            purpose: 'llm_task_runner', task: 'session_replay_summary', machineId: desktop.id,
+            choice: expect.objectContaining({ mode: 'auto' }),
+        })));
     });
 
     it('counts an explicit Auto choice as a configured summary runner', async () => {
