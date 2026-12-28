@@ -327,8 +327,8 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
         expect(hook.getCurrent().error).toBeNull();
         expect(hook.getCurrent().items).toContainEqual(expect.objectContaining({ itemId: 'sample.plugin', version: '1.2.3' }));
-        // One UI memo admission and the public protocol's existing two input validations.
-        expect.soft(inputParses).toHaveBeenCalledTimes(3);
+        // One UI memo admission and one input validation at the public protocol boundary.
+        expect.soft(inputParses).toHaveBeenCalledTimes(2);
         // The public protocol owner validates output; same-process consumers project it.
         expect.soft(outputParses).toHaveBeenCalledTimes(1);
 
@@ -657,12 +657,17 @@ describe('registry item last-known reads through the Account and HTTP owners', (
     });
     it.each(['skills', 'mcpHome', 'mcpEmpty'] as const)('keeps %s hook order stable through empty-Account readiness, hidden layout and phone resize', async home => {
         await setupHome(`empty-hook-order-${home}`);
+        const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+        const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+        const environment = projectHappierUiEnvironment(createPluginSurfaceContextFixture());
         const errors = vi.spyOn(console, 'error');
         onTestFinished(() => { platform.width = 1440; errors.mockRestore(); });
         function SkillsHome() { return <SkillsHomepage library={useSkillsLibrary()} />; }
-        const tree = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
-            {home === 'skills' ? <SkillsHome /> : home === 'mcpHome' ? <McpServersHome /> : <McpServersEmpty />}
-        </PluginSurfaceFocusEligibilityProvider>;
+        const tree = (presented: boolean) => <HappierUiEnvironmentProvider environment={environment}>
+            <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+                {home === 'skills' ? <SkillsHome /> : home === 'mcpHome' ? <McpServersHome /> : <McpServersEmpty />}
+            </PluginSurfaceFocusEligibilityProvider>
+        </HappierUiEnvironmentProvider>;
         const screen = await renderScreen(tree(false));
         await flushHookEffects();
         await screen.update(tree(true));
