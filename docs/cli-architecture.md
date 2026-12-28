@@ -3562,6 +3562,13 @@ stdin. The adapter and the live Machine system-task runner consume one tunnel ta
 whose handlers call the local daemon control client and supervisor. hsetup preserves
 the task's data and typed failures; it does not implement tunnel lifecycle or
 maintain another list of kind strings. Electron and Tauri share this hsetup path.
+For Connect with a saved SSH key, an explicit device identity file takes
+precedence. Otherwise hsetup uses the SSH maintenance key-file helper and
+removes its temporary identity after the delegated operation settles. The
+installed CLI receives the ordinary identity file path on stdin. The supervisor
+can reuse a healthy tunnel for the saved host across temporary identity paths.
+A surviving tunnel recorded under its previous key remains listed and can be
+stopped by that key.
 
 The delegated `daemon system-task` process follows the task's operation lifetime
 and explicit cancellation, including CLI startup. The generic local-command

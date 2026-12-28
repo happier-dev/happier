@@ -138,9 +138,10 @@ export async function connectRemoteHostFromDevice(input: TaskAdmission & Readonl
         return { status: 'connected' };
     }
     if (input.runner.mode !== 'tauri') return { status: 'unavailable', reason: 'remote_host_connection_unavailable' };
-    return startAdmittedRemoteHostSystemTask(input, buildSshTunnelEnsureSystemTaskSpec(buildSshTunnelEnsureRequestFromRemoteHostConfig({
-        ...input, serverId: input.serverId,
-    })));
+    const request = buildSshTunnelEnsureRequestFromRemoteHostConfig(input);
+    return startAdmittedRemoteHostSystemTask(
+        input, buildSshTunnelEnsureSystemTaskSpec(request, input.config.identityPrivateKey),
+    );
 }
 
 /** This target is transient task input, never a durable catalog or Action observation. */

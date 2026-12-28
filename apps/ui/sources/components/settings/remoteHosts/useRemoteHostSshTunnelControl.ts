@@ -4,7 +4,9 @@ import type { SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
 
 import { getDefaultSystemTaskRunner, useSystemTaskSnapshot } from '@/components/systemTasks';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
-import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
+import { isSystemTaskBridgeUnavailableError } from '@/components/systemTasks/systemTaskStartError';
+import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -24,14 +26,6 @@ function readSshTunnelList(result: SystemTaskResult | null): readonly SshTunnelS
     return parsed.data.tunnels;
 }
 
-function readErrorMessage(result: SystemTaskResult | null): string | null {
-    if (!result || result.ok) {
-        return null;
-    }
-    const message = typeof result.error?.message === 'string' ? result.error.message.trim() : '';
-    return message || null;
-}
-
 export function useRemoteHostSshTunnelControl(options: Readonly<{
     runner?: SystemTaskRunner;
 }> = {}) {
@@ -45,7 +39,7 @@ export function useRemoteHostSshTunnelControl(options: Readonly<{
     const [listTaskId, setListTaskId] = React.useState<string | null>(null);
     const [stopTaskId, setStopTaskId] = React.useState<string | null>(null);
     const [tunnels, setTunnels] = React.useState<readonly SshTunnelSnapshot[]>([]);
-    const [lastErrorMessage, setLastErrorMessage] = React.useState<string | null>(null);
+    const [stopErrorMessage, setStopErrorMessage] = React.useState<string | null>(null);
     const autoRefreshRequestedRef = React.useRef(false);
     const handledStopTaskIdRef = React.useRef<string | null>(null);
 
@@ -64,17 +58,11 @@ export function useRemoteHostSshTunnelControl(options: Readonly<{
             if (!execution.isCurrent()) return null;
             const taskId = result.taskId;
             setBridgeUnavailable(false);
-            setLastErrorMessage(null);
             setListTaskId(taskId);
             return taskId;
         } catch (error) {
             if (!execution.isCurrent()) return null;
-            const message = readSystemTaskStartErrorMessage(error);
-            const unavailable = isSystemTaskBridgeUnavailableError(error);
-            setBridgeUnavailable(unavailable);
-            setLastErrorMessage(unavailable
-                ? t('settings.systemTaskBridgeUnavailable')
-                : (message ?? t('settings.systemTaskStartFailed')));
+            setBridgeUnavailable(isSystemTaskBridgeUnavailableError(error));
             return null;
         }
     }, [isUnavailable, execution.execute, execution.isCurrent]);
@@ -84,27 +72,32 @@ export function useRemoteHostSshTunnelControl(options: Readonly<{
             return null;
         }
         try {
-            const response = await execution.execute('remote_hosts.tunnel.stop', { target: { kind: 'desktop', tunnelKey } });
-            if (!response.ok) throw new Error(response.error);
+            const response = await execution.executeForPresentation('remote_hosts.tunnel.stop', { target: { kind: 'desktop', tunnelKey } });
+            if (!response) return null;
+            if (!response.ok) {
+                if (isSystemTaskBridgeUnavailableError(response.error)) throw new Error(response.error);
+                setStopErrorMessage(resolveActionExecutionErrorMessage(response, t('settings.systemTaskStartFailed'), { closedCodesOnly: true }));
+                return null;
+            }
             const result = REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1['remote_hosts.tunnel.stop'].parse(response.result);
             if (result.status !== 'task_started') throw new Error(result.status === 'unavailable' ? result.reason : result.status);
             if (!execution.isCurrent()) return null;
             const taskId = result.taskId;
             setBridgeUnavailable(false);
-            setLastErrorMessage(null);
+            setStopErrorMessage(null);
             setStopTaskId(taskId);
             handledStopTaskIdRef.current = null;
             return taskId;
         } catch (error) {
-            const message = readSystemTaskStartErrorMessage(error);
+            if (!execution.isCurrent()) return null;
             const unavailable = isSystemTaskBridgeUnavailableError(error);
             setBridgeUnavailable(unavailable);
-            setLastErrorMessage(unavailable
+            setStopErrorMessage(unavailable
                 ? t('settings.systemTaskBridgeUnavailable')
-                : (message ?? t('settings.systemTaskStartFailed')));
+                : t('settings.systemTaskStartFailed'));
             return null;
         }
-    }, [isUnavailable, execution.execute, execution.isCurrent]);
+    }, [isUnavailable, execution.executeForPresentation, execution.isCurrent]);
 
     React.useEffect(() => {
         if (isUnavailable || !execution.ready) {
@@ -121,13 +114,6 @@ export function useRemoteHostSshTunnelControl(options: Readonly<{
         const nextTunnels = readSshTunnelList(listSnapshot?.result ?? null);
         if (nextTunnels) {
             setTunnels(nextTunnels);
-            setLastErrorMessage(null);
-            return;
-        }
-
-        const errorMessage = readErrorMessage(listSnapshot?.result ?? null);
-        if (errorMessage) {
-            setLastErrorMessage(errorMessage);
         }
     }, [listSnapshot]);
 
@@ -138,7 +124,8 @@ export function useRemoteHostSshTunnelControl(options: Readonly<{
 
         handledStopTaskIdRef.current = stopSnapshot.taskId;
         if (!stopSnapshot.result.ok) {
-            setLastErrorMessage(readErrorMessage(stopSnapshot.result));
+            setStopErrorMessage(resolveSystemTaskFailureMessage({ code: stopSnapshot.result.error.code })
+                ?? t('errors.operationFailed'));
             return;
         }
 
@@ -153,7 +140,7 @@ export function useRemoteHostSshTunnelControl(options: Readonly<{
     return {
         activeTaskSnapshot,
         isUnavailable,
-        lastErrorMessage,
+        stopErrorMessage,
         refreshTunnels,
         stopTunnel,
         tunnels,

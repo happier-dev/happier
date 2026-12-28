@@ -13,7 +13,7 @@ function personalHomeCopy(key: string, fallback: string): string {
 /** Presents human decisions; the runner owns response delivery and task lifetime. */
 export async function answerSshSystemTaskPrompt(
     prompt: SystemTaskPromptEnvelope,
-    options: Readonly<{ isCurrent: () => boolean; cancel: () => Promise<void>; supportsRememberHostKey?: boolean }>,
+    options: Readonly<{ isCurrent: () => boolean; cancel: () => Promise<void>; supportsRememberHostKey?: boolean; hostName?: string }>,
 ): Promise<unknown> {
     const { isCurrent } = options;
     if (!isCurrent()) return undefined;
@@ -102,7 +102,8 @@ export async function answerSshSystemTaskPrompt(
     }
 
     if (prompt.kind === 'ssh.password') {
-        const password = await Modal.prompt(prompt.message || t('settings.remoteHostsPasswordRequiredTitle'), undefined, {
+        const title = prompt.message || t('settings.remoteHostsPasswordRequiredTitle');
+        const password = await Modal.prompt(options.hostName ? `${title} · ${options.hostName}` : title, undefined, {
             inputType: 'secure-text', confirmText: t('common.continue'), cancelText: t('common.cancel'),
         });
         if (!isCurrent()) return undefined;
@@ -137,6 +138,7 @@ export function createSshSystemTaskPromptContinuation(
     runner: SystemTaskRunner,
     taskId: string,
     isCurrent: () => boolean = () => true,
+    hostName?: string,
 ): SystemTaskPromptContinuation {
     return (prompt) => {
         const signature = getSystemTaskPromptSignature(prompt);
@@ -149,6 +151,7 @@ export function createSshSystemTaskPromptContinuation(
                 return latestPrompt !== null && getSystemTaskPromptSignature(latestPrompt) === signature;
             },
             cancel: () => runner.cancel(taskId),
+            hostName,
         });
     };
 }

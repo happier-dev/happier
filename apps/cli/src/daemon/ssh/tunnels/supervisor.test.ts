@@ -169,6 +169,44 @@ describe('createSshTunnelSupervisor', () => {
     expect(second.tunnelKey).toBe(first.tunnelKey);
   });
 
+  it('reuses a saved host tunnel across different temporary key paths', async () => {
+    const { createSshTunnelSupervisor } = await import('./supervisor');
+    const registry = createRegistry();
+    const openForward = vi.fn(async () => ({
+      localPort: 49152,
+      remoteHost: '127.0.0.1',
+      remotePort: 8787,
+      controlPath: '/tmp/control.sock',
+      close: vi.fn(),
+    }));
+    let lease = 0;
+    const supervisor = createSshTunnelSupervisor({
+      registry,
+      openForward,
+      allocateLocalPort: async () => 49152,
+      isLocalPortAvailable: async () => true,
+      probeUrl: async () => ({ state: 'healthy', checkedAt: '2026-05-06T00:00:00.000Z' }),
+      nextLeaseId: () => `lease-${++lease}`,
+    });
+    const request = createRequest();
+    const first = await supervisor.ensureTunnel({
+      ...request,
+      ssh: { ...request.ssh, auth: 'keyfile', identityFile: '/tmp/first/key' },
+    });
+    const second = await supervisor.ensureTunnel({
+      ...request,
+      ssh: { ...request.ssh, auth: 'keyfile', identityFile: '/tmp/second/key' },
+    });
+
+    expect(openForward).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      auth: { mode: 'keyFile', privateKeyPath: '/tmp/first/key' },
+    }));
+    expect(second.tunnelKey).toBe(first.tunnelKey);
+    expect(second.leaseId).not.toBe(first.leaseId);
+    expect(await supervisor.listTunnels()).toEqual([expect.objectContaining({ tunnelKey: first.tunnelKey, leaseCount: 2 })]);
+    expect(await registry.read()).toHaveLength(1);
+  });
+
   it('reuses an existing tunnel when forwarded URL reaches an authenticated server', async () => {
     const mod = await loadModule();
     expect(mod?.createSshTunnelSupervisor).toEqual(expect.any(Function));
@@ -419,12 +457,13 @@ describe('createSshTunnelSupervisor', () => {
     expect(registry.write).toHaveBeenLastCalledWith([liveOwnedEntry]);
   });
 
-  it('closes adopted restart entries through their persisted control path on stop', async () => {
+  it('lists and stops an adopted tunnel stored under its former identity-file key', async () => {
     const mod = await loadModule();
     expect(mod?.createSshTunnelSupervisor).toEqual(expect.any(Function));
 
+    // This is the stored key for remote-1 with /tmp/first/key before the path was omitted.
     const entry: SshTunnelRegistryEntry = {
-      tunnelKey: 'ssh-tunnel:adopted',
+      tunnelKey: 'ssh-tunnel:668f04a4e932a9739f9bd5a83d2ad83182f47f6b105c01ff6f59d6a44cb4b24f',
       controlPath: '/tmp/adopted.sock',
       localPort: 49152,
       remoteHost: '127.0.0.1',
@@ -452,7 +491,10 @@ describe('createSshTunnelSupervisor', () => {
     const supervisor = mod!.createSshTunnelSupervisor(deps);
 
     await supervisor.adoptPersistedTunnels();
-    await supervisor.stopTunnel('ssh-tunnel:adopted');
+    const listed = await supervisor.listTunnels();
+    expect(listed).toEqual([expect.objectContaining({ tunnelKey: entry.tunnelKey, remoteHostId: entry.remoteHostId })]);
+    await supervisor.stopTunnel(entry.tunnelKey);
+    expect(await supervisor.listTunnels()).toEqual([]);
 
     expect(closeForward).toHaveBeenCalledWith(expect.objectContaining({
       controlPath: '/tmp/adopted.sock',

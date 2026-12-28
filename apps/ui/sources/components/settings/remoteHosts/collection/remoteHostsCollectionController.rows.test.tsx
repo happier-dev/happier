@@ -595,7 +595,7 @@ it('offers adding a host in words in the phone page menu, which mounts outside t
   resetRemoteHostCatalogSnapshotsForTests();
 });
 
-it('does not land an unavailable or partial catalog as a verified empty collection', async () => {
+it('offers retry on unresolved catalog pages and reserves missing for a complete catalog', async () => {
   const serverId = await home.addHome({ name: 'Unavailable Home', serverUrl: 'https://remote-host-availability.test', accountId: 'account' });
   const scope = { serverId, accountId: 'account' };
   const host = { id: 'available-row', name: 'Available row', createdAt: 1, updatedAt: 2, lastUsedAt: null,
@@ -614,25 +614,35 @@ it('does not land an unavailable or partial catalog as a verified empty collecti
   function LandingCollection() {
     const controller = useRemoteHostsCollectionController({ availability: 'available', runner: getDefaultSystemTaskRunner(),
       secretMaterialAllowed: false, remoteSshMachineSetupAllowed: false, nativeSshTransportAllowed: false, supportsWholeRowPress: false });
-    return <RemoteHostsCollectionProvider value={controller}><RemoteHostsSettingsIndex /></RemoteHostsCollectionProvider>;
+    return <RemoteHostsCollectionProvider value={controller}>
+      <RemoteHostsSettingsIndex />
+      <RemoteHostPage hostId="unknown-host" />
+      {controller.hosts.some(row => row.id === host.id) ? <RemoteHostPage hostId={host.id} /> : null}
+    </RemoteHostsCollectionProvider>;
   }
   const screen = await renderInCollectionLayout(<LandingCollection />, 'split');
   try {
     // Redirect is the genuine Expo SDK boundary installed above, not a mocked
     // collection decision: no navigation intent is valid while rows are unknown.
     expect(screen.root.findAllByType('Redirect')).toHaveLength(0);
+    expect(screen.findByTestId('settings.remoteHosts.landing.catalog-action')).toBeTruthy();
+    expect(screen.findByTestId('settings.remoteHosts.host.catalog-action')).toBeTruthy();
     home.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: { status: 'present', revision: 4,
       content: { t: 'plain', v: { v: 1, hosts: [host, { id: 'unreadable-row' }] } } } });
-    await act(async () => { await refreshRemoteHostCatalog(scope); });
-    expect(getRemoteHostCatalogSnapshot(scope)?.catalog.status).toBe('partial');
+    await screen.pressByTestIdAsync('settings.remoteHosts.landing.catalog-action');
+    await vi.waitFor(() => expect(getRemoteHostCatalogSnapshot(scope)?.catalog.status).toBe('partial'));
     expect(getRemoteHostCatalogSnapshot(scope)?.data?.map(row => row.id)).toEqual([host.id]);
     expect(screen.root.findAllByType('Redirect')).toHaveLength(0);
+    expect(screen.findByTestId('settings.remoteHosts.host.catalog-action')).toBeTruthy();
+    expect(screen.findByTestId('remote-host-form-name')).toBeTruthy();
     home.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: { status: 'present', revision: 5,
       content: { t: 'plain', v: { v: 1, hosts: [] } } } });
-    await act(async () => { await refreshRemoteHostCatalog(scope); });
+    await screen.pressByTestIdAsync('settings.remoteHosts.host.catalog-action');
     await vi.waitFor(() => { expect(getRemoteHostCatalogSnapshot(scope)?.stale).toBe(false); });
     expect(getRemoteHostCatalogSnapshot(scope)?.catalog.status).toBe('ready');
     expect(screen.root.findByType('Redirect').props.href).toBe('/settings/remote-hosts/new');
+    expect(screen.findByTestId('settings.remoteHosts.host.header')).toBeTruthy();
+    expect(screen.findByTestId('settings.remoteHosts.host.catalog-action')).toBeFalsy();
   } finally {
     await screen.unmount();
     resetRemoteHostCatalogEngineForTests();

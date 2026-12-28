@@ -67,6 +67,11 @@ describe('deriveSshTunnelKey', () => {
     const baseline = mod!.deriveSshTunnelKey(baseRequest);
 
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, remoteHostId: 'remote-host-2' })).not.toBe(baseline);
+    const unscoped = { ...baseRequest, remoteHostId: undefined };
+    expect(mod!.deriveSshTunnelKey({
+      ...unscoped,
+      ssh: { ...unscoped.ssh, identityFile: '/another/key' },
+    })).not.toBe(mod!.deriveSshTunnelKey(unscoped));
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, remoteHost: '10.0.0.5' })).not.toBe(baseline);
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, remotePort: 9999 })).not.toBe(baseline);
     expect(mod!.deriveSshTunnelKey({ ...baseRequest, purpose: 'diagnostic' })).not.toBe(baseline);

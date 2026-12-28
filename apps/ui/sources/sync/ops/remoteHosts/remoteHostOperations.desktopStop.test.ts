@@ -98,7 +98,7 @@ async function mountDesktopTunnelControl(fixtureId: string, policy: unknown) {
     return { hook, serverId };
 }
 
-it('admits initial and explicit desktop tunnel Refresh through the disabled list Action', async () => {
+it('keeps initial and explicit desktop tunnel Refresh behind the disabled list Action', async () => {
     const specs: unknown[] = [];
     vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'tauri');
     installDesktopOsBoundary(async (command, args) => {
@@ -116,7 +116,7 @@ it('admits initial and explicit desktop tunnel Refresh through the disabled list
         expect(specs).toEqual([]);
         await act(async () => { expect(await hook.getCurrent().refreshTunnels()).toBeNull(); });
         expect(specs).toEqual([]);
-        expect(hook.getCurrent().lastErrorMessage).toMatch(/disabled/);
+        expect(hook.getCurrent().stopErrorMessage).toBeNull();
     } finally { await hook.unmount(); }
 });
 
@@ -168,10 +168,8 @@ it('keeps desktop tunnel inventory behind an explicit Ask-first list Action', as
         await act(async () => { await home.requireUiApproval(serverId, 'remote_hosts.tunnel.list'); });
         const question = holdNativeConfirmation();
         await act(async () => { refresh = hook.getCurrent().refreshTunnels(); });
-        expect(hook.getCurrent().lastErrorMessage).toBeNull();
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(hook.getCurrent().lastErrorMessage).toBeNull();
             expect(question.presented).toHaveLength(1);
         });
         // The person's own press asks in place: nothing is listed and nothing waits in the Inbox.
@@ -202,7 +200,6 @@ it('keeps successful desktop listing and refuses a Refresh whose Account retires
     });
     const { hook, serverId } = await mountDesktopTunnelControl('retirement', { v: 1 });
     try {
-        expect(hook.getCurrent().lastErrorMessage).toBeNull();
         await waitForHomeGovernance(() => expect(specs).toEqual([{ protocolVersion: 1, kind: 'daemon.sshTunnel.list.v1', params: {} }]));
         holdRefresh = true;
         let refresh: Promise<string | null> | undefined;
@@ -212,7 +209,6 @@ it('keeps successful desktop listing and refuses a Refresh whose Account retires
         held.resolve();
         await act(async () => { expect(await refresh).toBeNull(); });
         expect(specs).toHaveLength(2);
-        expect(hook.getCurrent().lastErrorMessage).toBeNull();
     } finally { await hook.unmount(); }
 });
 
@@ -312,7 +308,7 @@ it('preserves desktop bridge failure settlement through mounted Action admission
         await waitForHomeGovernance(() => expect(stopAttempted).toBe(true));
         await act(async () => { await stopped; });
         expect(hook.getCurrent().isUnavailable).toBe(true);
-        expect(hook.getCurrent().lastErrorMessage).toBe(t('settings.systemTaskBridgeUnavailable'));
+        expect(hook.getCurrent().stopErrorMessage).toBe(t('settings.systemTaskBridgeUnavailable'));
     } finally { await hook.unmount(); }
 });
 
