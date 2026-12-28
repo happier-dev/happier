@@ -12,6 +12,8 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import { HomePlanet } from '@/components/atmosphere/HomePlanet';
+import { useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { LaunchCurtain } from '@/components/appShell/workspace/AppLaunchState';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -437,6 +439,50 @@ async function lay(screen: Awaited<ReturnType<typeof renderHome>>, places: Reado
 }
 
 describe('HomeHub', () => {
+    it('uncovers Retry after a cold Home layout read fails and opens the Account layout', async () => {
+        settings.layout = { order: ['attention', 'automations', 'start'], hidden: ['setup'] };
+        const firstRead = createDeferred<Response>();
+        let layoutReads = 0;
+        const launch = startTestLaunchCurtain();
+        let screen: Awaited<ReturnType<typeof renderHome>> | undefined;
+        function LaunchSurface({ children }: React.PropsWithChildren) {
+            const mounted = useLaunchDestinationBodyMounted();
+            return <>{children}<LaunchCurtain />{React.createElement('LaunchBody', { mounted })}</>;
+        }
+        try {
+            const home = await renderHome(async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
+                if (bootstrap) return bootstrap;
+                if (path === `/v1/artifacts/${artifact.artifactId}` && ++layoutReads === 1) return firstRead.promise;
+                return artifact.request(input, init);
+            }, 'stored', LaunchSurface);
+            screen = home;
+            await vi.waitFor(() => expect(layoutReads).toBe(1));
+            const launchBodyMounted = () => home.findAllByType('LaunchBody')[0]?.props.mounted;
+            await act(async () => launch.releaseShell());
+            await launch.paint();
+            expect(home.findByTestId('launch-curtain')).not.toBeNull();
+            expect(launchBodyMounted()).toBe(false);
+
+            await act(async () => firstRead.resolve(Response.json({ invalid: 'artifact response' })));
+            await vi.waitFor(() => expect(home.findByTestId('home-hub.layout.retry')).not.toBeNull());
+            await launch.paint();
+            expect(home.findByTestId('launch-curtain')).toBeNull();
+            expect(launchBodyMounted()).toBe(true);
+            expect(home.findByTestId('home-hero')).toBeNull();
+            expect(shownSections(home.getTextContent())).toEqual([]);
+
+            await home.pressByTestIdAsync('home-hub.layout.retry');
+            await vi.waitFor(() => expect(shownSections(home.getTextContent())).toEqual(['attention', 'automations', 'start']));
+            expect(home.findByTestId('home-hub.layout.retry')).toBeNull();
+            expect(holdsText(home.findByTestId('home-hero')!, 'section:start')).toBe(false);
+        } finally {
+            await screen?.unmount();
+            launch.dispose();
+        }
+    });
+
     it('mounts the live Home planet only after the launch curtain has left', async () => {
         settings.measureAtmosphere = true;
         settings.viewport = { width: 1100, height: 900 };
@@ -941,28 +987,6 @@ describe('HomeHub', () => {
         expect(widgets.composerSuggestions.at(-1)).toBe('none');
         // appFirst.homeOpen: nothing on Home asks a machine (there is none to ask).
         expect(rpc).toHaveBeenCalledTimes(0);
-    });
-
-    it('keeps the default composer hidden after an initial layout read failure and retries the Account layout', async () => {
-        settings.layout = { order: ['attention', 'automations', 'start'], hidden: ['setup'] };
-        let failRead = true;
-        const screen = await renderHome(async (input, init) => {
-            // Keep this Home reachable: a bootstrap failure would replace the layout error with
-            // the canonical Home-unreachable page, before this case can exercise layout recovery.
-            const bootstrap = createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init);
-            if (bootstrap) return bootstrap;
-            if (failRead && new URL(String(input)).pathname === `/v1/artifacts/${artifact.artifactId}`) {
-                return Response.json({ invalid: 'artifact response' });
-            }
-            return artifact.request(input, init);
-        });
-        await vi.waitFor(() => expect(screen.findByTestId('home-hub.layout.error')).not.toBeNull());
-        expect(screen.findByTestId('home-hero')).toBeNull();
-        expect(shownSections(screen.getTextContent())).toEqual([]);
-        failRead = false;
-        await screen.pressByTestIdAsync('home-hub.layout.retry');
-        await vi.waitFor(() => expect(shownSections(screen.getTextContent())).toEqual(['attention', 'automations', 'start']));
-        expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(false);
     });
 
     it('shows the Account\'s sections in its order, never hiding "Start a session" or "Needs your attention"', async () => {

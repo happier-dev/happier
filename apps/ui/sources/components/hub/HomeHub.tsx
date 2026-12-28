@@ -627,6 +627,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         height: homePlanetDrawnHeight(heroFrame.pane.height, planetFadeTo !== undefined
             ? { to: planetFadeTo } : undefined) }), [heroFrame.pane.height, heroFrame.pane.width, planetFadeTo]);
     const homeLoading = waitsForGuidance || (!layout.hasSnapshot && layout.status === 'loading');
+    const layoutRecovery = !homeLoading && !layout.hasSnapshot;
     const homeCovered = usePersonalHomeBootstrapCovered();
     const [homePlanetDrawn, setHomePlanetDrawn] = React.useState(false);
     const onHomePlanetDrawn = React.useCallback(() => setHomePlanetDrawn(true), []);
@@ -648,7 +649,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const readyForArrival = !layoutPending && arrivalPresented && !arrivalMotionPending && firstArrival === null && !homeUnavailable && !homeLoading
         && layout.hasSnapshot && (!arriving || heroPlaced);
     // A Home that cannot be reached, or cannot open its layout, says so on its own page with Retry.
-    const arrivalStopped = arriving && arrivalPresented && (homeUnavailable || (!homeLoading && !layout.hasSnapshot));
+    const arrivalStopped = arriving && arrivalPresented && (homeUnavailable || layoutRecovery);
     React.useEffect(() => { if (arrivalStopped) moveHomeArrival(null); }, [arrivalStopped]);
     const present = React.useCallback(() => presentReadyHome(arrivalPlanet.current), []);
     React.useLayoutEffect(() => {
@@ -670,7 +671,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         layer: planetGeometry ? planetGlyphLayer({ geometry: planetGeometry, intensity: planetIntensity, digits: planetDigits, soft: phone,
             fade: planetFadeFrom !== undefined && planetFadeTo !== undefined ? { from: planetFadeFrom, to: planetFadeTo } : undefined }) : null,
     }), [guidance.kind, heroActive, phone, planetDigits, planetFadeFrom, planetFadeTo, planetGeometry, planetIntensity, planetPane, planetSource]);
-    // The presented Home holds the curtain until it arrives or reports it cannot be reached.
+    // The presented Home releases the curtain when it has a usable frame or a visible Retry.
     const homeArrived = React.useSyncExternalStore(subscribeHomeArrival, isHomeArrivalSettled, isHomeArrivalSettled);
     const belowHeroTop = heroFrame.hero?.nextTop;
     const readBelowHeroVisible = React.useCallback(() => belowHeroTop != null
@@ -685,8 +686,9 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     React.useLayoutEffect(() => {
         if (hubShown && layout.hasSnapshot && showBelowHeroSections) setBelowHeroSectionsAdmitted(true);
     }, [hubShown, layout.hasSnapshot, showBelowHeroSections]);
-    useLaunchCurtainHold(arrivalPresented && !arriving && !homeUnavailable && !homeArrived && !warmFrame);
-    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || arriving || homeUnavailable || homeArrived || warmFrame), launchPathname);
+    const launchBodyReady = homeUnavailable || layoutRecovery || homeArrived || warmFrame;
+    useLaunchCurtainHold(arrivalPresented && !arriving && !launchBodyReady);
+    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || arriving || launchBodyReady), launchPathname);
     const homeReport = React.useMemo(() => ({ waiting: homeLoading, target: momentTarget, drawn: homePlanetDrawn }),
         [homeLoading, homePlanetDrawn, momentTarget]);
     const loadingMoment = useHomeLoadingMoment({
@@ -807,7 +809,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             </HomeReachabilityGate>
         );
     }
-    if (!layout.hasSnapshot) {
+    if (layoutRecovery) {
         return framed(<HomeReachabilityGate variant="pane">
             <ItemList testID="home-hub.layout.unavailable">
                 <SurfaceStateCard testID="home-hub.layout.error" kind="error"
