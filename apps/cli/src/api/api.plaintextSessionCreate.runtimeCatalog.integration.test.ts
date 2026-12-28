@@ -889,6 +889,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     type BirthBody = {
+      preparedFinalSessionId: string;
       dataEncryptionKey: string;
       ownerRecipientContentPublicKeyFingerprint?: string;
       sharedMetadata: { ciphertext: string };
@@ -904,17 +905,18 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
         expect(proof && verifyMachineInstallationProof({ proof: proof.proof, publicKey: keys.publicKey,
           payload: buildManagedSessionBirthProofPayloadV1({ accountId, machineId, installationId, body }) })).toBe(true);
         return { data: { created: true, session: {
-          id: 'managed-session', seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+          id: body.preparedFinalSessionId, seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
           metadataLayoutVersion: 1, metadataVersion: 1, encryptionMode: 'e2ee', agentState: null, agentStateVersion: 0,
           dataEncryptionKey: body.dataEncryptionKey, createdAt: 1, updatedAt: 1,
         } } };
       });
       const created = await api.getOrCreateSession({ tag, metadata, state: null, localBirthMachineId: machineId });
-      expect(created).toMatchObject({ id: 'managed-session', encryptionMode: 'e2ee' });
-      if (created?.encryptionMode !== 'e2ee') throw new Error('Expected the committed encrypted Session');
       const body: BirthBody = mockPost.mock.calls[0]![1];
+      expect(body.preparedFinalSessionId).toBeTruthy();
+      expect(created).toMatchObject({ id: body.preparedFinalSessionId, encryptionMode: 'e2ee' });
+      if (created?.encryptionMode !== 'e2ee') throw new Error('Expected the committed encrypted Session');
       const session = {
-        id: 'managed-session', seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+        id: body.preparedFinalSessionId, seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
         metadataLayoutVersion: 1, metadataVersion: 1, encryptionMode: 'e2ee' as const, agentState: null,
         agentStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey, createdAt: 1, updatedAt: 1,
       };

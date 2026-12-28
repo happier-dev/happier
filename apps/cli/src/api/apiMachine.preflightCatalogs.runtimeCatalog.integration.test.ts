@@ -32,6 +32,7 @@ import { ApiMachineClient } from './apiMachine';
 import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createPreflightCatalogCleanupScope } from '@/capabilities/probes/preflightCatalogCleanupScope';
+import { logger } from '@/ui/logger';
 import { generateConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialization/identity';
 import { materializeSamplePluginFixture, SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
@@ -359,9 +360,17 @@ describe('final machine native catalog scope admission', () => {
     await waitForBoundary(entered, outcome);
     const attempt = heldAttemptRoots[0]!;
     filesystemBoundary.rejectedRemoval = attempt;
-    controller.abort();
-    await expect(cleanupScope.dispose()).rejects.toBeInstanceOf(AggregateError);
-    expect(existsSync(attempt)).toBe(true);
+    const reportCleanupFailure = vi.spyOn(logger, 'warnLocalFile');
+    try {
+      controller.abort();
+      await cleanupScope.dispose();
+      expect(reportCleanupFailure).toHaveBeenCalledWith(
+        expect.stringContaining('Retained catalog cleanup failed'), { count: 1 },
+      );
+      expect(existsSync(attempt)).toBe(true);
+    } finally {
+      reportCleanupFailure.mockRestore();
+    }
     filesystemBoundary.rejectedRemoval = undefined;
     releaseCredentialRead?.();
     expect(await outcome).toBeInstanceOf(Error);
