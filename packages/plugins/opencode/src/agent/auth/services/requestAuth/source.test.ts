@@ -153,7 +153,9 @@ describe('OpenCode request-auth plugin source', () => {
     expect(headers.get('x-api-key')).toBeNull();
   });
 
-  it.each([401, 429])('reports HTTP %i with each request’s lease and replays once', async status => {
+  it.each([
+    { status: 401, retainBody: true }, { status: 429, retainBody: true }, { status: 401, retainBody: false },
+  ])('handles HTTP $status with retained request body $retainBody', async ({ status, retainBody }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-opencode-request-auth-v2-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const capabilityPath = join(root, 'capability.json');
@@ -183,12 +185,14 @@ describe('OpenCode request-auth plugin source', () => {
       },
     } satisfies RequestAuthHeadersV1));
     const refusal = () => Response.json({ error: { type: 'usage_limit_reached' } }, { status });
-    const upstream = vi.fn(async (_input: Request) => refusal());
+    const upstream = vi.fn(async (input: Request) => ({ response: refusal(), body: Buffer.from(await input.arrayBuffer()) }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => { warn.mockRestore(); });
     const reportPath = status === 401 ? CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH : CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH;
     const reports: unknown[] = [];
     let lookups = 0;
     vi.stubGlobal('fetch', async (input: string | Request, init?: RequestInit) => {
-      if (input instanceof Request) return upstream(input);
+      if (input instanceof Request) return (await upstream(input)).response;
       const url = new URL(input);
       expect(url.origin).toBe('http://127.0.0.1:41111');
       const body: unknown = JSON.parse(String(init?.body));
@@ -214,19 +218,25 @@ describe('OpenCode request-auth plugin source', () => {
       request: new Request('https://chatgpt.com/backend-api/responses', {
         method: 'POST',
         headers: { authorization: 'Bearer fixture-native' },
-        body: JSON.stringify({ model: 'gpt-5', input: [] }),
+        body: JSON.stringify({ model: 'gpt-5', input: 'Une réponse ☕' }),
       }),
     };
-    await hooks.get('http.request')!(event);
+    // A locked stream cannot be read through Request.clone().
+    const reader = retainBody ? undefined : event.request.body!.getReader();
+    try { await hooks.get('http.request')!(event); }
+    finally { reader?.releaseLock(); }
     const destination = 'https://chatgpt.com/backend-api/codex/responses';
     expect(event.request.url).toBe(destination);
     expect(event.request.headers.get('authorization')).toBe('Bearer fixture-first');
     expect(event.request.headers.get('chatgpt-account-id')).toBe('first');
 
-    const responseEvent = { request: event.request, response: refusal() };
+    // The native transport consumes this exact Request before invoking the response hook.
+    const sentBody = Buffer.from(await event.request.arrayBuffer());
+    const rejected = refusal();
+    const responseEvent = { request: event.request, response: rejected };
     await hooks.get('http.response')!(responseEvent);
 
-    expect(reports).toEqual(materials.map(({ credentialContext }) => ({
+    expect(reports).toEqual(materials.slice(0, retainBody ? 2 : 1).map(({ credentialContext }) => ({
       credentialContext,
       normalizedFailure: { class: status === 401 ? 'authentication' : 'quota', evidence: {
         httpStatus: status, evidenceSource: { kind: 'structured' },
@@ -234,12 +244,22 @@ describe('OpenCode request-auth plugin source', () => {
           : { limitCategory: 'usage_limit', quotaScope: 'account', providerCode: 'usage_limit_reached' }),
       } },
     })));
+    if (!retainBody) {
+      expect(upstream).not.toHaveBeenCalled();
+      expect(lookups).toBe(1);
+      expect(responseEvent.response).toBe(rejected);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('body'));
+      return;
+    }
     expect(lookups).toBe(2);
     expect(upstream).toHaveBeenCalledOnce();
     const retried = upstream.mock.calls[0]?.[0];
     expect(retried?.url).toBe(destination);
     expect(retried?.headers.get('authorization')).toBe('Bearer fixture-second');
-    expect(responseEvent.response).toBe(await upstream.mock.results[0]?.value);
+    const replay = await upstream.mock.results[0]?.value;
+    expect(sentBody.length).toBeGreaterThan(0);
+    expect(replay?.body).toEqual(sentBody);
+    expect(responseEvent.response).toBe(replay?.response);
   });
 
   it('loads the real generated asset through pinned OpenCode 1.14.41 export semantics', async () => {

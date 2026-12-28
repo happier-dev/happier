@@ -101,7 +101,9 @@ export const OPENCODE_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       signal, catalogObservation: true, services: { connectedAccounts },
     });
     return { environment: prepared.request.launchEnvironment?.values ?? environment,
-      unset: prepared.request.launchEnvironment?.unset, dispose: prepared.dispose };
+      unset: prepared.request.launchEnvironment?.unset,
+      ...(prepared.catalogConfidence ? { catalogConfidence: prepared.catalogConfidence } : {}),
+      dispose: prepared.dispose };
   },
   resolveProbeVariant: resolveOpenCodePreflightProbeVariant,
   probeCatalogs: probeOpenCodePreflightCatalogs,
