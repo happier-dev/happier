@@ -47,6 +47,7 @@ installDisconnectedServerSocketBoundary(socket => { configureConnectedServerSock
 
 const newSessionPush = vi.hoisted(() => vi.fn<(route: unknown) => void>());
 const modalAlertSpy = vi.hoisted(() => vi.fn());
+const modalAlertAsyncSpy = vi.hoisted(() => vi.fn<import('@/modal').IModal['alertAsync']>(async () => {}));
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => false));
 const nativeSpawnReview = vi.hoisted(() => ({ respond: false }));
 const designPanelReview = vi.hoisted(() => ({ pendingTitle: undefined as string | undefined }));
@@ -100,7 +101,7 @@ installNewSessionScreenModelCommonModuleMocks({
   modal: async () => ({
     Modal: {
       alert: modalAlertSpy,
-      alertAsync: vi.fn(async () => {}),
+      alertAsync: modalAlertAsyncSpy,
       confirm: modalConfirmSpy,
       hide: vi.fn(),
       hideAll: vi.fn(),
@@ -454,6 +455,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     unservedReads.reset();
     unservedReads.reportOnFailure();
     modalAlertSpy.mockReset();
+    modalAlertAsyncSpy.mockReset();
     modalConfirmSpy.mockReset();
     modalConfirmSpy.mockResolvedValue(false);
     scopedSocketEmitWithAckSpy.mockReset();
@@ -1620,30 +1622,25 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const handleCreateSession = hook.getCurrent().handleCreateSession as unknown as (
       options?: HandleCreateSessionOptions,
     ) => Promise<void>;
-    let createPromise: Promise<void> | null = null;
-
-    await act(async () => {
-      createPromise = handleCreateSession({
-        initialMessage: 'skip',
-        afterCreated,
-        onAfterCreatedSettled,
-        deferAcceptedDraftClearToDocument: true,
-      });
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => {
-      expect(modalAlertSpy).toHaveBeenCalledTimes(1);
+    const dialog = createDeferred<Parameters<import('@/modal').IModal['alertAsync']>[2]>();
+    const dismissed = createDeferred<void>();
+    modalAlertAsyncSpy.mockImplementationOnce(async (_title, _message, buttons) => {
+      dialog.resolve(buttons);
+      await dismissed.promise;
     });
 
-    const buttons = modalAlertSpy.mock.calls[0]?.[2] as Array<Readonly<{
-      text?: string;
-      onPress?: () => void;
-    }>>;
-    const retry = buttons.find((button) => button.text === 'common.retry');
+    const launch = { initialMessage: 'skip', afterCreated, onAfterCreatedSettled, deferAcceptedDraftClearToDocument: true } as const;
+    const createPromise = handleCreateSession(launch);
+    const buttons = await Promise.race([dialog.promise, createPromise.then(() => {
+      throw new Error('The launch settled before showing the Retry dialog');
+    })]);
+    const retry = buttons?.find((button) => button.text === 'common.retry');
     expect(retry?.onPress).toBeTypeOf('function');
+    expect(onAfterCreatedSettled).not.toHaveBeenCalled();
 
     await act(async () => {
       retry?.onPress?.();
+      dismissed.resolve();
       await createPromise;
     });
 
@@ -2576,6 +2573,7 @@ describe('useCreateNewSession (installed Agent render-to-spawn parity)', () => {
 
   beforeEach(() => {
     modalAlertSpy.mockReset();
+    modalAlertAsyncSpy.mockReset();
     modalConfirmSpy.mockReset();
     modalConfirmSpy.mockResolvedValue(false);
   });
