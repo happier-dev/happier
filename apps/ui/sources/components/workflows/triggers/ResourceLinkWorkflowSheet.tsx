@@ -491,7 +491,7 @@ export function ResourceLinkWorkflowSheet(
             ) : null}
             {failure ? (
               <Text variant="meta" testID="resource-link-failure" style={styles.failure} accessibilityLiveRegion="polite">
-                {sharedAudience ? `${failure.message}\n${t('project.sharedWith', { team: sharedAudience })}` : failure.message}
+                {sharedAudience ? `${failure.message}\n${t('projects.sources.sharedWithTeam', { team: sharedAudience })}` : failure.message}
               </Text>
             ) : null}
             {recovery && link.draft?.trigger === recovery.trigger ? (

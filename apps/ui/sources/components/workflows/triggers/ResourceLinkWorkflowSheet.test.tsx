@@ -357,8 +357,8 @@ describe('Link a workflow to a resource', () => {
       expect(link.submit).toHaveBeenCalledWith('accept');
       const feedback = screen.findByTestId('resource-link-failure')?.props.children;
       expect(String(feedback)).toContain(phase === 'sharing' ? 'workflows.triggers.link.shareFailed' : 'workflows.triggers.link.linkFailed');
-      if (shown === null) expect(String(feedback)).not.toContain('project.sharedWith');
-      else expect(String(feedback)).toContain(`project.sharedWith(team=${shown})`);
+      if (shown === null) expect(String(feedback)).not.toContain('projects.sources.sharedWithTeam');
+      else expect(String(feedback)).toContain(`projects.sources.sharedWithTeam(team=${shown})`);
     } finally { await screen.unmount(); }
   });
 
