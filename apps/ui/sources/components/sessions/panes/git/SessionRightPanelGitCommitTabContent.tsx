@@ -99,13 +99,15 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
     const commitSelectionUiEnabled = props.commitSelectionUiEnabled === true;
     const branch = props.scmSnapshot?.branch?.detached ? null : props.scmSnapshot?.branch?.head ?? null;
     const commitPlan = useSessionCommitPlan({ sessionId: props.sessionId, serverId: props.serverId, enabled: props.active !== false, branch });
+    const onOpenCommitPlan = props.onOpenCommitPlan;
+    // A finished run gives the commit card back; until then the proposal stands in its place (lab WT4-C2).
+    const proposalShown = onOpenCommitPlan && commitPlan.proposal && commitPlan.proposal.outcome?.kind !== 'complete'
+        ? commitPlan.proposal : null;
     const analysis = commitPlan.binding.viewModel;
     const plan = analysis?.outputs?.commitPlan?.value;
-    const proposal = React.useMemo(() => analysis?.resultId && analysis.comparison && plan
+    const proposal = React.useMemo(() => proposalShown && analysis?.resultId && analysis.comparison && plan
         ? { resultId: analysis.resultId, comparison: analysis.comparison, plan } : null,
-    [analysis?.resultId, analysis?.comparison, plan]);
-    // A finished run gives the commit card back; until then the proposal stands in its place (lab WT4-C2).
-    const proposalShown = commitPlan.proposal && commitPlan.proposal.outcome?.kind !== 'complete' ? commitPlan.proposal : null;
+    [proposalShown, analysis?.resultId, analysis?.comparison, plan]);
     const [storedProposedSelection, setProposedSelection] = React.useState<ScmCommitPlanGroupSelection | null>(null);
     const selectedProposedGroup = proposal ? reconcileScmCommitPlanGroupSelection(storedProposedSelection, proposal) : null;
     React.useEffect(() => {
@@ -119,14 +121,14 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
     }, [proposal, selectedProposedGroup, props.onOpenCommitPlan]);
     // The selected commit's exact changes light up in the list; a split file says which part belongs.
     const proposalHighlight = React.useMemo<GitProposalHighlight | null>(() => {
-        const group = selectedProposedGroup ? commitPlan.proposal?.groups.find((candidate) => candidate.id === selectedProposedGroup.groupId) : null;
+        const group = selectedProposedGroup ? proposalShown?.groups.find((candidate) => candidate.id === selectedProposedGroup.groupId) : null;
         if (!group) return null;
         return {
             paths: new Set(group.changes.map((change) => change.path)),
             notes: new Map(group.changes.flatMap((change) => change.part ? [[change.path, t('commitProposal.part', change.part)] as const] : [])),
             groupNumber: group.number,
         };
-    }, [commitPlan.proposal, selectedProposedGroup]);
+    }, [proposalShown, selectedProposedGroup]);
     const sessionAddress = React.useMemo(
         () => normalizeSessionAddress(props.serverId, props.sessionId),
         [props.serverId, props.sessionId],
@@ -368,7 +370,6 @@ export const SessionRightPanelGitCommitTabContent = React.memo((props: SessionRi
         props.openFileInDetailsPinned(file.fullPath, opensWorkingTree ? { kind: 'workingTree' } : undefined);
     }, [opensWorkingTree, props.openFileInDetailsPinned]);
 
-    const onOpenCommitPlan = props.onOpenCommitPlan;
     const clearProposedSelection = React.useCallback(() => setProposedSelection(null), []);
     const compactProposal = proposalShown && onOpenCommitPlan ? (
         <GitProposedCommitsCard
