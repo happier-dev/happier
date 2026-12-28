@@ -660,9 +660,9 @@ describe('npm generation and update checks', () => {
       } else {
         expect(changed.integrity).not.toBe(second.integrity);
         const tracker = createPluginRegistryUpdateTracker({ happyHomeDir, createNpmClient: () => upstream.client });
-        expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
+        expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
         upstream = changed;
-        expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
+        expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
           state: 'update_available', latest: { kind: 'version', version: '1.2.4' },
         });
       }

@@ -638,7 +638,7 @@ it('demands and opens the global plugin Action for a saved shortcut while Search
     const { isPaletteActionShortcutAvailable } = await import('./commandPaletteActionRuntime');
     const restoreLocks = installBrowserStorageLockBoundary();
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://plugin-shortcut.test',
-        serverIdentityId: 'srv_global_shortcut', accountId: 'shortcut-account', currentAccount: true, settings: {} }] });
+        serverIdentityId: 'srv_global_shortcut', accountId: 'shortcut-account', currentAccount: true, settings: {} }], route: () => undefined });
     const sourceCustody = { kind: 'development' as const, registeredRootId: 'global-shortcut' };
     const executionOrigin = { serverIdentityId: 'srv_global_shortcut', sourceRef: { machineId: 'shortcut-machine', pluginId: 'acme.tools', sourceCustody } };
     const projection = normalizePluginUiProjection({

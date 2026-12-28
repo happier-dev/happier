@@ -293,14 +293,14 @@ describe('active Plugin Collection candidate preparation', () => {
         const source = normalizePluginAccountCollectionContractV1({
             pluginId,
             contribution: {
-                id: companionId, schemaVersion: 1, schema: sourceContract.schema, rowIdField: 'id',
+                id: companionId, schemaVersion: 1, schema: sourceContract.schema, rowIdField: 'id', identityFields: [],
                 serverReadable: [...sourceContract.serverReadable], indexes: [], uiQueries: [], relations: [], migrations: [],
             },
         });
         const target = normalizePluginAccountCollectionContractV1({
             pluginId,
             contribution: {
-                id: companionId, schemaVersion: 2, schema: targetContract.schema, rowIdField: 'id',
+                id: companionId, schemaVersion: 2, schema: targetContract.schema, rowIdField: 'id', identityFields: [],
                 serverReadable: [...targetContract.serverReadable], indexes: [], uiQueries: [], relations: [], migrations: [],
             },
         });

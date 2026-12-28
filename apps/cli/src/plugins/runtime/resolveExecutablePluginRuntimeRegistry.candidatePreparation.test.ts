@@ -623,7 +623,7 @@ describe('Collection candidate preparation runtime owner', () => {
                 contributions: [sourceCollection, ...(companion ? [companionSource] : [])],
             });
             const origin = await runtime.resolveCurrentPluginExecutionOrigin?.(pluginId);
-            if (!origin || !runtime.prepareCollectionMigrationCandidates) {
+            if (!origin || !('materializationRef' in origin) || !runtime.prepareCollectionMigrationCandidates) {
                 throw new Error('Expected exact current candidate-preparation runtime facts');
             }
 

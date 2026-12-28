@@ -428,9 +428,9 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       })).resolves.toMatchObject({ kind: 'committed', pluginId });
 
       const tracker = createPluginRegistryUpdateTracker({ happyHomeDir });
-      expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
+      expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({ state: 'current' });
       await writeFile(locator, await readFile(changed.archivePath));
-      expect((await tracker.check(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
+      expect((await tracker.check!(await tracker.list([pluginId]))).get(pluginId)).toMatchObject({
         state: 'update_available', latest: { kind: 'version', version: '1.2.3' },
       });
     } finally {

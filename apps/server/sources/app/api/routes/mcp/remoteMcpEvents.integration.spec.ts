@@ -47,7 +47,7 @@ const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, pr
     // The real dispatcher signs exactly these facts and refuses any other field.
     ExternalActionServerPrincipalV1Schema.parse(principal);
     if (!computerOnline) return { kind: "unavailable" } as never;
-    if (actionId === "session.status.get" && envelope.target.kind === "session") {
+    if (actionId === "session.status.get" && envelope.target?.kind === "session") {
         await beforeMachineRead?.(envelope.target.sessionId);
     }
     const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests: [{ id: "ask", arguments: { question: "Ship it?" } }] }

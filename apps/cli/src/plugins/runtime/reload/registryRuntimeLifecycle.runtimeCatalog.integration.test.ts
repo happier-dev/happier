@@ -41,6 +41,7 @@ import {
 import { createResolvedContributionRegistry, resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { readCurrentDaemonPluginCatalog } from '@/plugins/daemon/currentCatalog';
+import type { PluginChangeDecisionResult } from '@/plugins/daemon/changeContract';
 import {
   evaluatePluginDevelopmentCandidate,
   projectEvaluatedPluginDevelopmentSource,
@@ -2963,10 +2964,11 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
         : kind === 'rollback' || kind === 'broken rollback target'
           ? { kind: 'rollback' as const, pluginId }
           : { kind, pluginId: kind === 'uninstall' ? pluginId : healthy.input.pluginId };
-      let result = await owner.changeService.requestPluginChange(request);
-      if (result.kind === 'reviewRequired') {
+      const requested = await owner.changeService.requestPluginChange(request);
+      let result: PluginChangeDecisionResult = requested;
+      if (requested.kind === 'reviewRequired') {
         result = await owner.changeService.decidePluginChange({
-          pendingChangeId: result.pendingChangeId, decision: 'installAndTrust',
+          pendingChangeId: requested.pendingChangeId, decision: 'installAndTrust',
         });
       }
       expect(result, JSON.stringify(result)).toMatchObject({
