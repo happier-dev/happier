@@ -1498,7 +1498,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           let definitionIndex = 0;
           while (definitionIndex < admissionInput.definitions.length) {
             signal.throwIfAborted();
-            if (!await isCurrent(signal)) return;
+            if (!await isCallerCurrent(signal)) return;
 
             const hostEvidence = { ...hostEvidenceBase, accountCurrentness };
             let cursor = definitionIndex;
@@ -1678,7 +1678,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           let carriedEvidence: AutomationEventAdmitEncryptedDefinitionEvidenceV1 | null = null;
           while (definitionIndex < selected.length || carriedEvidence !== null) {
             signal.throwIfAborted();
-            if (!await isCurrent(signal)) return;
+            if (!await isCallerCurrent(signal)) return;
 
             const run = await collectBoundedRequestItems({
               bodyWithoutItems: {
