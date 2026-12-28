@@ -586,7 +586,7 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
-    it('answers rejected Voice calls by id and runs their valid siblings before the model corrects the request', async () => {
+    it('answers rejected Voice calls by id and runs Actions after the model resubmits them', async () => {
         const f = await createSharedPictureFixture('unsupported', 'available');
         const toolName = getVoiceActionFunctionTool().name;
         const calls = (...entries: ReadonlyArray<{ id: string; name: string; args: unknown }>) => new Response(
@@ -595,30 +595,45 @@ describe('Voice streaming through retained initialization, execution transport a
             })) } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } },
         );
         const invalid = { t: 'sendSessionMessage', args: {} };
+        const target = await readTarget();
+        const targetBefore = target.primaryActionSessionAddress;
+        let targetAfterRejection: typeof targetBefore | undefined;
         try {
+            target.setPrimaryActionSessionAddress(null);
             f.daemon.script.push(
                 async () => calls({ id: 'bad-input', name: toolName, args: invalid },
                     { id: f.chooseTarget.callId, name: toolName, args: f.chooseTarget.action }),
-                async () => calls({ id: 'bad-name', name: 'unavailableTool', args: f.chooseTarget.action }),
-                // This was the provider's recorded find-and-open call in LIVE4.
-                async () => ({ callId: 'corrected', action: { t: 'listSessions', args: {} } }),
+                async () => {
+                    targetAfterRejection = (await readTarget()).primaryActionSessionAddress;
+                    return calls({ id: 'bad-name', name: 'unavailableTool', args: f.chooseTarget.action });
+                },
+                async () => calls(
+                    { id: 'corrected-target', name: toolName, args: f.chooseTarget.action },
+                    { id: 'corrected', name: toolName, args: { t: 'listSessions', args: {} } },
+                ),
             );
             await f.say('Work with that Session and check which Sessions are available.');
 
             const resultsIn = (index: number) => f.daemon.bodies[index]!.input.slice(f.daemon.bodies[index - 1]!.input.length)
                 .filter(item => item.type === 'function_call_output');
             expect(f.daemon.bodies).toHaveLength(4);
+            expect(targetAfterRejection).toBeNull();
             expect(resultsIn(1)).toMatchObject([
                 { call_id: 'bad-input', output: expect.stringContaining('invalid_parameters') },
-                { call_id: f.chooseTarget.callId, output: expect.stringContaining('"ok":true') },
+                { call_id: f.chooseTarget.callId, output: expect.stringContaining('"ok":false') },
             ]);
             expect(JSON.parse(String(resultsIn(1)[0]!.output))).toMatchObject({
                 details: { issues: expect.arrayContaining([expect.objectContaining({ path: ['message'] })]) },
             });
             expect(resultsIn(2)).toMatchObject([{ call_id: 'bad-name', output: expect.stringContaining('unknown_action') }]);
-            expect(resultsIn(3)).toMatchObject([{ call_id: 'corrected', output: expect.stringContaining('"sessions"') }]);
+            expect(resultsIn(3)).toMatchObject([
+                { call_id: 'corrected-target', output: expect.stringContaining('"ok":true') },
+                { call_id: 'corrected', output: expect.stringContaining('"sessions"') },
+            ]);
+            expect((await readTarget()).primaryActionSessionAddress?.sessionId).toBe('streaming-target');
             expect(f.daemon.assistantHistory.map(entry => entry.text)).toContain('Answer from the provider.');
         } finally {
+            target.setPrimaryActionSessionAddress(targetBefore);
             await f.close();
         }
     });
