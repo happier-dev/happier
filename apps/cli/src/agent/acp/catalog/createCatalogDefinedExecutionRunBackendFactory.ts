@@ -72,13 +72,15 @@ function createLazyCatalogExecutionRunBackend(
   const resolveBackend = async (): Promise<ConfigurableCatalogBackend> => {
     if (!backendPromise) {
       backendPromise = (async () => {
+        const normalizedPermissionMode = permissionModeForExecutionRunPolicy(options.permissionMode);
         const defaultCatalogOptions: CatalogExecutionRunBackendDefaults = {
           cwd: options.cwd,
           env: options.isolation?.env,
           ...(options.isolation?.unsetEnv?.length ? { unsetEnv: options.isolation.unsetEnv } : {}),
           permissionHandler: options.permissionHandler,
+          cancelTurnOnPermissionDenied: normalizedPermissionMode === 'default',
           formElicitation: false,
-          permissionMode: permissionModeForExecutionRunPolicy(options.permissionMode),
+          permissionMode: normalizedPermissionMode,
           accountSettings: options.accountSettings,
           mcpServers: await options.resolveMcpServers?.() ?? {},
         };

@@ -21,6 +21,7 @@ export type CatalogDefinedAcpBackendOptions = AgentFactoryOptions & Readonly<{
   mcpServers?: Record<string, McpServerConfig>;
   happierSessionId?: string;
   permissionHandler?: AcpPermissionHandler;
+  cancelTurnOnPermissionDenied?: AcpBackendOptions['cancelTurnOnPermissionDenied'];
   formElicitation?: boolean;
   permissionMode?: PermissionMode;
   getPermissionMode?: () => PermissionMode | null | undefined;
@@ -107,6 +108,7 @@ export function createCatalogDefinedAcpBackend(
     initialSessionModeId: options.initialSessionModeId,
     mcpServers: config.mcpServers === 'drop' ? undefined : options.mcpServers,
     permissionHandler: options.permissionHandler,
+    cancelTurnOnPermissionDenied: options.cancelTurnOnPermissionDenied,
     formElicitation: options.formElicitation ?? (config.formElicitation === true),
     permissionMode: options.permissionMode,
     getPermissionMode: options.getPermissionMode,

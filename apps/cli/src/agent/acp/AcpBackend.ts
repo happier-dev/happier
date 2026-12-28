@@ -831,6 +831,15 @@ export interface AcpBackendOptions {
   /** Optional permission handler for tool approval */
   permissionHandler?: AcpPermissionHandler;
 
+  /**
+   * Cancel the in-flight prompt turn when the permission handler returns `'denied'`.
+   * Defaults to `true` so interactive user denials immediately stop the turn.
+   * Set to `false` only for headless policy-enforced execution runs so policy denials
+   * return the rejection outcome without aborting the turn. Explicit `'abort'` decisions
+   * always cancel regardless of this setting.
+   */
+  cancelTurnOnPermissionDenied?: boolean;
+
   /** Transport handler for agent-specific behavior (timeouts, filtering, etc.) */
   transportHandler?: TransportHandler;
 
@@ -2276,12 +2285,16 @@ export class AcpBackend implements AgentBackend {
               //
               // Important: still return the actual permission outcome (e.g. "deny") so ACP agents
               // can distinguish an explicit rejection from a transport cancellation.
-              if (tracksForeground && ownsCurrentTurn()) {
-                void this.cancel(requestSessionId).catch((error: unknown) => {
-                  this.emit({ type: 'status', status: 'error', detail: error instanceof Error ? error.message : 'ACP cancellation failed', error });
-                });
+              const shouldCancelTurn = result.decision === 'abort'
+                || this.options.cancelTurnOnPermissionDenied !== false;
+              if (shouldCancelTurn) {
+                if (tracksForeground && ownsCurrentTurn()) {
+                  void this.cancel(requestSessionId).catch((error: unknown) => {
+                    this.emit({ type: 'status', status: 'error', detail: error instanceof Error ? error.message : 'ACP cancellation failed', error });
+                  });
+                }
+                return { outcome };
               }
-              return { outcome };
             }
 
             if (tracksForeground && (planReview ? outcome.outcome === 'selected' : isApproved)) {
