@@ -2,14 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { ANALYTICS_INGEST_LIMITS_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import * as artifactStoredContent from '@/app/artifacts/artifactStoredContent';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { db } from '@/storage/db';
+import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import * as deploymentEnvironmentService from './deploymentEnvironmentService';
+import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition } from './hostedAnalyticsPartitionReads';
 import { createHostedAnalyticsService, finishPendingHostedAnalyticsEnvironmentErasures } from './hostedAnalyticsService';
 
 const serverId = `srv_${'b'.repeat(32)}`;
@@ -42,11 +47,68 @@ const env = {
     }),
 };
 
+const claimRangeBindLimit = portableQueryMaxChunkSize({ bindingsPerValue: 2, compoundSelectsPerValue: 1 });
+
+function meteredIngest(limit: number, publish?: (environmentId: string) => void) {
+    const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+    plans.plans[0].limits.hostedAnalyticsEventsPerMonth = limit;
+    return createHostedAnalyticsService({ ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans) }, publish);
+}
+
+function ingestEvents(service: ReturnType<typeof createHostedAnalyticsService>, key: string, ids: readonly string[]) {
+    return service.ingestHostedAnalyticsEvents({
+        key, origin, ip: '127.0.0.1', body: { events: ids.map(id => ({ id, name: 'pageview' })) }, privacyOptOut: false,
+    });
+}
+
+function installClaimRecoveryStore() {
+    const state = {
+        rejectInsert: true,
+        lastInsert: null as string | null,
+        terminalInsert: null as string | null,
+        storedId: undefined as string | undefined,
+        beforeStoredLookup: async () => {},
+    };
+    vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
+        const query = String(input.searchParams.get('query') ?? init.body).trim();
+        if (/^(CREATE|ALTER) TABLE/u.test(query)) return new Response('');
+        if (query.startsWith('INSERT INTO')) {
+            state.lastInsert = input.searchParams.get('query_id');
+            if (state.rejectInsert) return new Response('', { status: 503 });
+            const incoming = (init.body as FormData).get('incoming') as Blob;
+            const count = (await incoming.text()).split('\n').filter(Boolean).length;
+            return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: count }) } });
+        }
+        if (query.includes('SELECT DISTINCT id FROM analytics_events')) {
+            if (!state.storedId || !input.searchParams.get('param_ids')?.includes(state.storedId)) return new Response('');
+            await state.beforeStoredLookup();
+            return new Response(JSON.stringify({ id: state.storedId }));
+        }
+        if (query.includes('FROM system.processes')) {
+            return new Response(JSON.stringify({ observedAt: Math.floor(Date.now() / 1000), runningIds: [] }));
+        }
+        if (query.includes('FROM system.query_log')) {
+            const ids = input.searchParams.get('param_queryIds')?.match(/[a-f0-9-]{36}/gu) ?? [];
+            return new Response(ids.filter(id => id === state.terminalInsert).map(query_id => JSON.stringify({ query_id })).join('\n'));
+        }
+        throw new Error('Unexpected ClickHouse query in claim recovery test');
+    });
+    return state;
+}
+
 describe('Hosted analytics SQL transaction and cross-replica lock cost contracts', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+    let claimRangeSql: DriverStatement[] | undefined;
+    const recordRange = (statement: DriverStatement) => {
+        if (claimRangeSql && /FROM "SimpleCache"\s+WHERE "key" >=/u.test(statement.query)) claimRangeSql.push(statement);
+    };
 
     beforeAll(async () => {
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'hosted-analytics-cost-', initAuth: true, env });
+        harness = await createDatabaseIntegrationHarness({
+            tempDirPrefix: 'hosted-analytics-cost-', initAuth: true, env,
+            onPostgresStatement: recordRange,
+            onSqliteStatementAttempt: query => recordRange({ query, params: [] }),
+        });
     });
 
     beforeEach(() => {
@@ -196,7 +258,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 },
             },
         });
-        return { ownerId: owner.id, environmentId: environment.id, key };
+        return { ownerId: owner.id, projectSourceId: source.source.id, environmentId: environment.id, key };
     }
 
     it('admits environment, plan entitlement, and saved funnel content within one read snapshot transaction', async () => {
@@ -582,6 +644,164 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             status: 429, body: { code: 'hosted_analytics_events_limit', current: 1 },
         });
         expect(probes).toBe(probesAfterSettlement);
+    });
+
+    it('bounds claim reads and attempts admission once at a settled cap', async () => {
+        const f = await createEnvironmentFixture();
+        const service = meteredIngest(1);
+        expect(await ingestEvents(service, f.key, ['stored'])).toMatchObject({ status: 200, body: { accepted: 1 } });
+
+        const noise = Array.from({ length: 6000 }, (_, i) => ({ key: `unrelated-${i}`, value: 'noise' }));
+        for (const chunk of portableQueryChunks({ values: noise, bindingsPerValue: 4 })) {
+            await db.simpleCache.createMany({ data: [...chunk] });
+        }
+        const counts = [];
+        const environmentIds = [f.environmentId];
+        const provider = getDbProviderFromEnv(process.env, 'postgres');
+        for (const size of [2, 20, claimRangeBindLimit, claimRangeBindLimit + 1]) {
+            const rows = Array.from({ length: size - environmentIds.length }, () => ({
+                id: randomUUID(),
+                projectSourceId: f.projectSourceId,
+                createdByAccountId: f.ownerId,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            }));
+            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 8 })) {
+                await db.deploymentEnvironment.createMany({ data: [...chunk] });
+            }
+            environmentIds.push(...rows.map(row => row.id));
+
+            const captured: DriverStatement[] = [];
+            claimRangeSql = captured;
+            const { result, summary } = await captureSqlTelemetry(() => ingestEvents(service, f.key, [`refused-${size}`]))
+                .finally(() => { claimRangeSql = undefined; });
+            expect(result).toMatchObject({ status: 429, body: { code: 'hosted_analytics_events_limit', current: 1 } });
+            const statements = summary?.sqlFingerprints ?? [];
+            const count = (table: string, verb: string) => statements.reduce((total, entry) =>
+                total + (entry.table === table && entry.verb === verb ? entry.count : 0), 0);
+            counts.push({
+                environments: size,
+                claimReads: count('SimpleCache', 'SELECT'),
+                bucketUpdates: count('HostedUsageBucket', 'UPDATE'),
+                sql: summary?.sqlCount,
+            });
+
+            if (provider === 'sqlite' || provider === 'postgres') {
+                expect(captured).toHaveLength(Math.ceil(size / claimRangeBindLimit));
+                const sqliteBounds = environmentIds.flatMap(id => {
+                    const prefix = `${hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.projectSourceId, id))}event:`;
+                    return [prefix, prefix + 'g'];
+                });
+                let indexedRanges = 0;
+                for (const { query, params } of captured) {
+                    if (provider === 'sqlite') {
+                        const bounds = sqliteBounds.splice(0, (query.match(/\?/gu) ?? []).length);
+                        const plan = await db.$queryRawUnsafe<{ detail: string }[]>(`EXPLAIN QUERY PLAN ${query}`, ...bounds);
+                        expect(plan.some(({ detail }) => /SCAN .*SimpleCache/u.test(detail))).toBe(false);
+                        indexedRanges += plan.filter(({ detail }) =>
+                            /SEARCH .*SimpleCache.*USING INDEX.*key>\? AND key<\?/u.test(detail)).length;
+                    } else {
+                        const plan = await db.$queryRawUnsafe<unknown[]>(`EXPLAIN (FORMAT JSON) ${query}`, ...params);
+                        const json = JSON.stringify(plan);
+                        expect(json).not.toContain('"Node Type":"Seq Scan"');
+                        indexedRanges += (json.match(/"Index Cond":/gu) ?? []).length;
+                    }
+                }
+                expect(indexedRanges).toBe(size);
+            }
+        }
+        expect(counts).toEqual([
+            { environments: 2, claimReads: 2, bucketUpdates: 1, sql: expect.any(Number) },
+            { environments: 20, claimReads: 2, bucketUpdates: 1, sql: counts[0]?.sql },
+            { environments: claimRangeBindLimit, claimReads: 2, bucketUpdates: 1, sql: counts[0]?.sql },
+            { environments: claimRangeBindLimit + 1, claimReads: 3, bucketUpdates: 1, sql: (counts[0]?.sql ?? 0) + 1 },
+        ]);
+    });
+
+    it('promotes a prepaid batch in one compare-and-update without changing its creation period', async () => {
+        const f = await createEnvironmentFixture();
+        const store = installClaimRecoveryStore();
+        const service = meteredIngest(1000);
+        const counts = [];
+        for (const size of [2, 20, ANALYTICS_INGEST_LIMITS_V1.batchEvents]) {
+            store.rejectInsert = true;
+            store.terminalInsert = null;
+            const ids = Array.from({ length: size }, (_, i) => `replay-${size}-${i}`);
+            expect(await ingestEvents(service, f.key, ids)).toMatchObject({ status: 503 });
+
+            const prefix = `${hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.projectSourceId, f.environmentId))}event:`;
+            const originalPeriod = new Date(Date.UTC(2025, 0, 15));
+            await db.simpleCache.updateMany({ where: { key: { startsWith: prefix } }, data: { createdAt: originalPeriod } });
+            store.terminalInsert = store.lastInsert;
+            const changes = await captureSqlTelemetry(() => ingestEvents(service, f.key, ids));
+            expect(changes.result).toMatchObject({ status: 503 });
+            counts.push(changes.summary?.sqlFingerprints?.reduce((total, entry) =>
+                total + (entry.table === 'SimpleCache' && (entry.verb === 'UPDATE' || entry.verb === 'WITH') ? entry.count : 0), 0));
+            const claims = await db.simpleCache.findMany({
+                where: { key: { startsWith: prefix } },
+                select: { createdAt: true },
+            });
+            expect(claims).toHaveLength(size);
+            expect(claims.every(({ createdAt }) => createdAt.getTime() === originalPeriod.getTime())).toBe(true);
+            await db.simpleCache.deleteMany({ where: { key: { startsWith: prefix } } });
+        }
+        expect(counts).toEqual([1, 1, 1]);
+    });
+
+    it('retries when another recovery frees a unit before the claim read', async () => {
+        const f = await createEnvironmentFixture();
+        const store = installClaimRecoveryStore();
+        const service = meteredIngest(1);
+        expect(await ingestEvents(service, f.key, ['lost'])).toMatchObject({ status: 503 });
+        store.terminalInsert = store.lastInsert;
+        store.rejectInsert = false;
+
+        // Pause the first refusal before it enumerates the payer's Environments.
+        const pause = pauseSqliteRequest(request => request.model === 'DeploymentEnvironment'
+            && request.action === 'findMany' && typeof request.args === 'object' && request.args !== null
+            && 'where' in request.args && typeof request.args.where === 'object' && request.args.where !== null
+            && 'projectSourceId' in request.args.where);
+        const waiting = ingestEvents(service, f.key, ['replacement']);
+        try {
+            await Promise.race([pause.reached, waiting.then(() => {
+                throw new Error('The capped request never reached recovery');
+            })]);
+            // This other request settles the claim, then refuses its own two-event batch.
+            expect(await ingestEvents(service, f.key, ['large-a', 'large-b'])).toMatchObject({
+                status: 429, body: { code: 'hosted_analytics_events_limit', current: 0 },
+            });
+        } finally {
+            pause.restore();
+        }
+        expect(await waiting).toMatchObject({ status: 200, body: { accepted: 1 } });
+    });
+
+    it('publishes the observed Analytics change only from the recovery that removes the exact claim', async () => {
+        const f = await createEnvironmentFixture();
+        const store = installClaimRecoveryStore();
+        const changes: string[] = [];
+        const service = meteredIngest(1, environment => changes.push(environment));
+        expect(await ingestEvents(service, f.key, ['lost'])).toMatchObject({ status: 503 });
+        expect(changes).toEqual([]);
+
+        store.terminalInsert = store.lastInsert;
+        store.storedId = 'lost';
+        const bothRead = Promise.withResolvers<void>();
+        let lookups = 0;
+        store.beforeStoredLookup = async () => {
+            if (++lookups === 2) bothRead.resolve();
+            await bothRead.promise;
+        };
+
+        const results = await Promise.all(['other-a', 'other-b'].map(id => ingestEvents(service, f.key, [id])));
+        expect(results).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+            status: 429, body: expect.objectContaining({ code: 'hosted_analytics_events_limit', current: 1 }),
+        })));
+        expect(lookups).toBe(2);
+        expect(changes).toEqual([f.environmentId]);
     });
 
     it('sweeps K pending hosted analytics environment erasures with 1 marker read instead of 1 + K', async () => {
