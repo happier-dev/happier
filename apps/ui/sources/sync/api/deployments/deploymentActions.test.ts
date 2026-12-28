@@ -2074,16 +2074,23 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
         }
     });
 
-it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore front door', 'restore failure front door'] as const)(
+it.each(['template applied', 'template partial', 'template reviewed partial', 'template front door', 'deploy front door', 'database start after reconnect front door', 'restore after reconnect front door', 'restore front door', 'restore failure front door', 'backup verification front door'] as const)(
     'recovers a lost native Action response from its retained result (%s)', async scenario => {
     const writer = requireAccount();
     const detail = createDeploymentEnvironmentDetailV1();
     const machineId = detail.environment.controllerMachineId;
     const template = scenario.startsWith('template');
     const interruptedRead = scenario.includes('after reconnect');
-    const actionId = template ? 'deployments.templates.instantiate'
+    const { DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1: verifyActionId } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const verify = scenario === 'backup verification front door';
+    const actionId = verify ? verifyActionId : template ? 'deployments.templates.instantiate'
         : scenario.startsWith('restore') ? 'deployments.backups.restore' : 'deployments.deploy';
-    const input = DeploymentActionInputSchemasV1[actionId].parse(template ? {
+    const verification = { backupOperationId: 'backup', snapshotId: 'a'.repeat(64), level: 'repositoryCheck' } as const;
+    const input = DeploymentActionInputSchemasV1[actionId].parse(verify ? {
+        ...verification, serverId: writer.serverIdentityId, environmentId: detail.environment.id, machineId,
+        installationId: `installation-${machineId}`, targetLinkId: 'target', deploymentId: 'capture',
+        expectedRevision: 1, configRevision: 1,
+    } : template ? {
         mode: 'apply', serverId: writer.serverIdentityId, machineId, projectSourceId: detail.environment.projectSourceId,
         templateRef: { sourceId: 'apps', itemId: 'database', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
         environment: { kind: 'create', name: 'Database', requestKey: `lost-template-${scenario}`, protection: 'nonProduction',
@@ -2100,7 +2107,10 @@ it.each(['template applied', 'template partial', 'template reviewed partial', 't
     const partial = scenario === 'template partial' || scenario === 'template reviewed partial';
     const reviewedPartial = scenario === 'template reviewed partial';
     const restoreFailure = scenario === 'restore failure front door';
-    const result = DeploymentActionOutputSchemasV1[actionId].parse(template ? partial
+    const result = DeploymentActionOutputSchemasV1[actionId].parse(verify ? {
+        ...verification, kind: 'verified', verified: true, operationId: `retained-native-${scenario}`,
+        environmentId: detail.environment.id, configRevision: 1, repositoryId: 'd'.repeat(64),
+    } : template ? partial
         ? { kind: 'partial', phase: 'generation', environmentId: detail.environment.id, revision: 2,
             savedSecrets: [], errorCode: 'deployment_content_unavailable' }
         : { kind: 'applied', environmentId: detail.environment.id, revision: 2, targetLinkId: 'runtime',
