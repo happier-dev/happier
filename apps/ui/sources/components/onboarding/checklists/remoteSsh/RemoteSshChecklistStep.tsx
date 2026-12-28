@@ -223,13 +223,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
 
     const remoteHostsManagementEnabled = useFeatureEnabled('remoteHosts.management');
     const remoteHostsSecretMaterialEnabled = useFeatureEnabled('remoteHosts.secretMaterial');
-    const canDiscoverConfiguredSshHosts = props.runner
-        ? props.runner.mode === 'tauri'
-        : isDesktopHost();
-    const configuredHostSuggestions = useConfiguredSshHostSuggestions({
-        ...(props.runner ? { runner: props.runner } : {}),
-        enabled: canDiscoverConfiguredSshHosts,
-    });
+    const configuredHostSuggestions = useConfiguredSshHostSuggestions({ runner: props.runner });
 
     const usableRemoteHosts = React.useMemo(
         () => (remoteHostsManagementEnabled ? catalogHosts : EMPTY_REMOTE_HOSTS),

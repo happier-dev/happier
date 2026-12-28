@@ -288,7 +288,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     const managementEnabled = useFeatureEnabled('remoteHosts.management');
     const hostCatalog = useRemoteHostCatalogSnapshot(sshDemand && managementEnabled && isActiveHome ? hostScope : null);
     const savedHosts = managementEnabled && isActiveHome ? hostCatalog?.data ?? EMPTY_REMOTE_HOSTS : EMPTY_REMOTE_HOSTS;
-    const configured = useConfiguredSshHostSuggestions({ runner, enabled: runner.mode === 'tauri' && sshDemand });
+    const configured = useConfiguredSshHostSuggestions({ runner, enabled: sshDemand });
     const configuredHosts = React.useMemo(() => filterConfiguredSshHostSuggestions({ suggestions: configured.suggestions, remoteHosts: savedHosts }), [configured.suggestions, savedHosts]);
     const recordSshError = React.useCallback((error: unknown) => update((current) => current.serverId !== serverId || current.path !== 'ssh' ? current : ({ ...current, sshTask: {
         ...(current.sshTask ?? { runner, taskId: null, starting: false }),

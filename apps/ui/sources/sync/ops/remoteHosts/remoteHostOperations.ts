@@ -6,7 +6,7 @@ import { REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/remo
 import { SYSTEM_TASK_PROTOCOL_VERSION, SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
 import { waitForSystemTaskResult } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
-import { buildConfiguredSshHostsSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildConfiguredSshHostsSystemTaskSpec';
+import { buildConfiguredSshHostsSystemTaskSpec, supportsConfiguredSshHostDiscovery } from '@/components/systemTasks/specs/localControl/buildConfiguredSshHostsSystemTaskSpec';
 import type { RemoteHostRecordV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
@@ -138,7 +138,7 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
             assertCurrent();
             if (request.actionId === REMOTE_HOST_SSH_DISCOVER_ACTION_ID_V1) {
                 const runner = taskRunner ?? getDefaultSystemTaskRunner();
-                if (runner.mode !== 'tauri') throw new RemoteHostOperationError('desktop_host_required');
+                if (!supportsConfiguredSshHostDiscovery(runner.mode)) throw new RemoteHostOperationError('desktop_host_required');
                 const taskId = await runner.start(buildConfiguredSshHostsSystemTaskSpec());
                 const settled = await settleClientSystemTaskAction(runner,
                     { status: 'task_started', taskId }, context, account.assertAccountCurrent);

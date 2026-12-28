@@ -97,15 +97,21 @@ function createDiscoveryRunner(): SystemTaskRunner {
     };
 }
 
-async function renderEditor(runner: SystemTaskRunner, localOverrides: Readonly<{ sshConfigFilePath: string }> | null = null) {
+async function renderEditor(
+    runner: SystemTaskRunner,
+    localOverrides: Readonly<{ sshConfigFilePath: string }> | null = null,
+    remoteHost: RemoteHost | null = null,
+) {
     const { RemoteHostEditorSections, useRemoteHostEditor } = await import('./RemoteHostForm');
     const editorSpy: { current: ReturnType<typeof useRemoteHostEditor> | null } = { current: null };
     function Harness() {
-        const editor = useRemoteHostEditor({ remoteHost: null, catalogRevision: 'absent', localOverrides, secretMaterialAllowed: false });
+        const editor = useRemoteHostEditor({
+            remoteHost, catalogRevision: remoteHost ? 1 : 'absent', localOverrides, secretMaterialAllowed: false,
+        });
         editorSpy.current = editor;
         return React.createElement(RemoteHostEditorSections, {
             editor,
-            remoteHost: null,
+            remoteHost,
             savedRemoteHosts: [],
             systemTaskRunner: runner,
             secretMaterialAllowed: false,
@@ -158,6 +164,23 @@ describe('RemoteHostEditorSections', () => {
         await hook.rerender({ allowed: true });
         await act(async () => hook.getCurrent().setState(current => ({ ...current, savePassword: false })));
         expect(hook.getCurrent().buildSavePayload()).toMatchObject({ credentialChanges: { password: { kind: 'clear' } } });
+    });
+
+    it.each(['add', 'edit'] as const)('keeps manual host entry available on mobile in %s mode', async mode => {
+        const { runner, bridge } = createManualSystemTaskRunner('native');
+        bridge.start.mockRejectedValue(new Error('Host discovery is unavailable.'));
+        const remoteHost: RemoteHost | null = mode === 'edit' ? {
+            id: 'existing-host', name: 'Existing host', ssh: { target: 'user@previous.example.test', authMode: 'password' },
+            createdAt: 1, updatedAt: 1, lastUsedAt: null,
+        } : null;
+        const { screen } = await renderEditor(runner, null, remoteHost);
+
+        const input = screen.findByTestId('remote-host-form-ssh-sshHostInput');
+        expect(input).not.toBeNull();
+        await act(async () => { input!.props.onChangeText('manual.example.test'); });
+        expect(screen.findByTestId('remote-host-form-ssh-sshHostInput')?.props.value).toBe('manual.example.test');
+        expect(bridge.start).not.toHaveBeenCalled();
+        expect(screen.findByTestId('remote-host-form-configured-host-picker-refresh')).toBeNull();
     });
 
     it('saves only the selected alias when a populated SSH draft changes hosts', async () => {
