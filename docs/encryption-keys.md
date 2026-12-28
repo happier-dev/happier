@@ -70,8 +70,8 @@ breaks a 0.2 classical account-link or legacy terminal exchange that carried `S`
 can recover it and derive the new content root, recipient keys and Account signing
 keys. Hardened pairing protects later exchanges under its own requirements.
 Earlier recordings and retained copies of old pairing responses keep their original
-exposure. A voluntary recovery-key rotation is planned to derive future keys from
-a fresh secret while retaining access to historical content.
+exposure. In 0.3, you can replace the Recovery Key in Account Security to derive
+future keys from a fresh secret while keeping access to historical content.
 
 Existing Session data keys, predecessor lookup tags derived from `L`, and already
 issued content credentials keep the protection they had when issued. Retained

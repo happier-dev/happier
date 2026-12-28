@@ -159,9 +159,10 @@ this when it asks you to confirm. A Deploy queued with **Deploy when finished**
 on an Environment you own is cancelled. Choose **Deploy** again after the
 switch to start a new one.
 
-The Home processes a switch in a single request. If the request exceeds the
-Home’s HTTP body limit, the app reports that the account is too large to switch
-in one operation.
+The Home processes a switch in one request. The app says the Account is too
+large to switch in one operation if the request exceeds the Home’s HTTP body
+limit or the database transaction runs out of time and rolls back. The Home’s
+logs identify which limit was reached.
 
 If your Home offers encrypted starts for [cloud computers](/apps/control-panel#cloud-computers-your-home-provides) on Boat or E2B, keep the device that started it open until the Session starts. The Home operator can read the Sessions you start on that computer and the data you send there.
 

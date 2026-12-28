@@ -7,6 +7,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { logger } from "@/utils/logging/log";
 import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { matchSessionAccountEncryptionMigrationPostStateInTx, migrateSessionAccountEncryptionInTx } from '@/app/session/sessionWriteService';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, admitAccountWritePolicy, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
@@ -4537,6 +4538,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
     it("returns a typed refusal when the Home rejects the migration body size", async () => {
         const app = createTestApp({ bodyLimit: 64 });
         registerAccountEncryptionMigrateRoutes(app as any);
+        const diagnostic = vi.spyOn(logger, "error");
         try {
             const response = await app.inject({
                 method: "POST",
@@ -4546,7 +4548,11 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             });
             expect(response.statusCode).toBe(413);
             expect(response.json()).toEqual({ error: "migration_too_large" });
+            expect(diagnostic).toHaveBeenCalledWith({
+                module: "account-encryption", route: "POST /v1/account/encryption/migrate", check: "request-body-limit",
+            }, "Account encryption change refused");
         } finally {
+            diagnostic.mockRestore();
             await app.close();
         }
     });

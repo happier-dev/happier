@@ -199,10 +199,14 @@ function logMigrationFailure(request: Readonly<{ method: string; routeOptions?: 
         errorName: error instanceof Error ? error.name : typeof error, frames }, "Account encryption change failed");
 }
 
-/** A refusal the client gets no reason for leaves its check here: fixed names only, never content, keys or ids. */
-function refuseWithoutReason(request: Readonly<{ method: string; routeOptions?: Readonly<{ url?: string }> }>, check: string) {
+/** Log fixed check names without including content, keys or IDs. */
+function logMigrationRefusal(request: Readonly<{ method: string; routeOptions?: Readonly<{ url?: string }> }>, check: string): void {
     log({ module: "account-encryption", level: "error", route: `${request.method} ${request.routeOptions?.url ?? ""}`, check },
         "Account encryption change refused");
+}
+
+function refuseWithoutReason(request: Parameters<typeof logMigrationRefusal>[0], check: string) {
+    logMigrationRefusal(request, check);
     return { error: "invalid-params" as const };
 }
 
@@ -620,9 +624,10 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
     app.post("/v1/account/encryption/migrate", {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
-        errorHandler: (error, _request, reply) => {
+        errorHandler: (error, request, reply) => {
             if (typeof error === "object" && error !== null && "code" in error
                 && error.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
+                logMigrationRefusal(request, "request-body-limit");
                 return reply.code(413).send({ error: "migration_too_large" });
             }
             throw error;
@@ -1817,7 +1822,10 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 throw error;
             });
 
-            if (result.type === "deadline-exceeded") return reply.code(413).send({ error: "migration_too_large" });
+            if (result.type === "deadline-exceeded") {
+                logMigrationRefusal(request, "database-transaction-deadline");
+                return reply.code(413).send({ error: "migration_too_large" });
+            }
             if (result.type === "internal-error") return reply.code(500).send({ error: "internal" });
             if (result.type === "invalid-params") {
                 return result.check !== undefined
