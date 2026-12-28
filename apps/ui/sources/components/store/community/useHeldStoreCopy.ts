@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1,
     WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -64,7 +65,8 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
     const payload = enabled ? item?.payload : undefined;
     const versionListed = payload && 'version' in payload ? payload.version : null;
     const editorArtifactKind = (payload && OPEN_ONLY_COPY_KINDS[payload.kind]) ?? null;
-    const artifactKind = editorArtifactKind ?? (payload && isWave2CommunityPayloadV1(payload)
+    const exactBotCopy = payload?.kind === 'botTemplate';
+    const artifactKind = exactBotCopy ? BOT_TEMPLATE_ARTIFACT_KIND_V1 : editorArtifactKind ?? (payload && isWave2CommunityPayloadV1(payload)
         && STORE_COPY_UPDATE_ARTIFACT_KINDS_V1.includes(payload.artifactKind) ? payload.artifactKind : null);
     const reviewed = useDestinationGlobalParamsSelector(readStoreCopyRoute);
     const kinds = React.useMemo(() => artifactKind ? [artifactKind] : NO_KINDS, [artifactKind]);
@@ -77,6 +79,7 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
             if (artifact.rawHeader?.kind !== artifactKind || !readArtifactAccessCapabilities(artifact).isOwner) continue;
             const source = readStoreCopySource(artifact);
             if (source?.sourceId !== item.summary.sourceId || source.itemId !== item.summary.itemId) continue;
+            if (exactBotCopy && source.version !== versionListed) continue;
             const copy = { artifactId: artifact.id, version: source.version };
             if (artifact.id === reviewed) return { loaded, ...copy };
             if (source.version === versionListed) current ??= copy;
@@ -87,9 +90,9 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
     }), artifactKind ? heldCopyScope : noSubscription);
     const { failed, retry } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);
     const { artifactId, version } = held;
-    const waitingForReviewedCopy = artifactKind !== null && reviewed !== null && artifactId === null && !held.loaded;
-    const resolving = waitingForReviewedCopy && !failed;
-    const retryReviewedCopy = waitingForReviewedCopy && failed ? retry : null;
+    const waitingForCopy = artifactKind !== null && (reviewed !== null || exactBotCopy) && artifactId === null && !held.loaded;
+    const resolving = waitingForCopy && !failed;
+    const retryCopy = waitingForCopy && failed ? retry : null;
     return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving,
-        retry: retryReviewedCopy, editorArtifactKind }), [artifactId, version, resolving, retryReviewedCopy, editorArtifactKind]);
+        retry: retryCopy, editorArtifactKind }), [artifactId, version, resolving, retryCopy, editorArtifactKind]);
 }

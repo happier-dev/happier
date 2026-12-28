@@ -582,7 +582,12 @@ it('compares and replaces each child Workflow with its own next version after th
 });
 
 it('opens a Store Bot copy against its exact Community source', async () => {
-    const { answer, fixture, sourceId } = await setup('bot-template-source', 'botTemplate');
+    const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { storage } = await import('@/sync/domains/state/storage');
     const { BotTemplateArtifactV1Schema, BotTemplateArtifactHeaderV1Schema, BotTemplateContentV1Schema,
         projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
     const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
@@ -610,35 +615,62 @@ it('opens a Store Bot copy against its exact Community source', async () => {
         },
     });
     const header = projectBotTemplateArtifactHeaderV1(publication);
-    answer('/v1/community-index/listings/garden-bot/versions/1', { body: {
-        fetchedAt: 1,
-        summary: { ...source, kind: 'botTemplate', title: 'Garden Bot' },
-        payload: { kind: 'botTemplate', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(publication) },
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+            format: 'happier-catalog', kinds: ['botTemplate'], enabled: true, addedAt: 1 }] } }] });
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname !== '/v1/community-index/listings/garden-bot/versions/1') return catalog.handle(url.pathname + url.search, init);
+        return Response.json({
+            fetchedAt: 1,
+            summary: { ...source, kind: 'botTemplate', title: 'Garden Bot' },
+            payload: { kind: 'botTemplate', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(publication) },
+        });
     } });
-    let state: ListingState = { kind: 'unavailable' };
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
+    fixture.artifactStore = boundary;
+    const recipient = captureActiveServerAccountScopeLifetime();
+    if (!recipient) throw new Error('Expected the signed-in Store Account');
+    const forgetInventory = () => storage.setState({
+        artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [],
+    });
+    forgetInventory();
     const open = vi.fn();
-    await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
-        onClose={() => {}} onOpen={open}>{value => { state = value; return null; }}</StoreListingController>);
-    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'botTemplate', item: expect.anything() }));
-    const listing = state as ListingState;
-    if (listing.kind !== 'botTemplate' || !listing.item || !listing.config.detailFooter) throw new Error('Expected the Bot Template Use action');
-    const useBotTemplate = listing.config.detailFooter(listing.item).primary.onPress;
-    await act(async () => { await useBotTemplate(); });
+    const useListing = async () => {
+        const expectedOpens = open.mock.calls.length + 1;
+        const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
+            presentation="pane" onClose={() => {}} onOpen={open} />);
+        const primary = 'store.botTemplate:primary';
+        await waitForHomeGovernance(() => {
+            const button = screen.findByTestId(primary);
+            expect(button).not.toBeNull();
+            expect(button?.props.accessibilityState?.disabled).not.toBe(true);
+        });
+        await screen.pressByTestIdAsync(primary);
+        await waitForHomeGovernance(() => expect(open).toHaveBeenCalledTimes(expectedOpens));
+        await screen.unmount();
+    };
+    await useListing();
     expect(open).toHaveBeenCalledOnce();
     const [destination] = open.mock.calls[0]!;
     expect(destination.pathname).toBe('/bot-template');
     expect(readBotTemplateRecipientRoute(destination.params)).toEqual({
         source: { kind: 'registry', registryItem: source },
-        serverId: fixture.home.id,
+        serverId: recipient.scope.serverId,
     });
-    const [copy] = fixture.boundary.list();
+    const [copy] = boundary.list();
     if (!copy) throw new Error('Expected the Store Bot copy');
     const copyHeader = BotTemplateArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(copy.header));
     expect(copyHeader.storeCopy?.lineage.source).toEqual(source);
-    const route = new URL(resolveArtifactOpenRoute({ id: copy.id, header: copyHeader, sourceServerId: fixture.home.id }), 'https://app.test');
+    expect(boundary.list().map(row => row.id)).toEqual([copy.id]);
+    forgetInventory();
+    await useListing();
+    expect(open.mock.calls).toEqual([[destination], [destination]]);
+    expect(boundary.list().map(row => row.id)).toEqual([copy.id]);
+    const route = new URL(resolveArtifactOpenRoute({ id: copy.id, header: copyHeader, sourceServerId: recipient.scope.serverId }), 'https://app.test');
     expect(readBotTemplateRecipientRoute(Object.fromEntries(route.searchParams))).toEqual({
         source: { kind: 'registry', registryItem: source },
-        serverId: fixture.home.id,
+        serverId: recipient.scope.serverId,
     });
 });
 

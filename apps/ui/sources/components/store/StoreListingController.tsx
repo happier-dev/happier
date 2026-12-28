@@ -193,7 +193,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
     const { copy: storedCopy, resolving: copyResolving, retry: retryCopy, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
-    // A bot template uses the recipient flow; the other copies carry their own Store lineage.
+    // Open an adopted Bot immediately while its Store lineage arrives in the inventory.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
     const openedVersion = read.item && 'version' in read.item.payload ? read.item.payload.version : null;
@@ -239,6 +239,9 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => {
             const { payload } = item;
             const workflowSetup = readStoreWorkflowSetup(payload);
+            const openBot = (version: string) => openRoute(buildBotTemplateRecipientRoute({
+                kind: 'registry', registryItem: { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version },
+            }, recipient.serverId));
             const adopt = async () => {
                 if (!isAdoptableStoreArtifact(payload)) return null;
                 const source = { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: payload.version };
@@ -274,7 +277,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 }
                 if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
                     setMade({ listingKey, artifactId: itemId, version: payload.version });
-                    openRoute(buildBotTemplateRecipientRoute({ kind: 'registry', registryItem: source }, lifetime.scope.serverId));
+                    openBot(source.version);
                 }
                 return null;
             };
@@ -305,6 +308,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                             openRoute(createWorkflowDefinitionRoute(heldCopy.artifactId, recipient.serverId));
                         } else if (payload.kind === 'prompt') {
                             openRoute(promptCollectionItemHref('doc', heldCopy.artifactId, { serverId: recipient.serverId }) as Href);
+                        } else if (payload.kind === 'botTemplate') {
+                            openBot(heldCopy.version);
                         } else if (editorArtifactKind) {
                             const lifetime = captureActiveServerAccountScopeLifetime();
                             const design = await import('@happier-dev/plugins-design');
