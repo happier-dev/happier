@@ -29,8 +29,9 @@ or Provider for the panel. To select a synthesis model, set `synthesis_model`
 under `[review.panels.<name>]` in `.roborev.toml`, then choose that panel in the
 Review. RoboRev resolves synthesis separately from panel member models. See
 [RoboRev panel configuration](https://www.roborev.io/docs/advanced/subagent-review-panels/#panels).
-Claude Provider routes require the native bearer's proxy-token transport;
-unsupported key or header transports fail visibly.
+With a Claude runner, an Anthropic API key works directly. Every other Claude
+Provider needs a bearer token; a Provider that only takes a key or its own
+headers is refused with the reason.
 
 When you choose **RoboRev** in **Who**, Happier uses the built-in
 [Reviewer role](/agents/roles) automatically.
