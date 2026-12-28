@@ -47,6 +47,7 @@ import { ConnectedServicesGatewaysGroup, useConnectedServicesGatewaysUnavailable
 import { ConnectedServicesIndexView, ConnectedServicesNpmProfilesEntry, type ConnectedServicesIndexPresentation } from './index/ConnectedServicesIndexView';
 import { ConnectedServicesUsageFreshness } from './index/ConnectedServicesSummaryLine';
 import { NewPoolMenu, selectNewPoolServices } from './collection/NewPoolMenu';
+import { useMultiProviderPoolEntries } from './collection/ConnectedServicesRail';
 import { ConnectedServicesAddMenu } from './collection/ConnectedServicesAddMenu';
 import { CredentialsSecretsGroup } from './index/CredentialsSecretsGroup';
 import { CredentialsComposerGaugesGroup } from './index/CredentialsComposerGaugesGroup';
@@ -179,6 +180,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
   }, [agents, appShellProjection.machineId, mutateDefaults, purposeCatalog]);
 
   const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
+  const multiProviderPools = useMultiProviderPoolEntries(indexModel, compact && accountGroupsEnabled);
   const teamCredentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
     scopeKind: 'spawn',
     serverId: activeAccountScope?.serverId,
@@ -202,7 +204,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
   const projectionFailed = registrySnapshot.status === 'error';
   const { registryReadFailure } = index;
   const hasSharedConnectedServices = teamCredentialCatalog.resources.some((resource) => resource.sourcePresentation?.kind === 'connected_service');
-  const firstRun = indexModel.sheets.length === 0 && !hasSharedConnectedServices;
+  const firstRun = indexModel.sheets.length === 0 && !hasSharedConnectedServices && multiProviderPools.length === 0;
 
   // Saved accounts keep working, so the read failure is one quiet line with Retry, not an amber box (lab `s2svc:home`).
   const banner = registryReadFailure ? (
@@ -437,13 +439,17 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       onOpenAccount={openAccount}
       onOpenPool={(sheet, groupId) => navigate(
         buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }))}
-      onOpenMultiProviderPools={accountGroupsEnabled ? () => navigate(
+      multiProviderPools={multiProviderPools}
+      onOpenMultiProviderPool={accountGroupsEnabled && compact ? (poolId) => navigate(
+        buildMultiProviderPoolSettingsRoute(poolId) as never) : undefined}
+      onOpenMultiProviderPools={accountGroupsEnabled && !compact ? () => navigate(
         buildMultiProviderPoolSettingsRoute() as never) : undefined}
-      renderNewPool={accountGroupsEnabled && newPoolServices.length > 0 ? (renderTrigger) => (
+      renderNewPool={accountGroupsEnabled && (compact || newPoolServices.length > 0) ? (renderTrigger) => (
         <NewPoolMenu
           testID="connected-services-index:new-pool-menu"
           services={newPoolServices}
           onCreate={(sheet) => navigate(buildNewConnectedAccountPoolRoute(sheet.service))}
+          onCreateMultiProvider={compact ? () => navigate(buildMultiProviderPoolSettingsRoute('add') as never) : undefined}
           renderTrigger={renderTrigger}
         />
       ) : null}

@@ -38,7 +38,8 @@ import { connectedServicesModuleState, installConnectedServicesCommonModuleMocks
 import { useConnectedServicesIndex } from './useConnectedServicesIndex';
 import { useConnectedServicesAgentUses } from './useConnectedServicesAgents';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { buildConnectedServicesGatewayRoute, buildCredentialsSecretRoute } from '../collection/connectedServicesCollectionRoutes';
+import type { MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { buildConnectedServicesGatewayRoute, buildCredentialsSecretRoute, buildMultiProviderPoolSettingsRoute } from '../collection/connectedServicesCollectionRoutes';
 import { ConnectedServicesSettingsView } from '../ConnectedServicesSettingsView';
 import { ConnectedServicesSettingsLayout } from '../collection/ConnectedServicesSettingsLayout';
 import { ConnectedServicesRailView } from '../collection/ConnectedServicesRail';
@@ -856,6 +857,62 @@ describe('Connected Services index purpose source admission', () => {
             await vi.waitFor(() => expect(screen.findAllHostsByTestId(railRow)).toHaveLength(1));
             expect(screen.findHostByTestId(row)).toBeNull();
         } finally { await screen.unmount(); }
+    });
+
+    describe('stacked Credentials pools', () => {
+        const pool: MultiProviderPoolV1 = {
+            id: 'work', label: 'Work rotation', legs: [{ group: { service, groupId: 'work' } }], models: [],
+        };
+        const secondary: MultiProviderPoolV1 = { ...pool, id: 'personal', label: 'Personal rotation' };
+
+        async function openOverview(pools: MultiProviderPoolV1[]) {
+            primeServerFeaturesSnapshot({ serverId: runtime.serverId, snapshot: { status: 'ready',
+                features: createRootLayoutFeaturesResponse({
+                    features: { connectedServices: { accountGroups: { enabled: true }, quotas: { enabled: false } } },
+                }),
+            } });
+            const Wrapper = createIndexWrapper(null);
+            storage.getState().applyProfile(AccountProfileSchema.parse({ id: 'account-a', connectedServicesV2: [{
+                serviceId: 'openai-codex', profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }],
+            }] }));
+            const state = storage.getState();
+            state.applySettings(
+                { ...state.settings, multiProviderPoolsV1: pools, defaultMultiProviderPoolIdV1: pools[0]?.id ?? null },
+                (state.settingsVersion ?? 0) + 1,
+            );
+            return renderCredentialsOverview(Wrapper);
+        }
+
+        it('opens the selected saved pool separately from the default pool', async () => {
+            const { screen, push } = await openOverview([pool, secondary]);
+            try {
+                expect(screen.getTextContent()).toContain(pool.label);
+                const row = screen.findByTestId(`connected-services-index:multi-provider-pool:${secondary.id}`);
+                expect(row).toBeTruthy();
+                await screen.pressByTestIdAsync(`connected-services-index:multi-provider-pool:${secondary.id}`);
+                expect(push).toHaveBeenLastCalledWith(buildMultiProviderPoolSettingsRoute(secondary.id));
+            } finally { await screen.unmount(); }
+        });
+
+        it('opens a new draft before and after the first pool is saved', async () => {
+            const { screen, push } = await openOverview([]);
+            try {
+                const add = 'connected-services-index:new-pool';
+                await screen.pressByTestIdAsync(add);
+                expect(push).toHaveBeenLastCalledWith(buildMultiProviderPoolSettingsRoute('add'));
+                await act(async () => {
+                    const state = storage.getState();
+                    state.applySettings(
+                        { ...state.settings, multiProviderPoolsV1: [pool], defaultMultiProviderPoolIdV1: pool.id },
+                        (state.settingsVersion ?? 0) + 1,
+                    );
+                });
+                expect(screen.getTextContent()).toContain(pool.label);
+                push.mockClear();
+                await screen.pressByTestIdAsync(add);
+                expect(push).toHaveBeenCalledWith(buildMultiProviderPoolSettingsRoute('add'));
+            } finally { await screen.unmount(); }
+        });
     });
 
     it('retains the Gateway place and exact refusal on a fresh catalog failure, then recovers Add', async () => {
