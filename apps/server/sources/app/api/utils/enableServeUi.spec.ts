@@ -116,6 +116,27 @@ describe('enableServeUi (mountRoot)', () => {
     });
   });
 
+  it.each([true, false])('serves packaged workers as JavaScript with mountRoot=%s', async mountRoot => {
+    await withTempDir('happier-ui-workers-', async dir => {
+      await writeFile(join(dir, 'index.html'), '<html>app</html>');
+      const source = 'self.postMessage("ready");';
+      const workers = ['happier-password-kdf-worker.js', 'happier-crypto-worker.js', 'happier-atmosphere-worker.js'];
+      for (const worker of workers) await writeFile(join(dir, worker), source);
+
+      await withApp(async app => {
+        enableServeUi(app, { dir, prefix: mountRoot ? '/' : '/ui', mountRoot, required: false });
+        for (const worker of workers) {
+          for (const prefix of mountRoot ? [''] : ['', '/ui']) {
+            const response = await app.inject({ method: 'GET', url: `${prefix}/${worker}` });
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['content-type']).toBe('text/javascript; charset=utf-8');
+            expect(response.body).toBe(source);
+          }
+        }
+      });
+    });
+  });
+
   it('preserves escaped path characters when redirecting legacy UI links', async () => {
     await withTempDir('happier-ui-redirect-', async (dir) => {
       await withApp(async (app) => {

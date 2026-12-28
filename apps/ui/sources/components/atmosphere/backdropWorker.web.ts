@@ -1,3 +1,4 @@
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import type { AtmospherePixels } from '@happier-dev/brand/atmosphere';
 import type { BackdropRenderRequest, BackdropWorkerResponse } from './backdropCanvas.types';
 
@@ -44,7 +45,7 @@ export function retainBackdropWorker(): () => void {
 
 function currentWorker(): Worker {
     if (worker) return worker;
-    const created = new Worker('/happier-atmosphere-worker.js');
+    const created = new Worker(`${resolveWebDeploymentBaseUrl()}/happier-atmosphere-worker.js`);
     worker = created;
     created.onmessage = (event: MessageEvent<BackdropWorkerResponse>) => {
         if (worker !== created) return;

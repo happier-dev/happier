@@ -40,16 +40,20 @@ describe('web crypto worker through Encryption', () => {
         syncPerformanceTelemetry.configure({ enabled: false });
         vi.useRealTimers();
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
     });
 
-    it('opens even one envelope through the default adapter and transfers owned buffers both ways', async () => {
+    it('opens an envelope through the static export worker and transfers owned buffers both ways', async () => {
+        vi.stubEnv('EXPO_BASE_URL', '/app');
+        const page = new URL('https://happier.test/app/settings');
+        vi.stubGlobal('location', page);
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const key = new Uint8Array(32).fill(11);
         const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         await expect(encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).resolves.toEqual(key);
         expect(TestWorker.instances).toHaveLength(1);
         const transport = TestWorker.instances[0]!;
-        expect(transport.url).toBe('/happier-crypto-worker.js');
+        expect(new URL(transport.url, page).pathname).toBe('/app/happier-crypto-worker.js');
         expect(transport.requestBuffers).toHaveLength(2);
         expect(transport.requestBuffers.every(buffer => buffer.byteLength === 0)).toBe(true);
         expect(transport.replyBuffers).toHaveLength(1);

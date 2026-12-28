@@ -1,3 +1,4 @@
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import {
@@ -55,7 +56,7 @@ function discardWorker(transport: WebCryptoWorkerTransport, discarded: Worker, e
 
 function getWorkerStartup(transport: WebCryptoWorkerTransport): Promise<Worker> {
     if (transport.ready) return transport.ready;
-    const created = new Worker('/happier-crypto-worker.js');
+    const created = new Worker(`${resolveWebDeploymentBaseUrl()}/happier-crypto-worker.js`);
     transport.worker = created;
     const fail = (error: unknown) => {
         if (transport.worker !== created) return;

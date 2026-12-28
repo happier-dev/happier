@@ -416,6 +416,17 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
             return reply.code(404).send({ error: 'Not found' });
         }
     });
+    if (!ui.mountRoot) {
+        for (const asset of ['happier-password-kdf-worker.js', 'happier-crypto-worker.js', 'happier-atmosphere-worker.js']) {
+            app.get(`/${asset}`, async (request, reply) => {
+                try {
+                    return await sendUiFile(asset, request, reply);
+                } catch {
+                    return reply.code(404).send({ error: 'Not found' });
+                }
+            });
+        }
+    }
     app.get('/metadata.json', async (request, reply) => {
         try {
             return await sendUiFile('metadata.json', request, reply);
