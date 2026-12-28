@@ -219,13 +219,18 @@ export function filterProviderCollection(collection: ProviderCollection, searchQ
 }
 
 /** Both Settings collections open the one Provider connection detail. */
-function providerConnectionRouteQuery(options: Readonly<{
+type ProviderConnectionRouteTarget = Readonly<{
     machine?: MachineAdministrationTargetV1;
+    serverId?: string;
+}>;
+
+function providerConnectionRouteQuery(options: ProviderConnectionRouteTarget & Readonly<{
     connected?: boolean;
     edit?: boolean;
     add?: boolean;
 }>): string {
     const params = new URLSearchParams(options.machine ? buildMachineAdministrationTargetRouteParams(options.machine) : {});
+    if (options.serverId) params.set('serverId', options.serverId);
     if (options.connected) params.set('connected', '1');
     if (options.edit) params.set('edit', '1');
     if (options.add) params.set('add', '1');
@@ -233,10 +238,7 @@ function providerConnectionRouteQuery(options: Readonly<{
     return query ? `?${query}` : '';
 }
 
-export function providerConnectionDetailRoute(connectionId: string, options: Readonly<{
-    machine?: MachineAdministrationTargetV1;
-    connected?: boolean;
-}> = {}): `/(app)/settings/providers/${string}` {
+export function providerConnectionDetailRoute(connectionId: string, options: ProviderConnectionRouteTarget & Readonly<{ connected?: boolean }> = {}): `/(app)/settings/providers/${string}` {
     return `/(app)/settings/providers/${encodeURIComponent(connectionId)}${providerConnectionRouteQuery(options)}`;
 }
 
@@ -334,7 +336,7 @@ export function buildProviderGatewayCollection(input: Readonly<{
 }
 
 /** A saved custom connection's editor: the same page as its detail, opened in the custom editor (F08). */
-export function providerConnectionEditRoute(connectionId: string, options: Readonly<{ machine?: MachineAdministrationTargetV1 }> = {}): string {
+export function providerConnectionEditRoute(connectionId: string, options: ProviderConnectionRouteTarget = {}): string {
     return `${providerConnectionDetailRoute(connectionId)}${providerConnectionRouteQuery({ ...options, edit: true })}`;
 }
 
@@ -345,6 +347,6 @@ export const PROVIDER_CONNECTION_MODELS_SECTION = 'models';
  * A connection's Models page, behind the "Models" row of its detail (lab PD1), optionally with the
  * manual-model editor open.
  */
-export function providerConnectionModelsRoute(connectionId: string, options: Readonly<{ add?: boolean; machine?: MachineAdministrationTargetV1 }> = {}): string {
+export function providerConnectionModelsRoute(connectionId: string, options: ProviderConnectionRouteTarget & Readonly<{ add?: boolean }> = {}): string {
     return `${providerConnectionDetailRoute(connectionId)}/models${providerConnectionRouteQuery(options)}`;
 }

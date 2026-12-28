@@ -426,6 +426,43 @@ describe('ProviderConnectionAuthoringScreen', () => {
         }), 'save'));
     });
 
+    it.each(['', '   '])('connects using the default Provider name when the name field becomes %j', async value => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(
+            <ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" displayName="Local models" />,
+        );
+        await waitForHomeGovernance(() => expect(describeProviderConnections).toHaveBeenLastCalledWith(expect.objectContaining({
+            authoringPreview: expect.objectContaining({ displayName: 'Local models' }),
+        })));
+        await React.act(async () => { screen.changeTextByTestId('settings-provider-authoring-name', value); });
+        await waitForHomeGovernance(() => expect(describeProviderConnections).toHaveBeenLastCalledWith(expect.objectContaining({
+            authoringPreview: expect.objectContaining({ displayName: null }),
+        })));
+        expect(screen.findByTestId('settings-provider-authoring-name')?.props.value).toBe(value);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
+            action: 'createContribution', displayName: null,
+        }), 'save'));
+    });
+
+    it('creates a Gateway with its automatic name when the name field contains only spaces', async () => {
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        const pool = { kind: 'group' as const, service: CODEX_SERVICE, groupId: 'work-pool' };
+        const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
+        const screen = await renderScreen(<ConnectedServiceGatewayPage
+            contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Work gateway"
+            slot={{ purpose: 'openai-upstream', target: pool }} onCreated={() => {}}
+        />);
+        await expectGatewayDraftReady(screen);
+        await React.act(async () => { screen.changeTextByTestId('settings-provider-authoring-name', '   '); });
+        await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+        await waitForHomeGovernance(() => expect(stored.catalog.connections).toMatchObject([
+            { role: 'default', displayNameMode: 'automatic', deployment: { kind: 'managedLocal' } },
+        ]));
+    });
+
     it('re-describes the preview when a default draft becomes named and when discarding restores its default role', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" />);
@@ -589,7 +626,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await waitForHomeGovernance(() => expect(stored.catalog.connections).toHaveLength(1));
         const saved = stored.catalog.connections[0]!;
         expect(saved).toMatchObject({ deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'machine', machineId: 'offline-hub' } });
-        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledWith(saved.id));
+        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledWith(saved.id, resolveServerProfileScopeIdForIdentifier(account.serverId)));
         expect(stored.writes).toBe(1);
         expect(run).not.toHaveBeenCalled();
         expect(probeProviderDraft).not.toHaveBeenCalled();
@@ -2242,7 +2279,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
 
-        if (presentation === 'add sheet') expect(onCreated).toHaveBeenCalledExactlyOnceWith(connectionId);
+        if (presentation === 'add sheet') expect(onCreated).toHaveBeenCalledExactlyOnceWith(connectionId, resolveServerProfileScopeIdForIdentifier(account.serverId));
         else expect(routerReplace).toHaveBeenCalledWith(`/(app)/settings/providers/${encodeURIComponent(connectionId)}`);
         expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(false);
         expect(modalAlert).not.toHaveBeenCalled();

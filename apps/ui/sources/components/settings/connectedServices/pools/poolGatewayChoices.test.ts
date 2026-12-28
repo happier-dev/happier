@@ -14,13 +14,15 @@ function connection(target = otherPool) {
         purposeBindingDefaults: { 'openai-upstream': target, 'anthropic-upstream': claudePool },
         revision: 3, createdAt: 1, updatedAt: 1 });
 }
-const NO_GRANTS = { accountGrants: [], machineGrants: [] };
+const serverId = 'pool-home';
+const NO_GRANTS = { serverId, accountGrants: [], machineGrants: [] };
 describe('pool gateway assignment', () => {
     it('reads whether the gateway is on from the same fact as its page and the rail', () => {
         const off = buildPoolGatewayChoices({ connections: [connection(pool)], target: pool, ...NO_GRANTS });
         expect(off[0]).toMatchObject({ enabled: true, gatewayOn: false });
+        expect(new URL(off[0].detailRoute, 'https://app.test').searchParams.get('serverId')).toBe(serverId);
         const on = buildPoolGatewayChoices({ connections: [connection(pool)], target: pool,
-            accountGrants: [{ connectionId: 'pc_gateway' }], machineGrants: [] });
+            serverId, accountGrants: [{ connectionId: 'pc_gateway' }], machineGrants: [] });
         expect(on[0]).toMatchObject({ enabled: true, gatewayOn: true });
     });
     it('uses the contribution vendor slot, presents its replacement and preserves the other vendor', () => {

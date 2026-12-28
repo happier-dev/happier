@@ -119,7 +119,6 @@ import { presentProviderGatewayServiceSummary } from '@/providers/connection/gat
 import { useProviderGatewayConfiguration } from '@/providers/hooks/useProviderGatewayConfiguration';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useProviderConnectionCatalogCount } from '@/providers/hooks/useProviderCatalogCounts';
@@ -207,7 +206,7 @@ type ProviderConnectionDetailScreenProps = Readonly<{
     justConnected?: boolean;
     /** An embedding collection retains its own selection after canonical mutations. */
     onDeleted?: () => void;
-    onDuplicated?: (connectionId: string) => void;
+    onDuplicated?: (connectionId: string, serverId: string | null) => void;
 }>;
 
 export const ProviderConnectionDetailScreen = React.memo(function ProviderConnectionDetailScreen(props: ProviderConnectionDetailScreenProps) {
@@ -248,6 +247,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         selectedTargetServerMatchesActiveAccount,
         accountServerId: serverId,
         accountAddressAvailable,
+        connectionRouteTarget,
     } = providerTarget;
     const { probeProviderConnection, runProviderBatch, accountScope: { resolution, binding } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
@@ -258,7 +258,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     // Row presses reach the same Machine Administration selection owner the
     // shared selector writes, so no Provider route keeps a second preference.
     const targetSelection = providerTarget.selection;
-    const selectedMachineId = targetSelection.selectedTarget?.machineId ?? null;
+    const selectedMachine = connectionRouteTarget.machine;
+    const selectedMachineId = selectedMachine?.machineId ?? null;
     const focused = useIsFocused();
     const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId, connectionId: props.connectionId });
     const connection = query.data?.connections.find((item) => item.connectionId === props.connectionId) ?? null;
@@ -341,10 +342,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         } : undefined);
     // The Connection section's Models row opens the connection's Models page (lab PD1).
     const openModels = React.useCallback(() => {
-        router.push(providerConnectionModelsRoute(props.connectionId, {
-            machine: providerTarget.selection.selectedTarget ?? undefined,
-        }) as never);
-    }, [props.connectionId, providerTarget.selection.selectedTarget, router]);
+        router.push(providerConnectionModelsRoute(props.connectionId, connectionRouteTarget) as never);
+    }, [connectionRouteTarget, props.connectionId, router]);
     // Availability, machine grants, Team sharing and endpoint addresses are rare: one Advanced
     // disclosure holds them, opened by the person, or by itself when one of them needs attention.
     const [advancedOpen, setAdvancedOpen] = React.useState(false);
@@ -520,12 +519,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         if (result?.status === 'success' && result.action === 'duplicate') {
             allowNavigation();
             setDuplicateMode(null);
-            if (props.onDuplicated) props.onDuplicated(result.connection.connectionId);
-            else router.replace(providerConnectionDetailRoute(result.connection.connectionId, {
-                machine: providerTarget.selection.selectedTarget ?? undefined,
-            }) as never);
+            if (props.onDuplicated) props.onDuplicated(result.connection.connectionId, serverId);
+            else router.replace(providerConnectionDetailRoute(result.connection.connectionId, connectionRouteTarget) as never);
         }
-    }, [connection, machineId, mutation, props.connectionId, props.onDuplicated, providerTarget.selection.selectedTarget, router]);
+    }, [connection, connectionRouteTarget, machineId, mutation, props.connectionId, props.onDuplicated, router, serverId]);
 
     const remove = React.useCallback(async () => {
         if (!connection || deleteInFlightRef.current) return;
@@ -851,14 +848,13 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         active: focused, open: advancedShown && machineSectionVisible,
         connectionId: props.connectionId,
         targets: readableMachineRows,
-        selectedTarget: targetSelection.selectedTarget,
-        detailTarget: machineId && selectedTargetServerMatchesActiveAccount ? targetSelection.selectedTarget : null,
+        selectedTarget: selectedMachine ?? null,
+        detailTarget: machineId && selectedTargetServerMatchesActiveAccount ? selectedMachine ?? null : null,
     });
     // The machine already says "gateway" while the Account's saved row is still arriving: hold the
     // older managed-service controls back rather than show them for a moment.
     const gatewayArriving = !gateway && query.loading && query.catalog === null && connection !== null
         && (readProviderGatewayViewDeclarations(connection, query.declarationContext)?.length ?? 0) > 0;
-    const accountSettingsScope = useAccountSettingsScope();
     const gatewaySaved = gateway?.saved ?? null;
     const gatewaySlots = gatewaySaved?.purposeBindingDefaults ?? NO_GATEWAY_SLOTS;
     const showManagedSection = !gateway && !gatewayArriving && (managedDeployment !== null || managedLocalOption !== null);
@@ -875,8 +871,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const gatewayConfiguration = useProviderGatewayConfiguration({ connection: gatewaySaved, machineId, mutation });
     // The page shows the Account's saved row, so a write is followed by reading that row again.
     const refreshSavedGateway = React.useCallback(async () => {
-        if (accountSettingsScope) await refreshProviderCatalog(accountSettingsScope);
-    }, [accountSettingsScope]);
+        if (addressedScope) await refreshProviderCatalog(addressedScope);
+    }, [addressedScope]);
     const changeGatewaySlot = React.useCallback((purpose: string, target: QualifiedConnectedAccountPurposeBindingTargetV1 | null) => {
         if (!gatewaySaved) return;
         invalidateProbe();
@@ -1135,9 +1131,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             id: 'edit',
             testID: 'provider-connection-menu-edit',
             title: t('settingsProvidersCollection.editConnection'),
-            onSelect: () => router.push(providerConnectionEditRoute(props.connectionId, {
-                machine: providerTarget.selection.selectedTarget ?? undefined,
-            }) as never),
+            onSelect: () => router.push(providerConnectionEditRoute(props.connectionId, connectionRouteTarget) as never),
         }] : []),
         ...(connection.role === 'default' && connection.contributionKey !== null && connection.displayNameMode === 'custom' ? [{
             id: 'useAutomaticName',

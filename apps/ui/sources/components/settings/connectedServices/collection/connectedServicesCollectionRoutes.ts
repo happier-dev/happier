@@ -29,12 +29,16 @@ const ACCOUNT_ROUTE = `${CONNECTED_SERVICES_COLLECTION_ROUTE}/account`;
 
 /** A saved gateway, or its unsaved draft: only explicit Create persists a connection. */
 export function buildConnectedServicesGatewayRoute(input:
-    | Readonly<{ connectionId: string }>
+    | Readonly<{ connectionId: string; serverId?: string }>
     | Readonly<{ contributionKey: string }>,
 ): string {
     const query = new URLSearchParams();
-    if ('connectionId' in input) query.set('connectionId', input.connectionId);
-    else query.set('contributionKey', input.contributionKey);
+    if ('connectionId' in input) {
+        query.set('connectionId', input.connectionId);
+        if (input.serverId) query.set('serverId', input.serverId);
+    } else {
+        query.set('contributionKey', input.contributionKey);
+    }
     return `/(app)${CONNECTED_SERVICES_GATEWAY_ROUTE}?${query}`;
 }
 

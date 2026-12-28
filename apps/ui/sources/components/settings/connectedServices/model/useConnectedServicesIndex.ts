@@ -136,8 +136,9 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
     // Slot assignments and saved Agent defaults describe configuration, not live usage.
     // Reuse the catalog's targetability decision; contribution containers have no target key.
     // Naming a consumer never requests a Machine.
+    const gatewayServerId = gatewayCatalog?.scope.serverId;
     const gateways = React.useMemo((): readonly ConnectedServicesGatewayRow[] | null => {
-        if (!gatewayRows) return null;
+        if (!gatewayRows || !gatewayServerId) return null;
         const agentsByConnectionId = new Map<string, Array<Readonly<{ agentId: string; title: string }>>>();
         for (const agent of agentEntries) {
             const key = agent.backendTargetKey;
@@ -154,12 +155,12 @@ export function useConnectedServicesIndex(options: Readonly<{ agents: 'load' | '
             const consumers = agentsByConnectionId.get(row.connectionId) ?? [];
             const agents = consumers.map(agent => agent.title).join(' · ');
             return {
-                ...row, agents: consumers, detailRoute: buildConnectedServicesGatewayRoute({ connectionId: row.connectionId }),
+                ...row, agents: consumers, detailRoute: buildConnectedServicesGatewayRoute({ connectionId: row.connectionId, serverId: gatewayServerId }),
                 // Off says so first (lab Providers rail "Off · ChatGPT"); serving claims are for a gateway that is on.
                 summary: presentProviderGatewayServiceSummary({ enabled: row.enabled, services, agents }),
             };
         });
-    }, [gatewayRows, agentEntries, settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    }, [gatewayRows, gatewayServerId, agentEntries, settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
         registrySnapshot, localizePluginText, locale]);
 
     const legacyServices = useProfile(profile => options.serviceKey === undefined ? profile.connectedServicesV2
