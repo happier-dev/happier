@@ -109,7 +109,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     tabs: readonly SessionTerminalTabDescriptor[];
     context: SessionTerminalDescribeContext;
     onAction: (actionId: SessionTerminalAction, input: Readonly<Record<string, unknown>>) => void;
-    tabMenu?: Readonly<{ items: (tabId: string) => readonly DropdownMenuItem[]; select: (tabId: string, itemId: string) => void }> | null;
+    tabMenu?: Pick<ReturnType<typeof useSessionTerminalTabMenu>, 'items' | 'select'> | null;
     onOpenJump?: () => void;
     onOpenUrl?: (url: string, terminalId: string) => void;
     renderTerminal: (member: SessionTerminalMemberV1, descriptor: SessionTerminalDescriptor, focused: boolean) => React.ReactNode;
@@ -123,7 +123,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     const { theme } = useUnistyles();
     const { workspace, tabs, context, onAction } = props;
     const testId = (suffix: string) => (props.testIdPrefix ? `${props.testIdPrefix}-${suffix}` : undefined);
-    const [menu, setMenu] = React.useState<Readonly<{ tabId: string | null; anchor: PopoverAnchor | undefined }> | null>(null);
+    const [menu, setMenu] = React.useState<Readonly<{ tabId: string | null; terminalId?: string; anchor: PopoverAnchor | undefined }> | null>(null);
 
     const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? null;
     const activeDescriptor = tabs.find((tab) => tab.tabId === activeTab?.id) ?? null;
@@ -160,13 +160,14 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     const { onOpenJump, tabMenu } = props;
     const menuItems = !menu ? [] : [
         ...(onOpenJump ? [buildTerminalJumpMenuItem((name) => <Icon name={name} size={TERMINAL_MENU_GLYPH_PX} color={theme.colors.text.secondary} />)] : []),
-        ...(menu.tabId !== null && tabMenu ? tabMenu.items(menu.tabId) : []),
+        ...(menu.tabId !== null && tabMenu ? tabMenu.items(menu.tabId, menu.terminalId) : []),
     ];
     const selectMenuItem = (itemId: string) => {
         const tabId = menu?.tabId ?? null;
+        const terminalId = menu?.terminalId;
         setMenu(null);
         if (itemId === 'jump') onOpenJump?.();
-        else if (tabId !== null) tabMenu?.select(tabId, itemId);
+        else if (tabId !== null) tabMenu?.select(tabId, itemId, terminalId);
     };
 
     const openShell = React.useCallback(() => {
@@ -279,7 +280,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                 {props.renderTerminals === false && tabs.length > 0 ? (
                     <SessionTerminalList tabs={tabs} activeTabId={workspace.activeTabId} focusedTerminalId={focusedMember?.id ?? null}
                         onActivateTab={activateChip} onFocusTerminal={focusTerminal} note={props.listNote}
-                        onTabMenu={(tabId, event) => setMenu({ tabId, anchor: resolvePointerMenuAnchor(event) })}
+                        onTabMenu={(tabId, event, terminalId) => setMenu({ tabId, terminalId, anchor: resolvePointerMenuAnchor(event) })}
                         testIdPrefix={props.testIdPrefix ? `${props.testIdPrefix}-list` : undefined} />
                 ) : focusedMember && focusedDescriptor && props.renderTerminals !== false ? workspace.tabs.flatMap(tab => tab.terminals.map(member => {
                     const descriptor = tabs.find(item => item.tabId === tab.id)?.members.find(item => item.terminalId === member.id);

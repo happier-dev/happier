@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DocumentTabStrip } from '@/components/ui/navigation/DocumentTabStrip';
 import type { SessionTerminalMemberV1, SessionTerminalWorkspaceV1 } from '@happier-dev/protocol/terminal/workspace';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { useSessionTerminalTabMenu } from '@/components/sessions/terminal/strip/useSessionTerminalTabMenu';
 import type { SessionTerminalTabDescriptor } from '@/components/sessions/terminal/presentation/describeSessionTerminal';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -88,6 +90,55 @@ describe('Terminal page renderer ownership', () => {
         await act(async () => screen.findByType(DocumentTabStrip).props.onActivate('owned-elsewhere'));
         expect(invoked).toEqual([device === 'phone' ? 'session.terminals.focus' : 'focus']);
         expect(screen.findByTestId(device === 'phone' ? 'elsewhere-new-shell' : 'elsewhere-strip-new')).toBeDefined();
+    });
+    it.each(['phone', 'desktop'] as const)('acts on the split half whose row opened the menu, not on the focused half (%s)', async device => {
+        const half = (terminalId: string, title: string) => ({ ...tabs[0]!.members[0]!, terminalId, title });
+        const splitTabs = [{ ...tabs[0]!, tabId: 'split', title: 'Server', members: [half('server', 'Server'), half('tests', 'Tests')] }];
+        const split: SessionTerminalWorkspaceV1 = { v: 1, activeTabId: 'split', showList: false, tabs: [{ id: 'split', focusedTerminalId: 'tests',
+            terminals: [{ id: 'server', target: { kind: 'workspace_shell' } }, { id: 'tests', target: { kind: 'workspace_shell' } }],
+            root: { kind: 'split', id: 'halves', axis: 'horizontal', ratio: 0.5,
+                first: { kind: 'leaf', terminalId: 'server' }, second: { kind: 'leaf', terminalId: 'tests' } } }] };
+        const ran: Array<readonly [string, Readonly<Record<string, unknown>> | undefined]> = [];
+        const run = (actionId: string, input?: Readonly<Record<string, unknown>>) => { ran.push([actionId, input]); };
+        function Host({ current }: Readonly<{ current: SessionTerminalWorkspaceV1 }>) {
+            const menu = useSessionTerminalTabMenu({ scopeId: 'row-menu', workspace: current, tabs: splitTabs, run });
+            return device === 'phone'
+                ? <SessionTerminalPageView workspace={current} tabs={splitTabs} context={context} renderTerminals={false} tabMenu={menu}
+                    onAction={run} renderTerminal={() => null} testIdPrefix="rows" />
+                : <SessionTerminalWorkspaceView scopeId="row-menu" workspace={current} tabs={splitTabs} renderTerminals={false}
+                    renderLeaf={() => null} minimumTerminalWidthPx={320} onFocusTerminal={() => {}} onResize={() => {}}
+                    onActivateTab={() => {}} onCloseTab={() => {}} onNewShell={() => {}}
+                    newMenuOpen={false} onNewMenuOpenChange={() => {}} newMenuItems={[]} onNewMenuSelect={() => {}} canSplit={false}
+                    onSplit={() => {}} tabMenuItems={menu.items} onTabMenuSelect={menu.select} paneMenuItems={[]} onPaneMenuSelect={() => {}}
+                    onHide={() => {}} onOpenUrl={() => {}} testIdPrefix="rows" />;
+        }
+        const screen = await renderScreen(<Host current={split} />);
+        const openRowMenu = (terminalId: string) => act(async () => {
+            screen.findByTestId(`rows-list-row-${terminalId}`)?.props.onLongPress({ nativeEvent: {} });
+        });
+        const openMenu = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.items.some((item: { id: string }) => item.id === 'restart'));
+
+        await openRowMenu('server');
+        expect(openMenu()?.props.items.find((item: { id: string }) => item.id === 'restart').subtitle).toContain('Server');
+        await act(async () => openMenu()?.props.onSelect('restart'));
+        await openRowMenu('server');
+        await act(async () => openMenu()?.props.onSelect('close'));
+        await openRowMenu('tests');
+        await act(async () => openMenu()?.props.onSelect('close'));
+        expect(ran).toEqual([
+            ['session.terminals.restart', { terminalId: 'server' }],
+            ['session.terminals.close', { terminalId: 'server' }],
+            ['session.terminals.close', { terminalId: 'tests' }],
+        ]);
+
+        // The half of an open menu ends elsewhere: nothing may reach its neighbour.
+        await openRowMenu('server');
+        const select = openMenu()!.props.onSelect;
+        await screen.update(<Host current={{ ...split, tabs: [{ ...split.tabs[0]!, terminals: [split.tabs[0]!.terminals[1]!],
+            root: { kind: 'leaf', terminalId: 'tests' } }] }} />);
+        expect(openMenu()).toBeUndefined();
+        await act(async () => select('close'));
+        expect(ran.filter(([, input]) => input?.terminalId === 'tests')).toHaveLength(1);
     });
     it.each(['phone', 'desktop'] as const)('says why a list of Shells stands in for the terminal when the host explains it (%s)', async device => {
         const note = 'These Shells are still running on devbox.';
