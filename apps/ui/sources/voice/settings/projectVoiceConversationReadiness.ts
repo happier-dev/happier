@@ -127,7 +127,9 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
         localInput: input.localInput, executionMachineId: input.executionMachineId,
         executionMachineSelectionKind: input.executionMachineSelectionKind,
         voiceAgentAvailability: input.voiceAgentAvailability, voiceAvailability: input.voiceAvailability,
-        voiceAgentRuntime: input.agentSelection.configuredAgentTarget?.ok === false ? 'incompatible' : selectedAgentReadiness.runtime,
+        voiceAgentRuntime: selectedAgentReadiness.runtime,
+        agentSelectionErrorCode: input.agentSelection.configuredAgentTarget?.ok === false
+            ? input.agentSelection.configuredAgentTarget.errorCode : undefined,
         selectedAgent: selectedAgentReadiness.selectedAgent,
         rawCredentialAuthorizationByContribution: input.rawCredentialAuthorizationByContribution,
         resolveSavedSecret: input.resolveSavedSecret });

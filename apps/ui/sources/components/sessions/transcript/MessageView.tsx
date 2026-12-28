@@ -566,27 +566,22 @@ function buildMessageMarkdownRenderCacheKey(messageId: string, revision: number 
   return `${messageId}:${normalizedRevision}`;
 }
 
-/**
- * The quiet line under a message: its time, and for a spoken Voice turn what kind of turn it was
- * ("Spoken · 10:12", "Spoken aloud", "Interrupted" when the person spoke over it). A Voice turn keeps its marker at rest, even when times show
- * only on hover.
- */
 function resolveMessageMetaText(input: Readonly<{
   showTimestamp: boolean;
   createdAt: number;
-  voiceTurnRole: 'user' | 'assistant' | null;
+  isVoiceTurn: boolean;
   interrupted?: boolean;
   meta: unknown;
 }>): string | null {
   const time = input.showTimestamp ? formatTranscriptMessageTimestamp(input.createdAt) : null;
-  if (!input.voiceTurnRole) return time;
+  if (!input.isVoiceTurn) return time;
   const envelope = parseHappierMetaEnvelope(input.meta);
   const schema = envelope?.kind === 'voice_agent_turn.v1' ? VoiceAgentTurnV1Schema
     : envelope?.kind === 'conversation_turn.v1' ? ConversationTurnV1Schema : null;
   const parsed = schema?.safeParse(envelope?.payload);
   const deviceDisplayName = parsed?.success ? parsed.data.deviceDisplayName?.trim() : null;
-  const marker = t(input.voiceTurnRole === 'user' ? 'voiceMoments.spokenTurn'
-    : deviceDisplayName ? 'voicePresence.title' : input.interrupted ? 'voiceAssistant.interrupted' : 'voiceMoments.spokenAloud');
+  // Voice metadata identifies the conversation channel. It carries no playback or capture result.
+  const marker = t(!deviceDisplayName && input.interrupted ? 'voiceAssistant.interrupted' : 'voicePresence.title');
   const device = deviceDisplayName ? `${marker} · ${deviceDisplayName}` : marker;
   const provenance = deviceDisplayName && input.interrupted ? `${device} · ${t('voiceAssistant.interrupted')}` : device;
   return time ? `${provenance} · ${time}` : provenance;
@@ -1238,7 +1233,7 @@ function UserTextBlock(props: {
   const timestampText = resolveMessageMetaText({
     showTimestamp: timestampPresentation.showTimestamp,
     createdAt: props.message.createdAt,
-    voiceTurnRole: messageDisplay.isVoiceAgentTurn ? 'user' : null,
+    isVoiceTurn: messageDisplay.isVoiceAgentTurn,
     meta: props.message.meta,
   });
   // A Voice turn's marker carries the Voice planet, as the conversation's other Voice lines do.
@@ -1676,7 +1671,7 @@ function AgentTextBlock(props: {
   const timestampText = resolveMessageMetaText({
     showTimestamp: timestampPresentation.showTimestamp,
     createdAt: props.message.createdAt,
-    voiceTurnRole: messageDisplay.isVoiceAgentTurn ? 'assistant' : null,
+    isVoiceTurn: messageDisplay.isVoiceAgentTurn,
     interrupted: voiceTurnInterrupted,
     meta: props.message.meta,
   });

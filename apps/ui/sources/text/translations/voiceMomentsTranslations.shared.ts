@@ -159,8 +159,6 @@ export const voiceMomentsTranslationsEnglish = { en: {
         nowTalkingTo: ({ title }) => `Now talking to ${title}`,
         nowTalkingToAnother: 'Now talking to another session',
         notTalkingToSession: 'Not talking to a session',
-        spokenTurn: 'Spoken',
-        spokenAloud: 'Spoken aloud',
         globalVoice: 'Global Voice',
         dismiss: 'Dismiss',
     } } satisfies Pick<Readonly<Record<string, VoiceMomentsTranslation>>, "en">;

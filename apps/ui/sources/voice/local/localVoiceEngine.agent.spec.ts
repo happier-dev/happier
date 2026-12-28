@@ -3292,7 +3292,7 @@ describe('local voice engine agent behavior', () => {
 
             await writeAnswer('stream-other', 'Another answer that nobody interrupted.');
             const rows = await mountConversationRows(conversation);
-            expect(rows.line(answer)).toBe(t('voiceMoments.spokenAloud'));
+            expect(rows.line(answer)).toBe(t('voicePresence.title'));
             startTurnRpc.mockResolvedValueOnce({ streamId: 'stream-1' });
             readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: 'Calling her.' }));
             const interruption = 'please cancel that and call my mother instead now';
@@ -3309,7 +3309,7 @@ describe('local voice engine agent behavior', () => {
             expect(answers.map(entry => entry.text)).toContain('Another answer that nobody interrupted.');
             // The person reads the same: only the answer they spoke over says so.
             await vi.waitFor(() => expect(rows.line(answer)).toBe(t('voiceAssistant.interrupted')));
-            expect(rows.line('Another answer that nobody interrupted.')).toBe(t('voiceMoments.spokenAloud'));
+            expect(rows.line('Another answer that nobody interrupted.')).toBe(t('voicePresence.title'));
         } finally {
             stopHeld();
             await turn;

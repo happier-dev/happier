@@ -1,3 +1,4 @@
+import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { describe, expect, it } from 'vitest';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
@@ -37,6 +38,33 @@ describe('shared conversation readiness composition', () => {
         expect(projectVoiceConversationReadiness({ ...input, presentation: 'inspection',
             agentContext: { ...input.agentContext, activeRuntime: { ...activeRuntime, serverId: 'different-home' } },
         }).localFacts.thinkReadiness.code).toBe('runtime_unknown');
+    });
+
+    it('reports the missing exact Voice Agent even when another Custom ACP command is available', () => {
+        const settings = settingsParse({ voice: { providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: { conversationMode: 'agent',
+                agent: { agentSource: 'agent', agentId: 'deleted-command',
+                    agentTargetKey: 'backend:deleted-command:configured:deleted-command' } } },
+        } } });
+        const sibling = AcpBackendDefinitionV1Schema.parse({
+            id: 'other-command', name: 'other-command', title: 'Other command',
+            launch: { kind: 'command', command: 'review', args: [] }, createdAt: 1, updatedAt: 1,
+        });
+        const input = {
+            ...inputs(settings),
+            agentSelection: projectVoiceConversationAgentSelection({
+                voice: settings.voice, presentation: 'gallery',
+                localAdapter: resolveLocalVoiceAdapterSettingsFromVoice(settings.voice),
+                backendEnabledByTargetKey: settings.backendEnabledByTargetKey, rememberedAgent: {},
+                acpCatalogSnapshot: { status: 'ready', revision: 3, record: { v: 1, definitions: [sibling] } },
+            }),
+        };
+        const gallery = projectVoiceConversationReadiness({ ...input, presentation: 'gallery' });
+        const expected = { code: 'voice_agent_selection_unavailable',
+            reasonKey: 'settingsVoice.local.machineErrors.agent_selection_unavailable' };
+        expect(gallery.localFacts.thinkReadiness).toMatchObject(expected);
+        expect(gallery.selectedProviderReadiness).toMatchObject(expected);
+        expect(projectVoiceConversationReadiness({ ...input, presentation: 'inspection' }).readiness).toMatchObject(expected);
     });
 
     it('preserves the hosted-disabled outcome in gallery and semantic inspection', () => {

@@ -1221,24 +1221,37 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
     });
 
     it.each([
-        { kind: 'user-text', role: 'user', marker: 'voiceMoments.spokenTurn' },
-        { kind: 'agent-text', role: 'assistant', marker: 'voiceMoments.spokenAloud' },
-    ] as const)('marks a spoken $role turn at rest with a quiet Voice line', async ({ kind, role, marker }) => {
+        { kind: 'user-text', role: 'user', overstatement: 'voiceMoments.spokenTurn' },
+        { kind: 'agent-text', role: 'assistant', overstatement: 'voiceMoments.spokenAloud' },
+    ] as const)('shows Voice provenance for a $role turn with no stored speech fact', async ({ kind, role, overstatement }) => {
         const { MessageView } = await import('./MessageView');
-        const message: any = {
-            kind, id: `voice-${role}`, localId: null, createdAt: 1, text: 'What is on my plate today?', isThinking: false,
+        const message: Message = {
+            kind, id: `voice-${role}`, localId: null, createdAt: 1, text: 'What is on my plate today?',
             meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 3, role, voiceAgentId: 'mid', ts: 100 } } },
         };
-        const plain: any = { ...message, id: `plain-${role}`, meta: undefined };
+        const plain: Message = { ...message, id: `plain-${role}`, meta: undefined };
 
-        const spoken = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-        expect(spoken.getTextContent()).toContain(marker);
-        const typed = await renderScreen(<MessageView message={plain} metadata={null} sessionId="s1" />);
-        expect(typed.getTextContent()).not.toContain(marker);
+        const voice = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+        expect(voice.getTextContent()).not.toContain(overstatement);
+        expect(voice.getTextContent()).toContain('voicePresence.title');
+        const text = await renderScreen(<MessageView message={plain} metadata={null} sessionId="s1" />);
+        expect(text.getTextContent()).not.toContain('voicePresence.title');
+    });
+
+    it('does not label the persisted composer envelope as spoken', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { buildRealtimeConversationTurnMeta } = await import('@/voice/transcript/VoiceTranscriptProjector');
+        const message: Message = {
+            kind: 'user-text', id: 'voice-composer', localId: null, createdAt: 1, text: 'A typed question',
+            meta: buildRealtimeConversationTurnMeta(),
+        };
+        const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+        expect(screen.getTextContent()).not.toContain('voiceMoments.spokenTurn');
+        expect(screen.getTextContent()).toContain('voicePresence.title');
     });
 
     it.each([
-        { kind: 'user-text', role: 'user', envelopeKind: 'voice_agent_turn.v1', marker: 'voiceMoments.spokenTurn' },
+        { kind: 'user-text', role: 'user', envelopeKind: 'voice_agent_turn.v1', marker: 'voicePresence.title' },
         { kind: 'agent-text', role: 'assistant', envelopeKind: 'conversation_turn.v1', marker: 'voicePresence.title' },
     ] as const)('identifies the capture device on a $envelopeKind $role turn', async ({ kind, role, envelopeKind, marker }) => {
         const { MessageView } = await import('./MessageView');

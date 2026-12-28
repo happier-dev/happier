@@ -17,6 +17,8 @@ import type {
 } from '@/voice/registry/readiness';
 import { resolveVoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { VoiceSelectedAgentRuntimeReadiness } from '@/voice/agent/projectVoiceAgentSelection';
+import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
+import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { projectVoiceSpeechCredentialReadiness } from '@/voice/registry/speechCredentialReadiness';
@@ -52,8 +54,8 @@ export function projectLocalConversationProviderReadiness(
   return daemon && (daemon.code === 'server_feature_disabled' || daemon.code === 'feature_policy_disabled' || daemon.code === 'execution_machine_missing'
     || daemon.code === 'execution_machine_incompatible' || daemon.code === 'execution_machine_unknown'
     || projected.code === 'execution_machine_missing')
-    ? daemon : projected.code.startsWith('runtime_') && facts.thinkReadiness.selectedAgent
-      && facts.thinkReadiness.status !== 'ready' ? facts.thinkReadiness : projected;
+    ? daemon : projected.code.startsWith('runtime_') && facts.thinkReadiness.status !== 'ready'
+      && (facts.thinkReadiness.selectedAgent || facts.thinkReadiness.code === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) ? facts.thinkReadiness : projected;
 }
 
 function projectPathFact(
@@ -114,6 +116,7 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   voiceAvailability?: FeatureAvailabilityArm;
   /** Selected Agent's observed inventory readiness; never a speech runtime fact. */
   voiceAgentRuntime?: VoiceSelectedAgentRuntimeReadiness;
+  agentSelectionErrorCode?: typeof VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE;
   selectedAgent?: VoiceRoleReadiness['selectedAgent'];
   rawCredentialAuthorizationByContribution?: Readonly<Record<string, Readonly<{
     contribution: Readonly<{ pluginId: string; localId: string }>;
@@ -216,7 +219,7 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
     : needsAgent && conversation.agent.agentSource === 'agent' && !conversation.agent.agentId.trim()
       ? 'missing_required_setting'
       : 'ready';
-  const agentRuntime = input.voiceAgentRuntime ?? 'unknown';
+  const agentRuntime = input.agentSelectionErrorCode ? 'unknown' : input.voiceAgentRuntime ?? 'unknown';
   const agentReadiness = resolveVoiceRoleReadiness({
     registry: input.registry,
     role: 'conversation_stt',
@@ -232,8 +235,15 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   });
   const thinkReadiness: VoiceRoleReadiness = {
     ...agentReadiness,
-    ...(agentReadiness.code === 'runtime_unknown' && agentRuntime === 'unavailable'
-      ? { code: 'runtime_unavailable', recoveryAction: 'retry' as const } : {}),
+    ...(agentReadiness.code === 'runtime_unknown' && input.agentSelectionErrorCode
+      ? {
+          status: 'needs_setup' as const,
+          code: input.agentSelectionErrorCode,
+          reasonKey: resolveVoiceMachineErrorTranslationKey('provider_setup_required', input.agentSelectionErrorCode),
+          recoveryAction: 'open_provider_settings' as const,
+        }
+      : agentReadiness.code === 'runtime_unknown' && agentRuntime === 'unavailable'
+        ? { code: 'runtime_unavailable', recoveryAction: 'retry' as const } : {}),
     ...(needsAgent && input.selectedAgent ? { selectedAgent: input.selectedAgent } : {}),
     ...(needsAgent && agentReadiness.code.startsWith('runtime_') && agentReadiness.code !== 'runtime_unknown'
       && input.selectedAgent ? {

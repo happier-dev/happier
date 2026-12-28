@@ -22097,8 +22097,6 @@ const voiceMomentsTranslations = { ca: {
         nowTalkingTo: ({ title }) => `Ara parles amb ${title}`,
         nowTalkingToAnother: 'Ara parles amb una altra sessió',
         notTalkingToSession: 'Cap sessió seleccionada',
-        spokenTurn: 'Dit en veu alta',
-        spokenAloud: 'Llegit en veu alta',
         globalVoice: 'Veu global',
         dismiss: 'Descarta',
     } } satisfies Pick<Readonly<Record<string, VoiceMomentsTranslation>>, "ca">;

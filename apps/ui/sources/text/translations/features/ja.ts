@@ -22020,8 +22020,6 @@ const voiceMomentsTranslations = { ja: {
         nowTalkingTo: ({ title }) => `${title} と会話中`,
         nowTalkingToAnother: '別のセッションと会話中',
         notTalkingToSession: 'セッション未選択',
-        spokenTurn: '音声',
-        spokenAloud: '読み上げ済み',
         globalVoice: 'グローバル音声',
         dismiss: '閉じる',
     } } satisfies Pick<Readonly<Record<string, VoiceMomentsTranslation>>, "ja">;

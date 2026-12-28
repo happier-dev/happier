@@ -21981,8 +21981,6 @@ const voiceMomentsTranslations = { 'zh-Hant': {
         nowTalkingTo: ({ title }) => `正在與 ${title} 對話`,
         nowTalkingToAnother: '正在與另一個工作階段對話',
         notTalkingToSession: '未選擇工作階段',
-        spokenTurn: '語音',
-        spokenAloud: '已朗讀',
         globalVoice: '全域語音',
         dismiss: '忽略',
     } } satisfies Pick<Readonly<Record<string, VoiceMomentsTranslation>>, "zh-Hant">;

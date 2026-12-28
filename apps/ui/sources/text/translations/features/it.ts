@@ -22084,8 +22084,6 @@ const voiceMomentsTranslations = { it: {
         nowTalkingTo: ({ title }) => `Ora parli con ${title}`,
         nowTalkingToAnother: 'Ora parli con un’altra sessione',
         notTalkingToSession: 'Nessuna sessione selezionata',
-        spokenTurn: 'Detto a voce',
-        spokenAloud: 'Letto ad alta voce',
         globalVoice: 'Voce globale',
         dismiss: 'Ignora',
     } } satisfies Pick<Readonly<Record<string, VoiceMomentsTranslation>>, "it">;
