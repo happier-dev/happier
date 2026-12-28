@@ -631,7 +631,7 @@ export function createOwnServerDomainActions(host: Readonly<{
         let nativeScope: DomainNativeFailureScope | undefined;
         let dispatchedMachineId: string | undefined;
         let privateContent: DeploymentDomainContentV1 | undefined = admitted?.content;
-        let environmentOwner = admitted?.environment.environment.owner;
+        let environmentOwner = admitted?.environment?.environment.owner;
         const run = async (): Promise<Awaited<ReturnType<Execute>>> => {
             try {
                 const parsed = DeploymentActionInputSchemasV1[actionId].parse(raw);

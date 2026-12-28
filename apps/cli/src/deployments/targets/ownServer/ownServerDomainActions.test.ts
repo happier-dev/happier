@@ -524,8 +524,10 @@ describe('ownServer domain fan-out cost contracts', () => {
             .toEqual(['app-1.example.test', 'app-2.example.test', 'app-3.example.test']);
     });
 
-    it('reuses loaded environment across multiple Cloudflare domains in retireEnvironment', async () => {
+    // An app's own Domain is removed from its saved placement; only a Cloudflare tunnel needs the Environment, read once.
+    it.each([{ route: 'cloudflare', reads: 1 }, { route: 'own', reads: 0 }] as const)('retires every $route Domain of an Environment', async ({ route, reads }) => {
         const { environment, link, domains, contents } = createCloudflareEnvironmentAndDomains(2);
+        if (route === 'own') for (const [id, { cloudflarePreparation: _preparation, ingress: _ingress, ...content }] of contents) contents.set(id, content);
         const serverId = environment.environment.serverId;
         const machineId = environment.environment.controllerMachineId;
         let readEnvCalls = 0;
@@ -584,7 +586,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                 },
             });
             expect(res).toBeNull();
-            expect(readEnvCalls).toBe(1);
+            expect(readEnvCalls).toBe(reads);
         } finally { transition.mockRestore(); }
     });
 

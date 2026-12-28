@@ -23,6 +23,7 @@ import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/servi
 import type { MachineNativeEffectContext, MachineNativeEffectKey } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { NativeComposeStartFirstRoutes } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createOwnServerDeploymentExecutor } from './ownServerDeploymentExecutor';
+import type { OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 
 export type OwnServerDeploymentRequest = Exclude<DeploymentReceiptDispatchV1, { actionId: 'deployments.teardown' }>;
 /** Opened only after the stored target source admits the native host target. */
@@ -233,7 +234,7 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
     serverId: string;
     serverHttpBaseUrl: string;
     machineId: string;
-    readEnvironment(request: OwnServerDeploymentReadContext): Promise<DeploymentEnvironmentDetailV1>;
+    readEnvironment(request: OwnServerDeploymentReadContext): Promise<DeploymentEnvironmentDetailV1 & Pick<OpenedDeploymentEnvironmentDetailV1, 'plainContent'>>;
     readTelemetryCollectorPlacement?(machineId: string, context: ActionExecutorContext):
         Promise<import('./domainRouteSelection').TelemetryCollectorPlacement>;
     readTelemetryCollectorDomain?(request: OwnServerDeploymentReadContext & Readonly<{

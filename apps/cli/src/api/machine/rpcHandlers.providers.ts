@@ -97,7 +97,7 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
       return { status: 'error' as const, error: failure };
     }
   };
-  const describeSharedConnection = async (connectionId: string | undefined, signal: AbortSignal | undefined) => {
+  const describeSharedConnection = async (connectionId: DaemonProviderConnectionsDescribeRequestV1['connectionId'], signal: AbortSignal | undefined) => {
     if (!connectionId) return sourceReadRefused();
     const refusal = await readSourceRefusal({ kind: 'provider_connection', connectionId });
     if (refusal) return refusal;
