@@ -741,6 +741,12 @@ describe('profile and admitted target inputs at the approval router', () => {
     };
     it.each<AnswerCase>([
       { name: 'the stock structured answer without a profile', approvals: 0 },
+      { name: 'another question of the same Session', input: { ...answer, requestId: 'req-2' }, approvals: 1 },
+      { name: 'the same question without its turn, in the Session of the context',
+        input: { requestId: answer.requestId, answers: answer.answers }, context: { defaultSessionId: 'sess-1' }, approvals: 0 },
+      { name: 'the same question under another turn', input: { ...answer, turnId: 'turn-2' }, approvals: 1 },
+      { name: 'another question from a Run by hand', input: { ...answer, requestId: 'req-2' },
+        context: { actionCaller: { ...triggerCaller, automation: { ...triggerCaller.automation, cause: { kind: 'manual' } }, invokedByOwner: true } }, approvals: 0 },
       { name: 'a rejection', input: { ...approve, decision: 'reject' }, approvals: 0 },
       { name: 'a request to revise', input: { ...approve, decision: 'request_changes', reason: 'Revise the suggestion' }, approvals: 0 },
       { name: 'approval even with structured choices', input: { ...answer, decision: 'approve' }, approvals: 1 },

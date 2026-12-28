@@ -12141,7 +12141,8 @@ The bounds count only for what a trigger started. A mismatched rule asks, and a
 matching one answers the product's default question, never an Ask that somebody
 chose (in the profile, for this Session, or by the owner of a shared computer).
 Without bounds the ordinary rules decide. When a waiting Session started the Run,
-a dangerous answer still asks. Calls by hand, by Run now or by an Agent no trigger started follow the ordinary
+they decide for the question that started it: an answer to any other question asks,
+and a dangerous answer still asks. Calls by hand, by Run now or by an Agent no trigger started follow the ordinary
 rules and ignore the bounds.
 
 A picked profile's row for an Action replaces the Account's row for it, so an Ask

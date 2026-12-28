@@ -887,8 +887,11 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   if (isUnattendedSessionAttentionInvocation && sessionAttentionActionId) {
     const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
     if (!sessionAttentionBounds) {
-      // A waiting Session started this Run. The ordinary rules decide, but a waiver never gives a dangerous answer: that takes `allowDanger`.
-      effectiveRequiredByPolicy = requiredByPolicy || effectiveSafety === 'danger';
+      // A waiting Session started this Run. The ordinary rules decide for that question only (its turn may be left out),
+      // and a waiver never gives a dangerous answer: that takes `allowDanger`.
+      effectiveRequiredByPolicy = requiredByPolicy || effectiveSafety === 'danger'
+        || !attentionTriggerEvidence || !matchesSessionAttentionTriggerTarget(attentionTriggerEvidence,
+          { turnId: attentionTriggerEvidence.sourceTurnId, ...readRecord(args.input) }, args.context ?? {});
     } else if (
       !attentionTriggerEvidence ||
       attentionKind === undefined ||

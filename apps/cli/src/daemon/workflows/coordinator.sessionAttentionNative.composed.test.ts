@@ -135,6 +135,11 @@ async function createPendingNativeRequest(kind: 'user_action' | 'permission', mo
   const cli = createCliActionDeps({ credentials: selectedCredentials, token: selectedCredentials.token, sessionId, mode,
     ctx: mode === 'plain' ? null : { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } });
   return { session, handler, nativeResult, cause, cli, manager,
+    askAgain: async (requestId: string) => {
+      const result = handler.handleToolCall(requestId, 'AskUserQuestion', toolInput, { turnId, requireExplicitApproval: true });
+      await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined());
+      return result;
+    },
     humanAnswer: async (request: unknown) => await manager.handlers.get('session.user_action.answer')!(request, personContext()),
     close: async () => { await handler.abortPendingRequestsAndFlush('test cleanup'); await nativeSession.close(); await session.close(); } };
 }
@@ -144,7 +149,7 @@ const questionDefinition = withoutWorkflowStepRole({ ...starter.definition,
   defaults: { ...starter.definition.defaults, agentTarget } }, 'triage');
 
 function createCoordinator(native: Awaited<ReturnType<typeof createPendingNativeRequest>>,
-  executeStep: Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep']) {
+  executeStep: Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep'], ownStepWithoutProfile = false) {
   const profile = ApprovalProfileV1Schema.parse({ id: 'native-safe', name: 'Native safe', actions: {
     'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
     'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: false } },
@@ -155,11 +160,17 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
     action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
       sessionStatusGet: native.cli.sessionStatusGet, sessionUserActionAnswer: native.cli.sessionUserActionAnswer,
       sessionPermissionRespond: native.cli.sessionPermissionRespond,
-      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }) }),
+      notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
+      ...(ownStepWithoutProfile ? { readActionsSettings: () => accountSettingsParse({}).actionsSettingsV1 } : {}) }),
       observeRun: async () => { throw new Error('Unexpected child Run'); },
-      buildContext: async execution => ({ ...buildWorkflowActionContext(execution),
-        runtimeAccountId: 'native-owner', expectedAccountId: 'native-owner', defaultSessionId: sessionId,
-        approvalProfileId: profile.id, approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } } }),
+      buildContext: async execution => {
+        const built = buildWorkflowActionContext({ ...execution, automationId: 'native-automation' });
+        const context = { ...built, runtimeAccountId: 'native-owner', expectedAccountId: 'native-owner', defaultSessionId: sessionId };
+        return ownStepWithoutProfile
+          ? { ...context, actionCaller: { ...built.actionCaller!, stepSavedByOwner: true } as typeof built.actionCaller }
+          : { ...context, approvalProfileId: profile.id,
+            approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } } };
+      },
     },
   });
   return { store, run: (definition: WorkflowDefinitionV1 = questionDefinition) => coordinator.run({ runId: 'native-attention-run',
@@ -281,6 +292,35 @@ describe('D3 native request producer → Workflow → registered permission owne
         });
       }
       await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+    } finally { await native.close(); }
+  });
+
+  it.each([['native-request', true], ['native-request', false], ['second-request', true]] as const)
+    ('without a profile answers only the question that started the Run (%s, turn given: %s)', async (requestId, turnGiven) => {
+    const native = await createPendingNativeRequest('user_action');
+    try {
+      let second: ReturnType<typeof native.askAgain> | undefined;
+      if (requestId === 'second-request') {
+        await native.humanAnswer({ id: 'native-request', turnId, approved: true, answers: { [questionId]: [noId] } });
+        await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+        second = native.askAgain(requestId);
+        await vi.waitFor(() => expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined());
+      }
+      const run = createCoordinator(native, createClassifierTransport('error').executeStep, true).run({ version: 1,
+        inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
+        defaults: { agentTarget }, blocks: [{ kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+          sessionId: { kind: 'input', name: 'sourceSessionId' }, requestId: { kind: 'literal', value: requestId },
+          ...(turnGiven ? { turnId: { kind: 'literal', value: turnId } } : {}),
+          answers: { kind: 'literal', value: [{ question: questionId, values: [yesId] }] } } }] });
+      if (requestId === 'native-request') {
+        await expect(run).resolves.toMatchObject({ state: 'succeeded' });
+        await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [yesId] } });
+        return;
+      }
+      await expect(run).resolves.toMatchObject({ state: 'failed', reason: 'approvals_not_supported' });
+      expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined();
+      await native.humanAnswer({ id: requestId, turnId, approved: true, answers: { [questionId]: [noId] } });
+      await expect(second).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
     } finally { await native.close(); }
   });
 });
