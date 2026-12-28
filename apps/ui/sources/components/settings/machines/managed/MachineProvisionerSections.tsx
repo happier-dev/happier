@@ -220,9 +220,16 @@ export const MachineProvisionerFlowTiles = React.memo(
             {...flowTileGrid(props.compact)}
             renderOptionFooter={({ option }) => {
               const card = byId.get(option.id);
-              return card && isFlowStepFirst(card) ? (
+              if (!card) return null;
+              const step = isFlowStepFirst(card) ? (
                 <FlowStepLine card={card} testID={`${props.testID}.${card.id}.${isFlowInstallStep(card) ? 'guide' : 'retry'}`} />
               ) : null;
+              return card.repairFailure ? (
+                <>
+                  {step}
+                  <ManagedProvisionerRepairFailureNotice failure={card.repairFailure} testID={`${props.testID}.${key}.${card.id}.repairFailure`} />
+                </>
+              ) : step;
             }}
           />
           {folds ? (
