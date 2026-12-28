@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { readSessionAgentCloudPresentation } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
@@ -76,7 +76,8 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
     return (
       <View style={[styles.column, columnStyle]}>
         {marker.issue.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE
-          ? <CloudDisconnectNotice issue={marker.issue} />
+          || marker.issue.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE
+          ? <CloudAnswerNotice issue={marker.issue} />
           : <CutOffAnswerNotice issue={marker.issue} />}
       </View>
     );
@@ -115,7 +116,7 @@ function CutOffAnswerNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }
   );
 }
 
-function CloudDisconnectNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }>) {
+function CloudAnswerNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }>) {
   const source = useSessionTranscriptSource();
   const accountLifetime = useSessionViewerSourceAccountLifetime();
   const metadata = source.useMetadata();

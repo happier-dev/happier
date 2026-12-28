@@ -20,7 +20,7 @@ import {
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import {
     ProviderBrokerAdmissionFailureCodeV1Schema,
     type ProviderBrokerAdmissionFailureCodeV1,
@@ -807,7 +807,8 @@ function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined)
 /** The failure of the last turn beside work that goes on: "Last turn failed: Claude isn’t signed in". */
 export function describeSessionLastTurnFailure(issue: SessionRuntimeIssueV1 | null | undefined): string {
     const presented = presentSessionRuntimeIssue(issue);
-    if ((readVisitorFailureCode(issue?.code) || issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE) && presented.summary) return presented.summary;
+    if ((readVisitorFailureCode(issue?.code) || issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE
+        || issue?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE) && presented.summary) return presented.summary;
     const reason = presentSessionAgentAuthRequired(issue)?.title
         ?? (presented.unexplained ? presented.transcriptSummary : presented.summary);
     return reason ? t('status.lastTurnFailedBecause', { reason }) : t('status.lastTurnFailed');
@@ -896,6 +897,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? presentExecutionRunTurnFailure(issue.failureCause) : null;
     const localized = keyRefusal?.message ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
+            agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
+        })
+        : issue?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudAnswerSaveFailed', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')

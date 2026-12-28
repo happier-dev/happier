@@ -1,5 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
@@ -99,6 +100,8 @@ import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
 import { SESSION_INPUT_REPLY_CHANGED_EVENT, registerSessionInputReplyChangedHandler, type SessionInputReplyChange } from '@/app/session/messages/sessionInputReplyWake';
 import { hashSessionOrganizationKey } from '@/app/session/organization/hashKeys';
+import { createAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
+import { createHomeCloudPublication } from '@/app/session/cloud/homeCloudPublication';
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { db } from '@/storage/db';
@@ -470,11 +473,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'abort' }), 300_000);
     it('keeps a Session stopped from a terminal until its person resumes it',
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'terminal stop' }), 300_000);
+    it('saves a Devin answer on the next observation when its first save fails',
+        () => exerciseHomeCloudRuntime({ ...devinControl, answerSaveFails: true }), 300_000);
     it.each(homeCloudRuntimeCases)('$name', exerciseHomeCloudRuntime, 300_000);
 
     async function exerciseHomeCloudRuntime({
         agent, service, environment, origin, refusal, ...delivery
-    }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' })) {
+    }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & (
+        { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true }
+    ))) {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
@@ -490,7 +497,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const queuedWorkflowStop = workflowStop === 'waiting' || workflowStop === 'another person' || workflowStop === 'fail-stop waiting';
         const firstFollowUp = 'followUp' in delivery ? delivery.followUp : undefined;
         const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
-        const readsDevinTurn = replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
+        const answerSaveFails = 'answerSaveFails' in delivery;
+        const readsDevinTurn = answerSaveFails || replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
         const readsDroidTurn = restartingDroid || (stopReopen !== undefined && agent === 'droid');
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
@@ -1237,6 +1245,34 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }, result);
                 expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: observed });
             };
+            if (answerSaveFails) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                const readAnswers = () => db.sessionMessage.findMany({
+                    where: { sessionId, localId: 'reply-0' }, select: { content: true },
+                });
+                await db.$executeRawUnsafe(`CREATE TRIGGER reject_devin_answer BEFORE INSERT ON "SessionMessage"
+                    WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = 'reply-0'
+                    BEGIN SELECT RAISE(ABORT, 'fixture Devin answer write failed'); END`);
+                try {
+                    devinSays('Answer to the first prompt');
+                    devinState = { status: 'running', status_detail: 'finished' };
+                    await refresh({ status: 'unavailable', code: 'target_unavailable' });
+                    expect(await readTurns()).toEqual(['in_progress']);
+                    expect(await readAnswers()).toEqual([]);
+                    expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
+                } finally {
+                    await db.$executeRawUnsafe('DROP TRIGGER reject_devin_answer');
+                }
+
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                await refresh();
+                const answers = await readAnswers();
+                expect(answers).toHaveLength(1);
+                expect(JSON.stringify(answers[0].content)).toContain('Answer to the first prompt');
+                expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
+                return;
+            }
             if (replyCase) {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
                 devinSays('Answer to the first prompt');
@@ -1947,6 +1983,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'delivers a queued Cloud input across Home replicas', branch: 'replica_send' },
     ] as const;
     const cursorPublicationFailureCases = [
+        { name: 'recovers the only Cursor answer on reopen after its save fails', branch: 'answer_reopen' },
+        { name: 'recovers the only Cursor answer on reopen after Home restarts', branch: 'answer_reopen_restart' },
+        { name: 'drains waiting Cursor inputs after the first answer save fails', branch: 'answer_queue' },
+        { name: 'keeps a completed Cursor answer when a separate transcript row fails', branch: 'other_row_write' },
         { name: 'saves the next Cursor answer after an answer write fails', branch: 'answer_write' },
         { name: 'saves the next Cursor answer for an encrypted Account after an answer write fails', branch: 'answer_write_encrypted' },
         { name: 'reports a Cursor turn mutation failure only for the affected turn', branch: 'turn_write' },
@@ -1958,11 +1998,111 @@ describe('External Home-domain reads on an encrypted Account', () => {
         it(testCase.name, () => exerciseCursorRuntime(testCase), 300_000);
     }
 
+    it.each([
+        { name: 'saves and completes the Home answer when a foreground tool row cannot be saved', rejected: 'tool' },
+        { name: 'retains stored Home turn anchors when saving the answer fails', rejected: 'answer' },
+    ] as const)('$name', async ({ rejected }) => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { id: sessionId } = await db.session.create({
+            data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+        });
+        const placement = { kind: 'home', accountId, sessionId, homeId: await getOrCreateServerIdentityId() } as const;
+        await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: placement } });
+        const presence = createSessionPublisherPresence();
+        const active = await presence.registerHomePublisher(
+            { ...placement, expectedPublisherGeneration: 0n }, { state: 'idle', activeCount: 0 },
+        );
+        if (active.status !== 'registered') throw new Error(`Could not register the test publisher: ${active.reason}`);
+        const publisher = { ...placement, publisherGeneration: active.publisherGeneration };
+        const publication = createHomeCloudPublication({
+            publisher, agentId: 'cursor', provider: 'cursor', signal: new AbortController().signal,
+            reopensRetainedSession: false, protectProviderContent: value => value,
+            readAdmittedRequester: () => ({
+                accountId, requestId: sessionId, authentication: createPresentUserSessionAccessAuthentication(),
+            }),
+            publishProviderSessionId: async () => {},
+            publishTurnProgress: async () => {},
+            reportPublicationFailure: error => { throw error; },
+            classifyTurnFailure: classifyRuntimeIssue,
+            onRuntimeEnded: () => {},
+        });
+        const turnId = randomUUID();
+        const toolCallId = 'native-file-read';
+        const { callLocalId } = createAcpToolIdentity({ sessionId, turnId, toolCallId, sidechainId: null });
+        const common = { sessionId, turnId, agentTurnId: 'native-turn', emittedAtMs: Date.now() };
+        const emit = Promise.withResolvers<Parameters<Parameters<typeof publication.bind>[0]['subscribeRuntimeEvents']>[0]>();
+        const binding = publication.bind({
+            subscribeRuntimeEvents(listener) {
+                emit.resolve(listener);
+                return () => {};
+            },
+        });
+        try {
+            const rejectedRow = rejected === 'tool' ? callLocalId : 'native-answer';
+            await db.$executeRawUnsafe(`CREATE TRIGGER reject_home_transcript_row BEFORE INSERT ON "SessionMessage"
+                WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = '${rejectedRow}'
+                BEGIN SELECT RAISE(ABORT, 'fixture transcript row write failed'); END`);
+            const publish = await emit.promise;
+            publish({ ...common, sequence: 1, kind: 'turn-start', startedBy: 'provider' });
+            await binding.awaitTurnBegin(turnId, new AbortController().signal);
+            if (rejected === 'answer') {
+                // A stored turn boundary can differ from the first accepted prompt.
+                await db.session.update({ where: { id: sessionId }, data: { seq: 2 } });
+                await db.sessionMessage.createMany({
+                    data: [1, 2].map(seq => ({
+                        sessionId, seq, messageRole: 'user', ...(seq === 1 ? { acceptedTurnId: turnId } : {}),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Prompt' } } },
+                    })),
+                });
+                await db.sessionTurn.update({
+                    where: { sessionId_turnId: { sessionId, turnId } },
+                    data: { transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: 2 }) },
+                });
+            }
+            publish({ ...common, sequence: 2, kind: 'tool-call', toolCallId, toolName: 'readFile', input: { path: 'README.md' } });
+            publish({ ...common, sequence: 3, kind: 'transcript-message-committed', role: 'assistant',
+                messageId: 'native-answer', text: 'Final answer after the tool call.' });
+            publish({ ...common, sequence: 4, kind: 'turn-complete' });
+
+            await expect(binding.drain()).rejects.toMatchObject({
+                name: 'RuntimeTranscriptRequiredAdmissionError', reason: 'durable_enqueue_failed',
+                eventKind: rejected === 'tool' ? 'tool-call' : 'transcript-message-committed',
+            });
+            const rows = await db.sessionMessage.findMany({
+                where: { sessionId, localId: { in: [callLocalId, 'native-answer'] } }, select: { localId: true },
+            });
+            const turn = await db.sessionTurn.findUniqueOrThrow({
+                where: { sessionId_turnId: { sessionId, turnId } },
+                select: { status: true, lastRuntimeIssueJson: true, transcriptAnchorsJson: true },
+            });
+            if (rejected === 'tool') {
+                expect(rows).toEqual([{ localId: 'native-answer' }]);
+                expect(turn).toMatchObject({ status: 'completed', lastRuntimeIssueJson: null });
+            } else {
+                expect(rows).toEqual([{ localId: callLocalId }]);
+                expect(turn.status).toBe('failed');
+                expect(JSON.parse(turn.lastRuntimeIssueJson ?? '{}')).toMatchObject({ code: 'session_cloud_answer_save_failed' });
+                expect(JSON.parse(turn.transcriptAnchorsJson ?? '{}')).toEqual({
+                    startUserMessageSeq: 2, userMessageSeqs: [1],
+                });
+            }
+        } finally {
+            binding.dispose();
+            await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_home_transcript_row');
+            await presence.closeHomePublisher(publisher, randomUUID());
+        }
+    });
+
     async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number]) {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
-        const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted';
-        const publicationWriteFailure = answerWriteFails ? {
-            target: 'INSERT ON "SessionMessage"', match: `NEW."messageRole" = 'agent'`, sessionId: 'NEW."sessionId"',
+        const answersQueued = branch === 'answer_queue';
+        const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
+        const otherRowFails = branch === 'other_row_write';
+        const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted' || answersQueued || reopenLostAnswer;
+        const lostRun = answersQueued ? 'run-2' : 'run-1';
+        const publicationWriteFailure = answerWriteFails || otherRowFails ? {
+            target: 'INSERT ON "SessionMessage"',
+            match: `NEW."localId" = '${otherRowFails ? 'run-1:pull-requests' : lostRun}'`, sessionId: 'NEW."sessionId"',
         } : branch === 'turn_begin_write' ? {
             target: 'INSERT ON "SessionTurn"', match: `NEW."status" = 'in_progress'`, sessionId: 'NEW."sessionId"',
         } : branch === 'turn_write' ? {
@@ -2059,7 +2199,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (branch === 'cancel_refused') return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
                 return Response.json({ id: 'run-1' }, { status: 202 });
             }
-            const stream = new RegExp(`^${agentPath}/runs/(run-[123])/stream$`).exec(url.pathname);
+            const stream = new RegExp(`^${agentPath}/runs/(run-[1-4])/stream$`).exec(url.pathname);
             if ((stopsCursor || readsCursor) && url.pathname === agentPath + '/runs/run-1') {
                 if (runReadStatus !== 200) return new Response(null, { status: runReadStatus });
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
@@ -2072,6 +2212,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         status: takeUpFails ? 'ERROR' : 'FINISHED', result: 'reply from run-1',
                         ...(takeUpFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}),
                     } : { status: 'RUNNING' }) });
+            }
+            if ((reopenLostAnswer || otherRowFails) && url.pathname === agentPath + '/runs/run-1') {
+                return Response.json({ id: 'run-1', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-1',
+                    ...(otherRowFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}) });
             }
             if (url.pathname === agentPath + '/runs/run-2') {
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
@@ -2087,6 +2231,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
+                if (otherRowFails) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 if (stream[1] === 'run-2' && !publicationWriteFailure && !rotated && branch !== 'embed' && branch !== 'replica_send' && !losesFirst) {
                     return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 }
@@ -2622,12 +2767,123 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const expectedFailure = branch === 'conversation_id_write'
                     ? expect.objectContaining({ name: 'PrismaClientKnownRequestError', code: 'P2003',
                         message: expect.stringContaining('prisma.session.updateMany()') })
-                    : answerWriteFails ? expect.objectContaining({
+                    : answerWriteFails || otherRowFails ? expect.objectContaining({
                         name: 'RuntimeTranscriptRequiredAdmissionError', reason: 'durable_enqueue_failed',
                         cause: expect.objectContaining({ name: 'PluginError', code: 'internal' }),
                     }) : expect.objectContaining({ name: 'PluginError', code: 'internal' });
+                const reopen = async () => {
+                    const response = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                    expect(response.json(), response.body).toMatchObject({ execution: { ok: true } });
+                };
+                const readTurns = async (): Promise<SessionTurnV1[]> => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/turns`, headers: startHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().turns;
+                };
+                const readReplyIds = async () => {
+                    const response = await app.inject({
+                        method: 'GET', url: `/v1/sessions/${sessionId}/messages?role=agent`,
+                        headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().messages.map((message: { localId: string }) => message.localId).sort();
+                };
+                const observe = async () => {
+                    const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                        clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
+                            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        ).evaluation,
+                    } }), { handshake: { auth: { token: startHeaders.authorization.slice('Bearer '.length) } } });
+                    registerSocketRpcHandlers({
+                        userId: owner.id, socket: socket as unknown as Socket, io: new Server(),
+                        sessionPublisherPresence: presence, observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
+                    });
+                    const reply = vi.fn();
+                    await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                        method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+                    }, reply);
+                    expect(reply).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+                };
+                if (answersQueued) {
+                    await waitForReply('reply from run-1');
+                    const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    for (const message of ['first waiting prompt', 'second waiting prompt', 'third waiting prompt']) {
+                        const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, startHeaders, targetApp);
+                        expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    }
+                    expect(await readPending()).toHaveLength(3);
+                    expect(vendorSubmissions).toHaveLength(1);
+                    await reopen();
+                }
                 await vi.waitFor(() => expect(failures()).toEqual([expectedFailure]), { timeout: 10_000 });
                 await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
+                const failedAnswer = expect.objectContaining({
+                    agentTurnId: lostRun, status: 'failed',
+                    transcriptAnchors: expect.objectContaining({
+                        startUserMessageSeq: expect.any(Number), userMessageSeqs: [expect.any(Number)],
+                    }),
+                    lastRuntimeIssue: {
+                        code: 'session_cloud_answer_save_failed', scope: 'primary_session',
+                        status: 'failed', source: 'dependency_failure', agentId: 'cursor',
+                        v: 1, occurredAt: expect.any(Number), agentTurnId: lostRun,
+                    },
+                });
+                if (answerWriteFails) {
+                    const turns = await readTurns();
+                    expect.soft(turns).toContainEqual(failedAnswer);
+                    expect(turns.find(turn => turn.agentTurnId === lostRun)?.lastRuntimeIssue).not.toHaveProperty('failureCause');
+                }
+                if (reopenLostAnswer) {
+                    expect(await readReplyIds()).toEqual([]);
+                    expect(vendorSubmissions).toHaveLength(1);
+                    const stop = async () => {
+                        const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                        expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    };
+                    if (branch === 'answer_reopen_restart') {
+                        await restartHomeCloud();
+                        await homeCloud.takeUpRunningTurns([sessionId]);
+                        expect(await readReplyIds()).toEqual([]);
+                        expect(vendorSubmissions).toHaveLength(1);
+                    } else {
+                        await stop();
+                    }
+                    for (const attempt of [1, 2]) {
+                        if (attempt === 2) await stop();
+                        const beforeReopen = vendorRequests.length;
+                        await reopen();
+                        await observe();
+                        await observe();
+                        expect.soft(vendorRequests.slice(beforeReopen)).toContain(agentPath + '/runs/' + lostRun);
+                        expect.soft(await readReplyIds()).toEqual([lostRun]);
+                        expect.soft(await readTurns()).toContainEqual(failedAnswer);
+                        expect(vendorSubmissions).toHaveLength(1);
+                    }
+                    return;
+                }
+                if (answersQueued || otherRowFails) {
+                    const finalRun = answersQueued ? 'run-4' : 'run-1';
+                    await waitForReply(`reply from ${finalRun}`);
+                    const completedRuns = answersQueued ? ['run-1', 'run-3', 'run-4'] : ['run-1'];
+                    await vi.waitFor(async () => {
+                        expect(await readTurns()).toEqual(expect.arrayContaining(completedRuns.map(agentTurnId =>
+                            expect.objectContaining({ agentTurnId, status: 'completed', lastRuntimeIssue: null }))));
+                    });
+                    const submissions = answersQueued
+                        ? ['first prompt', 'first waiting prompt', 'second waiting prompt', 'third waiting prompt']
+                        : ['first prompt'];
+                    expect(vendorSubmissions.map(({ input }) => input)).toEqual(submissions.map(text =>
+                        expect.objectContaining({ prompt: { text } })));
+                    expect(await readReplyIds()).toEqual(completedRuns);
+                    await restartHomeCloud();
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                    await reopen();
+                    await observe();
+                    expect(await readReplyIds()).toEqual(completedRuns);
+                    expect(vendorSubmissions).toHaveLength(submissions.length);
+                    return;
+                }
                 if (branch === 'turn_begin_write') {
                     await endRuntime();
                     expect(vendorSubmissions).toHaveLength(1);

@@ -9702,6 +9702,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       failedAfter: ({ duration }: { duration: string }) => `Échec après ${duration}`,
       cutOff: "Cette réponse a été coupée, car la session s’est arrêtée de façon inattendue.",
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier s’est déconnecté, mais ${agent ?? "le fournisseur cloud"} travaille peut-être encore sur ce tour. Rouvrez cette session pour voir la réponse dès qu’elle est disponible.`,
+      cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier n’a pas pu enregistrer cette réponse à son arrivée. ${agent ?? "Le fournisseur cloud"} la conserve toujours. Une fois cette session arrêtée, vous pouvez la rouvrir pour charger la réponse si vous n’avez pas envoyé de message plus récent.`,
     },
     transcriptLines: {
       screenChanged: "Changement d’écran",

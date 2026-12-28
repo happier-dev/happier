@@ -10445,6 +10445,7 @@ const enSession = {
     failedAfter: ({ duration }: { duration: string }) => `Failed after ${duration}`,
     cutOff: "This answer was cut off because the session stopped unexpectedly.",
     cloudDisconnected: ({ agent }: { agent?: string }) => `Happier disconnected, but ${agent ?? "the cloud vendor"} may still be working on this turn. Open this Session again to see the answer when it’s available.`,
+    cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier couldn't save this answer when it arrived. ${agent ?? "The cloud vendor"} still has it. After this Session stops, reopening it can load the answer if you haven't sent anything newer.`,
   },
   transcriptLines: {
     screenChanged: "Screen changed",

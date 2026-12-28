@@ -191,6 +191,20 @@ function readTurnRowSequence(delivered: boolean, sequence: number | undefined): 
   return delivered && sequence !== undefined && Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
 }
 
+function isAssistantAnswerTranscript(
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
+  hasText: boolean,
+): boolean {
+  return (!('phase' in event) || event.phase !== 'commentary')
+    && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText;
+}
+
+export function isForegroundAssistantAnswer(
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
+): event is typeof event & Readonly<{ turnId: string }> {
+  return isForegroundTurnRuntimeTranscriptEvent(event) && isAssistantAnswerTranscript(event, event.text.trim().length > 0);
+}
+
 function projectCommittedAssistantReceipt(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
   result: TranscriptMessageCommitResult,
@@ -200,8 +214,7 @@ function projectCommittedAssistantReceipt(
   if (!isForegroundTurnRuntimeTranscriptEvent(event)) return {};
   const sequence = readTurnRowSequence(result.delivered, result.committedSequence);
   if (sequence === undefined) return {};
-  const isAssistantAnswer = (!('phase' in event) || event.phase !== 'commentary')
-    && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText;
+  const isAssistantAnswer = isAssistantAnswerTranscript(event, hasText);
   onTurnRowCommitted?.(event.turnId, sequence, isAssistantAnswer);
   return isAssistantAnswer ? { finalAssistantMessageSeq: sequence } : {};
 }

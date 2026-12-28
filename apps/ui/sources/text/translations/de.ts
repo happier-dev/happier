@@ -9901,6 +9901,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           failedAfter: ({ duration }: { duration: string }) => `Fehlgeschlagen nach ${duration}`,
           cutOff: "Diese Antwort wurde abgeschnitten, weil die Session unerwartet beendet wurde.",
           cloudDisconnected: ({ agent }: { agent?: string }) => `Happier hat die Verbindung getrennt, aber ${agent ?? "der Cloud-Anbieter"} arbeitet möglicherweise noch an diesem Durchlauf. Öffne diese Session erneut, um die Antwort zu sehen, sobald sie verfügbar ist.`,
+          cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier konnte diese Antwort nicht speichern, als sie eingetroffen ist. ${agent ?? "Der Cloud-Anbieter"} hat sie noch. Wenn diese Session beendet wurde, kannst du die Antwort durch erneutes Öffnen laden, sofern du keine neuere Nachricht gesendet hast.`,
         },
         transcriptLines: {
           screenChanged: "Bildschirm gewechselt",

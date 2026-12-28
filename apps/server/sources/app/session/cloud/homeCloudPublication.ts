@@ -1,5 +1,9 @@
 import { prepareCloudTranscriptProjection } from '@happier-dev/agent-session-host/cloudTranscriptObservation';
-import { createRuntimeTranscriptProjector } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
+import {
+    createRuntimeTranscriptProjector,
+    isForegroundAssistantAnswer,
+    RuntimeTranscriptRequiredAdmissionError,
+} from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import { publishRuntimeSessionEvent } from '@happier-dev/agent-session-host/publishRuntimeSessionEvent';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSessionTurnLifecycle, type SessionTurnLifecycleParams } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
@@ -7,6 +11,7 @@ import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-ho
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { BundledAgentId } from '@happier-dev/agents';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
+import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { writeRuntimeTranscriptObservation } from '@/app/session/messages/runtimeTranscriptObservation';
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
@@ -16,7 +21,8 @@ import { createHomeCloudTurnPort, readHomeCloudRecoveryTurn } from './homeCloudT
 import type { HomeCloudRequester } from './homeCloudRequester';
 import type { openHomeCloudNativeSession } from './openHomeCloudNativeSession';
 
-type HomeCloudRuntime = Awaited<ReturnType<typeof openHomeCloudNativeSession>>['runtime'];
+type HomeCloudRuntime = Pick<Awaited<ReturnType<typeof openHomeCloudNativeSession>>['runtime'],
+    'subscribeRuntimeEvents' | 'readTurnStartingInputId' | 'readCurrentTurnAuthorityInput'>;
 type TranscriptProvider = NonNullable<Parameters<ReturnType<typeof createRuntimeTranscriptProjector>>[0]['provider']>;
 
 /** Bind the portable live and recovered transcript projectors to the same committed Home stream. */
@@ -44,8 +50,8 @@ export function createHomeCloudPublication(params: Readonly<{
         }),
     });
     const project = createRuntimeTranscriptProjector();
-    let committedReply: Readonly<{ turnId: string; sequence: number }> | undefined;
-    const recordReply = (turnId: string, sequence: number) => { committedReply = { turnId, sequence }; };
+    let reply: Readonly<{ turnId: string; sequence: number | null }> | undefined;
+    const recordReply = (turnId: string, sequence: number) => { reply = { turnId, sequence }; };
     const publishSessionEvent: AgentSessionHostServices['transcripts']['publishSessionEvent'] = event =>
         publishRuntimeSessionEvent({ session, agentId, event });
     return {
@@ -72,14 +78,24 @@ export function createHomeCloudPublication(params: Readonly<{
                         try {
                             if (mutation.action === 'complete') {
                                 await transcriptTail;
-                                if (committedReply?.turnId === mutation.turnId) {
-                                    const sequence = committedReply.sequence;
+                                if (reply?.turnId === mutation.turnId) {
+                                    const { sequence } = reply;
+                                    reply = undefined;
+                                    if (sequence === null) {
+                                        if (unannouncedTurnId === mutation.turnId) unannouncedTurnId = undefined;
+                                        const { transcriptAnchors: _transcriptAnchors, ...terminal } = mutation;
+                                        // The vendor completed its run. Only Home's record of saving the answer failed.
+                                        return await turnPort.enqueueSessionTurnMutation({ ...terminal, action: 'fail', issue: {
+                                            v: 1, scope: 'primary_session', source: 'dependency_failure', status: 'failed',
+                                            code: SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE,
+                                            occurredAt: terminal.observedAt, agentId, agentTurnId: terminal.agentTurnId,
+                                        } });
+                                    }
                                     mutation = { ...mutation, transcriptAnchors: {
                                         ...mutation.transcriptAnchors,
                                         // Only the exact answer row has a witnessed sequence on this stream.
                                         startSeqInclusive: sequence, endSeqInclusive: sequence, finalAssistantMessageSeq: sequence,
                                     } };
-                                    committedReply = undefined;
                                 }
                             }
                             const publication = turnPort.enqueueSessionTurnMutation(mutation);
@@ -113,7 +129,13 @@ export function createHomeCloudPublication(params: Readonly<{
                             }
                         });
                 // Keep later writes ordered while the enclosing effect owns reporting this failure.
-                transcriptTail = write.catch(recordPublicationFailure);
+                transcriptTail = write.catch(error => {
+                    if (event.kind === 'transcript-message-committed' && isForegroundAssistantAnswer(event)
+                        && error instanceof RuntimeTranscriptRequiredAdmissionError && error.reason === 'durable_enqueue_failed') {
+                        reply = { turnId: event.turnId, sequence: null };
+                    }
+                    recordPublicationFailure(error);
+                });
                 lifecycle.observeRuntimeEvent(event);
                 if (event.kind === 'turn-start') unannouncedTurnId = undefined;
                 if (event.kind === 'turn-complete') unannouncedTurnId = event.turnId;

@@ -92,6 +92,13 @@ const ExactSessionTurnMutationBaseV1Schema = lazyZodSchema(() => z.omit(SessionT
 
 export const SESSION_HOST_LOST_TURN_ISSUE_CODE = 'session_host_lost';
 export const SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE = 'session_cloud_disconnected';
+export const SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE = 'session_cloud_answer_save_failed';
+
+export function isSessionTurnEndNoticeIssueCode(code: string | undefined): boolean {
+  return code === SESSION_HOST_LOST_TURN_ISSUE_CODE
+    || code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE
+    || code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE;
+}
 
 export const ExactSessionTurnEndMutationV1Schema = lazyZodSchema(() => z.readonly(z.union([
   z.strictObject({

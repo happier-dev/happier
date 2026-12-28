@@ -39,9 +39,14 @@ installTranscriptCommonModuleMocks({
   text: async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     const { en } = await import('@/text/translations/en');
-    return createTextModuleMock({ translate: (key, params) => key === 'session.transcriptTurnEnd.cloudDisconnected'
-      ? en.session.transcriptTurnEnd.cloudDisconnected({ agent: typeof params?.agent === 'string' ? params.agent : undefined })
-      : key });
+    return createTextModuleMock({ translate: (key, params) => {
+      const agent = typeof params?.agent === 'string' ? params.agent : undefined;
+      if (key === 'session.transcriptTurnEnd.cloudDisconnected') return en.session.transcriptTurnEnd.cloudDisconnected({ agent });
+      if (key === 'session.transcriptTurnEnd.cloudAnswerSaveFailed') {
+        return en.session.transcriptTurnEnd.cloudAnswerSaveFailed({ agent });
+      }
+      return key;
+    } });
   },
   reactNative: async () =>
     (
@@ -77,7 +82,7 @@ const { AppSessionTranscriptSourceProvider } =
   await import('./source/appSessionTranscriptSource');
 
 const sessionId = 'turn-end-session';
-const { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } =
+const { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } =
   await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
 const T0 = 1_760_000_000_000;
 // Two settled turns: the first finished after 1m 12s, the second was stopped after 40s. The person had read up
@@ -115,15 +120,16 @@ const projection = SessionTurnsProjectionV1Schema.parse(
 );
 
 // The second turn's host died mid-answer: its Machine reported the end, and Home knows only the prompt it answered.
-const withInterruptedTurn = (code: typeof SESSION_HOST_LOST_TURN_ISSUE_CODE | typeof SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE) =>
+const withInterruptedTurn = (code: string) =>
   SessionTurnsProjectionV1Schema.parse({
   ...projection,
   turns: projection.turns.map((turn) => turn.turnId === 'turn-b' ? {
     ...turn,
-    status: code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? 'failed' : 'cancelled',
+    status: code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? 'cancelled' : 'failed',
     lastRuntimeIssue: {
       v: 1, scope: 'primary_session', status: 'failed', code,
-      source: 'stream_error', occurredAt: T0 + 140_000,
+      source: code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE ? 'dependency_failure' : 'stream_error',
+      occurredAt: T0 + 140_000, agentId: 'cursor',
     },
     transcriptAnchors: { startUserMessageSeq: 3, userMessageSeqs: [3] },
   } : turn),
@@ -302,6 +308,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
     turnsAtOpen: boolean;
     cutOff: boolean;
     disconnected?: boolean;
+    answerSaveFailed?: boolean;
     poolScenario?: PoolScenario;
   }> = [
     { showTurnDuration: true, turnsAtOpen: true, cutOff: false },
@@ -314,6 +321,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true },
     { showTurnDuration: true, turnsAtOpen: false, cutOff: true },
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true, disconnected: true },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true },
     ...([
       'answered continuation', 'reopened continuation', 'older page', 'successive moves',
       'unfinished continuation', 'completed without a reply', 'unrelated answer', 'intervening message', 'intervening Stop',
@@ -321,11 +329,12 @@ describe('Session open → settled turns and read cursor → transcript markers'
       .map(poolScenario => ({ showTurnDuration: true, turnsAtOpen: true, cutOff: false, disconnected: false, poolScenario })),
   ];
   it.each(cases)(
-    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected, pool: $poolScenario)',
-    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected, poolScenario }) => {
+    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected, answer save failed: $answerSaveFailed, pool: $poolScenario)',
+    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected, answerSaveFailed, poolScenario }) => {
       const pool = poolScenario ? spentKeyRecovery(poolScenario) : null;
-      const turns = pool?.turns ?? (cutOff ? withInterruptedTurn(disconnected
-        ? SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE : SESSION_HOST_LOST_TURN_ISSUE_CODE) : projection);
+      const issue = answerSaveFailed ? SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE
+        : disconnected ? SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE : SESSION_HOST_LOST_TURN_ISSUE_CODE;
+      const turns = pool?.turns ?? (cutOff ? withInterruptedTurn(issue) : projection);
       resetChatListHarness({ platformOs: 'web' });
       const locks = installWebLockManagerMock();
       let connection:
@@ -515,6 +524,16 @@ describe('Session open → settled turns and read cursor → transcript markers'
       const turnA = rows.indexOf('marker:transcript-marker:turn-end:turn-a');
       const turnB = rows.indexOf('marker:transcript-marker:turn-end:turn-b');
       if (cutOff) {
+        if (answerSaveFailed) {
+          expect(screen.getTextContent()).toContain(
+            "Happier couldn't save this answer when it arrived. Cursor still has it. After this Session stops, reopening it can load the answer if you haven't sent anything newer.",
+          );
+          expect(turnB).toBeGreaterThan(at(4));
+          expect(screen.findAllHostsByTestId('transcript-turn-failure-retry')).toHaveLength(0);
+          expect(screen.findAllHostsByTestId('transcript-turn-failure-edit')).toHaveLength(0);
+          expect(submitted).toEqual([]);
+          return;
+        }
         // Under the half answer: why it ended, and the same way to send again as any failed turn.
         expect(turnB).toBeGreaterThan(at(4));
         expect(turnA > -1).toBe(showTurnDuration && turnsAtOpen);

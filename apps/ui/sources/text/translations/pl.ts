@@ -9696,6 +9696,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       failedAfter: ({ duration }: { duration: string }) => `Niepowodzenie po ${duration}`,
       cutOff: "Ta odpowiedź została ucięta, ponieważ sesja niespodziewanie się zatrzymała.",
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier się rozłączył, ale ${agent ?? "usługa chmurowa"} może nadal pracować nad tą turą. Otwórz ponownie tę sesję, aby zobaczyć odpowiedź, gdy będzie dostępna.`,
+      cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier nie mógł zapisać tej odpowiedzi, gdy nadeszła. ${agent ?? "Usługa chmurowa"} nadal ją przechowuje. Po zatrzymaniu tej sesji możesz otworzyć ją ponownie, aby wczytać odpowiedź, jeśli nie wysłano nowszej wiadomości.`,
     },
     transcriptLines: {
       screenChanged: "Zmieniono ekran",
