@@ -124,8 +124,12 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     });
     app.get('/v1/features', readFeatures);
     app.get('/v1/features/authenticated', readFeatures);
-    app.post('/v1/auth/refresh/bootstrap', async () => ({ token: homeBoundary.renewedToken,
-      refreshCredential: 'hpr1.interactive-pairing.first' }));
+    app.post('/v1/auth/refresh/bootstrap', async (request, reply) => {
+      if (request.headers.authorization !== `Bearer ${homeBoundary.approvedToken}`) {
+        return reply.code(401).send({ error: 'not_authenticated' });
+      }
+      return { token: homeBoundary.renewedToken, refreshCredential: 'hpr1.interactive-pairing.first' };
+    });
     app.post<{ Body: { id: string; metadata: string; daemonState?: string; rePairSignIn?: true; installationId?: string } }>('/v1/machines', async (request, reply) => {
       if (homeBoundary.descriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh')) {
         expect(homeBoundary.activeTunnel).toBe(true);

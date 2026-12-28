@@ -4,7 +4,7 @@ import { buildSessionProjectFilesSourceOpenInputV1 } from '@happier-dev/protocol
 import { isWorkflowProjectFilesCopyRefusalV1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { deriveArmedWorkflowProjectFilesCopySourceKeyV1, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
