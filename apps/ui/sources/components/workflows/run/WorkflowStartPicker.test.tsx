@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import {
   BUILTIN_WORKFLOW_CATALOG_V1} from '@happier-dev/protocol/workflows/builtins/catalog';
 import {
@@ -46,7 +48,9 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import {
@@ -164,6 +168,7 @@ let artifactReadStatus: number | null = null;
 let startRefusal: Readonly<{ errorCode: string; error: string }> | null = null;
 let startMachinePresence: 'unresolved' | 'offline' | null = null;
 let refusedMachine: ReturnType<typeof createPlainSharedMachineRowFixture> | null = null;
+let startAsCatalogs: ReturnType<typeof createPromptLibraryCatalogBoundary> | null = null;
 const plugin = {
   workflow: 'plugin:example.recipe/check',
   pluginId: 'example.recipe',
@@ -332,6 +337,7 @@ beforeEach(async () => {
   startRefusal = null;
   refusedMachine = null;
   startMachinePresence = null;
+  startAsCatalogs = null;
   machineRpc.mockReset();
   machineRpc.mockResolvedValue({
     protocolVersion: 1,
@@ -460,7 +466,16 @@ beforeEach(async () => {
             : { runs: [] },
         );
       }
-      return undefined;
+      if (startAsCatalogs === null) return undefined;
+      if (request.method === 'GET' && request.path === ACP_CATALOG_ROWS_ROUTE_V1) {
+        return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
+          status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
+        }));
+      }
+      return (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1 || request.path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`)
+        ? await startAsCatalogs.handle(request.path, actionInit)
+        : createEmptyAccountMigrationCensusHttpResponse(request.path, actionInit))
+        ?? undefined;
     },
   });
   const server = home.homes.picker!;
@@ -1444,13 +1459,13 @@ describe('WorkflowStartPicker plugin workflows', () => {
     { workflow: 'builtin:fresh-opinions' as const, fromDiscussion: false },
   ])('starts $workflow with the model promised by Code (Discussion: $fromDiscussion)', async ({ workflow, fromDiscussion }) => {
     inlinePlacementPopover.active = true;
+    startAsCatalogs = createPromptLibraryCatalogBoundary();
     const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
     const { upsertRememberedEngineSelection } = await import('@/sync/domains/session/authoring/rememberedEngineSelections');
-    const { AcpCatalogRecordV1Schema } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
-    const { applyAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } = await import('@/sync/store/settings/acpCatalogSnapshot');
+    const { resetAcpCatalogSnapshotsForTests } = await import('@/sync/store/settings/acpCatalogSnapshot');
     const { resetAcpCatalogEngineForTests } = await import('@/sync/engine/settings/acpCatalogEngine');
     const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } = await import('@happier-dev/agents/agent-ids');
     const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
@@ -1462,13 +1477,18 @@ describe('WorkflowStartPicker plugin workflows', () => {
     await publishMachineInventoryForTest(lifetime.scope, [storage.getState().machines['machine-1']!]);
     storage.setState({ settingsScope: lifetime.scope });
     const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
+    const agentId = agentTarget.identity.localId;
+    machineRpc.mockResolvedValue({
+      protocolVersion: 1,
+      projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        agentsById: { [agentId]: { id: agentId, identity: agentTarget.identity, title: 'Claude' } },
+      }),
+    });
     const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
     const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
       ref: { source: 'account_provider_connection', agentTargetKey, providerConnectionId: 'private-zai', modelId: 'GLM-4.7' } });
     const modeId = 'plan';
     const overrides = { v: 1 as const, updatedAt: 1, overrides: { verbosity: { value: 'low', updatedAt: 1 } } };
-    applyAcpCatalogSnapshot(lifetime.scope, { status: 'ready', revision: 1,
-      record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [] }) }, true);
     rememberLastUsedBackendSelection(lifetime.scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: agentTarget });
     storage.setState(state => ({ authoringMemory: { ...state.authoringMemory,
       currentRememberedEngineSelectionsByScopeV1: upsertRememberedEngineSelection({
