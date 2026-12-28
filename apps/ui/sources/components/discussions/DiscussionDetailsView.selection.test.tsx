@@ -203,6 +203,7 @@ const snapshot = {
         | 'error'
         | 'revoked',
       errorCode: null as string | null,
+      hadContent: true,
       hasMoreOlder: false,
       summary: {
         id: 'discussion-a',

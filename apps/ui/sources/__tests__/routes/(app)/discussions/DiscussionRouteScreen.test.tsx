@@ -177,6 +177,51 @@ describe('DiscussionRouteScreen', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says only that a Discussion is not available to somebody who never had it, and that access ended to somebody who did', async () => {
+        Object.assign(viewport, { width: 1440, height: 940 });
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        answerDiscussionThreadForTests(homes, serverId, { accountId: 'account-a', loseCreate: false, loseFirstRejoin: false });
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const created = await createDiscussionClient({ scope: runtime.accountScope!, availability: 'available' }).create({
+            creationLocalId: 'held-create', messageLocalId: 'held-first-message',
+            title: 'Held conversation', content: { v: 1, parts: [{ t: 'text', text: 'Content this device held' }] } });
+        expect(created.kind).toBe('succeeded');
+        const refuse = (discussionId: string) => {
+            for (const path of ['', '/messages']) homes.answer(serverId, `/v1/discussions/${discussionId}${path}`,
+                { status: 404, body: { error: 'discussion_not_found' } });
+        };
+        refuse('never-shared');
+        const { t } = await import('@/text');
+        const lost = t('sessionConversation.discussion.revokedTitle');
+        const neutral = t('embed.errors.unavailable');
+
+        routeParams = { discussionId: 'never-shared', serverId };
+        const outsider = await renderDiscussionRoute();
+        try {
+            await waitForHomeGovernance(() => expect(outsider.getTextContent()).toContain(neutral));
+            expect(outsider.getTextContent()).toContain(t('errors.sessionDeletedDescription'));
+            expect(outsider.getTextContent()).not.toContain(lost);
+            expect(outsider.getTextContent()).not.toContain(t('sessionConversation.discussion.revokedReason'));
+        } finally { await outsider.unmount(); }
+
+        routeParams = { discussionId: 'committed-thread', serverId };
+        const reader = await renderDiscussionRoute();
+        try {
+            await waitForHomeGovernance(() => expect(hostText(reader.findHostByTestId('session-discussion-message-content-committed-root'))).toContain('Content this device held'));
+            refuse('committed-thread');
+            const { readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
+            const repository = readRegisteredDiscussionRepository(runtime.accountScope!, { serverId: runtime.accountScope!.serverId })!;
+            // A second refused read must not forget what the first one withdrew.
+            for (let read = 0; read < 2; read += 1) {
+                await act(async () => { await repository.refreshDiscussion('committed-thread'); });
+                await waitForHomeGovernance(() => expect(reader.getTextContent()).toContain(lost));
+                expect(reader.getTextContent()).not.toContain(neutral);
+            }
+        } finally { await reader.unmount(); }
+    });
+
     it('opens the committed Discussion at its captured Home without waiting for remote draft acknowledgement', async () => {
         const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,

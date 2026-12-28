@@ -1697,11 +1697,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             teamId={thread.signInTeamId ?? null} serverId={props.scope.serverId} />);
     }
     if (accessRevoked) {
+        // Without anything held here, the refusal says neither that the Discussion exists nor that it was ever shared.
+        const neverHeld = thread?.status === 'revoked' && !thread.hadContent && !draft.text;
         const denied = <SurfaceStateCard
             testID="session-discussion-details-state"
-            kind="denied"
-            title={t('sessionConversation.discussion.revokedTitle')}
-            reason={t('sessionConversation.discussion.revokedReason')}
+            kind={neverHeld ? 'unavailable' : 'denied'}
+            title={t(neverHeld ? 'embed.errors.unavailable' : 'sessionConversation.discussion.revokedTitle')}
+            reason={t(neverHeld ? 'errors.sessionDeletedDescription' : 'sessionConversation.discussion.revokedReason')}
             action={{ label: t('sessionConversation.discussion.closeTab'), onPress: closeSurface }}
         />;
         if (!draft.text) return stateChrome(denied);

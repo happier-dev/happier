@@ -232,6 +232,8 @@ export type DiscussionRepositoryThreadSnapshot = Readonly<{
     errorCode: string | null;
     /** The Team whose sign-in alone withholds this thread (`team_authentication_required`). */
     signInTeamId?: string;
+    /** Set with a refusal: this device had shown the Discussion, so its loss may be named. */
+    hadContent?: true;
     incomplete: boolean;
 }>;
 
@@ -699,9 +701,15 @@ export function createDiscussionRepository(options: Readonly<{
     };
     const purgeDiscussion = (discussionId: string, errorCode: string, input: Readonly<{ docAdmissionKnown?: boolean; signInTeamId?: string }> = {}) => {
         resourceEpochs.set(discussionId, (resourceEpochs.get(discussionId) ?? 0) + 1);
+        const retained = snapshot.threads[discussionId];
+        // Losing the whole Home already withdrew every row, so what this device held is no longer known.
+        let hadContent = Boolean(retained?.hadContent || retained?.summary || retained?.messages.length)
+            || snapshot.lists.active.status === 'revoked'
+            || snapshot.attention.discussions.some(entry => entry.discussion.id === discussionId);
         for (const anchor of [undefined, ...retainedAnchors()]) {
             const pages = pagesFor(anchor);
             for (const state of ['active', 'archived'] as const) {
+                hadContent ||= pages[state].some(page => page.rows.some(row => row.id === discussionId));
                 const lostDocAdmission = isDocListAnchor(anchor) && !input.docAdmissionKnown
                     && pages[state].some(page => page.rows.some(row => row.id === discussionId));
                 pages[state] = pages[state].map(page => ({ ...page,
@@ -726,7 +734,8 @@ export function createDiscussionRepository(options: Readonly<{
         publish({ ...snapshot, mutations, attention: { ...snapshot.attention,
             discussions: snapshot.attention.discussions.filter(entry => entry.discussion.id !== discussionId) }, threads: { ...snapshot.threads,
             [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode,
-                ...(input.signInTeamId === undefined ? {} : { signInTeamId: input.signInTeamId }) } } },
+                ...(input.signInTeamId === undefined ? {} : { signInTeamId: input.signInTeamId }),
+                ...(hadContent ? { hadContent } : {}) } } },
             { thread: discussionId });
         notifySummaryObservers(discussionId);
     };
