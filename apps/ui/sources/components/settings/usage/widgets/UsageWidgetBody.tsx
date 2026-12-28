@@ -172,18 +172,20 @@ const UsageStandaloneQueryWidgetBody = React.memo(function UsageStandaloneQueryW
       {coachGlance => <UsageQueryWidgetBody {...props} coachGlance={coachGlance} />}
     </UsageCoachGlanceDemand>
   );
-  if (props.id === 'usage_resets' && props.widgetSurface) return <UsageStandaloneResetAuthority serverId={props.serverId}>
-    <UsageQueryWidgetBody {...props} />
-  </UsageStandaloneResetAuthority>;
+  if (props.widgetSurface && (props.id === 'usage_resets' || props.id === 'usage_plan_fit' || props.id === 'usage_projections')) {
+    return <UsageStandalonePageAuthority serverId={props.serverId}>
+      <UsageQueryWidgetBody {...props} />
+    </UsageStandalonePageAuthority>;
+  }
   return <UsageQueryWidgetBody {...props} />;
 });
 
-function UsageStandaloneResetAuthority({ serverId, children }: Readonly<{ serverId: string; children: React.ReactNode }>) {
+function UsageStandalonePageAuthority({ serverId, children }: Readonly<{ serverId: string; children: React.ReactNode }>) {
   const batch = React.useContext(UsageWidgetBodyBatchContext);
   const pageAuthority = React.useContext(UsageWidgetPageAuthorityContext);
   const activeHome = useActiveServerSnapshot(!batch && pageAuthority === undefined);
   const currentHome = pageAuthority?.scope.serverId ?? activeHome.serverId;
-  // A standalone wallet still belongs to the Home that owns the surface.
+  // A standalone query and its refresh use the Home that owns the surface.
   const background = !batch && pageAuthority !== null && !areServerProfileIdentifiersEquivalent(serverId, currentHome);
   const { binding } = useServerCredentialAccountScopeBinding(background ? serverId : undefined);
   return background

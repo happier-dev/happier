@@ -349,6 +349,15 @@ function withoutUsageSharedQuota(slice: UsageQueryResultSlice): UsageQueryResult
     return { ...owned, sources, pending: owned.pending || aggregate.status === 'pending' };
 }
 
+function readRetainedOwnedQuota(slice: UsageQueryResultSlice | undefined): UsageQuotaSourceSnapshot | undefined {
+    if (!slice) return undefined;
+    const owned = withoutUsageSharedQuota(slice);
+    const aggregate = owned.sources.find(state => state.source === 'quota');
+    if (!aggregate) return undefined;
+    const { source: _source, ...state } = aggregate;
+    return { ...state, value: owned.quota, sources: owned.sources.filter(state => state.source.startsWith('quota:')) };
+}
+
 function readRetainedSharedQuota(previous: UsageQueryBatchResult | undefined): ReadonlyMap<string, readonly UsageSharedQuotaRead[]> {
     const shares = new Map<string, readonly UsageSharedQuotaRead[]>();
     for (const slice of previous?.results ?? []) {
@@ -2047,8 +2056,11 @@ export async function readUiUsageQueryBatch(
         ? new Map<string, UsageCompactInputBatchCandidate>() : undefined;
     requireCurrent(context, signal);
     const { queries } = normalizeUsageQueryBatchInput(input);
+    const quotaQueries = queries.filter(query => query.includeQuota !== false);
+    const readsAllowance = quotaQueries.length > 0 && !readOptions?.retainAllowance;
+    const retainedProjection = readsAllowance ? readOptions?.retainedProjection : undefined;
     const readsAccounting = queries.some(query => query.includeAccounting);
-    const sync = readsAccounting && !readOptions?.retainedProjection ? (await import('@/sync/sync')).sync : undefined;
+    const sync = readsAccounting && !retainedProjection ? (await import('@/sync/sync')).sync : undefined;
     requireCurrent(context, signal);
     // The initial Changes cursor covers all earlier writes. Accounting anchors
     // its range after that cut; allowance and Coach reads don't wait for it.
@@ -2068,12 +2080,14 @@ export async function readUiUsageQueryBatch(
                 ...reads.map(read => [getUsageQueryKey(read.query), read.period] as const)]) };
     };
     let { accountingInstants, accountingNowMs, requests, periods } = readAccountingWindow();
-    const quotaQueries = queries.filter(query => query.includeQuota !== false);
     const quotaDemands = quotaQueries.map(query => ({ query, period: periods.get(getUsageQueryKey(query))! }));
     const sharedQuotaAllowed = isMountedUsageQuotaCaller(context.callerContext);
-    // Session pages on another Home read that Home's roster. On the focused Home, the Profile may still be opening.
-    const needsQualifiedProfile = sharedQuotaAllowed && quotaQueries.some(query => query.session?.length)
+    // Mounted quota on another Home reads that Home's roster. The focused Home uses its live Profile.
+    const qualifiedQuota = sharedQuotaAllowed && quotaQueries.length > 0
         && !areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, context.accountLifetime.scope.serverId);
+    const needsQualifiedProfile = qualifiedQuota && readsAllowance;
+    const retainsQualifiedAllowance = qualifiedQuota && !readsAllowance;
+    const readsPools = quotaQueries.length > 0 && !retainsQualifiedAllowance;
     let qualifiedProfileRead: Promise<Profile | null> | undefined;
     const readQualifiedProfile = () => needsQualifiedProfile
         ? qualifiedProfileRead ??= import('@/sync/engine/account/syncAccount').then(async ({ readAccountProfileForAdmission }) => {
@@ -2116,8 +2130,7 @@ export async function readUiUsageQueryBatch(
         }
         return joined();
     };
-    if (readOptions?.retainedProjection) {
-        const retainedProjection = readOptions.retainedProjection;
+    if (readOptions && retainedProjection) {
         const ownedQuota = readOpenedQuota(context, quotaQueries, previous);
         let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
         let pools: readonly UsagePoolSourceSnapshot[] | undefined;
@@ -2240,10 +2253,22 @@ export async function readUiUsageQueryBatch(
         retained?: ReturnType<typeof readRetainedActivityAfterRefusal>; nowMs?: number }>> | undefined;
     let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
     let mcpCatalogRead: Promise<McpServerCatalogSnapshotV1> | undefined;
-    let ownedQuota: OpenedQuotaRead = quotaQueries.length ? readOpenedQuota(context, quotaQueries, previous) : { status: 'not_loaded' };
-    let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
-    let pools: readonly UsagePoolSourceSnapshot[] = quotaQueries.length ? readOpenedUsagePools(context, quotaQueries) : [];
     const priorSlices = new Map(previous?.results.map(slice => [slice.key, slice]));
+    let ownedQuota: OpenedQuotaRead = quotaQueries.length ? readOpenedQuota(context, quotaQueries, previous) : { status: 'not_loaded' };
+    // A background Home has no live Profile projection to seed the allowance.
+    // On an independent wake, the already admitted slice owns its Account facts.
+    if (retainsQualifiedAllowance) {
+        ownedQuota = { ...ownedQuota, quotaByQuery: new Map(quotaQueries.map(query => {
+            const key = getUsageQueryKey(query);
+            return [key, readRetainedOwnedQuota(priorSlices.get(key)) ?? ownedQuota];
+        })) };
+    }
+    let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
+    let pools: readonly UsagePoolSourceSnapshot[] = readsPools ? readOpenedUsagePools(context, quotaQueries)
+        : quotaQueries.flatMap(query => {
+            const value = priorSlices.get(getUsageQueryKey(query))?.pools;
+            return value === undefined ? [] : [{ query, value }];
+        });
     const coachQueries = evidenceQueries.filter(query => query.includeCoach !== false)
         .map(query => ({ query, key: getUsageQueryKey(query) }));
     const priorCoachPhases = new Map(coachQueries.flatMap(({ key }) => {
@@ -2624,21 +2649,18 @@ export async function readUiUsageQueryBatch(
         ]);
         };
         const readAllowance = async () => {
+        // Acquisition follows the changed input, independently of whether
+        // its retained observation is complete, stale, unavailable or failed.
         await Promise.all([
-        (async () => {
-            // Acquisition follows the changed input, independently of whether
-            // its retained observation is complete, stale, unavailable or failed.
-            if (quotaQueries.length && !readOptions?.retainAllowance) {
-                const settled = await readAllowanceEvidence(ownedQuota, value => { quota = value; publish(); }, recoveryQuotaSources);
+            readsAllowance ? readAllowanceEvidence(ownedQuota, value => { quota = value; publish(); }, recoveryQuotaSources).then(settled => {
                 if (settled !== quota) { quota = settled; publish(); }
-            }
-        })(),
-        (async () => {
-            const profile = await readQualifiedProfile();
-            const opened = profile ? readOpenedUsagePools(context, quotaQueries, undefined, previous, profile) : pools;
-            const settled = await readUiUsagePools(context, opened, signal, value => { pools = value; publish(); });
-            if (settled !== pools) { pools = settled; publish(); }
-        })(),
+            }) : undefined,
+            readsPools ? (async () => {
+                const profile = await readQualifiedProfile();
+                const opened = profile ? readOpenedUsagePools(context, quotaQueries, undefined, previous, profile) : pools;
+                const settled = await readUiUsagePools(context, opened, signal, value => { pools = value; publish(); });
+                if (settled !== pools) { pools = settled; publish(); }
+            })() : undefined,
         ]);
         readOptions?.onAllowanceSettled?.(!accountingIssued && quotaQueries.length ? shown => {
             const pricedQuota = projectUsageEnteredPrices(quota, context.accountLifetime.scope, quotaQueries);
