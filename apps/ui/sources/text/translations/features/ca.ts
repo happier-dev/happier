@@ -10495,7 +10495,7 @@ const ca: typeof en = {
         accountTypesPlainDescription: 'Només es poden crear comptes sense xifratge',
         recommendedInherited: 'Predeterminat del Home',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'Aquest canvi deixa entrar més persones i necessita la teva confirmació. No s’ha canviat res.',
+        errorWideningUnconfirmed: "Això permet que qualsevol creï un compte, i algú ho ha de confirmar. No s’ha canviat res. Confirma-ho a la configuració d’aquest Home, a Polítiques, «Qui pot crear un compte».",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} continua activat`,
             onlyWayIn: 'Sense això, algú es quedaria sense cap manera d’iniciar la sessió. Primer afegeix un altre mètode d’inici de sessió.',
@@ -20153,6 +20153,8 @@ const catalan: TeamsTranslationRoot = {
             asMember: 'com a membre',
             failed: 'No s’ha pogut canviar la plaça. Torna-ho a provar.',
             priceConfirmationRequired: "El preu de la plaça ha canviat. Confirma el preu actual per continuar.",
+            neededOnSeats: "Això necessita una plaça de pagament. Un propietari de l’equip l’aprova a Places, a la configuració de l’equip, on es mostra el preu. Fins aleshores no canvia res.",
+            waitsOnSeats: "Això s’aplica tan bon punt es confirma la plaça. La sol·licitud apareix a Places, a la configuració de l’equip.",
             paymentFailed: "El pagament no s’ha completat, així que no s’ha afegit cap plaça. Revisa la targeta al portal de facturació i torna-ho a provar.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 plaça pagada està lliure. Ocupar-la no costa res fins a la propera factura.' : `${count} places pagades estan lliures. Ocupar-les no costa res fins a la propera factura.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 plaça pagada està lliure. Ocupar-la no costa res fins que acabi el pla.' : `${count} places pagades estan lliures. Ocupar-les no costa res fins que acabi el pla.`,

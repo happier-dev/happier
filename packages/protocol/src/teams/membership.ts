@@ -214,6 +214,11 @@ export const TeamMemberMutationResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ outcome: z.literal('seat_pending'), requestId: z.string().check(z.minLength(1)) }),
 ]));
 export type TeamMemberMutationResultV1 = z.infer<typeof TeamMemberMutationResultV1Schema>;
+/** The Home kept the request: the change takes effect once the paid seat is confirmed. */
+export function isTeamSeatPendingV1(value: unknown): boolean {
+  const result = TeamMemberMutationResultV1Schema.safeParse(value);
+  return result.success && 'outcome' in result.data;
+}
 
 /**
  * The compact, current-purpose roster filters from the Members screen. This is

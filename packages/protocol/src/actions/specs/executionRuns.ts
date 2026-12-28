@@ -521,6 +521,12 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
           optionsSourceId: 'sessions.spawn.connected_services.available',
         },
         {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
+        },
+        {
           path: 'secretReferenceOverlay',
           title: 'Saved Secret overrides (json)',
           description: 'Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.',

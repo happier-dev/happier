@@ -479,7 +479,7 @@ function createAccountSecurityActionSpecs() {
     inputHints: {
       title: 'List API tokens',
       description: 'Returns labels, prefixes, timestamps, and whether encryption access is present; no token secret is returned.',
-      fields: [],
+      fields: [{ path: 'includeChildren', title: 'Include tokens made by other tokens', widget: 'boolean' }],
     },
   } satisfies PreNormalizedActionSpec,
   {

@@ -122,5 +122,6 @@ export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & R
       agent: { inputSchema: BotTemplateInstantiateAgentAuthoringInputV1Schema, inputHints: agentInstantiateInputHints },
       mcp: { inputSchema: BotTemplateInstantiateAgentAuthoringInputV1Schema, inputHints: agentInstantiateInputHints },
     } } : {}),
-    inputHints: { description: personDescriptions[id], fields: [] }, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
+    inputHints: { description: personDescriptions[id], fields: id === 'template.draft'
+      ? [{ path: 'copy', title: 'Save as a separate draft', widget: 'boolean' }] : [] }, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   })));

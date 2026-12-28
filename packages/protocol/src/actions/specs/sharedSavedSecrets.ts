@@ -161,7 +161,8 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
     });
     const row = homeDomainActionRow({
       mcp: true,
-      inputHints: { description: personDescriptions[id], fields: [] },
+      inputHints: { description: personDescriptions[id], fields: id === 'secrets.shared.delete'
+        ? [{ path: 'onlyIfUnshared', title: 'Leave it when it is still shared', widget: 'boolean' }] : [] },
       id, approval: READ_ACTIONS.has(id) ? { result: 'required' } : { result: 'required', flow: 'deferred' },
       ...(id === 'secrets.shared.delete' ? { confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const } : {}),
       title: {

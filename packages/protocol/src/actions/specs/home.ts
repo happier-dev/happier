@@ -107,6 +107,7 @@ import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalRefe
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
 const HOME_ACCOUNT_APPROVAL = { referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path) };
 const TEAM_PROVIDER_KINDS_PATH = 'teamProviderPolicy.allowedTeamProviderKinds';
+const RESET_ALL_PLANS_FIELD = approvalField('resetAll', 'Put every plan limit back to its default', { widget: 'boolean' });
 const HOME_POLICY_FIELDS = [
   approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
   approvalField('teamCreationPolicy', 'Team creation policy'),
@@ -115,18 +116,22 @@ const HOME_POLICY_FIELDS = [
   approvalField('authenticationPolicy.permittedAccountModes', 'Permitted Account modes', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('authenticationPolicy.recommendedProvisioningMode', 'Recommended Account mode'),
   approvalField('authenticationPolicy.admission', 'Account admission'),
-  approvalField('authenticationPolicy.signInService.mode', 'Sign-in service'),
+  approvalField('authenticationPolicy.signInService.mode', 'Sign-in service', { widget: 'select', options: [{ value: 'disabled', label: 'Off' }] }),
   approvalField(TEAM_PROVIDER_KINDS_PATH, 'Allowed Team provider kinds', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('teamProviderPolicy.teamJitAllowed', 'Team JIT allowed', { widget: 'boolean' }),
   approvalField('teamProviderPolicy.approvedGitHubEnterpriseOrigins', 'Approved GitHub Enterprise origins', { widget: 'text_list', listSeparator: 'comma' }),
-  approvalField('identityNetworkPolicy.mode', 'Identity network mode'),
+  approvalField('identityNetworkPolicy.mode', 'Identity network mode', { widget: 'select', options: [
+    { value: 'public_only', label: 'Public only', labelKey: 'homeGovernance.signInProviders.privateEndpointsPublicOnlyShort' },
+    { value: 'private_allowlist', label: 'Allowlist', labelKey: 'homeGovernance.signInProviders.privateEndpointsAllowlistShort' },
+  ] }),
   approvalField('identityNetworkPolicy.hostnames', 'Allowed hostnames', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('identityNetworkPolicy.cidrs', 'Allowed CIDRs', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('identityNetworkPolicy.ports', 'Allowed ports', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('sessionDefaults', 'Home Session defaults', { widget: 'json' }),
   approvalField('authenticationPolicy.anonymousSignup', 'Anonymous sign-up', { widget: 'boolean' }),
   approvalField('authenticationPolicy.storagePolicy', 'Storage policy'),
-  approvalField('confirmWidening', 'Widening confirmed', { widget: 'boolean' }),
+  // Asked where a person opens sign-up, so a form does not offer it; a value already there stays in view.
+  approvalField('confirmWidening', 'Widening confirmed', { widget: 'boolean', visibleWhen: { op: 'truthy', path: 'confirmWidening' } }),
 ];
 
 /**
@@ -364,7 +369,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.preview', approval: { result: 'required' },
     title: 'Preview Home Plans changes', description: 'Count affected Accounts and Always-On capacity before Apply.',
-    inputHints: { description: 'Count affected Accounts and Always-On capacity before Apply.', fields: [], },
+    inputHints: { description: 'Count affected Accounts and Always-On capacity before Apply.', fields: [RESET_ALL_PLANS_FIELD], },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'plans', 'editor', 'preview'], path: '/v1/home/plans/editor/preview',
     inputSchema: HomePlansEditorPreviewInputV1Schema, outputSchema: HomePlansEditorPreviewV1Schema,
@@ -372,7 +377,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.apply', approval: { result: 'required' },
     title: 'Apply Home Plans changes', description: 'Set live or scheduled Home plan limits with revision safety.',
-    inputHints: { description: 'Save changes to current or scheduled Home plan limits.', fields: [], },
+    inputHints: { description: 'Save changes to current or scheduled Home plan limits.', fields: [RESET_ALL_PLANS_FIELD], },
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
     inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
@@ -745,6 +750,7 @@ function createHomeGovernanceActionSpecs() {
     },
     inputHints: { description: 'Save the selected Home settings. Settings that require a restart apply on the next server start.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('discardPendingRestart', 'Discard changes that wait for a restart', { widget: 'boolean' }),
       ...Object.values(SERVER_CONFIG_REGISTRY_BASE).filter(entry => entry.sensitivity === 'secret' && entry.editable === 'home')
         .map(entry => ({ path: `secrets.${entry.key}.replace`, title: entry.key, widget: 'secret' as const, required: true,
           visibleWhen: { op: 'and' as const, all: [
@@ -799,7 +805,9 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.audit.list', returnsContent: 'none', approval: {result: 'required'},
     title: 'List Home administration activity',
     description: 'Page through this Home\'s administration events, newest first, optionally about one target.',
-    inputHints: { description: 'Page through this Home\'s administration events, newest first, optionally about one target.', fields: [], },
+    inputHints: { description: 'Page through this Home\'s administration events, newest first, optionally about one target.', fields: [
+      { path: 'billingHistory', title: 'Billing history of one Account', widget: 'boolean' },
+    ] },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'audit', 'list'],

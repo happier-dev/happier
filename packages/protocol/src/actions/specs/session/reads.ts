@@ -331,7 +331,7 @@ function createSessionReadActionSpecs() {
     inputHints: { description: 'Check the outcome of an earlier Session input.', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'localId', title: 'Input local id', prompt: 'Which original input?', widget: 'text', required: true },
-      { path: 'projection', title: 'Projection', widget: 'select', options: [{ value: 'reply', label: 'Ask reply progress' }] },
+      { path: 'projection', title: 'What to read', widget: 'select', options: [{ value: 'reply', label: 'Ask reply progress' }] },
     ] },
     inputSchema: SessionInputResultGetInputV1Schema, outputSchema: SessionInputResultGetResultV1Schema,
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }],

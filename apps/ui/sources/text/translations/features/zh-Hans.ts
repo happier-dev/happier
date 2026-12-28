@@ -10392,7 +10392,7 @@ const zhHans: typeof en = {
         accountTypesPlainDescription: '只能创建未加密的账户',
         recommendedInherited: 'Home默认',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: '此更改会让更多人进入，需要你确认。未做任何更改。',
+        errorWideningUnconfirmed: "这会让任何人都能创建账户，因此需要有人确认。未做任何更改。请在此 Home 的设置中，于“策略”下的“谁可以创建账户”确认。",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} 仍保持开启`,
             onlyWayIn: '没有它，就会有人无法登录。请先添加另一种登录方式。',
@@ -20016,6 +20016,8 @@ const simplifiedChinese: TeamsTranslationRoot = {
             asMember: '作为成员',
             failed: '无法更改席位。请重试。',
             priceConfirmationRequired: "席位价格已变更。请确认当前价格后继续。",
+            neededOnSeats: "这需要一个付费席位。团队所有者在团队设置的“席位”中批准，那里会显示价格。在此之前不会有任何更改。",
+            waitsOnSeats: "席位确认后立即生效。该请求列在团队设置的“席位”中。",
             paymentFailed: "付款未成功，因此没有添加席位。请在账单门户中检查银行卡，然后重试。",
             spareSeats: ({ count }: { count: number }) => `有 ${count} 个已付费席位空闲。在下次账单之前使用不另收费。`,
             spareSeatsEnding: ({ count }: { count: number }) => `有 ${count} 个已付费席位空闲。在方案结束之前使用不另收费。`,

@@ -36,6 +36,10 @@ export type MachineAgentIsolationActionInput = z.infer<(typeof MACHINE_AGENT_ISO
 const fields = [{ path: 'serverId', title: 'Home ID', widget: 'text', required: false },
   { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
   { path: 'enabled', title: 'Enable separate Agent user', widget: 'boolean', required: true }] as const;
+const memberProvisioningField = { path: 'memberProvisioning', title: 'Sharing', widget: 'select', options: [
+  { value: 'linuxUsersV1', label: 'Each person you share it with gets their own Linux user',
+    labelKey: 'managedMachines.identity.approvalSharedLinuxUser' },
+] } as const;
 const surfaces = { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true } as const;
 function createMachineAgentIsolationActionSpecs() {
   return [
@@ -54,7 +58,7 @@ function createMachineAgentIsolationActionSpecs() {
     bindings: { rpcMethod: 'machines.agentIsolation.preview', mcpToolName: 'machines_agent_isolation_preview', voiceClientToolName: 'previewMachineAgentIsolation' },
     inputSchema: MachineAgentIsolationPreviewInputV1Schema, outputSchema: MachineAgentIsolationPreviewResultV1Schema,
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'agent-isolation', 'preview'], visibility: 'canonical' }] },
-    inputHints: { description: 'See how a proposed Agent isolation change affects workspaces and running processes.', fields } },
+    inputHints: { description: 'See how a proposed Agent isolation change affects workspaces and running processes.', fields: [...fields, memberProvisioningField] } },
   { id: 'machines.agentIsolation.set', title: 'Change Agent isolation',
     operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'detail' } },
     operationReentry: isolationReentry,
@@ -70,10 +74,7 @@ function createMachineAgentIsolationActionSpecs() {
       technicalInputPaths: ['expectedMetadataVersion', 'expectedPolicy', 'expectedPlanDigest'] },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'agent-isolation', 'set'], visibility: 'canonical' }] },
     inputHints: { description: 'Apply the reviewed change to whether Agents run as a separate user.', fields: [...fields,
-      { path: 'memberProvisioning', title: 'Sharing', widget: 'select', options: [
-        { value: 'linuxUsersV1', label: 'Each person you share it with gets their own Linux user',
-          labelKey: 'managedMachines.identity.approvalSharedLinuxUser' },
-      ] },
+      memberProvisioningField,
       { path: 'expectedMetadataVersion', title: 'Reviewed metadata version', widget: 'number', required: true },
       { path: 'expectedPolicy', title: 'Reviewed isolation policy', widget: 'json', required: true },
       { path: 'expectedPlanDigest', title: 'Reviewed plan digest', widget: 'text', required: true }] } },

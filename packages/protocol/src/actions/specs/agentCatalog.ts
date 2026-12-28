@@ -730,6 +730,7 @@ function createAgentInventoryActionSpecs() {
         { path: 'serverId', title: 'Home id (optional)', widget: 'text' },
         { path: 'agentId', title: 'Agent id (optional)', widget: 'text' },
         { path: 'refresh', title: 'Refresh inventory', widget: 'boolean' },
+        { path: 'sessionSource', title: 'Where Sessions run', widget: 'select', options: [{ value: 'cloud', label: 'In the Agent’s cloud' }] },
       ],
     },
     inputSchema: MachinesAgentsListInputSchema,

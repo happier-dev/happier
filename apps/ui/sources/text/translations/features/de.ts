@@ -10504,7 +10504,7 @@ const de: typeof en = {
         accountTypesPlainDescription: 'Es können nur unverschlüsselte Konten erstellt werden',
         recommendedInherited: 'Homestandard',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'Diese Änderung lässt mehr Personen herein und braucht deine Bestätigung. Es wurde nichts geändert.',
+        errorWideningUnconfirmed: "Damit kann jeder ein Konto erstellen, deshalb muss es jemand bestätigen. Es wurde nichts geändert. Bestätige es in den Einstellungen dieses Home unter Richtlinien, „Wer ein Konto erstellen kann“.",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} bleibt an`,
             onlyWayIn: 'Ohne sie könnte sich jemand gar nicht mehr anmelden. Füge zuerst eine weitere Anmeldemethode hinzu.',
@@ -19945,6 +19945,8 @@ const german: TeamsTranslationRoot = {
             asMember: 'als Mitglied',
             failed: 'Der Platz konnte nicht geändert werden. Versuche es erneut.',
             priceConfirmationRequired: "Der Platzpreis hat sich geändert. Bestätige den aktuellen Preis, um fortzufahren.",
+            neededOnSeats: "Dafür ist ein bezahlter Platz nötig. Ein Eigentümer des Teams genehmigt ihn in den Team-Einstellungen unter Plätze, wo der Preis steht. Vorher ändert sich nichts.",
+            waitsOnSeats: "Das gilt, sobald der Platz bestätigt ist. Die Anfrage steht in den Team-Einstellungen unter Plätze.",
             paymentFailed: "Die Zahlung hat nicht geklappt, deshalb wurde kein Platz hinzugefügt. Prüfe die Karte im Abrechnungsportal und versuche es erneut.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 bezahlter Platz ist frei. Ihn zu besetzen kostet bis zur nächsten Rechnung nichts.' : `${count} bezahlte Plätze sind frei. Sie zu besetzen kostet bis zur nächsten Rechnung nichts.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 bezahlter Platz ist frei. Ihn zu besetzen kostet bis zum Ende des Tarifs nichts.' : `${count} bezahlte Plätze sind frei. Sie zu besetzen kostet bis zum Ende des Tarifs nichts.`,

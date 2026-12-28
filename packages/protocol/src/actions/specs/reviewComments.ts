@@ -125,7 +125,8 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     sideEffectClass: isRead ? 'read' : 'write', changesAccount: false,
     outputSchema: ReviewCommentActionOutputSchemasV1[actionId],
     inputSchema: ReviewCommentActionInputSchemasV1[actionId],
-    inputHints: { description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId], fields: [] },
+    inputHints: { description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId], fields: actionId === 'reviews.comments.list'
+      ? [{ path: 'allPages', title: 'Read all pages', widget: 'boolean' }] : [] },
     approvalPresentation: {
       // What the requester last saw, checked again on save.
       technicalInputPaths: ['expectedState', 'expectedBodyVersion'],

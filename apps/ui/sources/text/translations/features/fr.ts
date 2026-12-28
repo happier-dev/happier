@@ -10528,7 +10528,7 @@ const fr: typeof en = {
         accountTypesPlainDescription: 'Seuls des comptes non chiffrés peuvent être créés',
         recommendedInherited: 'Valeur du Home',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'Ce changement laisse entrer plus de monde et doit être confirmé. Rien n’a été modifié.',
+        errorWideningUnconfirmed: "Cela permet à n’importe qui de créer un compte et doit donc être confirmé. Rien n’a été modifié. Confirmez-le dans les réglages de ce Home, sous Politiques, « Qui peut créer un compte ».",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} reste activé`,
             onlyWayIn: 'Sans cela, quelqu’un n’aurait plus aucun moyen de se connecter. Ajoute d’abord un autre moyen de connexion.',
@@ -20213,6 +20213,8 @@ const french: TeamsTranslationRoot = {
             asMember: 'comme membre',
             failed: 'Le siège n’a pas pu être modifié. Réessayez.',
             priceConfirmationRequired: "Le prix du siège a changé. Confirmez le prix actuel pour continuer.",
+            neededOnSeats: "Cela nécessite un siège payant. Un propriétaire de l’équipe l’approuve sous Sièges, dans les réglages de l’équipe, où le prix est affiché. Rien ne change avant cela.",
+            waitsOnSeats: "Cela prend effet dès que le siège est confirmé. La demande figure sous Sièges, dans les réglages de l’équipe.",
             paymentFailed: "Le paiement n’a pas abouti, aucun siège n’a donc été ajouté. Vérifiez la carte dans le portail de facturation, puis réessayez.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 siège payé est libre. L’attribuer ne coûte rien jusqu’à la prochaine facture.' : `${count} sièges payés sont libres. Les attribuer ne coûte rien jusqu’à la prochaine facture.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 siège payé est libre. L’attribuer ne coûte rien jusqu’à la fin du forfait.' : `${count} sièges payés sont libres. Les attribuer ne coûte rien jusqu’à la fin du forfait.`,

@@ -10390,7 +10390,7 @@ const es: typeof en = {
         accountTypesPlainDescription: 'Solo se pueden crear cuentas sin cifrado',
         recommendedInherited: 'Predeterminado del Home',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'Este cambio deja entrar a más personas y necesita tu confirmación. No se cambió nada.',
+        errorWideningUnconfirmed: "Esto permite que cualquiera cree una cuenta, así que alguien tiene que confirmarlo. No se cambió nada. Confírmalo en los ajustes de este Home, en Políticas, «Quién puede crear una cuenta».",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} sigue activado`,
             onlyWayIn: 'Sin él, alguien se quedaría sin forma de iniciar sesión. Añade antes otro método de inicio de sesión.',
@@ -20075,6 +20075,8 @@ const spanish: TeamsTranslationRoot = {
             asMember: 'como miembro',
             failed: 'No se pudo cambiar la plaza. Inténtalo de nuevo.',
             priceConfirmationRequired: "El precio de la plaza ha cambiado. Confirma el precio actual para continuar.",
+            neededOnSeats: "Esto necesita una plaza de pago. Un propietario del equipo la aprueba en Plazas, en los ajustes del equipo, donde se muestra el precio. Hasta entonces no cambia nada.",
+            waitsOnSeats: "Esto se aplica en cuanto se confirme la plaza. La solicitud aparece en Plazas, en los ajustes del equipo.",
             paymentFailed: "El pago no se completó, así que no se añadió ninguna plaza. Revisa la tarjeta en el portal de facturación e inténtalo de nuevo.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 plaza pagada está libre. Ocuparla no cuesta nada hasta la próxima factura.' : `${count} plazas pagadas están libres. Ocuparlas no cuesta nada hasta la próxima factura.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 plaza pagada está libre. Ocuparla no cuesta nada hasta que termine el plan.' : `${count} plazas pagadas están libres. Ocuparlas no cuesta nada hasta que termine el plan.`,

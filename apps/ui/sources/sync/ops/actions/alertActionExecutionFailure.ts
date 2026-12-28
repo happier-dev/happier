@@ -2,6 +2,7 @@ import { SCM_OPERATION_ERROR_CODES, ScmCommitCreateResponseSchema } from '@happi
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { isTeamSeatPendingV1 } from '@happier-dev/protocol/teams';
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { Modal } from '@/modal';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -16,6 +17,8 @@ export function presentActionExecutionResult(result: ActionExecuteResult, action
         alertActionExecutionFailure(result);
     } else if (isDeferredApprovalResult(result)) {
         Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
+    } else if (isTeamSeatPendingV1(result.result)) {
+        Modal.alert(t('teams.billing.requestedTitle'), t('teams.billing.waitsOnSeats'));
     } else if (actionId === 'scm.commit.create') {
         const commit = ScmCommitCreateResponseSchema.safeParse(result.result);
         if (commit.success && !commit.data.success && commit.data.errorCode === SCM_OPERATION_ERROR_CODES.COMMIT_REQUIRED) {

@@ -6,7 +6,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { connectedAccountListedAccountOutOfScope as listedAccountOutOfScope } from '@happier-dev/cli-common/connectedAccounts';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
-import type { TeamCredentialDirectMaterialOperationFailure, TeamCredentialDirectMaterialUnavailableReason } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
+import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE, type TeamCredentialDirectMaterialOperationFailure, type TeamCredentialDirectMaterialUnavailableReason } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { projectTeamResourceSelectionToSessionPurposeBinding, type ConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies, type ConnectedAccountTeamDirectMaterialOrigin, type ConnectedAccountPurposeBindingSubject } from './ConnectedAccountPurposeBindingOwner';
 import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -131,7 +131,7 @@ export function teamDirectMaterialOperationFailure(
     : undefined;
   return new PluginError({
     code: error.error,
-    message: error.error,
+    message: error.error === 'team_authentication_required' ? TEAM_AUTHENTICATION_REQUIRED_MESSAGE : error.error,
     ...(remediation ? { remediation } : {}),
   });
 }

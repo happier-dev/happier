@@ -256,6 +256,28 @@ describe('workflow editor declared bindings', () => {
         await chooseDropdownMenuItem(screen, `${row}-input-0-actions`, 'remove');
         expect(changed.mock.lastCall?.[0].input).toEqual(run);
     });
+    it('offers a switch that can only be on, and leaves it out again when it is switched off', async () => {
+        const { HappierToggle } = await import('@happier-dev/plugin-ui/presentation');
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'teardown', actionId: 'deployments.teardown',
+            input: { reason: { kind: 'literal', value: 'manual' } } };
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'teardown', name: 'Take down',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { setBlock(next); changed(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const row = 'editor-action-teardown-field-removeEnvironment';
+        await screen.pressByTestIdAsync('editor-action-teardown-more-settings');
+        await screen.pressByTestIdAsync(`${row}-set`);
+        expect(changed.mock.lastCall?.[0].input.removeEnvironment).toEqual({ kind: 'literal', value: true });
+        const toggle = screen.findAllByType(HappierToggle).find(node => node.props.value === true);
+        await act(async () => toggle?.props.onChange(false));
+        expect(changed.mock.lastCall?.[0].input).toEqual(initial.input);
+        expect(screen.findByTestId(`${row}-set`)).not.toBeNull();
+    });
     it('runs a reopened conflict-list step with a numeric limit and no cursor', async () => {
         const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'conflicts', actionId: 'workspace.sync.conflicts.list',
             input: {

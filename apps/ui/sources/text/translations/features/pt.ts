@@ -10489,7 +10489,7 @@ const pt: typeof en = {
         accountTypesPlainDescription: 'Só é possível criar contas sem criptografia',
         recommendedInherited: 'Padrão do Home',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'Esta mudança deixa mais pessoas entrarem e precisa da sua confirmação. Nada foi alterado.',
+        errorWideningUnconfirmed: "Isto permite que qualquer pessoa crie uma conta, por isso alguém tem de confirmar. Nada foi alterado. Confirme nas definições deste Home, em Políticas, “Quem pode criar uma conta”.",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} continua ativado`,
             onlyWayIn: 'Sem isto, alguém ficaria sem forma de iniciar sessão. Adicione primeiro outro método de início de sessão.',
@@ -20125,6 +20125,8 @@ const portuguese: TeamsTranslationRoot = {
             asMember: 'como membro',
             failed: 'Não foi possível alterar o lugar. Tente novamente.',
             priceConfirmationRequired: "O preço do lugar mudou. Confirme o preço atual para continuar.",
+            neededOnSeats: "Isto precisa de um lugar pago. Um proprietário da equipa aprova-o em Lugares, nas definições da equipa, onde aparece o preço. Até lá nada muda.",
+            waitsOnSeats: "Isto aplica-se assim que o lugar for confirmado. O pedido aparece em Lugares, nas definições da equipa.",
             paymentFailed: "O pagamento não foi concluído, por isso nenhum lugar foi adicionado. Verifique o cartão no portal de faturação e tente novamente.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 lugar pago está livre. Ocupá-lo não custa nada até à próxima fatura.' : `${count} lugares pagos estão livres. Ocupá-los não custa nada até à próxima fatura.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 lugar pago está livre. Ocupá-lo não custa nada até o plano terminar.' : `${count} lugares pagos estão livres. Ocupá-los não custa nada até o plano terminar.`,

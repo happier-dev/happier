@@ -44,9 +44,9 @@ import {
   PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
 } from './specs/projectSourcesActionIdsV1.js';
 import { bindHomeDomainHttpRequestV1, type HomeDomainHttpRequestV1 } from './homeDomainHttpBinding.js';
-import { HomeGovernanceErrorV1Schema, projectAccountErasureDeploymentActionDetailsV1 } from '../home/governance/errors.js';
+import { HOME_POLICY_WIDENING_UNCONFIRMED_MESSAGE, HomeGovernanceErrorV1Schema, projectAccountErasureDeploymentActionDetailsV1 } from '../home/governance/errors.js';
 import { HomeMtlsMappingReviewV1Schema, HomeSettingsInvalidErrorV1Schema } from '../home/governance/settings.js';
-import { TeamErrorV1Schema } from '../teams/errors.js';
+import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE, TEAM_SEAT_APPROVAL_NEEDED_MESSAGE, TeamErrorV1Schema } from '../teams/errors.js';
 import { TeamSeatPaymentFailedV1Schema } from '../teams/teamSeatsV1.js';
 import { TeamIdentityErrorV1Schema } from '../teams/identity/errors.js';
 import { HOME_IDENTITY_ACTION_IDS_V1 } from '../teams/identity/actionIds.js';
@@ -269,6 +269,16 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   ProjectSourcesFailureV1Schema,
   UnsplashMediaSourceErrorV1Schema,
 ] as const;
+
+/** Says what a person has to do and where, for a refusal whose code alone would leave them stuck. */
+export function describeHomeDomainRefusalV1(code: string): string {
+  switch (code) {
+    case 'team_authentication_required': return TEAM_AUTHENTICATION_REQUIRED_MESSAGE;
+    case 'team_seats_required': return TEAM_SEAT_APPROVAL_NEEDED_MESSAGE;
+    case 'home_policy_widening_unconfirmed': return HOME_POLICY_WIDENING_UNCONFIRMED_MESSAGE;
+    default: return code;
+  }
+}
 
 type HomeDomainActionObjectErrorV1 = z.infer<
   (typeof HOME_DOMAIN_ERROR_SCHEMAS_V1)[number]

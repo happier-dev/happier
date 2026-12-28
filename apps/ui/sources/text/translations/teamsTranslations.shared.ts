@@ -114,6 +114,8 @@ export const english = {
             asMember: 'as a member',
             failed: 'The seat could not be changed. Try again.',
             priceConfirmationRequired: "The seat price changed. Confirm the current price to continue.",
+            neededOnSeats: "This needs a paid seat. A Team owner approves it under Seats in the Team’s settings, where the price is shown. Nothing changes before that.",
+            waitsOnSeats: "This takes effect as soon as the seat is confirmed. The request is listed under Seats in the Team’s settings.",
             paymentFailed: "The payment didn't go through, so no seat was added. Check the card in the billing portal, then try again.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 paid seat is free. Filling it costs nothing until the next bill.' : `${count} paid seats are free. Filling them costs nothing until the next bill.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 paid seat is free. Filling it costs nothing until the plan ends.' : `${count} paid seats are free. Filling them costs nothing until the plan ends.`,

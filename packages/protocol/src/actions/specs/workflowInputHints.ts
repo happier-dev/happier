@@ -42,12 +42,19 @@ const contentRevision = {
 } as const satisfies Field;
 const reviewFields = [invocation, contentRevision] as const;
 
+const RUN_FILTER_FIELDS = [
+  { path: 'starter', title: 'Started by', widget: 'select', options: [{ value: 'current_account', label: 'You' }] },
+  { path: 'attention', title: 'Needs attention', widget: 'select', options: [{ value: 'required', label: 'Only Runs that need you' }] },
+] as const satisfies readonly Field[];
+
 const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly Field[]>>> = {
   'workflow.validate': [{ ...definition, required: false }, repositoryWorkflow, { path: 'inputs', title: 'Declared Workflow inputs', widget: 'json',
     description: 'Values keyed by declared input names; validation does not save a definition or start a Run.' }],
+  'workflow.activity.list': RUN_FILTER_FIELDS,
   'workflow.run.list': [
     { path: 'sourceArtifactId', title: 'Saved definition source', widget: 'text', description: 'Filter by the accepted saved definition identity; use workflow.definition.list to discover it.' },
     { path: 'targetSessionId', title: 'Destination Session', widget: 'text', description: 'Filter Runs that write into this Session; this does not change their execution placement.' },
+    ...RUN_FILTER_FIELDS,
   ],
   'workflow.run.summaries': [
     { path: 'sourceArtifactIds', title: 'Saved definition sources', widget: 'json', description: 'Choose saved-definition summaries with recent, or triggered Workflow summaries with automationIds. These are separate strict input alternatives.' },
@@ -111,7 +118,7 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
   'workflow.trigger.remove': [
     { path: 'automationId', title: 'Saved Workflow trigger set', widget: 'text', required: true, description: 'Use automationId from workflow.trigger.list; this identifies the saved trigger set, not a Workflow Run.' },
     { path: 'triggerId', title: 'Child trigger to remove', widget: 'text', description: `Supply a child trigger id to remove only it. Omit to delete the entire Account trigger set and its saved recipe. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}` },
-    { path: 'mayStillStart', title: 'Delete without telling its Broker', widget: 'boolean', description: 'Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.' },
+    { path: 'mayStillStart', title: 'Delete it even though the service that runs it can’t be told', widget: 'boolean', description: 'Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.' },
   ],
   'workflow.trigger.run_now': [
     { path: 'automationId', title: 'Saved Workflow trigger set', widget: 'text', required: true, description: 'Use automationId from workflow.trigger.list. Admits a manual occurrence of that retained Workflow without editing or converting it.' },

@@ -186,7 +186,8 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         disabled={disabled}
         theme={theme}
         testID={props.controlTestID}
-        onChange={props.onChange}
+        // A switch whose options leave out one side has no value for it: that side empties the field.
+        onChange={next => props.onChange(!field.options || field.options.some(option => option.value === next) ? next : undefined)}
       />
     );
   } else if (presentation.kind === 'select' && !allowsCustomValue && props.choiceFooterAction === undefined

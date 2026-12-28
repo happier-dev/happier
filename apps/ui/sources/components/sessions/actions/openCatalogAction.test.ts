@@ -102,6 +102,13 @@ it('presents a direct Action refusal with its original code through the shared f
     expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain(failure.requestId);
 });
 
+it('tells a person where the request stands while the new member waits for a seat', async () => {
+    await openCatalogAction({ spec: getActionSpec('teams.members.add'), context: {},
+        initialInput: { v: 1, teamId: 'team', accountId: 'account', role: 'member', historyAccess: 'from_membership' },
+        execute: async () => ({ ok: true, result: { outcome: 'seat_pending', requestId: 'seat-1' } }) });
+    expect(Modal.alert).toHaveBeenCalledWith(t('teams.billing.requestedTitle'), t('teams.billing.waitsOnSeats'));
+});
+
 it.each(['direct', 'form'] as const)('discloses a Before-check approval receipt on the %s path', async path => {
     const actionId = path === 'direct' ? 'session.pending.next' : 'session.open';
     const result = { ok: true as const, result: { kind: 'approval_request_created' as const,

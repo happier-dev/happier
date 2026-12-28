@@ -38,7 +38,7 @@ import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStora
 import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
-import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
+import { isTeamSeatPriceConfirmationRequiredV1, readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
 
@@ -444,6 +444,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (teamCreationRefusal) return teamsCreateRefusalText(teamCreationRefusal.reason === 'managed_only'
         ? { kind: 'administered', administratorNames: [] }
         : { kind: 'off' });
+    if (code === 'home_policy_widening_unconfirmed') return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
+    if (code === 'team_seats_required' || isTeamSeatPriceConfirmationRequiredV1(code, record.details)) return t('teams.billing.neededOnSeats');
     if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return t('errors.networkError');
     // Refused before anything ran, for a cause the Machine could not name: the same press can simply be given again.
     if (code === 'action_not_admitted') return `${t('ui.pluginUi.actionFailed')} ${t('errors.tryAgain')}`;

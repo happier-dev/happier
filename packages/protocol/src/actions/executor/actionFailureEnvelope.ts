@@ -53,7 +53,7 @@ export function projectConfirmedHomeActionRefusal<T>(result: T, status: number):
   if (status === 409 && result && typeof result === 'object'
     && 'errorCode' in result && 'details' in result
     && isTeamSeatPriceConfirmationRequiredV1(result.errorCode, result.details)) {
-    return { ...result, error: 'Confirm the current seat price to continue.', effectAttempted: false };
+    return { ...result, error: 'Confirm the current seat price to continue. A Team owner does that under Seats in the Team\'s settings, where the price is shown.', effectAttempted: false };
   }
   return status === 409 ? result : projectConfirmedActionHttpRefusal(result, status);
 }

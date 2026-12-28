@@ -117,7 +117,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'hostedEvents', title: 'Collect hosted Product events', widget: 'boolean' },
       { path: 'collector', title: 'Collector, or null to turn off', widget: 'json' },
       { path: 'publicCollectorDomain', title: 'Public HTTPS Domain on the collector App', widget: 'json' },
-      { path: 'rotate', title: 'Rotate the ingest token', widget: 'boolean' },
+      { path: 'rotate', title: 'Replace the ingest token; the old one stops working', widget: 'boolean' },
       { path: 'confirmDelete', title: 'Delete telemetry on the previous collector', widget: 'boolean' },
     ] } as const : deploymentActionIds.isDeploymentDomainDnsActionIdV1(id) ? { description: 'Create or inspect the DNS records already required by the retained Domain. Select a DNS Action, connected account, hosted zone and TTL. A configured match does not establish public propagation, route readiness or application health.', fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
@@ -209,6 +209,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'projectSourceId', title: 'Existing Project source', widget: 'text' },
       { path: 'newProject', title: 'New Project and owner', widget: 'json' },
       { path: 'templateRef', title: 'Pinned registry app', widget: 'json', required: true },
+      { path: 'intent', title: 'If the app is already installed', widget: 'select', options: [{ value: 'add', label: 'Add another one' }] },
       { path: 'environment', title: 'Environment', widget: 'json', required: true },
       { path: 'target', title: 'Runtime target', widget: 'json', required: true },
       { path: 'destination', title: 'Stored definition', widget: 'json', required: true },
@@ -251,7 +252,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         { path: 'serverId', title: 'Home', widget: 'text', required: true },
         { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
         { path: 'reason', title: 'Teardown reason', widget: 'text', required: true },
-        { path: 'mode', title: 'Preview without applying', widget: 'text' },
+        { path: 'mode', title: 'Preview without applying', widget: 'select', options: [{ value: 'preview', label: 'Preview' }] },
         { path: 'removeEnvironment', title: 'Remove saved Environment', widget: 'boolean' },
         { path: 'targetLinkId', title: 'Deployment target', widget: 'text' },
         { path: 'requestKey', title: 'Request identity', widget: 'text' },
@@ -273,7 +274,14 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         : [{ path: 'environmentId', title: 'Environment', widget: 'text' as const, required: id !== deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 }]),
       ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
         ? [{ path: 'machineId', title: 'Machine', widget: 'text' as const },
-          { path: 'environmentIds', title: 'Exact Environment headers', widget: 'json' as const }] : []),
+          { path: 'environmentIds', title: 'Exact Environment headers', widget: 'json' as const },
+          { path: 'includeDeleted', title: 'Include deleted Environments', widget: 'boolean' as const }] : []),
+      ...(id === deploymentActionIds.DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 ? [
+        { path: 'inProgressOnly', title: 'Only deployments in progress', widget: 'boolean' as const },
+        { path: 'attemptsOnly', title: 'Leave out skipped deployments', widget: 'boolean' as const }] : []),
+      ...(id === deploymentActionIds.DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1
+        ? [{ path: 'live', title: 'Ask the platform what it is doing now', widget: 'boolean' as const },
+          { path: 'variables', title: 'Include the variables', widget: 'boolean' as const }] : []),
       ...(accountPage ? [{ path: 'cursor', title: 'Next page cursor', widget: 'text' as const },
         { path: 'limit', title: 'Page size', widget: 'number' as const }] : []),
       ...(dataSize ? [
@@ -317,7 +325,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
           { path: 'controllerMachineId', title: 'Controller Machine', widget: 'text' as const, required: true }] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
         ? [{ path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
-          { path: 'mode', title: 'Preview without saving', widget: 'text' as const },
+          { path: 'mode', title: 'Preview without saving', widget: 'select' as const, options: [{ value: 'preview', label: 'Preview' }] },
           { path: 'patch.buildMachineId', title: 'Build Machine', widget: 'text' as const, required: false },
           { path: 'patch.protection', title: 'Protection', widget: 'text' as const, required: false },
           { path: 'patch.deployerMode', title: 'Who can deploy', widget: 'text' as const },

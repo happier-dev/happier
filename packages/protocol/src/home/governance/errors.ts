@@ -3,6 +3,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema } from '../../machines/managed/managedDependencyV1.js';
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffItemsV1Schema } from '../../artifacts/artifactOwnerV1.js';
 
+/** What an Agent, a token or the command line reads for `home_policy_widening_unconfirmed`. */
+export const HOME_POLICY_WIDENING_UNCONFIRMED_MESSAGE = 'This lets anyone create an account, so a person has to confirm it. Nothing was changed. Confirm it in this Home\'s settings under Policies, "Who can create an account", or send confirmWidening: true, which asks a person first.';
+
 /**
  * Typed Home-governance denials and conflicts.
  *

@@ -353,6 +353,12 @@ function workflowError(code: string, details?: unknown, message = code): Error &
     ...(details === undefined ? {} : { details }) });
 }
 
+/** Nothing ran for this request: the person has to accept first that the earlier attempt may have changed something. */
+function unacknowledgedPriorEffects(): Error {
+  return workflowError('workflow_outcome_unresolved', undefined,
+    'An earlier attempt may already have changed something, so nothing was started. Check what it did, then confirm with acknowledgeUncertainPriorEffects: true.');
+}
+
 
 
 function isNotFound(error: unknown): boolean {
@@ -3482,10 +3488,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       throw workflowError('ineligible_state');
     }
     const stoppedWithUncertainEffects = prior.progress.uncertainPriorEffects?.activity === 'stopped';
-    if (prior.index.lifecycle === 'outcome_uncertain'
-      || (stoppedWithUncertainEffects && args.input.acknowledgeUncertainPriorEffects !== true)) {
-      throw workflowError('workflow_outcome_unresolved');
-    }
+    if (prior.index.lifecycle === 'outcome_uncertain') throw workflowError('workflow_outcome_unresolved');
+    if (stoppedWithUncertainEffects && args.input.acknowledgeUncertainPriorEffects !== true) throw unacknowledgedPriorEffects();
     if (args.input.acknowledgeUncertainPriorEffects === true && !stoppedWithUncertainEffects) {
       throw workflowError('invalid_input');
     }
@@ -3509,7 +3513,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         throw workflowError('ineligible_state');
       }
       if (row.progress.uncertainPriorEffects?.activity === 'stopped' && args.input.acknowledgeUncertainPriorEffects !== true) {
-        throw workflowError('workflow_outcome_unresolved');
+        throw unacknowledgedPriorEffects();
       }
     }
     const checkpoint = await openSnapshotCheckpoint({
@@ -3712,10 +3716,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           }
         }
         const stoppedWithUncertainEffects = prior.progress.uncertainPriorEffects?.activity === 'stopped';
-        if (prior.index.lifecycle === 'outcome_uncertain'
-          || (stoppedWithUncertainEffects && choice.acknowledgeUncertainPriorEffects !== true)) {
-          throw workflowError('workflow_outcome_unresolved');
-        }
+        if (prior.index.lifecycle === 'outcome_uncertain') throw workflowError('workflow_outcome_unresolved');
+        if (stoppedWithUncertainEffects && choice.acknowledgeUncertainPriorEffects !== true) throw unacknowledgedPriorEffects();
         if (choice.acknowledgeUncertainPriorEffects === true && !stoppedWithUncertainEffects && choice.kind !== 'restore_workspace') {
           throw workflowError('invalid_input');
         }
@@ -3736,7 +3738,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, restoreWorkspaces, observeCache);
           if (availability.restoreWorkspace.kind !== 'available') throw workflowError('ineligible_state');
           const evidence = await recoveryEvidence(openedAccepted.snapshot.run, prior, signal, observeCache);
-          if (prior.progress.execution && choice.acknowledgeUncertainPriorEffects !== true) throw workflowError('workflow_outcome_unresolved');
+          if (prior.progress.execution && choice.acknowledgeUncertainPriorEffects !== true) throw unacknowledgedPriorEffects();
           if (choice.conversation === 'same_conversation' && !evidence.canContinueConversation) throw workflowError('ineligible_state');
           const workspaceTarget = openedAccepted.accepted.workspaceTarget;
           // The next claim opens the Run-owned Sandbox and verifies its recorded workspace there.
@@ -4078,7 +4080,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode === 'generate') {
       if (structure.leaf.kind !== 'step' || !await resolveWorkflowRetainedConversationAttemptV1({ invocation: prior,
         readInvocation: id => readPriorProgress(input.runId, id, opened, signal) })) throw workflowError('continuation_unavailable');
-      if (prior.progress.uncertainPriorEffects && args.input.acknowledgeUncertainPriorEffects !== true) throw workflowError('workflow_outcome_unresolved');
+      if (prior.progress.uncertainPriorEffects && args.input.acknowledgeUncertainPriorEffects !== true) throw unacknowledgedPriorEffects();
       if (!prior.progress.uncertainPriorEffects && args.input.acknowledgeUncertainPriorEffects === true) throw workflowError('invalid_input');
     }
     const existing = await rejoin(opened, prior);

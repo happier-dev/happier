@@ -6,7 +6,9 @@ import { actionInputServerId } from './definition.js';
 export const PROJECT_READINESS_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   id: 'projects.readiness.read', returnsContent: 'none', title: 'Read Project readiness',
   description: 'Read current CI, health-check, backup, alert-wiring, secret-scope and security-source facts for an exact Project and selected Environments. Missing owner projections remain unavailable; this read creates no configuration, schedule or Session.',
-  inputHints: { description: 'See the deployment readiness of the selected Project and Environments, including CI, health checks and backups.', fields: [], },
+  inputHints: { description: 'See the deployment readiness of the selected Project and Environments, including CI, health checks and backups.', fields: [
+    { path: 'observeHealthChecks', title: 'Include the last health check result', widget: 'boolean' },
+  ] },
   approval: { result: 'none' }, safety: 'safe', requiredAuthority: 'account_automation', sideEffectClass: 'read', executionPlacement: 'machine',
   originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },
   requesterAccountContentDemandForInput: input => ProjectReadinessReadInputV1Schema.safeParse(input).data?.observeHealthChecks === true,

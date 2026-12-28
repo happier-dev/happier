@@ -165,6 +165,12 @@ function createSubagentActionSpecs() {
           optionsSourceId: 'teams.credential_models.available',
         },
         {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
+        },
+        {
           path: 'secretReferenceOverlay',
           title: 'Saved Secret overrides (json)',
           description: 'Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.',
@@ -264,6 +270,12 @@ function createSubagentActionSpecs() {
           optionsSourceId: 'teams.credential_models.available',
         },
         {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
+        },
+        {
           path: 'secretReferenceOverlay',
           title: 'Saved Secret overrides (json)',
           description: 'Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.',
@@ -337,6 +349,12 @@ function createSubagentActionSpecs() {
           description: 'Initial instructions for the voice agent run.',
           widget: 'textarea',
           required: true,
+        },
+        {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
         },
         {
           path: 'connectedServices',

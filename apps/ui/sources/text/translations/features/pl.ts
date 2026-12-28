@@ -10523,7 +10523,7 @@ const pl: typeof en = {
         accountTypesPlainDescription: 'Można tworzyć tylko konta bez szyfrowania',
         recommendedInherited: 'Domyślne Home',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'Ta zmiana wpuszcza więcej osób i wymaga twojego potwierdzenia. Nic nie zostało zmienione.',
+        errorWideningUnconfirmed: "To pozwala każdemu utworzyć konto, więc ktoś musi to potwierdzić. Nic nie zostało zmienione. Potwierdź to w ustawieniach tego Home, w sekcji Zasady, „Kto może utworzyć konto”.",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} pozostaje włączone`,
             onlyWayIn: 'Bez tego ktoś nie miałby jak się zalogować. Najpierw dodaj inną metodę logowania.',
@@ -20168,6 +20168,8 @@ const polish: TeamsTranslationRoot = {
             asMember: 'jako członek',
             failed: 'Nie udało się zmienić miejsca. Spróbuj ponownie.',
             priceConfirmationRequired: "Cena miejsca się zmieniła. Potwierdź aktualną cenę, aby kontynuować.",
+            neededOnSeats: "To wymaga płatnego miejsca. Właściciel zespołu zatwierdza je w ustawieniach zespołu, w sekcji Miejsca, gdzie widać cenę. Do tego czasu nic się nie zmienia.",
+            waitsOnSeats: "Zacznie obowiązywać, gdy tylko miejsce zostanie potwierdzone. Prośba jest widoczna w ustawieniach zespołu, w sekcji Miejsca.",
             paymentFailed: "Płatność się nie powiodła, więc nie dodano miejsca. Sprawdź kartę w portalu rozliczeń i spróbuj ponownie.",
             spareSeats: ({ count }: { count: number }) => `Wolne opłacone miejsca: ${count}. Do następnego rachunku ich zajęcie nic nie kosztuje.`,
             spareSeatsEnding: ({ count }: { count: number }) => `Wolne opłacone miejsca: ${count}. Do końca planu ich zajęcie nic nie kosztuje.`,

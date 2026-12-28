@@ -516,7 +516,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
   if (params.expectedHomeServerIdentityId && params.expectedHomeServerIdentityId !== manifest.homeServerIdentityId) throw new PersonalHomeRestoreError('identity_mismatch', 'Personal Home identity does not match restore target');
   if (!params.isSchemaSupported || !(await params.isSchemaSupported(manifest.schemaVersion))) throw new PersonalHomeRestoreError('schema_unsupported', 'Personal Home backup schema is not supported by this runtime');
   const destinationHasData = await hasMeaningfulPersonalHomeData(params.layout);
-  if (destinationHasData && params.confirmOverwrite !== true) throw new PersonalHomeRestoreError('destination_not_empty', 'Destination Personal Home contains data; explicit overwrite confirmation is required');
+  if (destinationHasData && params.confirmOverwrite !== true) throw new PersonalHomeRestoreError('destination_not_empty', 'Destination Personal Home contains data that the restore replaces; explicit overwrite confirmation (confirmOverwrite: true) is required');
   const readCapacity = params.readFilesystemCapacity ?? defaultReadFilesystemCapacity;
   const stageCapacity = await readCapacity(dirname(params.layout.dataDir));
   const stagedBytes = manifest.entries.reduce((total, entry) => total + entry.size, 0);

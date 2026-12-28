@@ -744,6 +744,19 @@ describe('Home family CLI adapter', () => {
     });
   });
 
+  it.each([
+    { actionId: 'home.policy.set', path: '/v1/home/policy/set', input: { expectedRevision: 1, authenticationPolicy: { v: 1, admission: 'self_service' } },
+      refusal: { error: 'home_policy_widening_unconfirmed' }, says: 'under Policies, "Who can create an account"' },
+    { actionId: 'teams.members.add', path: '/v1/teams/members/add',
+      input: { v: 1, teamId: 'team-1', accountId: 'account-2', role: 'member', historyAccess: 'from_membership' },
+      refusal: { error: 'team_seat_request_conflict', details: { reason: 'seat_price_confirmation_required' } }, says: 'under Seats in the Team\'s settings' },
+  ] as const)('says where a person confirms what $actionId was missing', async ({ actionId, path, input, refusal, says }) => {
+    app.post(path, async (_request, reply) => reply.code(409).send(refusal));
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({ actionId, input, context: { surface: 'cli' } as never }))
+      .resolves.toMatchObject({ ok: false, errorCode: refusal.error, error: expect.stringContaining(says) });
+  });
+
   it('preserves a named Team refusal before classifying a 404 as unsupported', async () => {
     app.post('/v1/teams/archive', async (_request, reply) =>
       reply.code(404).send({ error: 'team_not_found' }));

@@ -444,7 +444,7 @@ function createSessionMessageActionSpecs(): readonly [
           { value: 'continue_more', label: 'Continue 10 more' },
           { value: 'stop', label: 'Stop' },
         ] },
-      { path: 'additionalTurns', title: 'Additional turns', widget: 'number' },
+      { path: 'additionalTurns', title: 'Additional turns', widget: 'select', options: [{ value: 10, label: '10' }] },
     ] },
   } satisfies PreNormalizedActionSpec,
 ] as const);

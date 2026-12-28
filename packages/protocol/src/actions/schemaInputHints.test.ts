@@ -9,7 +9,7 @@ import { projectPortableWorkflowDefinitionV1 } from '../registries/registryWorkf
 import type { WorkflowDefinitionV1 } from '../workflows/workflowV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { seedInputByFieldHints } from '../inputs/inputFieldRuntime.js';
-import { resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
+import { normalizeActionInputByFieldHints, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 
 describe('schema-derived Action input hints', () => {
   it('keeps typed controls when Automations introduce local schema references', () => {
@@ -132,6 +132,71 @@ describe('schema-derived Action input hints', () => {
     const inputHints = normalizePluginActionInputHintsV2(overlayPluginActionAuthoredInputHintsV2(ActionInputHintsSchema.parse(hints), authored));
     expect(seedInputByFieldHints({ inputHints }, {})).toEqual({});
     expect(resolveEffectiveActionInputFields({ inputHints }, {}).map(field => field.path)).toContain('carrier.kind');
+  });
+
+  it('keeps an authored optional choice with one value, and hides what nobody chooses', () => {
+    const schema = { type: 'object' as const, required: ['access'], properties: {
+      access: { type: 'string' as const, const: 'public' },
+      all: { type: 'boolean' as const, const: true },
+      format: { type: 'string' as const, const: 'yaml' },
+      outcomeVersion: { type: 'number' as const, const: 1 },
+    } };
+    const authored = { fields: [
+      { path: 'access', title: 'Access', widget: 'text' as const },
+      { path: 'all', title: 'Every session', widget: 'boolean' as const },
+      { path: 'format', title: 'Also as', widget: 'select' as const, options: [{ value: 'yaml', label: 'YAML' }] },
+    ] };
+    const completed = ActionInputHintsSchema.parse(normalizePluginActionInputHintsV2(authored, schema));
+    for (const inputHints of [completed, normalizePluginActionInputHintsV2(overlayPluginActionAuthoredInputHintsV2(completed, authored))]) {
+      const spec = { inputHints: ActionInputHintsSchema.parse(inputHints) };
+      expect(seedInputByFieldHints(spec, {})).toEqual({ access: 'public' });
+      // The switch names the one value it can hold, so a form leaves the key out when it is off.
+      expect(resolveEffectiveActionInputFields(spec, {}).map(({ path, options }) => [path, options?.map(option => option.value)]))
+        .toEqual([['all', [true]], ['format', ['yaml']]]);
+    }
+  });
+
+  it.each([
+    ['projects.inspect', 'reviewSetupConsent'],
+    ['computer.target.select', 'agentConsent'],
+    ['relay.runtime.personal_home.restore', 'personalHomeOperation.confirmOverwrite'],
+    ['workflow.run.invocations.retry', 'acknowledgeUncertainPriorEffects'],
+    ['sessions.runner.activation.create', 'authorizeUnattendedTeamAccess'],
+    ['account.apiTokens.update', 'authorizeUnattendedTeamAccess'],
+    ['approval.request.decide', 'bySettings'],
+    ['teams.members.add', 'approveSeat'],
+    ['teams.members.role.set', 'approveSeat'],
+    ['teams.members.reactivate', 'approveSeat'],
+    ['teams.invitations.create', 'approveSeat'],
+    ['home.policy.set', 'confirmWidening'],
+    ['session.spawn_new', 'isolationOverride'],
+  ] as const)('leaves the confirmation of %s off its form: %s', (actionId, path) => {
+    expect(resolveEffectiveActionInputFields(getActionSpec(actionId), {}).map(field => field.path)).not.toContain(path);
+  });
+
+  it('brings the fixed value of an optional group once the person fills any of it', () => {
+    const group = { type: 'object' as const, additionalProperties: false, required: ['v', 'mode'],
+      properties: { v: { const: 1 }, mode: { type: 'string' as const, enum: ['inherit', 'restricted'] } } };
+    const hints = normalizePluginActionInputHintsV2({ fields: [{ path: 'policy.mode', title: 'Policy', widget: 'select',
+      options: [{ value: 'inherit', label: 'Inherit' }, { value: 'restricted', label: 'Restricted' }] }] },
+    { type: 'object', properties: { policy: group } });
+    const spec = { inputHints: ActionInputHintsSchema.parse(hints) };
+    expect(resolveEffectiveActionInputFields(spec, {}).map(field => field.path)).toEqual(['policy.mode']);
+    expect(normalizeActionInputByFieldHints(spec, {})).toEqual({});
+    expect(normalizeActionInputByFieldHints(spec, { policy: { mode: 'inherit' } })).toEqual({ policy: { v: 1, mode: 'inherit' } });
+  });
+
+  it.each([
+    ['session.export', 'all'],
+    ['workflow.authoring.draft.save', 'asCopy'],
+    ['plugins.dev.publish', 'githubOnly'],
+    ['providers.connections.create_contribution', 'deployment.kind'],
+    ['workflow.definition.export', 'format'],
+    ['home.settings.set', 'discardPendingRestart'],
+    ['machines.managed.bootstrap.retry', 'signInAgain'],
+    ['execution.run.start', 'workspaceWrites'],
+  ] as const)('offers the optional choice %s names as %s', (actionId, path) => {
+    expect(resolveEffectiveActionInputFields(getActionSpec(actionId), {}).map(field => field.path)).toContain(path);
   });
 
   it.each([

@@ -629,6 +629,7 @@ function createSessionInteractionActionSpecs() {
           description: 'Structured answers for question-style user-action requests such as AskUserQuestion.',
           widget: 'json',
         },
+        { path: 'disposition', title: 'Instead of answering', widget: 'select', options: [{ value: 'pass_up', label: 'Pass the question on' }] },
       ],
     },
     outputSchema: SessionInteractionResponseSuccessSchema,

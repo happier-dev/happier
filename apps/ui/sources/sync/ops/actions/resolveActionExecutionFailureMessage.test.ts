@@ -1091,6 +1091,15 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ code: errorCode }, 'Operation failed')).toBe(t(key));
         }
     });
+    it.each([
+        ['home_policy_widening_unconfirmed', undefined, 'homeGovernance.signInPolicy.admissionTitle'],
+        ['team_seats_required', undefined, 'teams.billing.title'],
+        ['team_seat_request_conflict', { error: 'team_seat_request_conflict', details: { reason: 'seat_price_confirmation_required' } }, 'teams.billing.title'],
+    ] as const)('names the page where a person settles %s', (errorCode, details, page) => {
+        const failure = { ok: false as const, errorCode, error: errorCode, ...(details ? { details } : {}) };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toContain(t(page));
+        expect(presentActionExecutionFailure(failure, 'Fallback', { closedCodesOnly: true }).reason).toContain(t(page));
+    });
     it('asks for the Team sign-in when the Home refuses a Session read for it, never the raw code', () => {
         const failure: PluginUiActionFailureV1 = { ok: false, errorCode: 'team_authentication_required', error: 'team_authentication_required' };
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('session.access.authenticationRequired'));

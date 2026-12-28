@@ -1612,7 +1612,7 @@ export const en = {
         accountTypesPlainDescription: 'People can only create plaintext accounts',
         recommendedInherited: 'Home default',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'This change lets more people in, so it needs your confirmation. Nothing was changed.',
+        errorWideningUnconfirmed: "This lets anyone create an account, so a person has to confirm it. Nothing was changed. Confirm it in this Home’s settings under Policies, “Who can create an account”.",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} stays on`,
             onlyWayIn: 'Without it, someone would have no way to sign in. Add another sign-in method first.',

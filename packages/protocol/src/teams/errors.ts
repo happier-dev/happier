@@ -190,6 +190,12 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
 })));
 export type TeamErrorV1 = z.infer<typeof TeamErrorV1Schema>;
 
+/** What an Agent, a token or the command line reads when a person needs a paid seat nobody approved yet. */
+export const TEAM_SEAT_APPROVAL_NEEDED_MESSAGE = 'This needs a paid seat. A Team owner approves it under Seats in the Team\'s settings, where the price is shown. Nothing changes before that.';
+
+/** What an Agent, a token or the command line reads for `team_authentication_required`. */
+export const TEAM_AUTHENTICATION_REQUIRED_MESSAGE = 'This Team asks for its own sign-in method. Sign in with it and try again. An API token or a temporary computer can work here only after the person allows it to use that sign-in (authorizeUnattendedTeamAccess).';
+
 /**
  * The single code → status mapping, shared by every Team route so one domain
  * result cannot become two different wire contracts.

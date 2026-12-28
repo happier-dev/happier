@@ -10452,7 +10452,7 @@ const ja: typeof en = {
         accountTypesPlainDescription: '暗号化されていないアカウントのみ作成できます',
         recommendedInherited: 'Homeの既定',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'この変更は利用できる人を広げるため、確認が必要です。何も変更されていません。',
+        errorWideningUnconfirmed: "誰でもアカウントを作成できるようになるため、確認が必要です。何も変更されていません。この Home の設定の「ポリシー」にある「アカウントを作成できる人」で確認してください。",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} はオンのままです`,
             onlyWayIn: 'これがないと、サインインする方法がなくなる人がいます。先に別のサインイン方法を追加してください。',
@@ -20076,6 +20076,8 @@ const japanese: TeamsTranslationRoot = {
             asMember: 'メンバーとして',
             failed: 'シートを変更できませんでした。もう一度お試しください。',
             priceConfirmationRequired: "シートの料金が変わりました。続けるには現在の料金を確認してください。",
+            neededOnSeats: "有料シートが必要です。チームのオーナーが、料金の表示されるチーム設定の「シート」で承認します。それまでは何も変わりません。",
+            waitsOnSeats: "シートが確定するとすぐに反映されます。リクエストはチーム設定の「シート」に表示されます。",
             paymentFailed: "支払いが完了しなかったため、シートは追加されていません。請求ポータルでカードを確認してから、もう一度お試しください。",
             spareSeats: ({ count }: { count: number }) => `支払い済みのシートが${count}席空いています。次の請求までは追加料金なしで使えます。`,
             spareSeatsEnding: ({ count }: { count: number }) => `支払い済みのシートが${count}席空いています。プランが終了するまでは追加料金なしで使えます。`,

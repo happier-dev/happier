@@ -15,7 +15,7 @@ export function homeAccountApprovalReferenceForField(accountPath: string): Appro
 export function homeDomainApprovalField(
   path: string,
   title: string,
-  options: Partial<Pick<ActionInputFieldHint, 'widget' | 'required' | 'listSeparator'>> = {},
+  options: Partial<Pick<ActionInputFieldHint, 'widget' | 'required' | 'listSeparator' | 'options' | 'visibleWhen'>> = {},
 ): ActionInputFieldHint {
   return { path, title, widget: options.widget ?? 'text', ...options };
 }

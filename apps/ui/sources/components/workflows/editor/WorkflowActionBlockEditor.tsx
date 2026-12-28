@@ -61,8 +61,9 @@ function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolea
     return !literalOnly && hint !== null && (hint.widget === 'text' || hint.widget === 'url' || hint.widget === 'textarea');
 }
 
-/** The literal a newly set field starts from: an empty selection for a multi-select, empty text otherwise. */
+/** The literal a newly set field starts from: a switch's only value, an empty selection for a multi-select, empty text otherwise. */
 function initialActionFieldLiteral(hint: EffectiveActionInputField | null): WorkflowActionFieldBindingV1 {
+    if (hint?.widget === 'boolean' && hint.options?.[0]) return { kind: 'literal', value: hint.options[0].value };
     return { kind: 'literal', value: hint?.widget === 'multiselect' ? [] : '' };
 }
 
@@ -404,7 +405,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const typed = !choosesConnection && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
                 const unsetLabel = choosesConnection && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
-                const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
+                // A switch that can only be on is no longer set once it is off.
+                const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, row.hint?.widget === 'boolean' && next === undefined || unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
                     ? undefined : { kind: 'literal', value: next as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
                 // The field's own control for a literal. Unset, a field with a declared default reads that default as its
                 // value; a chosen value never does, so one whose choices are still loading never reads as the default.

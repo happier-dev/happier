@@ -1,3 +1,4 @@
+export { TEAM_AUTHENTICATION_REQUIRED_MESSAGE } from '../errors.js';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import type { XWingDraft11Kem, XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
 import {

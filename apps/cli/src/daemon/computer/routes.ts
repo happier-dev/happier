@@ -340,7 +340,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       }
       if (requiresConsent
         && context.authority !== 'present_user' && !source.consentGranted()) {
-        if (!context.bypassApprovals) return failure('computer_consent_required');
+        if (!context.bypassApprovals) return failure('computer_consent_required',
+          'The person has not allowed Agents to use this window yet. Ask them to choose it for this Session, or to approve the first look.');
         source.grantConsent();
       }
       const identity = { target: source.target, sourceId, provider };

@@ -6835,6 +6835,7 @@ definition:
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo',
           externalActionTarget: { kind: 'machine', machineId: 'machine-a' } } })).rejects.toMatchObject({
         code: 'noExecution' in scenario ? 'workflow_workspace_restore_failed' : 'workflow_outcome_unresolved',
+        ...('noExecution' in scenario ? {} : { message: expect.stringContaining('acknowledgeUncertainPriorEffects') }),
       });
       expect(restorations).toBe('noExecution' in scenario ? 1 : 0);
       if ('noExecution' in scenario) expect(observations).toBe(0);

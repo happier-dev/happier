@@ -2,7 +2,7 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams';
 import { createHttpTeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
-import { admitTeamDirectActionMaterialOrigins } from './teamDirectMaterialAdmission';
+import { admitTeamDirectActionMaterialOrigins, teamDirectMaterialOperationFailure } from './teamDirectMaterialAdmission';
 
 const purpose = { consumer: { pluginId: 'plugin.cloud', localId: 'cloud' }, purpose: 'api' };
 const sourceMember = { kind: 'connected_account' as const, service: { pluginId: 'plugin.cloud', localId: 'service' }, connectedAccountId: 'custodian-account' };
@@ -13,6 +13,12 @@ const payload = { v: 1 as const, domain: 'happier.team-credential-direct-materia
     configuration: null, authenticationModeId: 'token' } };
 
 describe('finite Action Team direct admission', () => {
+  it('says what the person has to allow when a Team asks for its own sign-in', () => {
+    expect(teamDirectMaterialOperationFailure({ error: 'team_authentication_required' })).toMatchObject({
+      code: 'team_authentication_required', message: expect.stringContaining('authorizeUnattendedTeamAccess'),
+    });
+  });
+
   beforeEach(() => { vi.spyOn(axios, 'post'); });
   afterEach(() => vi.restoreAllMocks());
   it('retains requester material for admitted work and applies withdrawal at the next admission', async () => {

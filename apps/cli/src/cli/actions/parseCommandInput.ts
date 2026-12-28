@@ -725,7 +725,7 @@ export function parseActionCliInput(
       if (inlineValue === null && choices && next !== undefined && choices.includes(next)) {
         value[field.path] = next;
         index += 1;
-      } else {
+      } else if (form === 'boolean_true' || !field.onlyTrue) {
         value[field.path] = inlineValue ?? (form === 'boolean_true');
       }
       continue;

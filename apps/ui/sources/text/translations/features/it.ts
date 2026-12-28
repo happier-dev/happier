@@ -10503,7 +10503,7 @@ const it: typeof en = {
         accountTypesPlainDescription: 'Si possono creare solo account senza crittografia',
         recommendedInherited: 'Predefinito dell’Home',
         recommendedE2ee: 'E2EE',
-        errorWideningUnconfirmed: 'Questa modifica fa entrare più persone e richiede la tua conferma. Non è stato cambiato nulla.',
+        errorWideningUnconfirmed: "Così chiunque può creare un account, quindi qualcuno deve confermarlo. Non è stato cambiato nulla. Confermalo nelle impostazioni di questo Home, in Criteri, «Chi può creare un account».",
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} resta attivo`,
             onlyWayIn: 'Senza, qualcuno non avrebbe più modo di accedere. Aggiungi prima un altro metodo di accesso.',
@@ -20140,6 +20140,8 @@ const italian: TeamsTranslationRoot = {
             asMember: 'come membro',
             failed: 'Non è stato possibile cambiare il posto. Riprova.',
             priceConfirmationRequired: "Il prezzo del posto è cambiato. Conferma il prezzo attuale per continuare.",
+            neededOnSeats: "Serve un posto a pagamento. Un proprietario del team lo approva in Posti, nelle impostazioni del team, dove è indicato il prezzo. Prima di allora non cambia nulla.",
+            waitsOnSeats: "Ha effetto non appena il posto è confermato. La richiesta è elencata in Posti, nelle impostazioni del team.",
             paymentFailed: "Il pagamento non è andato a buon fine, quindi non è stato aggiunto alcun posto. Controlla la carta nel portale di fatturazione e riprova.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 posto pagato è libero. Assegnarlo non costa nulla fino alla prossima fattura.' : `${count} posti pagati sono liberi. Assegnarli non costa nulla fino alla prossima fattura.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 posto pagato è libero. Assegnarlo non costa nulla fino alla fine del piano.' : `${count} posti pagati sono liberi. Assegnarli non costa nulla fino alla fine del piano.`,

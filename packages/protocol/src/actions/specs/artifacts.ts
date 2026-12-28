@@ -218,6 +218,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       { path: 'path', title: 'Workspace path', widget: 'text', description: 'Workspace-relative destination of the file, name and extension included.' },
       { path: 'overwrite', title: 'Overwrite', widget: 'boolean', description: 'Allow replacing an existing workspace file.' },
       { path: 'portable', title: 'Portable document', widget: 'json', description: 'Role or Launch-profile document to save on the answering client.' },
+    ] : id === 'artifact.public_link.create' ? [
+      { path: 'preserveExisting', title: 'Keep the link that is already there', widget: 'boolean' },
     ] : id === 'artifact.public_link.update' ? [
       { path: 'artifactId', title: 'Artifact id', widget: 'text', required: true },
       { path: 'commentMode', title: 'Comment mode', widget: 'select',
@@ -225,7 +227,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ] : id === 'artifact.list' ? [{ path: 'sort', title: 'Sort', widget: 'select',
       options: ARTIFACT_LIST_SORTS_V1.map(value => ({ value, label: ARTIFACT_SORT_LABELS[value],
         labelKey: `artifacts.browser.sort.${value}` })),
-    }] : [] },
+    }, { path: 'audience', title: 'Show', widget: 'select', options: [{ value: 'received', label: 'Only what others shared with you' }] }]
+      : id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? [{ path: 'sort', title: 'Sort', widget: 'select',
+        options: [{ value: 'size_desc', label: 'Largest first' }] }] : [] },
     cli: { acceptsServerId: true, commands: [{ path: id.split('.').map((segment) => segment.replaceAll('_', '-')), visibility: 'canonical' }] },
   };
 }));

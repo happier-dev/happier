@@ -636,7 +636,8 @@ describe('PersonalHomeOperations facade', () => {
       });
       setRunning(true);
       const ops = createPersonalHomeOperations(deps);
-      await expect(ops.restore({ archivePath: backup.path })).rejects.toMatchObject({ code: 'destination_not_empty' });
+      await expect(ops.restore({ archivePath: backup.path })).rejects.toMatchObject({
+        code: 'destination_not_empty', message: expect.stringContaining('confirmOverwrite') });
       await expect(readFile(destination.layout.databasePath, 'utf8')).resolves.toBe('destination-before-restore');
       const result = await ops.restore({ archivePath: backup.path, confirmOverwrite: true });
       expect(result.outcome).toBe('restored');

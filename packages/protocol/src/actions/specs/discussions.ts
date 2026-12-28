@@ -193,6 +193,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'cursor', title: 'Page cursor', widget: 'text' },
         { path: 'limit', title: 'Page size', widget: 'integer' },
         { path: 'anchorTask', title: 'Task reference', widget: 'json' },
+        { path: 'scope', title: 'Show', widget: 'select', options: [{ value: 'myWork', label: 'Only my work' }] },
       ],
     },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.list'],

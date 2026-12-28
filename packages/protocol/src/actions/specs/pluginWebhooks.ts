@@ -169,7 +169,8 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       projectObservationOutput: () => ({}),
     } : {}),
     inputSchema: PluginWebhookActionInputSchemasV1[actionId],
-    inputHints: { description: personDescriptions[actionId], fields: [] },
+    inputHints: { description: personDescriptions[actionId], fields: actionId === 'plugin.webhook.endpoint.revoke'
+      ? [{ path: 'onlyIfUnused', title: 'Leave it when a trigger still uses it', widget: 'boolean' }] : [] },
     serverTransport: {
       method: 'POST',
       path: isPluginWebhookPluginSurfaceActionIdV1(actionId)

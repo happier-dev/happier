@@ -353,7 +353,7 @@ describe('native computer route authority', () => {
         'computer.clipboard.read': [surface], 'computer.clipboard.write': [surface],
       } });
       expect(await executor.execute('computer.clipboard.read', { machineId: 'machine' }, { ...context, actionsSettings }))
-        .toMatchObject({ ok: false, errorCode: 'computer_consent_required' });
+        .toMatchObject({ ok: false, errorCode: 'computer_consent_required', error: expect.stringContaining('person') });
       await source.observe();
       // A source's first admitted invocation grants its existing per-source consent.
       expect(await routes.dispatch('computer.clipboard.read', { machineId: 'machine' }, { ...context, bypassApprovals: true }))

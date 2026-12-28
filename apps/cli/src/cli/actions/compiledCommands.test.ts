@@ -154,6 +154,20 @@ it('admits explicit managed Delete flags with the required dependency confirmati
   expect(compose('--intent', 'stop', '--reviewed-dependencies')).toMatchObject({ ok: false });
 });
 
+it('still takes the seat approval a form leaves to the Seats page', () => {
+  const command = findCompiledActionCliCommand(['teams', 'members', 'add'])!;
+  expect(parseActionCliCommandInput(command, [...command.path, '--approve-seat', '--role', 'member', '--team-id', 'team',
+    '--account-id', 'account', '--history-access', 'from_membership'])).toMatchObject({ ok: true, callerOverlay: { approveSeat: true } });
+});
+
+it('reads a switched-off flag that only accepts true as left out', () => {
+  const command = findCompiledActionCliCommand(['deployments', 'environments', 'list'])!;
+  const parse = (flag: string) => parseActionCliCommandInput(command, [...command.path, flag]);
+  expect(parse('--include-deleted')).toMatchObject({ ok: true, callerOverlay: { includeDeleted: true } });
+  const off = parse('--no-include-deleted');
+  expect(off.ok && off.callerOverlay).toEqual({});
+});
+
 it('keeps generated Session creation CLI fields and whole JSON safe for the strict pre-observation reader', () => {
   const spec = getActionSpec('session.spawn_new');
   const compiled = compileActionCliFields(spec);

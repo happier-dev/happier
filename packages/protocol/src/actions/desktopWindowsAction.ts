@@ -49,6 +49,7 @@ function createDesktopWindowsActionSpecs() {
   inputHints: { description: 'Open the selected destination in a desktop window.', fields: [
     { path: 'target', title: 'Destination', widget: 'json', required: true },
     { path: 'windowId', title: 'Existing window', widget: 'text' },
+    { path: 'chrome', title: 'Window', widget: 'select', options: [{ value: 'full', label: 'Full window' }] },
   ] },
 }] as const satisfies readonly PreNormalizedActionSpec[];
 }
