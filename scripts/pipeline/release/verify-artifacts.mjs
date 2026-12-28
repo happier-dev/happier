@@ -25,6 +25,8 @@ import {
   cliDaemonServiceSmokePassed,
   createBaseCliRuntimeSmokeSource,
   createCliDaemonServiceSmokeSource,
+  createCliSplitRuntimeSmokeSource,
+  cliSplitRuntimeSmokePassed,
 } from './base-cli-runtime-smoke.mjs';
 
 const DEFAULT_BINARY_SMOKE_TIMEOUT_MS = 20_000;
@@ -629,6 +631,20 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
       env: { ...env, HAPPIER_HOME_DIR: join(scratch, 'happy-home'), NODE_OPTIONS: '', NODE_COMPILE_CACHE: '' },
     });
   }
+
+  const splitRuntimeProbe = join(scratch, 'split-runtime-smoke.mjs');
+  const splitRuntimeHome = join(scratch, 'split runtime home');
+  await mkdir(splitRuntimeHome);
+  await writeFile(splitRuntimeProbe, createCliSplitRuntimeSmokeSource(root));
+  const splitRuntimeStartedAt = performance.now();
+  await runRequiredTool({
+    label: 'SEA split runtime',
+    command: executable,
+    args: [splitRuntimeProbe],
+    expectedOutput: cliSplitRuntimeSmokePassed,
+    env: { ...env, HAPPIER_HOME_DIR: splitRuntimeHome, NODE_OPTIONS: '', NODE_COMPILE_CACHE: '' },
+  });
+  console.log(`[release] SEA split runtime smoke took ${((performance.now() - splitRuntimeStartedAt) / 1000).toFixed(3)} s`);
 
   const rgPath = join(root, 'tools', 'unpacked', artifact.os === 'windows' ? 'rg.exe' : 'rg');
   await runRequiredTool({

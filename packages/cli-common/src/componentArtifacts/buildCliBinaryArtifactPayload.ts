@@ -727,6 +727,16 @@ export async function stageCliBinaryArtifactCodePayload({
       chunkDir: CLI_NATIVE_CHUNK_DIR,
       pluginPrefix: (name) => `node_modules/${name}`,
     });
+    // Give these existing dynamic imports stable entry files in the same split
+    // graph so the release verifier can run their packed implementations.
+    for (const [name, source] of Object.entries({
+      'archiveExtraction': 'packages/release-runtime/src/archiveExtraction.ts',
+      'workflowDocumentV1': 'packages/protocol/src/workflows/workflowDocumentV1.ts',
+      'pushNotifications': 'apps/cli/src/api/pushNotifications.ts',
+    })) {
+      const sourcePath = join(repoRoot, source);
+      if (existsSync(sourcePath)) entries[`package-dist/runtime/${name}`] = sourcePath;
+    }
     const mergedExternals = [
       ...new Set([
         ...CLI_RUNTIME_EXTERNAL_PACKAGES,
