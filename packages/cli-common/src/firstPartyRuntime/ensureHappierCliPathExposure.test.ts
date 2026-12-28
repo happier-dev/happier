@@ -480,6 +480,37 @@ describe('Windows user PATH transport', () => {
         execFileMock.mockReset();
     });
 
+    it('can restore an empty user PATH after removing its only managed entry', async () => {
+        setPlatform('win32');
+        const binDir = 'C:\\Users\\example\\.happier\\bin';
+        const processEnv = { SystemRoot: 'C:\\Windows', PATH: 'C:\\Windows\\System32' };
+        let userPath = '';
+        let provenance = '';
+        execFileMock.mockImplementation((_command, args, options, callback) => {
+            const nextPath = options.env?.HAPPIER_PATH_USER_PATH;
+            if (nextPath === undefined) {
+                callback(null, JSON.stringify({ userPath, userPathKind: 'ExpandString', provenance, moves: null }), '');
+                return;
+            }
+            const script = args.at(-1) ?? '';
+            // Windows PowerShell treats an empty inherited environment value as false.
+            if (nextPath === '' && script.includes('if (-not $UserPath)')) {
+                callback(new Error('PowerShell rejected the empty user PATH'), '', '');
+                return;
+            }
+            userPath = nextPath;
+            provenance = options.env?.HAPPIER_PATH_PROVENANCE_VALUE ?? '';
+            callback(null, '', '');
+        });
+
+        expect(await ensureHappierCliPathExposure({ binDir, processEnv })).toMatchObject({ changed: true, failure: null });
+        expect(userPath).toBe(binDir);
+        expect(await removeHappierCliPathExposure({ binDir, processEnv })).toEqual({ removed: true, failure: null });
+        expect(userPath).toBe('');
+        expect(provenance).toBe('');
+        expect(processEnv.PATH).toBe('C:\\Windows\\System32');
+    });
+
     it('passes a scoped removal through the real plan and keeps unrelated records in the write', async () => {
         setPlatform('win32');
         const binDir = 'C:\\Users\\example\\.happier\\bin';
