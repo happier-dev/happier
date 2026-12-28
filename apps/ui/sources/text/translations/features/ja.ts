@@ -19340,7 +19340,7 @@ const providerCredentialFormatSelectionRequiredTranslations = { ja: 'この認�
 
 const providerReservedEnvironmentValidationUnavailableTranslations = { ja: '環境変数を変更する前に、このプロファイルエディターを利用可能なマシンへ接続してください。' } as const;
 
-const providerAdvancedAuthoringTranslations = { ja: { advancedSetup: '詳細設定', advancedSetupEnabled: '複数の API 形式、ヘッダー、安全なモデル一覧の確認を設定します', advancedSetupDisabled: '一般的な互換エンドポイントを 1 つ使用します', endpointEnabled: 'この API 形式を使用', endpointEnabledDescription: '対応するエージェントでこのエンドポイントを使用可能にします', endpointDisabledDescription: 'この API 形式は使用されません', publicHeaders: '公開リクエストヘッダー', publicHeadersPlaceholder: 'X-Tenant: engineering', optionalProbePath: 'モデル一覧のパス（任意）', probeParserTitle: 'レスポンス形式', probeParser: { openaiModels: 'OpenAI 互換モデル一覧', ollamaTags: 'Ollama タグ', lmStudioNative: 'LM Studio ネイティブモデル一覧' } } } as const;
+const providerAdvancedAuthoringTranslations = { ja: { advancedSetup: '詳細設定', advancedSetupEnabled: '複数の API 形式、ヘッダー、安全なモデル一覧の確認を設定します', advancedSetupRequired: '簡易設定ではエンドポイントが1つ必要です。モデル一覧のパスは1つまでで、追加のヘッダーは使えません。', advancedSetupDisabled: '一般的な互換エンドポイントを 1 つ使用します', endpointEnabled: 'この API 形式を使用', endpointEnabledDescription: '対応するエージェントでこのエンドポイントを使用可能にします', endpointDisabledDescription: 'この API 形式は使用されません', publicHeaders: '公開リクエストヘッダー', publicHeadersPlaceholder: 'X-Tenant: engineering', optionalProbePath: 'モデル一覧のパス（任意）', probeParserTitle: 'レスポンス形式', probeParser: { openaiModels: 'OpenAI 互換モデル一覧', ollamaTags: 'Ollama タグ', lmStudioNative: 'LM Studio ネイティブモデル一覧' } } } as const;
 
 const providerCustomBearerHeaderTranslations = { ja: 'カスタムヘッダー（Bearer トークン）' } as const;
 

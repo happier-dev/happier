@@ -89,6 +89,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
 }>): React.ReactElement {
     const { model, actions } = props;
     const { draft } = model;
+    const advancedRequired = draft.advanced && updateCustomProviderDraftAdvanced(draft, false) === draft;
     const hosted = React.useContext(AddDialogHostContext);
     const { theme } = useUnistyles();
     const saveBlocked = model.savedEndpointEnableFailed
@@ -259,10 +260,20 @@ export function CustomProviderAuthoringView(props: Readonly<{
                 {draft.requiresApiKey && !model.editing ? <CustomProviderKeyEntry model={model} actions={actions} /> : null}
                 <Item
                     title={t('settingsProviders.authoring.advancedSetup')}
-                    subtitle={draft.advanced ? t('settingsProviders.authoring.advancedSetupEnabled') : t('settingsProviders.authoring.advancedSetupDisabled')}
+                    subtitle={advancedRequired ? t('settingsProviders.authoring.advancedSetupRequired')
+                        : draft.advanced ? t('settingsProviders.authoring.advancedSetupEnabled')
+                            : t('settingsProviders.authoring.advancedSetupDisabled')}
                     subtitleLines={0}
                     showChevron={false}
-                    rightElement={<Switch testID="settings-provider-authoring-advanced" accessibilityLabel={t('settingsProviders.authoring.advancedSetup')} value={draft.advanced} onValueChange={(advanced) => actions.onDraftChange((current) => updateCustomProviderDraftAdvanced(current, advanced))} />}
+                    rightElement={(
+                        <Switch
+                            testID="settings-provider-authoring-advanced"
+                            accessibilityLabel={t('settingsProviders.authoring.advancedSetup')}
+                            value={draft.advanced}
+                            disabled={advancedRequired}
+                            onValueChange={(advanced) => actions.onDraftChange((current) => updateCustomProviderDraftAdvanced(current, advanced))}
+                        />
+                    )}
                     rightElementOutsidePressable
                 />
             </ItemGroup>

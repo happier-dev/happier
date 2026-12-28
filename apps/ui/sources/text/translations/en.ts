@@ -7594,6 +7594,7 @@ const enSettingsProviders = {
     advancedSetup: 'Advanced setup',
     advancedSetupEnabled:
       'Configure multiple API styles, headers, and safe model-list probes',
+    advancedSetupRequired: 'Simple setup needs one endpoint and allows at most one model list path and no extra headers.',
     advancedSetupDisabled: 'Use one common compatible endpoint',
     endpointEnabled: 'Use this API style',
     endpointEnabledDescription: 'Expose this endpoint to compatible agents',

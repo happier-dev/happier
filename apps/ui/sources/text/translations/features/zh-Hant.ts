@@ -19301,7 +19301,7 @@ const providerCredentialFormatSelectionRequiredTranslations = { zhHant: '選擇�
 
 const providerReservedEnvironmentValidationUnavailableTranslations = { zhHant: '變更環境變數前，請將此設定檔編輯器連線到可用機器。' } as const;
 
-const providerAdvancedAuthoringTranslations = { zhHant: { advancedSetup: '進階設定', advancedSetupEnabled: '設定多種 API 樣式、要求標頭和安全的模型清單探測', advancedSetupDisabled: '使用一個常見的相容端點', endpointEnabled: '使用此 API 樣式', endpointEnabledDescription: '向相容的代理程式提供此端點', endpointDisabledDescription: '不會使用此 API 樣式', publicHeaders: '公開要求標頭', publicHeadersPlaceholder: 'X-Tenant: engineering', optionalProbePath: '模型清單路徑（選用）', probeParserTitle: '回應格式', probeParser: { openaiModels: 'OpenAI 相容模型清單', ollamaTags: 'Ollama 標籤', lmStudioNative: 'LM Studio 原生模型清單' } } } as const;
+const providerAdvancedAuthoringTranslations = { zhHant: { advancedSetup: '進階設定', advancedSetupEnabled: '設定多種 API 樣式、要求標頭和安全的模型清單探測', advancedSetupRequired: '簡易設定需要一個端點，最多允許一個模型清單路徑，且不支援額外的標頭。', advancedSetupDisabled: '使用一個常見的相容端點', endpointEnabled: '使用此 API 樣式', endpointEnabledDescription: '向相容的代理程式提供此端點', endpointDisabledDescription: '不會使用此 API 樣式', publicHeaders: '公開要求標頭', publicHeadersPlaceholder: 'X-Tenant: engineering', optionalProbePath: '模型清單路徑（選用）', probeParserTitle: '回應格式', probeParser: { openaiModels: 'OpenAI 相容模型清單', ollamaTags: 'Ollama 標籤', lmStudioNative: 'LM Studio 原生模型清單' } } } as const;
 
 const providerCustomBearerHeaderTranslations = { zhHant: '自訂標頭（Bearer 權杖）' } as const;
 

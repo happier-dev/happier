@@ -130,7 +130,24 @@ export function updateCustomProviderDraftPreset(
     };
 }
 
-/** Switching presentation carries the selected endpoint's editable values with it. */
+function readProbePaths(value: string): string[] {
+    return value.split(/\r?\n/u).map((path) => path.trim()).filter(Boolean);
+}
+
+function simpleDraftForEndpoint(draft: CustomProviderDraft, endpoint: CustomProviderAdvancedEndpointDraft): CustomProviderDraft {
+    return {
+        ...draft,
+        advanced: false,
+        protocol: endpoint.protocol,
+        baseUrl: endpoint.baseUrl,
+        credentialStyle: endpoint.credentialStyle,
+        credentialHeader: endpoint.credentialHeader,
+        catalog: customProviderAdvancedEndpointHasProbe(endpoint) ? 'probe' : 'manual',
+        modelsPath: readProbePaths(endpoint.probePathsText ?? '')[0] ?? '',
+    };
+}
+
+/** Switch to Simple only when its saved template would keep the Advanced settings. */
 export function updateCustomProviderDraftAdvanced(
     draft: CustomProviderDraft,
     advanced: boolean,
@@ -150,18 +167,18 @@ export function updateCustomProviderDraftAdvanced(
         };
     }
     const endpoint = draft.endpoints.find((candidate) => candidate.enabled);
-    return {
+    if (!endpoint) return draft;
+    const simple = simpleDraftForEndpoint(draft, endpoint);
+    // Compare the shared fields with valid values so an unfinished draft can still change presentation.
+    const comparableEndpoint = { ...endpoint, baseUrl: 'https://example.invalid', credentialHeader: 'x-provider-key' };
+    const comparableAdvanced = {
         ...draft,
-        advanced,
-        ...(endpoint ? {
-            protocol: endpoint.protocol,
-            baseUrl: endpoint.baseUrl,
-            credentialStyle: endpoint.credentialStyle,
-            credentialHeader: endpoint.credentialHeader,
-            catalog: customProviderAdvancedEndpointHasProbe(endpoint) ? 'probe' as const : 'manual' as const,
-            modelsPath: endpoint.probePathsText ?? '',
-        } : {}),
+        name: 'Provider',
+        endpoints: draft.endpoints.map((candidate) => candidate === endpoint ? comparableEndpoint : candidate),
     };
+    return sameTemplate(simpleDraftForEndpoint(comparableAdvanced, comparableEndpoint), comparableAdvanced)
+        ? simple
+        : draft;
 }
 
 function parsePublicHeaders(value: string): Readonly<Record<string, string>> {
@@ -210,11 +227,8 @@ export function buildCustomProviderTemplate(draft: CustomProviderDraft): CustomP
                         : {}),
                 } : {}),
             })),
-            probes: endpoints.flatMap((endpoint) => (endpoint.probePathsText
+            probes: endpoints.flatMap((endpoint) => readProbePaths(endpoint.probePathsText
                 ?? defaultCustomProviderModelsPathV1(endpoint.protocol, endpoint.baseUrl))
-                .split(/\r?\n/u)
-                .map((path) => path.trim())
-                .filter(Boolean)
                 .map((path) => ({ protocol: endpoint.protocol, path, parser: endpoint.probeParser }))),
         });
     }
@@ -251,9 +265,10 @@ function credentialStyleFromDestination(destination: Readonly<{ name: string; fo
     };
 }
 
-function sameTemplate(draft: CustomProviderDraft, template: CustomProviderTemplateV1): boolean {
+function sameTemplate(draft: CustomProviderDraft, expected: CustomProviderTemplateV1 | CustomProviderDraft): boolean {
     try {
-        return sameStrictJsonValue(buildCustomProviderTemplate(draft), template);
+        return sameStrictJsonValue(buildCustomProviderTemplate(draft),
+            'advanced' in expected ? buildCustomProviderTemplate(expected) : expected);
     } catch {
         return false;
     }
@@ -297,8 +312,11 @@ export function createCustomProviderDraftFromTemplate(template: CustomProviderTe
         advanced: true,
         endpoints: endpointDrafts,
     };
-    if (template.endpointTemplates.length === 1) {
-        const simple = updateCustomProviderDraftAdvanced(advanced, false);
+    const onlyEndpoint = template.endpointTemplates.length === 1
+        ? endpointDrafts.find((endpoint) => endpoint.enabled)
+        : undefined;
+    if (onlyEndpoint) {
+        const simple = simpleDraftForEndpoint(advanced, onlyEndpoint);
         if (sameTemplate(simple, template)) return simple;
     }
     return sameTemplate(advanced, template) ? advanced : null;
