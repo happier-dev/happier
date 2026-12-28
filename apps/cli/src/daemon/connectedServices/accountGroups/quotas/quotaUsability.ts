@@ -1,3 +1,5 @@
+import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+
 import type {
   ConnectedServiceAuthGroupQuotaMeterSnapshot,
   ConnectedServiceAuthGroupQuotaSnapshot,
@@ -28,12 +30,10 @@ export function isConnectedServiceAuthGroupRateLimitMeter(meter: ConnectedServic
   return meter.limitCategory === 'rate_limit';
 }
 
-/** Measured headroom takes precedence. An explicit exhaustion status can resolve an unmeasured limit. */
 function readMeterHeadroom(meter: Pick<ConnectedServiceAuthGroupQuotaMeterSnapshot,
   'remainingPct' | 'remaining' | 'isExhausted'>): boolean | null {
-  const remaining = numberOrNull(meter.remainingPct) ?? numberOrNull(meter.remaining);
-  if (remaining !== null) return remaining > 0;
-  return meter.isExhausted === undefined ? null : !meter.isExhausted;
+  const exhausted = readConnectedServiceQuotaMeterExhaustion(meter);
+  return exhausted === undefined ? null : !exhausted;
 }
 
 export function readConnectedServiceQuotaMeterHeadroom(meter: Parameters<typeof readMeterHeadroom>[0]

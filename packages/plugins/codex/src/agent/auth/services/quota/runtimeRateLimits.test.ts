@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createCodexAppServerRpcError } from '../../../runtime/appServer/compatibility.js';
 import {
   readCodexRuntimeRateLimitsSnapshot,
   resolveCodexRuntimeRateLimitsState,
@@ -8,7 +9,9 @@ import {
 describe('Codex runtime rate-limit reads', () => {
   it('retries account/rateLimits/read with empty-object params when null params are rejected', async () => {
     const request = vi.fn(async (_method: string, params: unknown) => {
-      if (params === null) throw new Error('params must be object');
+      if (params === null) throw createCodexAppServerRpcError({
+        method: 'account/rateLimits/read', code: -32602, message: 'params must be object',
+      });
       return {
         rateLimits: {
           planType: 'pro',

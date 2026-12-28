@@ -352,7 +352,7 @@ function buildCodexSpendMeter(
   };
 }
 
-export function mapCodexRateLimitSnapshotToUsageMeters(
+function collectCodexRateLimitMeters(
   rawSnapshot: unknown,
   options: Readonly<{ source?: AgentAccountUsageMeter['source'] }> = {},
 ): readonly AgentAccountUsageMeter[] {
@@ -376,6 +376,17 @@ export function mapCodexRateLimitSnapshotToUsageMeters(
   });
   const creditMeter = buildCodexCreditMeter(rawSnapshot, options.source);
   return creditMeter ? [...allowanceMeters, creditMeter] : allowanceMeters;
+}
+
+export function mapCodexRateLimitSnapshotToUsageMeters(
+  rawSnapshot: unknown,
+  options: Readonly<{ source?: AgentAccountUsageMeter['source'] }> = {},
+): readonly AgentAccountUsageMeter[] {
+  const meters = collectCodexRateLimitMeters(rawSnapshot, options);
+  // A window measured as used up already explains the block; the others keep their own measurement and reset.
+  if (readCodexOrdinaryUsageAllowed(rawSnapshot) !== false
+    || meters.some(meter => isOrdinaryWindow(meter) && readConnectedServiceQuotaMeterExhaustion(meter) === true)) return meters;
+  return meters.map(meter => isOrdinaryWindow(meter) ? { ...meter, isExhausted: true } : meter);
 }
 
 /**
@@ -415,7 +426,8 @@ export function readCodexUsageLimitRecoveryEvidence(rawSnapshot: unknown, nowMs:
 }> | null {
   const allowed = readCodexOrdinaryUsageAllowed(rawSnapshot);
   if (allowed === true) return { result: { status: 'ready' }, resetAtMs: null, exhaustedWindowsExpired: false };
-  const meters = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter(meter => !isConnectedServiceQuotaCreditMeter(meter));
+  // An account-wide refusal proves a block but does not identify which window needs a reset.
+  const meters = collectCodexRateLimitMeters(rawSnapshot).filter(meter => !isConnectedServiceQuotaCreditMeter(meter));
   const exhaustion = meters.map(meter => ({ meter, exhausted: readConnectedServiceQuotaMeterExhaustion(meter) }));
   const blockers = exhaustion.filter(({ exhausted }) => exhausted === true).map(({ meter }) => meter);
   if (blockers.length === 0 && allowed !== false) {
@@ -440,7 +452,7 @@ export function readCodexUsageLimitRecoveryEvidence(rawSnapshot: unknown, nowMs:
 export function codexResetEndsStopEarlier(rawSnapshot: unknown, providerLimitIds: readonly string[], nowMs: number): boolean {
   // The limit of one model may carry its model only as a name, such as "GPT-5.3-Codex-Spark".
   const nameByLimitId = new Map(collectCodexRateLimitAllowances(rawSnapshot).map(({ providerLimitId, label }) => [providerLimitId, label?.toLowerCase()]));
-  const usedUp = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter(meter => !isConnectedServiceQuotaCreditMeter(meter)
+  const usedUp = collectCodexRateLimitMeters(rawSnapshot).filter(meter => !isConnectedServiceQuotaCreditMeter(meter)
     && readConnectedServiceQuotaMeterExhaustion(meter) === true && !(meter.resetsAt !== null && meter.resetsAt <= nowMs));
   const isNamed = (id: string | null | undefined) => id != null && providerLimitIds.includes(id);
   const cleared = usedUp.filter(isOrdinaryWindow);

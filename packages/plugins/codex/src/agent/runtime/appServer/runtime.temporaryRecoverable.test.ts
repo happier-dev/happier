@@ -1696,6 +1696,28 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
+  it('settles a quota-refused turn after one App Server quota read times out', async () => {
+    const runtime = createRuntime();
+    try {
+      await runtime.send({ v: 1, text: 'usage-limited prompt' }, { turnId: 'host-turn-1' });
+      const readCount = clientState.requests.filter(({ method }) => method === 'account/rateLimits/read').length;
+      clientState.deferNextRateLimitsRead();
+      emitNotification('turn/completed', failedUsageLimitTurn('turn-1'));
+      const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      const failure = expect(completion).rejects.toMatchObject({
+        runtimeAuthClassification: expect.objectContaining({ kind: 'usage_limit' }),
+      });
+
+      await waitForRequestCount('account/rateLimits/read', readCount + 1);
+      clientState.resolveDeferredRateLimitsRead(Promise.reject(new Error('JSON-RPC request timed out')));
+      await failure;
+      expect(clientState.requests.filter(({ method }) => method === 'account/rateLimits/read').slice(readCount))
+        .toEqual([{ method: 'account/rateLimits/read', params: null }]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('retires a failed provider turn id so late activity cannot re-adopt it', async () => {
     const runtime = createRuntime();
     const events: CodexAppServerEvent[] = [];

@@ -698,6 +698,9 @@ instead of looking used up. A pool with automatic switching prefers an eligible
 account with confirmed included quota over one using credits, even below the usual
 early-switch threshold. Happier never buys credits or changes whether your provider
 spends them. If the provider itself reports a usage limit, the pool switches as usual.
+In 0.3 development, a Codex quota reading that says included usage is blocked,
+although no limit measures as used up, makes the pool treat that allowance as used up. The usage percentage still shows
+what Codex measured, and the pool considers available credits separately.
 
 If work is waiting for pool capacity, a fresh quota reading that shows any pool
 account can now serve the work can bring the next pool check forward. This includes

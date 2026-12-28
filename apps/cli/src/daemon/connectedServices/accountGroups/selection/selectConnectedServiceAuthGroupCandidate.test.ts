@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { ConnectedServicePoolSelectionV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { ConnectedServiceQuotaMeterV1, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
@@ -1833,6 +1834,34 @@ describe('provider credits keep spent accounts usable', () => {
     expect(selection.decisionTrace.orderedEligibleCandidates.map((candidate) => candidate.profileId))
       .toEqual(['included', 'credits-only']);
     expect(select({ members: [member('credits-only', 1, 1), member('spent', 2, 2)] }).selected?.profileId).toBe('credits-only');
+  });
+
+  it.each([0, 100])('prefers healthy Codex quota over a refused allowance with %s credits', (balance) => {
+    const blocked = project(mapCodexRateLimitSnapshotToUsageMeters({
+      rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 20 } },
+      credits: { has_credits: balance > 0, unlimited: false, balance: String(balance) },
+    }));
+    const blockedMember = member('blocked', 1, 1);
+    const members = [blockedMember, member('included', 2, 2)];
+    const memberStatesByProfileId = new Map(states).set('blocked', blocked);
+
+    expect(select({ members, memberStatesByProfileId }).selected?.profileId).toBe('included');
+    expect(blocked.quotaSnapshot?.effectiveRemainingPercent).toBe(80);
+    expect(select({ members: [blockedMember], memberStatesByProfileId }).selected?.profileId)
+      .toBe(balance > 0 ? 'blocked' : undefined);
+  });
+
+  it('leaves the other window of a refused Codex account at its own measurement', () => {
+    const meters = mapCodexRateLimitSnapshotToUsageMeters({
+      rate_limit: {
+        allowed: false, limit_reached: true,
+        primary_window: { used_percent: 100, limit_window_seconds: 18_000 },
+        secondary_window: { used_percent: 40, limit_window_seconds: 604_800 },
+      },
+    });
+
+    expect(meters.map(meter => [meter.meterId, readConnectedServiceQuotaMeterExhaustion(meter)]))
+      .toEqual([['session', true], ['weekly', false]]);
   });
 
   it('keeps a working credits-only account instead of moving it to a spent account', () => {
