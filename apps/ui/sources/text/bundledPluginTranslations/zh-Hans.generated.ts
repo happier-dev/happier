@@ -4133,6 +4133,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.keepOpenUntilEditsSave": "请保持此页面打开，直到修改保存完毕。",
   "plugins.design.ui.keepOriginal": "保留原样",
   "plugins.design.ui.keepUnchanged": "保持不变",
+  "plugins.design.ui.keptEditsUnreadable": "无法读取保存在此设备上的编辑内容。请重新打开此设计以重试。",
   "plugins.design.ui.keptUnchanged": "保持不变",
   "plugins.design.ui.key": "键",
   "plugins.design.ui.kind": "类型",

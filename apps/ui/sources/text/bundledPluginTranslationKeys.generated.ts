@@ -4131,6 +4131,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.keepOpenUntilEditsSave'
     | 'plugins.design.ui.keepOriginal'
     | 'plugins.design.ui.keepUnchanged'
+    | 'plugins.design.ui.keptEditsUnreadable'
     | 'plugins.design.ui.keptUnchanged'
     | 'plugins.design.ui.key'
     | 'plugins.design.ui.kind'
@@ -15977,6 +15978,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.keepOpenUntilEditsSave",
   "plugins.design.ui.keepOriginal",
   "plugins.design.ui.keepUnchanged",
+  "plugins.design.ui.keptEditsUnreadable",
   "plugins.design.ui.keptUnchanged",
   "plugins.design.ui.key",
   "plugins.design.ui.kind",
