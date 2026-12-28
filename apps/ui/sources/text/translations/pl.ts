@@ -1353,6 +1353,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: 'Sesja została zatrzymana tutaj przed ukończeniem przekazania',
+      messageAfterSourceExportFailure:
+        "Happier nie mógł wyeksportować tej sesji. Została zatrzymana i nadal znajduje się na tym komputerze. Wznów ją tutaj, a potem spróbuj ponownie ją przenieść.",
       messageAfterSourceStop:
         'Happier już zatrzymał tę sesję na tym urządzeniu, ale nie mógł dokończyć jej uruchamiania na urządzeniu docelowym. Uruchom ją ponownie tutaj albo pozostaw zatrzymaną, dopóki nie przywrócisz urządzenia docelowego.',
       restartOnSource: 'Uruchom ponownie na źródle',

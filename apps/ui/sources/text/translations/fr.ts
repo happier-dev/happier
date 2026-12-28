@@ -1335,6 +1335,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: 'Session arrêtée ici avant la fin du transfert',
+      messageAfterSourceExportFailure:
+        "Happier n’a pas pu exporter cette session. Elle est arrêtée et se trouve toujours sur cet ordinateur. Reprenez-la ici, puis réessayez de la déplacer.",
       messageAfterSourceStop:
         'Happier a déjà arrêté cette session sur cette machine, mais n’a pas pu terminer son démarrage sur la machine cible. Redémarre-la ici, ou laisse-la arrêtée le temps de récupérer la machine cible.',
       restartOnSource: 'Redémarrer sur la source',

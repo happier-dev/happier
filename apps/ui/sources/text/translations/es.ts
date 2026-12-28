@@ -1353,6 +1353,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: 'La sesión se detuvo aquí antes de completar la transferencia',
+      messageAfterSourceExportFailure:
+        "Happier no pudo exportar esta sesión. Está detenida y sigue en este equipo. Reanúdala aquí y vuelve a intentar moverla.",
       messageAfterSourceStop:
         'Happier ya detuvo esta sesión en esta máquina, pero no pudo terminar de iniciarla en la máquina de destino. Reiníciala aquí o mantenla detenida mientras recuperas la máquina de destino.',
       restartOnSource: 'Reiniciar en el origen',

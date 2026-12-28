@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierProgress } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SessionHandoffProgressCheckpointSchema, SessionHandoffActionResultV1Schema, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { SESSION_HANDOFF_PROGRESS_FULL_TIMELINE, SESSION_HANDOFF_PROGRESS_FULL_TIMELINE_WITH_SOURCE_SCAN, resolveSessionHandoffProgressTimeline, type SessionHandoffProgressCheckpoint, type SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SESSION_HANDOFF_PROGRESS_FULL_TIMELINE, SESSION_HANDOFF_PROGRESS_FULL_TIMELINE_WITH_SOURCE_SCAN, SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE, resolveSessionHandoffProgressTimeline, type SessionHandoffProgressCheckpoint, type SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -679,6 +679,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
             ? t(sourceCleanupWarning && !outcomeLabel ? 'sessionHandoff.failure.moved' : 'sessionHandoff.progress.completedMessage')
             : movedTo
             ? [resumeFailureMessage, t('sessionHandoff.failure.movedNotStarted')].filter(Boolean).join(' ')
+            : hasStoppedSource && operationFailureCode === SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE
+            ? t('sessionHandoff.recovery.messageAfterSourceExportFailure')
             : isAwaitingRecovery
             ? [resumeFailureMessage, t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
             : isAwaitingUserResume
@@ -789,9 +791,12 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
 
     useModalCardChrome(setChrome, chrome);
 
-    const openConflicts = () => onOpenConflicts?.(requestFailure?.workspacePreparation?.blockedRelationshipId ?? null);
+    const workspacePreparation = requestFailure?.workspacePreparation;
+    const openConflicts = onOpenConflicts && (workspacePreparation?.blockedStatus?.conflictCount ?? 0) > 0
+        ? () => onOpenConflicts(workspacePreparation?.blockedRelationshipId ?? null)
+        : undefined;
     useCurrentUiContextLocalCommands([
-        ...(requestFailure && onOpenConflicts ? [{ key: 'conflicts', title: t('workspaceSync.conflictsTitle'), invoke: openConflicts }] : []),
+        ...(openConflicts ? [{ key: 'conflicts', title: t('workspaceSync.conflictsTitle'), invoke: openConflicts }] : []),
         ...(hasTechnicalDetails ? [{ key: 'details', title: t('common.details'), invoke: () => setDetailsExpanded(!detailsExpanded) }] : []),
         ...(creationFailed && onRetry ? [{ key: 'choose-another', title: t('sessionHandoff.failure.chooseAnotherMachine'), invoke: onClose }] : []),
     ], { foregroundOverlay: true });
@@ -810,7 +815,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                     {resolvedMessage}
                 </Text>
             </View>
-            {requestFailure && onOpenConflicts ? (
+            {openConflicts ? (
                 <View style={styles.actionRow}>
                     <RoundButton
                         testID="session-handoff-open-conflicts"

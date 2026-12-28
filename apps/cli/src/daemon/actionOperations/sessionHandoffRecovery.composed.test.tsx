@@ -177,7 +177,9 @@ describe('observed handoff recovery', () => {
       }
       const screen = await renderScreen(<ObserveProgress />);
       if (showsRecovery) {
-        expect.soft(screen.getTextContent()).toContain('sessionHandoff.recovery.messageAfterSourceStop');
+        expect.soft(screen.getTextContent()).toContain(phase === 'export'
+          ? 'sessionHandoff.recovery.messageAfterSourceExportFailure'
+          : 'sessionHandoff.recovery.messageAfterSourceStop');
         await screen.pressByTestIdAsync('session-handoff-progress-resume');
         expect(resume).toHaveBeenCalledOnce();
         expect(otherHomeResume).not.toHaveBeenCalled();

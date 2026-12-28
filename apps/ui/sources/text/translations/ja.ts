@@ -1360,6 +1360,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: 'ハンドオフ完了前にこのマシンでセッションが停止されました',
+      messageAfterSourceExportFailure:
+        "Happier はこのセッションをエクスポートできませんでした。セッションは停止しており、このマシンに残っています。ここで再開してから、もう一度移動を試してください。",
       messageAfterSourceStop:
         'Happier はこのマシン上のセッションをすでに停止しましたが、転送先マシンでの起動を完了できませんでした。ここで再起動するか、転送先マシンの復旧中は停止したままにしてください。',
       restartOnSource: '元の環境で再開',

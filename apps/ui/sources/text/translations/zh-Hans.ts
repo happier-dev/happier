@@ -1358,6 +1358,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: '此设备上的会话在移交完成前已停止',
+      messageAfterSourceExportFailure:
+        "Happier 无法导出此会话。会话已停止，仍在此设备上。请先在此处继续会话，再重新尝试迁移。",
       messageAfterSourceStop:
         'Happier 已经在这台设备上停止了此会话，但未能在目标设备上完成启动。你可以在这里重新启动，或在恢复目标设备期间保持其停止状态。',
       restartOnSource: '在源端重启',

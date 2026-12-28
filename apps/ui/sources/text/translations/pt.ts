@@ -1387,6 +1387,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: 'A sessão foi parada aqui antes de a transferência ser concluída',
+      messageAfterSourceExportFailure:
+        "O Happier não conseguiu exportar esta sessão. A sessão foi interrompida e continua neste computador. Retome-a aqui e tente movê-la novamente.",
       messageAfterSourceStop:
         'O Happier já parou esta sessão nesta máquina, mas não conseguiu concluir a inicialização na máquina de destino. Reinicie-a aqui ou mantenha-a parada enquanto recupera a máquina de destino.',
       restartOnSource: 'Reiniciar na origem',

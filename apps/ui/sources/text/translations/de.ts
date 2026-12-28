@@ -9848,6 +9848,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         recovery: {
             title: 'Session wurde hier gestoppt, bevor die Übergabe fertig war',
+            messageAfterSourceExportFailure:
+              "Happier konnte diese Sitzung nicht exportieren. Sie wurde beendet und ist weiterhin auf diesem Computer. Setze sie hier fort und versuche dann erneut, sie zu verschieben.",
             messageAfterSourceStop:
                 'Happier hat diese Session auf diesem Rechner bereits gestoppt, konnte sie aber auf dem Zielrechner nicht fertig starten. Starte sie hier neu oder lass sie gestoppt, während du den Zielrechner in Ordnung bringst.',
             restartOnSource: 'Auf der Quelle neu starten',

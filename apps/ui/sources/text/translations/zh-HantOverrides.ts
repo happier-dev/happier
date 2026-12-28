@@ -1348,6 +1348,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: '這台裝置上的工作階段在移交完成前已停止',
+      messageAfterSourceExportFailure:
+        "Happier 無法匯出此工作階段。工作階段已停止，仍在這部裝置上。請先在此處繼續工作階段，再重新嘗試移轉。",
       messageAfterSourceStop:
         'Happier 已經在這台裝置上停止了此工作階段，但未能在目標裝置上完成啟動。你可以在此重新啟動，或在恢復目標裝置期間維持停止狀態。',
       restartOnSource: '在來源端重新啟動',

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSessionHandoffCommonModuleMocks } from './sessionHandoffTestHelpers';
@@ -37,6 +38,18 @@ async function expandProgressDetails(screen: Awaited<ReturnType<typeof renderScr
     }
 }
 
+function blockedLink(conflictCount: number) {
+    const endpoint = { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 };
+    return {
+        ok: false as const, errorCode: 'relationship_conflicted', completed: [], blockedRelationshipId: 'a-b',
+        blockedStatus: {
+            relationshipId: 'a-b', controllerMachineId: 'machine-a', state: 'watching' as const,
+            alphaPath: '/a', betaPath: '/b', mode: 'keep_both_in_sync' as const,
+            endpointStates: { alpha: endpoint, beta: endpoint }, conflictCount, lastCycleObservedAtMs: 1,
+        },
+    };
+}
+
 describe('SessionHandoffProgressModal', () => {
     it('publishes the complete recovery navigation inventory and retires addresses', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
@@ -50,7 +63,7 @@ describe('SessionHandoffProgressModal', () => {
         const conflicts = vi.fn();
         const screen = await renderMountedCurrentUiContext(<><Observe /><SessionHandoffProgressModal
             onClose={close} setChrome={vi.fn()} onOpenConflicts={conflicts}
-            requestFailure={{ ok: false, errorCode: 'workspace_sync_conflicts', error: 'Blocked' }} /></>);
+            requestFailure={{ ok: false, errorCode: 'workspace_sync_conflicts', error: 'Blocked', workspacePreparation: blockedLink(1) }} /></>);
         const current = reader!;
         const inventory = () => current.readCurrentUiContext()!.commands;
         expect(inventory().map(command => command.title)).toEqual(['workspaceSync.conflictsTitle', 'common.details']);
@@ -66,7 +79,10 @@ describe('SessionHandoffProgressModal', () => {
         await screen.pressByTestIdAsync('session-handoff-progress-details-toggle');
         expect(screen.findByTestId('session-handoff-progress-details-toggle')!.props.accessibilityState.expanded).toBe(false);
         await invoke(inventory()[0]!.id);
-        expect(conflicts).toHaveBeenCalledWith(null);
+        expect(conflicts).toHaveBeenCalledWith('a-b');
+        await screen.update(<><Observe /><SessionHandoffProgressModal onClose={close} setChrome={vi.fn()} onOpenConflicts={conflicts}
+            requestFailure={{ ok: false, errorCode: 'workspace_sync_partial_route_blocked', error: 'Blocked', workspacePreparation: blockedLink(0) }} /></>);
+        expect(inventory().map(command => command.title)).toEqual(['common.details']);
         await screen.update(<><Observe /><SessionHandoffProgressModal onClose={close} setChrome={vi.fn()} onRetry={vi.fn()}
             requestFailure={{ ok: false, error: 'controller_unavailable', errorCode: 'controller_unavailable' }}
             machineCreation={{ name: 'Draft', progress: { kind: 'failed', code: 'controller_unavailable' } }} /></>);
@@ -89,6 +105,39 @@ describe('SessionHandoffProgressModal', () => {
         const status = screen.findByTestId('session-handoff-progress-status');
         expect(status?.props.accessibilityLabel).toContain('settingsProviders.errors.notEnabledOnMachineDescription');
         expect(status?.props.accessibilityLabel).toContain('sessionHandoff.recovery.messageAfterSourceStop');
+    });
+
+    it.each(['immediate', 'receipt'] as const)('explains a source export failure and continues on the source (%s)', async (delivery) => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const { executeSessionHandoffAction } = await import('@/sync/domains/sessionHandoff/executeSessionHandoffAction');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const { useSessionResumeRequestListener } = await import('@/components/sessions/model/sessionResumeRequests');
+        const recovery = { kind: 'session_handoff_source_stopped' } as const;
+        const errorCode = SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE;
+        const error = 'source export failed';
+        const failure = await executeSessionHandoffAction({ sessionId: 'source', targetMachineId: 'target',
+            context: { surface: 'ui' }, execute: async () => ({
+                ok: false, errorCode, error, details: { handoffRecovery: recovery },
+            }) });
+        if (failure.ok) throw new Error('Expected the source export refusal');
+        const operation = delivery === 'receipt' ? ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'export-operation', requestId: 'export-request', revision: 3,
+            actionId: 'session.handoff', state: 'failed', scope: { accountId: 'account-1', machineId: 'source-machine' },
+            title: 'Handoff session', createdAt: 1, startedAt: 1, settledAt: 3, cancellation: 'unsupported',
+            error: { errorCode, error, handoffRecovery: recovery },
+        }) : undefined;
+        const start = vi.fn(async () => true);
+        const onClose = vi.fn();
+        function SourceSession() { useSessionResumeRequestListener('source', start, home.id); return null; }
+        const screen = await renderScreen(<><SourceSession /><SessionHandoffProgressModal
+            onClose={onClose} setChrome={vi.fn()} serverId={home.id} sourceSessionId="source"
+            {...(operation ? { operation } : { requestFailure: failure })} /></>);
+        const label = screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel;
+        expect(label).toContain('sessionHandoff.recovery.messageAfterSourceExportFailure');
+        expect(label).not.toContain('sessionHandoff.recovery.messageAfterSourceStop');
+        await screen.pressByTestIdAsync('session-handoff-progress-resume');
+        expect(start).toHaveBeenCalledOnce();
+        expect(onClose).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -264,7 +313,7 @@ describe('SessionHandoffProgressModal', () => {
             onClose={vi.fn()} setChrome={vi.fn()}
             requestFailure={{
                 ok: false, error: 'route blocked', errorCode: 'workspace_sync_partial_route_blocked',
-                workspacePreparation: { ok: false, errorCode: 'relationship_conflicted', completed: [], blockedRelationshipId: 'a-b' },
+                workspacePreparation: blockedLink(1),
             }}
             onOpenConflicts={onOpenConflicts}
         />);
@@ -274,14 +323,13 @@ describe('SessionHandoffProgressModal', () => {
         expect(onOpenConflicts).toHaveBeenCalledTimes(1);
     });
 
-    it('offers general set review when immediate failure has no validated blocked-link detail', async () => {
+    it.each([undefined, blockedLink(0)])('has no conflicts button without an observed conflict (%s)', async (workspacePreparation) => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const onOpenConflicts = vi.fn();
         const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
-            requestFailure={{ ok: false, error: 'unavailable', errorCode: 'workspace_sync_unavailable' }}
+            requestFailure={{ ok: false, error: 'unavailable', errorCode: 'workspace_sync_unavailable', workspacePreparation }}
             onOpenConflicts={onOpenConflicts} />);
-        await screen.pressByTestIdAsync('session-handoff-open-conflicts');
-        expect(onOpenConflicts).toHaveBeenCalledWith(null);
+        expect(screen.findByTestId('session-handoff-open-conflicts')).toBeNull();
     });
 
     const completedOperation = (workspace: unknown) => ({

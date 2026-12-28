@@ -10349,6 +10349,8 @@ const enSessionHandoff = {
   },
   recovery: {
     title: 'Session stopped here before handoff completed',
+    messageAfterSourceExportFailure:
+      "Happier couldn’t export this session. It’s stopped and still on this machine. Continue it here, then try the move again.",
     messageAfterSourceStop:
       'Happier already stopped this session on this machine, but could not finish starting it on the target machine. Restart it here, or keep it stopped while you recover the target machine.',
     restartOnSource: 'Restart on source',

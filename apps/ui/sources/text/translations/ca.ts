@@ -1353,6 +1353,8 @@ const sessionHandoffTranslationExtensions = {
     },
     recovery: {
       title: 'La sessió s’ha aturat aquí abans de completar la transferència',
+      messageAfterSourceExportFailure:
+        "Happier no ha pogut exportar aquesta sessió. Està aturada i encara és en aquest ordinador. Reprèn-la aquí i torna a provar de moure-la.",
       messageAfterSourceStop:
         'Happier ja ha aturat aquesta sessió en aquesta màquina, però no ha pogut acabar d’iniciar-la a la màquina de destinació. Reinicia-la aquí o mantén-la aturada mentre recuperes la màquina de destinació.',
       restartOnSource: 'Reinicia a l’origen',
