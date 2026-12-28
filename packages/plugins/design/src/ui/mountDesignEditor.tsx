@@ -3468,7 +3468,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     offlineRetry = undefined;
     pending = Promise.resolve(undefined);
     input.onStatus('');
-    await Promise.all(jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, !retry.offline)));
+    await Promise.all(jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined, { retrying: !retry.offline })));
   }
 
   function retryWhenReachable() {
@@ -3485,7 +3485,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     write?: SaveWrite,
     savesRestoredDraft = false,
     onFailure?: (error: unknown) => Promise<void>,
-    retrying = false,
+    { retrying = false, retainRetry = false } = {},
   ) {
     const draft = work;
     input.mountedRender?.retire();
@@ -3585,7 +3585,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (root && !input.signal.aborted) render();
     });
     const outcome = settled.then(() => failure);
-    pending = outcome.then(async own => (ongoing ? await previous : undefined) ?? own);
+    pending = outcome.then(async own => {
+      const prior = ongoing || retainRetry ? await previous : undefined;
+      return (ongoing || prior?.retry ? prior : undefined) ?? own;
+    });
     return outcome;
   }
 
@@ -4278,7 +4281,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!behind()) return;
         if (offlineRetry) return retryWhenReachable();
         if (!input.retainSavedRevision) {
-          void enqueue(async () => { if (behind()) await reopen(undefined, undefined, 'revision-watch'); }, false, async () => {});
+          void enqueue(async () => { if (behind()) await reopen(undefined, undefined, 'revision-watch'); },
+            false, async () => {}, { retainRetry: true });
           return;
         }
         // Refine keeps its chosen drawing and compares proposals with the Home's current revision.

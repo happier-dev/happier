@@ -4869,6 +4869,41 @@ describe('Studio editing commands', () => {
         expect(Object.keys(f.scene().frames)).toEqual(scenario === 'insert' || scenario === 'upload' ? framesAfterInsert : startingFrames);
     });
 
+    it('can Retry a refused edit after another watched revision arrives', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const headline = layerIdByName(f.scene(), f.frameId, 'Headline');
+        const peerText = (f.nodes()[headline] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+
+        await f.saveObservedText(peerText, 'First peer edit');
+        f.conflict(new PluginError({ code: 'version_mismatch', details: { frameRevision: 2 } }));
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = 'Local edit';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.reopen).toHaveBeenCalledTimes(1);
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+
+        await f.saveObservedText(peerText, 'Second peer edit');
+        await act(async () => f.publishRevision());
+        expect(f.reopen).toHaveBeenCalledTimes(2);
+        expect(f.writes()).toHaveLength(1);
+        f.recover();
+        await act(async () => retry.run());
+
+        expect(f.writes()).toHaveLength(2);
+        expect(f.writes()[1]?.[1]).toMatchObject({ expectedRevision: { bodyVersion: 3 }, expectedFrameRevision: 3 });
+        await f.reload();
+        expect(f.nodes()[peerText]).toMatchObject({ text: 'Second peer edit' });
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local edit' });
+        expect(layer().textContent).toBe('Local edit');
+    });
+
     it.each(['disjoint save', 'later same-frame save'] as const)('settles queued edits after a %s', async scenario => {
         const first = Promise.withResolvers<void>();
         const started = vi.fn();
