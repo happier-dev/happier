@@ -407,6 +407,56 @@ describe('Session Role and notes controls', () => {
         expect(savedCrewRows()).toEqual([{ rowId: expect.any(String), as: 'subagent', label: 'Scout', job: 'Read the diff' }]);
     });
 
+    it('edits the directions that accompany a Role when starting a Crew member', async () => {
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
+        const { openCrewStartDocumentsV1 } = await import('@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1');
+        const { BUILT_IN_ROLES_V1 } = await import('@happier-dev/protocol/prompts/roles/builtInRolesV1');
+        const onClose = vi.fn();
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const form = { sessionId: 'worker', scope, as: 'subagent' as const, usedRoleIds: [], onClose, setChrome: () => {} };
+        const instructions = 'List any skipped checks';
+        const first = await renderScreen(<SessionCrewRowSheet {...form} />);
+        await act(async () => {
+            first.changeTextByTestId('session-crew-row.job', 'Review the changes');
+            first.changeTextByTestId('session-crew-row.instructions', instructions);
+        });
+        await first.pressByTestIdAsync('session-crew-row.role.trigger');
+        const selectRole = await vi.waitFor(() => {
+            const menu = declared(first, 'session-crew-row.role', 'items');
+            expect(menu?.props.items).toContainEqual(expect.objectContaining({ id: 'role:scout' }));
+            return menu.props.onSelect;
+        });
+        await act(async () => { selectRole('role:scout'); });
+        expect(first.findByTestId('session-crew-row.instructions')?.props.value).toBe(instructions);
+        expect(first.getTextContent()).toContain('crews.alsoForSubagent');
+        await first.pressByTestIdAsync('session-crew-row.save');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        await first.unmount();
+
+        const [row] = savedCrewRows()!;
+        expect(row).toMatchObject({ roleId: 'scout', instructions });
+        const openCrewMember = () => openCrewStartDocumentsV1({
+            kind: 'subagent', crewRowId: row!.rowId, parent: { sessionId: form.sessionId,
+                crew: { source: { kind: 'account' }, rows: savedCrewRows()! } },
+        }, {
+            roles: { scout: { ...BUILT_IN_ROLES_V1.scout, roleId: 'scout' } },
+            async openCrew() { throw new Error('Unexpected Crew artifact read'); },
+            async openPreset() { throw new Error('Unexpected preset read'); },
+        });
+        await expect(openCrewMember()).resolves.toMatchObject({
+            ok: true, role: { roleId: 'scout' }, startedCrewRow: { instructions },
+        });
+
+        const reopened = await renderScreen(<SessionCrewRowSheet {...form} row={row} />);
+        expect(reopened.findByTestId('session-crew-row.instructions')?.props.value).toBe(instructions);
+        await act(async () => { reopened.changeTextByTestId('session-crew-row.instructions', ''); });
+        await reopened.pressByTestIdAsync('session-crew-row.save');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+        const start = await openCrewMember();
+        expect(start).toMatchObject({ ok: true, role: { roleId: 'scout' }, startedCrewRow: { rowId: row!.rowId } });
+        expect(start).not.toHaveProperty('startedCrewRow.instructions');
+    });
+
     it.each(['session', 'subagent'] as const)('adds a %s to the member’s branch and offers it in the launch menu', async as => {
         const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
         const { projectSessionCrewTree } = await import('../projectSessionCrewTree');

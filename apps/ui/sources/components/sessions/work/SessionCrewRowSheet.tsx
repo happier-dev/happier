@@ -108,8 +108,9 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
             </View>
             <CrewEditField testID="session-crew-row.job" label={t(as === 'subagent' ? 'crews.useFor' : 'crews.job')} value={row.job}
                 placeholder={t('crews.jobPlaceholder')} onDraftChange={job => change({ job })} />
-            {row.roleId ? null : <CrewEditField testID="session-crew-row.instructions" label={t('roles.settings.instructionsTitle')}
-                value={row.instructions ?? ''} multiline monospace onDraftChange={instructions => change({ instructions: instructions || undefined })} />}
+            <CrewEditField testID="session-crew-row.instructions"
+                label={role ? `${t(as === 'subagent' ? 'crews.alsoForSubagent' : 'crews.alsoForCrew')} · ${t('crews.optional')}` : t('roles.settings.instructionsTitle')}
+                value={row.instructions ?? ''} multiline monospace={!role} onDraftChange={instructions => change({ instructions: instructions || undefined })} />
             <View style={styles.actions}>
                 {existing ? <View style={styles.remove}>
                     <RoundButton testID="session-crew-row.remove" size="small" display="destructive" title={t('common.remove')} disabled={saving}
