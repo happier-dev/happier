@@ -21951,7 +21951,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it.each([
         'duplicate notification', 'first application fails', 'pool empty', 'same account renewed',
-        'missed during disconnect', 'missed before reattachment',
+        'missed during disconnect', 'missed before reattachment', 'lent member active at reconnect',
         'Home unavailable at qualified lookup', 'Home unavailable at profile lookup',
     ] as const)(
     'applies a qualified OpenAI pool change from Home to an already-running Copilot (%s)', async (scenario) => {
@@ -21988,6 +21988,7 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        const lentMemberActive = scenario === 'lent member active at reconnect';
         const outageAtStartup = scenario === 'Home unavailable at profile lookup' ? 'profile'
             : scenario === 'Home unavailable at qualified lookup' ? 'qualified' : null;
         let unavailableHomeRead = outageAtStartup;
@@ -22009,12 +22010,20 @@ describe('startDaemonSessionControlRuntime', () => {
             return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
                 v: 1, ref: { service, groupId }, incarnation: 'two-keys', displayName: 'OpenAI',
                 policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
-                activeConnectedAccountId: scenario === 'pool empty' ? null : scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
+                activeConnectedAccountId: lentMemberActive || scenario === 'pool empty' ? null
+                    : scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
+                ...(lentMemberActive ? { activeTeamCredentialMemberKey: 'lent-member' } : {}),
                 generation: scenario === 'same account renewed' ? 1 : 2,
                 runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
-                members: ['oaA01', 'oaB02'].map((connectedAccountId, priority) => ({
-                    v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
-                })),
+                members: [
+                    ...['oaA01', 'oaB02'].map((connectedAccountId, priority) => ({
+                        v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                    })),
+                    ...(lentMemberActive ? [{
+                        v: 1, memberKey: 'lent-member', teamCredential: { teamId: 'team', resourceId: 'lent-credential' },
+                        priority: 2, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                    }] : []),
+                ],
             }) } };
         });
         answerPlainAccountCurrentness();
@@ -22062,6 +22071,16 @@ describe('startDaemonSessionControlRuntime', () => {
                 await expect(notifyHome()).resolves.toBeUndefined();
                 expect(holds).toEqual([]);
                 expect(applications).not.toHaveBeenCalled();
+                return;
+            }
+            if (lentMemberActive) {
+                await reconnect();
+                expect(readGroup.mock.calls.some(([url]) => String(url).includes('/v4/connect/qualified/group?'))).toBe(true);
+                expect(holds).toEqual([]);
+                expect(applications).not.toHaveBeenCalled();
+                expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
+                    expect.objectContaining({ profileId: 'oaA01', groupGeneration: 1 }),
+                ]);
                 return;
             }
             if (scenario === 'pool empty') {

@@ -687,6 +687,7 @@ import {
 import {
   fetchConnectedServiceProjectionForSession,
   parseConnectedServiceProjectionSnapshot,
+  projectQualifiedConnectedServiceAuthGroup,
   publishObservedConnectedServiceProjectionThenApply,
   type ConnectedServiceProjectionSnapshot,
 } from '../connectedServices/accountGroups/generation/connectedServiceProjectionSnapshot';
@@ -12512,9 +12513,7 @@ export async function startDaemonSessionControlRuntime(
           ]);
           if (!service || groupIds.size === 0) return;
           const groups = await Promise.all([...groupIds].map(groupId => qualifiedApi.readGroup({ service, groupId, signal })));
-          qualifiedGroups.set(serviceId, groups.flatMap(group => group ? [{
-            serviceId, groupId: group.ref.groupId, activeProfileId: group.activeConnectedAccountId, generation: group.generation,
-          }] : []));
+          qualifiedGroups.set(serviceId, groups.flatMap(group => group ? [projectQualifiedConnectedServiceAuthGroup(group)] : []));
           const accounts = groups.some(group => group?.activeConnectedAccountId)
             ? (await qualifiedApi.listAccounts({ service, signal })).accounts : [];
           qualifiedCredentials.set(serviceId, new Map(accounts.flatMap(account => account.status === 'connected'
@@ -18508,6 +18507,7 @@ export async function startDaemonSessionControlRuntime(
       connectedServicesV2: notification.connectedServicesV2,
       connectedServiceCredentialRevisionsV1:
         notification.connectedServiceCredentialRevisionsV1,
+      connectedAccountGroupsV4: notification.connectedAccountGroupsV4,
     });
     notification.signal.throwIfAborted();
     await publishObservedConnectedServiceProjectionThenApply({

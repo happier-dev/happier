@@ -613,6 +613,7 @@ export type ConnectedServicesProjectionNotification = Readonly<{
     signal: AbortSignal;
     connectedServicesV2: unknown;
     connectedServiceCredentialRevisionsV1: unknown;
+    connectedAccountGroupsV4: unknown;
     /** Absent means all services (including startup, reconnect and retained self hints). */
     connectedServiceRefs?: readonly QualifiedConnectedAccountServiceRef[];
     quotaRefreshRecordIds?: readonly string[];
@@ -5001,6 +5002,7 @@ export class ApiMachineClient {
             | 'signal'
             | 'connectedServicesV2'
             | 'connectedServiceCredentialRevisionsV1'
+            | 'connectedAccountGroupsV4'
         >,
         signal: AbortSignal,
     ): Promise<void> {
@@ -5018,6 +5020,7 @@ export class ApiMachineClient {
                 signal,
                 connectedServicesV2: profile?.connectedServicesV2,
                 connectedServiceCredentialRevisionsV1: profile?.connectedServiceCredentialRevisionsV1,
+                connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,
             });
         } catch (error) {
             if (!isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error)) throw error;

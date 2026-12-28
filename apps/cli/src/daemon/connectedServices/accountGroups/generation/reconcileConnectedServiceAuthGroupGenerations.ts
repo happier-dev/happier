@@ -33,6 +33,7 @@ export type ConnectedServiceProjectedAuthGroup = Readonly<{
   serviceId: ConnectedAccountServiceKey;
   groupId: string;
   activeProfileId: string | null;
+  activeTeamCredentialMemberKey?: string;
   generation: number;
 }>;
 
@@ -235,6 +236,8 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   for (const [key, scope] of scopes) {
     if (params.target.isCurrent?.() === false) continue;
     const group = groupsByScope.get(key);
+    // Team credentials are opened by the launch owner at a start or reopen.
+    if (group?.activeTeamCredentialMemberKey) continue;
     const activeProfileId = readNonEmptyString(group?.activeProfileId);
     if (!group || !activeProfileId) {
       const result = await params.consumer.consumeUnavailable({

@@ -93,9 +93,10 @@ function createSavedPool(accountIds: readonly string[], authenticationModeId = '
     v: 1, ref: { service, groupId: 'source-pool' }, incarnation: 'pool-incarnation', displayName: 'Pool',
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
     activeConnectedAccountId: borrowed ? null : active, ...(borrowed ? { activeTeamCredentialMemberKey: 'team-member' } : {}), generation, runtimeStateRevision: stateRevision, state: {}, createdAt: 1, updatedAt: 1,
-    members: [...Array.from(members, connectedAccountId => ({ connectedAccountId })),
-      { memberKey: 'team-member', teamCredential: { teamId: 'team', resourceId: 'team-account' } },
-    ].map((member, priority) => ({ v: 1, ...member, priority, enabled: !('connectedAccountId' in member && turnedOff.has(member.connectedAccountId)), state: 'connectedAccountId' in member ? memberStates.get(member.connectedAccountId) ?? {} : {}, createdAt: 1, updatedAt: 1 })),
+    members: [
+      ...Array.from(members, (connectedAccountId, index) => ({ connectedAccountId, priority: index * 2 })),
+      { memberKey: 'team-member', teamCredential: { teamId: 'team', resourceId: 'team-account' }, priority: 1 },
+    ].map(member => ({ v: 1, ...member, enabled: !('connectedAccountId' in member && turnedOff.has(member.connectedAccountId)), state: 'connectedAccountId' in member ? memberStates.get(member.connectedAccountId) ?? {} : {}, createdAt: 1, updatedAt: 1 })),
   });
   return {
     readGroup,
@@ -660,6 +661,7 @@ it.each([
             state: expect.objectContaining({ lastFailureProviderLimitId: 'openrouter_credits' }) }));
           return;
         }
+        expect(await pool.readGroup()).toMatchObject({ activeConnectedAccountId: 'second' });
         if (!('revalidateBeforeCommit' in running)) throw new Error('Expected the materialized provider binding');
         expect(await running.revalidateBeforeCommit()).toEqual({ ok: true });
 
@@ -912,32 +914,40 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
         JSON.stringify({ runs: started.map(id => bridge.get(id)?.error ?? bridge.get(id)?.status), homeReads, opened })).toBe(count), { timeout: 15_000 });
       const borrowed = { teamId: 'team', resourceId: 'team-account', expectedResourceRevision: 4, deliveryMode: 'brokered', modelId: 'example' };
       try {
-        pool.makeBorrowedActive();
-        const { runId } = await start('owner', 'first');
+        const { runId } = await start('owner', 'own first');
         await answered(1);
-        expect(brokerBodies[0]).toContain('first');
-        // The Home asks this Run's owner which account it may use; the person's choice stays the pool.
-        expect(opened).toEqual([{ selection: expect.objectContaining(borrowed), attested: expect.objectContaining({ status: 'current',
-          teamCredentialProviderModel: { resourceId: 'team-account', deliveryMode: 'brokered' } }) }]);
-        expect(bridge.getPublic(runId)?.resolvedSelection).toMatchObject({ modelSelection: choice, connectedServices });
-        expect(bridge.getPublic(runId)?.resolvedSelection).not.toHaveProperty('teamCredentialModel');
+        const send = async (message: string, count: number) => {
+          await expect(bridge.send(runId, { message })).resolves.toMatchObject({ ok: true });
+          await answered(count);
+        };
+        await send('own second', 2);
+        expect(vendorKeys).toEqual(['Bearer key-first', 'Bearer key-first']);
+        expect(opened).toEqual([]);
+
         const reopen = async (turn: string, reopened = runId) => {
           await bridge.stop(reopened);
           await bridge.waitForTerminal(reopened);
           return await bridge.send(reopened, { message: turn, resume: true });
         };
-
-        const second = await reopen('second');
-        expect(second, JSON.stringify(second)).toMatchObject({ ok: true });
-        await answered(2);
-        expect(opened).toHaveLength(2);
+        pool.makeBorrowedActive();
+        await expect(reopen('borrowed first')).resolves.toMatchObject({ ok: true });
+        await answered(3);
+        await send('borrowed second', 4);
+        expect(brokerBodies.map(body => JSON.parse(body).input)).toEqual(['borrowed first', 'borrowed second']);
+        expect(vendorKeys).toHaveLength(2);
+        // The Home asks this Run's owner which account it may use; the person's choice stays the pool.
+        expect(opened).toEqual([{ selection: expect.objectContaining(borrowed), attested: expect.objectContaining({ status: 'current',
+          teamCredentialProviderModel: { resourceId: 'team-account', deliveryMode: 'brokered' } }) }]);
+        expect(bridge.getPublic(runId)?.resolvedSelection).toMatchObject({ modelSelection: choice, connectedServices });
+        expect(bridge.getPublic(runId)?.resolvedSelection).not.toHaveProperty('teamCredentialModel');
         expect(bridge.get(runId)?.launch?.teamCredentialModel).toMatchObject(borrowed);
 
         pool.makeOwnActive();
-        const third = await reopen('third');
-        expect(third, JSON.stringify(third)).toMatchObject({ ok: true });
-        await answered(3);
-        expect(vendorKeys).toEqual(['Bearer key-first']);
+        await expect(reopen('own again first')).resolves.toMatchObject({ ok: true });
+        await answered(5);
+        await send('own again second', 6);
+        expect(vendorKeys).toEqual(Array(4).fill('Bearer key-first'));
+        expect(brokerBodies).toHaveLength(2);
         expect(bridge.get(runId)?.launch).not.toHaveProperty('teamCredentialModel');
         expect(bridge.get(runId)?.launch?.modelSelection).toEqual(choice);
 
@@ -946,11 +956,11 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
         homeReads.length = 0;
         await start('guest', 'guest').then(guest => bridge.waitForTerminal(guest.runId), () => undefined);
         expect(homeReads.filter(path => path.includes('/qualified/group') || path.includes('/credential-resources/'))).toEqual([]);
-        expect(opened).toHaveLength(2);
+        expect(opened).toHaveLength(1);
 
         // The same shared account picked directly, without the pool.
         const direct = await start('owner', 'direct', { kind: 'team_credential_provider_model', agentTargetKey: fixture.agentTargetKey, ...borrowed });
-        await answered(4);
+        await answered(7);
 
         shared = false;
         const refusal = { ok: false, errorCode: 'session_team_credential_binding_rejected', details: { reason: 'access_removed' } };
@@ -960,7 +970,7 @@ it.each(['pool', 'pool in a Session', 'gateway'] as const)('pays for a Run on th
         await bridge.waitForTerminal(refused.runId);
         expect(bridge.getPublic(refused.runId)?.error).toMatchObject({ code: 'session_team_credential_binding_rejected',
           details: { reason: 'access_removed' } });
-        expect(brokerBodies.length + vendorKeys.length).toBe(4);
+        expect(brokerBodies.length + vendorKeys.length).toBe(7);
       } finally {
         await bridge.dispose();
         resetActiveAccountSettingsSnapshotForTests();
