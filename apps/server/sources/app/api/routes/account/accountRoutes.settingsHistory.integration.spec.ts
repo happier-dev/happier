@@ -110,12 +110,14 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
     });
 
     it.each([
-        { url: "/v2/account/settings/history", error: new Error("Connection is closed.") },
-        { url: "/v2/account/settings/history/1", error: new Error("Connection is closed.") },
-        { url: "/v2/account/settings/history", error: new TransactionDeadlineExceededError(null, "account-settings-history-list") },
-        { url: "/v2/account/settings/history/1", error: new TransactionDeadlineExceededError(null, "account-settings-history-read") },
+        { url: "/v2/account/settings/history", error: new Error("Connection is closed."), statusCode: 500, body: { error: "internal" } },
+        { url: "/v2/account/settings/history/1", error: new Error("Connection is closed."), statusCode: 500, body: { error: "internal" } },
+        { url: "/v2/account/settings/history", error: new TransactionDeadlineExceededError(null, "account-settings-history-list"),
+            statusCode: 503, body: { error: "database_transaction_timeout", statusCode: 503 } },
+        { url: "/v2/account/settings/history/1", error: new TransactionDeadlineExceededError(null, "account-settings-history-read"),
+            statusCode: 503, body: { error: "database_transaction_timeout", statusCode: 503 } },
     ])(
-        "sends only the typed failure after snapshot settlement fails ($url, $error.name)", async ({ url, error }) => {
+        "sends only the typed failure after snapshot settlement fails ($url, $error.name)", async ({ url, error, statusCode, body }) => {
             const account = await db.account.create({ data: { encryptionMode: "plain" } });
             await db.accountSettingsSnapshot.create({ data: {
                 accountId: account.id, version: 1, encryptionMode: "plain", contentKind: "plain",
@@ -132,9 +134,9 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
                 snapshotSettlement.error = error;
                 const response = await app.inject({ method: "GET", url,
                     headers: { "x-test-user-id": account.id, ...currentAccountStoredContentCompatibilityHeaders } });
-                expect(response.statusCode, response.body).toBe(500);
-                expect(response.json()).toEqual({ error: "internal" });
-                expect(statuses).toEqual([500]);
+                expect(response.statusCode, response.body).toBe(statusCode);
+                expect(response.json()).toEqual(body);
+                expect(statuses).toEqual([statusCode]);
             });
         },
     );

@@ -1344,7 +1344,7 @@ describe("featuresRoutes", () => {
                         "fi",
                         'if [[ "${1:-}" == "funnel" && "${2:-}" == "status" ]]; then',
                         "  cat <<'TXT'",
-                        "https://my-machine.tailnet.ts.net",
+                        "https://my-machine.tailnet.ts.net (Funnel on)",
                         "|-- / proxy http://127.0.0.1:3005",
                         "TXT",
                         "  exit 0",

@@ -65,7 +65,7 @@ describe('features/serverFeatureRegistry', () => {
         expect(featuresSchema.safeParse(payload).success).toBe(true);
     });
 
-    it('assigns every server-represented catalog feature to exactly one registry or fixed-policy resolver', () => {
+    it('assigns server-represented catalog features to one producer, with retired direct live streaming defaulted off', () => {
         const featureProducers = [
             () => resolveSetupSurfacePolicyFeature(),
             ...serverFeatureRegistry,
@@ -78,9 +78,12 @@ describe('features/serverFeatureRegistry', () => {
                     (resolver) => readProducedEnabledBit(resolver({}), featureId) !== undefined,
                 ).length,
             }))
-            .filter(({ producerCount }) => producerCount !== 1);
+            .filter(({ featureId, producerCount }) =>
+                producerCount !== (featureId === 'machines.liveStream.directPeer' ? 0 : 1),
+            );
 
         expect(failures).toEqual([]);
+        expect(readProducedEnabledBit(resolveServerFeaturePayload({}, serverFeatureRegistry), 'machines.liveStream.directPeer')).toBe(false);
     });
 
     it('publishes conversations by default and enforces its sharing dependency', () => {

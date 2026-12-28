@@ -111,7 +111,7 @@ describe("publicServerUrlInference", () => {
                         "fi",
                         'if [[ "${1:-}" == "funnel" && "${2:-}" == "status" ]]; then',
                         "  cat <<'TXT'",
-                        "https://funnel.example.test",
+                        "https://funnel.example.test (Funnel on)",
                         "|-- / proxy http://127.0.0.1:3005",
                         "TXT",
                         "  exit 0",
@@ -133,6 +133,7 @@ describe("publicServerUrlInference", () => {
                 const env = {
                     HOME: homeDir,
                     HAPPIER_TAILSCALE_BIN: tailscaleBin,
+                    PORT: "3005",
                     HAPPIER_TAILSCALE_INFER_PUBLIC_URL: "0",
                     HAPPIER_RELAY_ACCESS_INFER_PUBLIC_URL: "1",
                 } as NodeJS.ProcessEnv;
