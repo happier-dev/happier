@@ -820,6 +820,34 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(confirmUserMessageLocallyConsumed).toHaveBeenCalledWith(expect.objectContaining({ localIds: ['failed-clear'] }));
   });
 
+  it.each(['/clear', 'First prompt'])('correlates the managed server exit with %s before settlement', async text => {
+    const runtime = createRuntime();
+    const failureCause = { phase: 'managed_service.establishment', errorClass: 'Error',
+      errorCode: 'plugin_managed_server_process_exited', httpStatus: null };
+    const error = Object.assign(new PluginError({ code: 'plugin_managed_service_establishment_failed',
+      message: 'Managed server process exited (73)',
+      details: { establishmentFailure: { cause: 'process_exited', exitCode: 73 } } }), { failureCause });
+    const clear = text === '/clear';
+    if (clear) runtime.resetOrDisposeRuntime.mockRejectedValueOnce(error);
+    const onPromptFailure = vi.fn<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>();
+    const { observeProviderInputSettlement } = await runSingleSpecialCommand({
+      text, localId: 'failed-open', agentMessageType: 'opencode', runtime, onPromptFailure,
+      ...(clear ? {} : { onAfterStart: async () => { throw error; } }),
+    });
+    const cause = expect.objectContaining({ phase: 'client_start', actionCause: failureCause,
+      providerErrorMessage: 'Managed server exited with code 73' });
+    expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(error, expect.objectContaining({
+      startupRejection: expect.objectContaining({ inputIds: ['failed-open'],
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause: cause }) }) }),
+    }));
+    expect(onPromptFailure).toHaveBeenCalledBefore(observeProviderInputSettlement);
+    expect(observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(clear
+      ? { kind: 'accepted', localId: 'failed-open', localCommandFailure: expect.objectContaining({ failureCause: cause }) }
+      : { kind: 'rejected_before_effect', localId: 'failed-open',
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause: cause }) }) }));
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+  });
+
   it('retains safe source coordinates when runtime startup fails without exposing private error text or paths', async () => {
     const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
     const privateText = 'PRIVATE_RUNTIME_PROMPT_AND_CREDENTIAL';

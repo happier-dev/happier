@@ -643,7 +643,7 @@ export function readSessionRuntimeFailureCause(
   }
   // Provider launch/turn admission uses Action diagnostics; translate once at the runtime envelope owner.
   const action = ActionFailureCauseV1Schema.safeParse(cause);
-  if (phase === 'client_start' && action.success && (
+  if ((phase === 'client_start' || phase === 'turn_start') && action.success && (
     action.data.phase === 'managed_service.establishment'
     || (action.data.phase === 'managed_service.health' && action.data.errorCode === 'plugin_managed_server_process_exited')
   )) {
@@ -673,7 +673,7 @@ export function readSessionRuntimeFailureCause(
         break;
     }
     if (message && errorCode) return {
-      phase, code: 'agent_startup_transport_failed', failureReason: 'unknown',
+      phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
       actionCause: action.data, providerErrorCode: errorCode, providerErrorMessage: message,
       ...(action.data.httpStatus === null ? {} : { httpStatus: action.data.httpStatus }),
     };
