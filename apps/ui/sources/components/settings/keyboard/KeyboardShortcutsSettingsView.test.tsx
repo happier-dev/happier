@@ -301,6 +301,32 @@ describe('KeyboardShortcutsSettingsView', () => {
             .toEqual([{ binding: 'Mod+Shift+K' }]));
     });
 
+    it('keeps Start Review unbound when re-enabled after removing its only shortcut', async () => {
+        const commandId = 'action:review.start';
+        const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
+        const { getEffectiveKeyboardBindings } = await import('@/keyboard/runtime');
+        const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        const rowId = `settings-keyboard-shortcut-row-${commandId}`;
+        const removeId = `settings-keyboard-shortcut-remove-${commandId}-0`;
+        await screen.pressByTestIdAsync(rowId);
+        await screen.pressByTestIdAsync(`settings-keyboard-shortcut-add-${commandId}`);
+        await act(async () => { capturedShortcutModalProps?.onResolve('Mod+Shift+9'); });
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1[commandId])
+            .toEqual([{ binding: 'Mod+Shift+9' }]));
+        await screen.pressByTestIdAsync(removeId);
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutDisabledCommandIdsV1).toContain(commandId));
+        await screen.unmount();
+
+        const reopened = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        await reopened.pressByTestIdAsync(rowId);
+        const toggle = reopened.findAllByType(Switch).find(node => node.props.testID === `settings-keyboard-shortcut-enabled-${commandId}`);
+        if (!toggle) throw new Error('Expected the Start Review shortcut toggle');
+        await act(async () => { toggle.props.onValueChange(true); });
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutDisabledCommandIdsV1).not.toContain(commandId));
+        expect(reopened.findByTestId(removeId)).toBeFalsy();
+        expect(getEffectiveKeyboardBindings(commandId, storage.getState().settings.keyboardShortcutOverridesV1)).toEqual([]);
+    });
+
     it('offers no shortcut control for an Action the keyboard cannot run', async () => {
         const { ActionSettingsDetailContent } = await import('../actions/ActionSettingsDetailView');
         const screen = await renderSettingsView(<ActionSettingsDetailContent actionId="webhooks.call" />);

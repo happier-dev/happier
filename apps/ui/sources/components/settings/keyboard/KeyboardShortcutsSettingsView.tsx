@@ -115,7 +115,12 @@ export const KeyboardShortcutsSettingsView = React.memo(function KeyboardShortcu
         if (!setting) return;
         const bindings = (settings.keyboardShortcutOverridesV1[row.commandId] ?? row.rules)
             .filter((_, bindingIndex) => bindingIndex !== index);
-        void setSetting(setting, bindings.length > 0 ? { enabled: true, bindings } : { enabled: false });
+        if (bindings.length > 0) {
+            void setSetting(setting, { enabled: true, bindings });
+            return;
+        }
+        // Disabling a default suppresses it; removing a custom-only shortcut also clears its override.
+        void setSetting(setting, row.registryDefaultLabel === null ? { enabled: false, binding: null } : { enabled: false });
     }, [commandSettings, setSetting, settings.keyboardShortcutOverridesV1]);
 
     const setCommandTargetMode = React.useCallback((row: KeyboardShortcutSettingsCommandRow, index: number, targetMode: 'current' | 'ask') => {
