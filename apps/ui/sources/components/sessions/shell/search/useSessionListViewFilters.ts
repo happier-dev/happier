@@ -13,7 +13,6 @@ import {
     normalizeSessionListViewFilters,
     removeUnavailableSessionListFilterSelections,
     type SessionListViewFilterDefaultsInput,
-    type SessionListFilterDeletedSelections,
     type SessionListViewFilters,
     type SessionListViewContext,
 } from './sessionListViewFilters';
@@ -341,8 +340,6 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     refinements: SessionListViewFilters;
     updateFilters: React.Dispatch<React.SetStateAction<SessionListViewFilters>>;
     setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-    /** Applies only identities an owning producer has explicitly proved deleted. */
-    removeAuthoritativelyDeletedSelections: (deleted: SessionListFilterDeletedSelections) => void;
     resetFilters: () => void;
     navigationRequest: SessionListNavigationRequest | null;
     acknowledgeNavigationRequest: () => void;
@@ -460,16 +457,6 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         }));
     }, [updateFilters]);
 
-    const removeAuthoritativelyDeletedSelections = React.useCallback((deleted: SessionListFilterDeletedSelections) => {
-        setState((current) => {
-            const currentFilters = current.key === key ? current.filters : retained.filters;
-            const filters = removeUnavailableSessionListFilterSelections(currentFilters, deleted, input.viewContext);
-            if (filters === currentFilters && current.key === key) return current;
-            retained.filters = filters;
-            return { key, filters };
-        });
-    }, [input.viewContext, key, retained]);
-
     const latestInput = React.useRef(input);
     latestInput.current = input;
     const resetFilters = React.useCallback(() => {
@@ -521,9 +508,8 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         refinements,
         updateFilters,
         setSearchQuery,
-        removeAuthoritativelyDeletedSelections,
         resetFilters,
         navigationRequest,
         acknowledgeNavigationRequest,
-    }), [acknowledgeNavigationRequest, currentState.filters, draftMembershipFilter, refinements, savedLens, unavailableSavedHomes.length, removeAuthoritativelyDeletedSelections, resetFilters, setSearchQuery, navigationRequest, updateFilters]);
+    }), [acknowledgeNavigationRequest, currentState.filters, draftMembershipFilter, refinements, savedLens, unavailableSavedHomes.length, resetFilters, setSearchQuery, navigationRequest, updateFilters]);
 }

@@ -331,12 +331,12 @@ describe('sessionListViewFilters', () => {
         });
     });
 
-    it('prunes only selections the caller identifies as deleted', () => {
+    it('prunes deleted Homes and tags while retaining audiences on other Homes', () => {
         const filters = createSessionListViewFilterDefaults({
             homeServerIds: ['offline-home', 'deleted-home'],
             audiences: { include: [
                 { serverId: 'offline-home', kind: 'team', teamId: 'stale-team' },
-                { serverId: 'offline-home', kind: 'group', teamId: 'team-a', groupId: 'deleted-group' },
+                { serverId: 'offline-home', kind: 'group', teamId: 'team-a', groupId: 'retained-group' },
             ], exclude: [] },
             tagIds: { include: [
                 { serverId: 'offline-home', tagId: 'stale-tag' },
@@ -349,13 +349,13 @@ describe('sessionListViewFilters', () => {
 
         expect(removeUnavailableSessionListFilterSelections(filters, {
             deletedHomeServerIds: ['deleted-home'],
-            deletedAudiences: [
-                { serverId: 'offline-home', kind: 'group', teamId: 'team-a', groupId: 'deleted-group' },
-            ],
             deletedTagIds: [{ serverId: 'offline-home', tagId: 'deleted-tag' }],
         })).toMatchObject({
             homeServerIds: ['offline-home'],
-            audiences: { include: [{ serverId: 'offline-home', kind: 'team', teamId: 'stale-team' }], exclude: [] },
+            audiences: { include: [
+                { serverId: 'offline-home', kind: 'team', teamId: 'stale-team' },
+                { serverId: 'offline-home', kind: 'group', teamId: 'team-a', groupId: 'retained-group' },
+            ], exclude: [] },
             tagIds: { include: [{ serverId: 'offline-home', tagId: 'stale-tag' }], exclude: [{ serverId: 'offline-home', tagId: 'retained-exclusion' }] },
         });
     });

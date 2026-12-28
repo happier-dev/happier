@@ -31,7 +31,7 @@ function KindsBand() {
     const retained = useSessionListViewFilters({ contextKey: 'kinds-band-width', defaults, accountScopeResolutions: new Map() });
     const controller: SessionListViewFilterController = {
         filters: retained.filters, displayFilters: retained.filters, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: retained.updateFilters, setSearchQuery: vi.fn(),
-        removeAuthoritativelyDeletedSelections: vi.fn(), resetFilters: vi.fn(), includeInactive: true,
+        resetFilters: vi.fn(), includeInactive: true,
         navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
         corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true, identityConflictHomeIds: [],
         corpusPresentation: 'semantic_query', queryHomes: [], pagingHomes: [], followingAvailable: true,

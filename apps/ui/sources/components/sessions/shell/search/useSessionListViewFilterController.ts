@@ -96,7 +96,6 @@ export type SessionListViewFilterController = Readonly<{
     contextDefaultFilters: SessionListViewFilters;
     updateFilters: React.Dispatch<React.SetStateAction<SessionListViewFilters>>;
     setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-    removeAuthoritativelyDeletedSelections: ReturnType<typeof useSessionListViewFilters>['removeAuthoritativelyDeletedSelections'];
     resetFilters(): void;
     navigationRequest: ReturnType<typeof useSessionListViewFilters>['navigationRequest'];
     acknowledgeNavigationRequest(): void;

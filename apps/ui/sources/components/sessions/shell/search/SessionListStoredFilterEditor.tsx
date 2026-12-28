@@ -10,10 +10,7 @@ import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFil
 
 import { buildSessionListFilterEditorLabels } from './SessionListFilterControl';
 import { SessionListFilterEditor } from './SessionListFilterEditor';
-import {
-  removeUnavailableSessionListFilterSelections,
-  type SessionListViewFilters,
-} from './sessionListViewFilters';
+import type { SessionListViewFilters } from './sessionListViewFilters';
 import {
   fromStoredSessionListFilter,
   toStoredSessionListFilter,
@@ -73,13 +70,6 @@ export function SessionListStoredFilterEditor(
       fixedHomeServerIds={fixedHomes}
       labels={labels}
       updateFilters={save}
-      removeAuthoritativelyDeletedSelections={(deleted) => {
-        const next = removeUnavailableSessionListFilterSelections(
-          latest.current,
-          deleted,
-        );
-        if (next !== latest.current) save(next);
-      }}
       setIncludeInactive={noop}
       setSource={(source) => save({ ...latest.current, source })}
       resetFilters={props.onReset}

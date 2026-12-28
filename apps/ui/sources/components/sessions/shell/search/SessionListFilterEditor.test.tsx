@@ -77,7 +77,6 @@ function editorProps(overrides: HarnessOverrides = {}): SessionListFilterEditorP
         tags: [],
         labels,
         updateFilters: vi.fn(),
-        removeAuthoritativelyDeletedSelections: vi.fn(),
         setIncludeInactive: vi.fn(),
         setSource: vi.fn(),
         resetFilters: vi.fn(),
@@ -171,7 +170,7 @@ describe('the Sessions filter menu', () => {
         const defaults = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
         const controller: SessionListViewFilterController = {
             filters: defaults, displayFilters: defaults, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: vi.fn(), setSearchQuery: vi.fn(),
-            removeAuthoritativelyDeletedSelections: vi.fn(), resetFilters: vi.fn(), includeInactive: true,
+            resetFilters: vi.fn(), includeInactive: true,
             navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
             corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true, identityConflictHomeIds: [],
             corpusPresentation: 'semantic_query', queryHomes: [], pagingHomes: [], followingAvailable: true,

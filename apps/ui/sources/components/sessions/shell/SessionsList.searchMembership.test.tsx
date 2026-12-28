@@ -224,7 +224,6 @@ function buildFilterController(
         isSpaceModified: false,
         navigationRequest: null,
         acknowledgeNavigationRequest: () => {},
-        removeAuthoritativelyDeletedSelections: () => {},
         corpusStorage: 'active',
         corpusPresentation: 'semantic_query',
         pagingHomes: undefined,

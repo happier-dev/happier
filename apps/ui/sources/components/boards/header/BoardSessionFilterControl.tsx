@@ -4,10 +4,7 @@ import type { WorkBoardIntentV1, WorkBoardV1 } from '@happier-dev/protocol/board
 
 import { buildSessionListFilterEditorLabels } from '@/components/sessions/shell/search/SessionListFilterControl';
 import { SessionListFilterEditor } from '@/components/sessions/shell/search/SessionListFilterEditor';
-import {
-    removeUnavailableSessionListFilterSelections,
-    type SessionListViewFilters,
-} from '@/components/sessions/shell/search/sessionListViewFilters';
+import type { SessionListViewFilters } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { usePreferredLanguage } from '@/text';
 import { useSessionListFilterEditorOptions } from '@/components/sessions/shell/search/useSessionListFilterEditorOptions';
 
@@ -56,10 +53,6 @@ export const BoardSessionFilterControl = React.memo(function BoardSessionFilterC
             inactiveVisibilityAvailable={false}
             labels={labels}
             updateFilters={save}
-            removeAuthoritativelyDeletedSelections={(deleted) => {
-                const next = removeUnavailableSessionListFilterSelections(latestFilters.current, deleted);
-                if (next !== latestFilters.current) save(next);
-            }}
             setIncludeInactive={NO_OP}
             setSource={(source) => save({ ...latestFilters.current, source })}
             resetFilters={() => saveStored(normalizeSessionListFilterV1())}
