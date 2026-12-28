@@ -918,13 +918,17 @@ describe('Saved Secret operations through their real Account and Action owners',
         } finally { context.dispose(); }
     });
 
-    it('grants and withdraws Home Cloud consent from Connected Account detail', async () => {
+    it('grants and withdraws Home Cloud consent from Connected Account detail', async ({ onTestFinished }) => {
         const account = await openAccount();
         const { Modal } = await import('@/modal');
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         const { module: modalHost } = createModalModuleMock({ renderCustomModals: true });
-        vi.spyOn(Modal, 'show').mockImplementation(modalHost.Modal.show);
-        vi.spyOn(Modal, 'hide').mockImplementation(modalHost.Modal.hide);
+        const show = vi.spyOn(Modal, 'show').mockImplementation(modalHost.Modal.show);
+        const hide = vi.spyOn(Modal, 'hide').mockImplementation(modalHost.Modal.hide);
+        onTestFinished(() => {
+            show.mockRestore();
+            hide.mockRestore();
+        });
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
             accountId: 'selected-cloud-account' };
         let eligible: { resourceId: string; revision: number; displayName: string; source: 'qualified_connected_account' } | undefined;
