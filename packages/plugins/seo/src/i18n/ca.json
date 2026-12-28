@@ -358,6 +358,7 @@
   "plugins.seo.ui.botsFromTraces": "Comptats a partir de les traces de peticions de l’app, fins on l’ordinador les conserva.",
   "plugins.seo.ui.botsFromScript": "Només es compten els bots que executen l’script de la pàgina. La majoria de rastrejadors d’IA no ho fan, de manera que aquí hi falten. Per veure’ls també, desa les traces de peticions de l’app en un ordinador: activa «Peticions i consultes» a la configuració de telemetria.",
   "plugins.seo.ui.openTelemetry": "Obre Telemetria",
+  "plugins.seo.ui.requestTracesAreOff": "Les traces de peticions estan desactivades",
   "plugins.seo.ui.noBotsInTraces": "No hi ha cap bot a les traces de peticions dels últims 28 dies.",
   "plugins.seo.ui.noBotsRanScript": "Cap bot no ha executat l’script de la pàgina en els últims 28 dies.",
   "plugins.seo.ui.botVisitsPerDay": "Visites de bots per dia",

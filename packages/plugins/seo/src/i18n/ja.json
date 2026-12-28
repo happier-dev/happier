@@ -358,6 +358,7 @@
   "plugins.seo.ui.botsFromTraces": "アプリのリクエストトレースから集計しています。コンピューターに残っている分までさかのぼります。",
   "plugins.seo.ui.botsFromScript": "ページのスクリプトを実行するボットだけを数えています。ほとんどの AI クローラーは実行しないため、ここには含まれません。それらも見るには、アプリのリクエストトレースをコンピューターに保存してください。アプリのテレメトリ設定で「リクエストとクエリ」をオンにします。",
   "plugins.seo.ui.openTelemetry": "テレメトリを開く",
+  "plugins.seo.ui.requestTracesAreOff": "リクエストのトレースはオフです",
   "plugins.seo.ui.noBotsInTraces": "過去 28 日間のリクエストトレースにボットはありません。",
   "plugins.seo.ui.noBotsRanScript": "過去 28 日間にページのスクリプトを実行したボットはありません。",
   "plugins.seo.ui.botVisitsPerDay": "1 日ごとのボットの訪問",

@@ -358,6 +358,7 @@
   "plugins.seo.ui.botsFromTraces": "Policzone na podstawie śladów żądań aplikacji, tak daleko wstecz, jak przechowuje je komputer.",
   "plugins.seo.ui.botsFromScript": "Liczone są tylko boty, które uruchamiają skrypt strony. Większość robotów AI tego nie robi, więc tutaj ich brakuje. Aby zobaczyć także je, przechowuj ślady żądań aplikacji na komputerze: włącz „Żądania i zapytania” w jej ustawieniach telemetrii.",
   "plugins.seo.ui.openTelemetry": "Otwórz telemetrię",
+  "plugins.seo.ui.requestTracesAreOff": "Ślady żądań są wyłączone",
   "plugins.seo.ui.noBotsInTraces": "W śladach żądań z ostatnich 28 dni nie ma żadnego bota.",
   "plugins.seo.ui.noBotsRanScript": "W ciągu ostatnich 28 dni żaden bot nie uruchomił skryptu strony.",
   "plugins.seo.ui.botVisitsPerDay": "Wizyty botów dziennie",

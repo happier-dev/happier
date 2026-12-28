@@ -358,6 +358,7 @@
   "plugins.seo.ui.botsFromTraces": "Contados a partir dos traces de requisições do app, até onde o computador os guarda.",
   "plugins.seo.ui.botsFromScript": "Só são contados os bots que executam o script da página. A maioria dos rastreadores de IA não faz isso, então eles faltam aqui. Para vê-los também, guarde os traces de requisições do app em um computador: ative “Requisições e consultas” nas configurações de telemetria.",
   "plugins.seo.ui.openTelemetry": "Abrir Telemetria",
+  "plugins.seo.ui.requestTracesAreOff": "Os traces de requisições estão desativados",
   "plugins.seo.ui.noBotsInTraces": "Nenhum bot nos traces de requisições dos últimos 28 dias.",
   "plugins.seo.ui.noBotsRanScript": "Nenhum bot executou o script da página nos últimos 28 dias.",
   "plugins.seo.ui.botVisitsPerDay": "Visitas de bots por dia",

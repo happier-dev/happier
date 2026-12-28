@@ -221,6 +221,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         }).check(range())),
         result: projectZodProtocolSchema(z.strictObject({
             source: z.enum(['traces', 'script']),
+            requestTracesEnabled: z.optional(z.boolean()),
             rows: z.array(z.strictObject({ at: integer, family: text, purpose: text, count: positive })),
             hasMore: z.boolean(),
         })),

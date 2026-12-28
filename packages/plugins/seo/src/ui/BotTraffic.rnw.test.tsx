@@ -3,8 +3,19 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import {
+  TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1,
+  TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { SeoSiteBots } from './BotTraffic.js';
+import { SeoSiteReferrals } from './ReferralsSurface.js';
+import { FATHOM } from './fixtures.testSupport.js';
+import {
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+  DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { mountSeo, type MountedSeo } from './mount.test-support.js';
 
 const DAY = 86_400_000;
@@ -20,21 +31,31 @@ afterEach(async () => {
   mounted = undefined;
 });
 
-type Page = Readonly<{ source: 'traces' | 'script'; rows: readonly ReturnType<typeof row>[]; hasMore: boolean }>;
+type Page = Readonly<{ requestTracesEnabled?: boolean; source: 'traces' | 'script'; rows: readonly ReturnType<typeof row>[]; hasMore: boolean }>;
 
-/** The Home's Actions answer at the host boundary; `read` gives each page of the bot read. */
-async function mountBots(read: (offset: number) => Page, openDeployment = vi.fn(async () => {})) {
+const collectorAction = parseQualifiedPluginActionId(TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1)!;
+const referralChannelsAction = parseQualifiedPluginActionId(TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1)!;
+
+/** Home and Collector Actions answer at the host boundary. */
+async function mountBots(read: (offset: number) => Page, source: Page['source'] = 'traces') {
+  const openDeployment = vi.fn(async () => {});
   const inputs: unknown[] = [];
   mounted = await mountSeo(() => <SeoSiteBots address={address} since={SINCE} until={UNTIL} />, {
     openDeployment,
     executeAction: async ({ action, input }: { action: unknown; input?: unknown }) => {
-      if (action === 'deployments.environments.get')
-        return { ok: true, environment: { telemetryPlacement: 'hosted' } } as JsonValue;
-      if (action !== 'deployments.environments.analytics.query') throw new PluginError({ code: 'unexpected_action' });
-      const query = input as { operation: string; input: { offset: number } };
-      expect(query.operation).toBe('botTraffic');
-      inputs.push(query.input);
-      return { ok: true, result: read(query.input.offset) } as unknown as JsonValue;
+      if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) return {
+        ok: true, environment: source === 'script' ? { telemetryPlacement: 'hosted' } : { telemetryMachineId: 'collector' },
+      };
+      if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
+        const query = input as { operation: string; input: { offset: number } };
+        expect(query.operation).toBe('botTraffic');
+        inputs.push(query.input);
+        return { ok: true, result: read(query.input.offset) } as unknown as JsonValue;
+      }
+      expect(action).toEqual(collectorAction);
+      const query = input as { offset: number };
+      inputs.push(query);
+      return read(query.offset) as unknown as JsonValue;
     },
   });
   return { page: mounted, inputs, openDeployment };
@@ -43,6 +64,50 @@ async function mountBots(read: (offset: number) => Page, openDeployment = vi.fn(
 const group = (page: MountedSeo, id: string) => page.byTestId(`seo-bots-${id}`)?.textContent;
 
 describe('Bots that visited', () => {
+  it('offers Telemetry when the linked App has no recorder or referral analytics', async () => {
+    const openDeployment = vi.fn(async () => {});
+    const site = { ...FATHOM, ...address };
+    const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
+      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      openDeployment,
+      executeAction: async ({ action }) => {
+        if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
+          return { ok: true, environment: { telemetryMachineId: null } };
+        throw new PluginError({ code: 'unexpected_action' });
+      },
+    });
+    await vi.waitFor(() => expect(page.text()).toContain('Request traces are off'));
+    expect(page.text()).not.toContain('No bot is in the request traces');
+    await page.pressByName('Open Telemetry');
+    expect(openDeployment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request: { ...address, tab: 'telemetry' } }));
+  });
+
+  it('shows Collector traces when product events are turned off', async () => {
+    const site = { ...FATHOM, ...address };
+    const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
+      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      executeAction: async ({ action }) => {
+        if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
+          return { ok: true, environment: { telemetryMachineId: 'collector' } };
+        if ((action as { localId?: string }).localId === referralChannelsAction.localId)
+          throw new PluginError({ code: 'events_disabled' });
+        expect(action).toEqual(collectorAction);
+        return { source: 'traces', requestTracesEnabled: true, rows: [row(TODAY - DAY, 'gptbot', 'training', 1)], hasMore: false };
+      },
+    });
+    await vi.waitFor(() => expect(group(page, 'ai')).toContain('GPTBot'));
+    expect(page.text()).toContain("Happier Analytics isn't on this site");
+  });
+
+  it.each([true, false])('shows one saved GPTBot visit when request traces enabled is %s', async requestTracesEnabled => {
+    const { page } = await mountBots(() => ({
+      source: 'traces', requestTracesEnabled, hasMore: false, rows: [row(TODAY, 'gptbot', 'training', 1)],
+    }));
+    await vi.waitFor(() => expect(group(page, 'ai')).toContain('GPTBot'));
+    expect(group(page, 'ai')).toContain('1requests');
+    expect(page.text()).not.toContain('Request traces are off');
+  });
+
   it('groups request traces by AI and search, most frequent bot first, across every page of the read', async () => {
     const { page, inputs } = await mountBots(offset => offset === 0 ? {
       source: 'traces', hasMore: true, rows: [
@@ -79,7 +144,7 @@ describe('Bots that visited', () => {
   it('says that most AI crawlers are missing when only the page script counts, and opens Telemetry to see them', async () => {
     const { page, openDeployment } = await mountBots(() => ({
       source: 'script', hasMore: false, rows: [row(TODAY, 'googlebot', 'traditional_search', 9)],
-    }));
+    }), 'script');
     await vi.waitFor(() => expect(group(page, 'search')).toContain('9page views'));
     expect(group(page, 'ai')).toContain('None seen in these 28 days.');
     expect(page.byTestId('seo-bots-source')?.textContent).toContain('Most AI crawlers don\'t, so they are missing here.');
@@ -88,10 +153,13 @@ describe('Bots that visited', () => {
   });
 
   it.each([
-    ['traces', 'No bot is in the request traces of the last 28 days.'],
-    ['script', "No bot ran the page's script in the last 28 days."],
-  ] as const)('says in words that no bot came when %s hold none, without an empty chart', async (source, line) => {
-    const { page } = await mountBots(() => ({ source, rows: [], hasMore: false }));
+    ['traces', true, 'No bot is in the request traces of the last 28 days.'],
+    ['traces', undefined, 'No bot is in the request traces of the last 28 days.'],
+    ['script', undefined, "No bot ran the page's script in the last 28 days."],
+  ] as const)('explains an empty %s result with recording set to %s', async (source, requestTracesEnabled, line) => {
+    const { page } = await mountBots(() => ({
+      source, rows: [], hasMore: false, ...(requestTracesEnabled === undefined ? {} : { requestTracesEnabled }),
+    }), source);
     await vi.waitFor(() => expect(page.text()).toContain(line));
     expect(page.byTestId('seo-bots-chart')).toBeNull();
     expect(page.byTestId('seo-bots-source')).not.toBeNull();

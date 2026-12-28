@@ -358,6 +358,7 @@
   "plugins.seo.ui.botsFromTraces": "Comptés d’après les traces de requêtes de l’app, aussi loin que l’ordinateur les conserve.",
   "plugins.seo.ui.botsFromScript": "Seuls les robots qui exécutent le script de la page sont comptés. La plupart des robots d’IA ne le font pas et manquent donc ici. Pour les voir aussi, conservez les traces de requêtes de l’app sur un ordinateur : activez « Requêtes et appels » dans ses réglages de télémétrie.",
   "plugins.seo.ui.openTelemetry": "Ouvrir la télémétrie",
+  "plugins.seo.ui.requestTracesAreOff": "Les traces de requêtes sont désactivées",
   "plugins.seo.ui.noBotsInTraces": "Aucun robot dans les traces de requêtes des 28 derniers jours.",
   "plugins.seo.ui.noBotsRanScript": "Aucun robot n’a exécuté le script de la page ces 28 derniers jours.",
   "plugins.seo.ui.botVisitsPerDay": "Visites de robots par jour",

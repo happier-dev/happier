@@ -26,7 +26,8 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { SeoCountryChoices, SeoDeployComparisonReport } from '../gsc.js';
-import type { Site } from '../sites.js';
+import type { Site, TriggerKind } from '../sites.js';
+import { matchesSiteTriggerPlacement } from '../siteTriggerPlacement.js';
 import { bingServiceRef, gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import {
   auditIssues,
@@ -234,7 +235,13 @@ export function SeoSiteSurface(
     cloud && accountEncryptionMode === 'e2ee' ? crawlsFromHome?.items : undefined);
   const deployVersion = (deploymentId: string | null, commitSha: string | null) =>
     (deploymentId ? deployLabels?.[deploymentId]?.version : undefined) ?? shortSha(commitSha);
-  const dailyAutomationId = site?.syncGscDaily ? site.workflowTriggers?.daily?.automationId : undefined;
+  const savedTrigger = (kind: TriggerKind) => {
+    const ref = site?.workflowTriggers?.[kind];
+    if (site && ref && placement.read.kind === 'ready' &&
+      matchesSiteTriggerPlacement(site, kind, ref, cloud ? 'cloud' : 'machine')) return ref;
+    return undefined;
+  };
+  const dailyAutomationId = savedTrigger('daily')?.automationId;
   const [dailySync] = useSeoRead(
     dailyAutomationId ? signal => hostApi.executeAction('workflow.run.summaries', { automationIds: [dailyAutomationId] }, { signal }) : null,
     [hostApi, dailyAutomationId, homeRevision],
@@ -483,7 +490,7 @@ export function SeoSiteSurface(
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
-        crawlsAfterDeploy: Boolean(site.environmentId && site.crawlAfterDeploy),
+        crawlsAfterDeploy: Boolean(site.environmentId && savedTrigger('deploy')),
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
         healthLine: latest ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
           time: inSentence(formatMoment(latest.startedAt, now, words), words.locale), pages: pagesText(latest.pagesTotal, words) })

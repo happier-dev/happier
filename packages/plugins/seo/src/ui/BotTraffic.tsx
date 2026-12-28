@@ -127,7 +127,7 @@ function BotVisits(props: Readonly<{
   const words = useSeoWords();
   const { text, locale } = words;
   const theme = usePluginTheme();
-  const { since, until, traffic: { source, rows } } = props;
+  const { since, until, traffic: { source, rows, requestTracesEnabled } } = props;
   const groups = React.useMemo(() => botGroups(rows), [rows]);
   const titles: Readonly<Record<BotGroupId, string>> = {
     ai: text('plugins.seo.ui.aiAssistantsAndCrawlers', 'AI assistants and crawlers'),
@@ -149,18 +149,20 @@ function BotVisits(props: Readonly<{
   const last = days.length - 1;
   // A request trace is one request; the script reports page views.
   const unit = source === 'traces' ? text('plugins.seo.ui.requests', 'requests') : text('plugins.seo.ui.pageViews', 'page views');
+  const tracesOff = source === 'traces' && requestTracesEnabled === false && rows.length === 0;
+  const sourceDescription = tracesOff ? text('plugins.seo.ui.requestTracesAreOff', 'Request traces are off')
+    : source === 'traces' ? text('plugins.seo.ui.botsFromTraces', "Counted from the app's request traces, as far back as the computer keeps them.")
+    : text('plugins.seo.ui.botsFromScript', "Only bots that run the page's script are counted. Most AI crawlers don't, so they are missing here. To see them too, keep the app's request traces on a computer: turn on Requests and queries in its Telemetry settings.");
   return (
     <Stack gap="medium" style={{ ...SECTION_INSET, paddingVertical: theme.spacing.medium }}>
       <Stack gap="small" align="flex-start" testID="seo-bots-source">
-        <Text variant="meta" tone="secondary" value={source === 'traces'
-          ? text('plugins.seo.ui.botsFromTraces', "Counted from the app's request traces, as far back as the computer keeps them.")
-          : text('plugins.seo.ui.botsFromScript', "Only bots that run the page's script are counted. Most AI crawlers don't, so they are missing here. To see them too, keep the app's request traces on a computer: turn on Requests and queries in its Telemetry settings.")} />
-        {source === 'script' && props.onOpenTelemetry ? (
+        <Text variant={tracesOff ? 'body' : 'meta'} tone={tracesOff ? 'neutral' : 'secondary'} value={sourceDescription} />
+        {(source === 'script' || tracesOff) && props.onOpenTelemetry ? (
           <Button title={text('plugins.seo.ui.openTelemetry', 'Open Telemetry')} variant="secondary" size="small" onPress={props.onOpenTelemetry} />
         ) : null}
         {props.openError ? <Action.Failure execution={props.openError} /> : null}
       </Stack>
-      {series.length === 0 ? (
+      {tracesOff ? null : series.length === 0 ? (
         <Text value={source === 'traces'
           ? text('plugins.seo.ui.noBotsInTraces', 'No bot is in the request traces of the last 28 days.')
           : text('plugins.seo.ui.noBotsRanScript', "No bot ran the page's script in the last 28 days.")} />

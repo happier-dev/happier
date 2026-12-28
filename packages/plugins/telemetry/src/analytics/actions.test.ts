@@ -82,8 +82,20 @@ it('reads UTC pages of bot entry spans through the authorized collector Action',
             method: 'POST', headers: { 'content-type': 'application/json', 'x-fixture-partition': environment },
             body: JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans }] }] }),
         });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { deploymentDatabases, storage } });
+        const input = { serverId: 'home', environmentId: 'shop', since: midnight - 2, until: midnight + 1, limit: 2 };
+        const requester = { requesterAccount: { accountId: 'team-member' }, surface: 'agent' as const,
+            agentCaller: true, authority: 'account_automation' as const, sessionId: 'agent',
+            chosenMachine: { machineId: 'collector', installationId: 'installation' } };
+        const botTraffic = () => host.invokeAction('events/bot-traffic', input, requester);
+        expect(await botTraffic()).toEqual({ source: 'traces', rows: [], hasMore: false, requestTracesEnabled: true });
+        expect((await post([span(1, midnight - 1)], 'shop')).status).toBe(200);
+        expect(await botTraffic()).toEqual({ source: 'traces', rows: [
+            { at: midnight - 86_400_000, family: 'gptbot', purpose: 'training', count: 1 },
+        ], hasMore: false, requestTracesEnabled: true });
         expect((await post([
-            span(1, midnight - 1), span(2, midnight - 1, 'GPTBot/1.0', 1),
+            span(2, midnight - 1, 'GPTBot/1.0', 1),
             span(3, midnight - 2, 'GPTBot/1.0', 20), span(4, midnight, 'Googlebot/1.0'),
             span(5, midnight), span(6, midnight), span(7, midnight, 'HTTPClient/1.0'),
             span(8, midnight - 3, 'HTTPClient/1.0'), span(9, midnight, 'GPTBot/1.0', 8),
@@ -96,18 +108,12 @@ it('reads UTC pages of bot entry spans through the authorized collector Action',
             [partition, `span:${traceId}:${spanId(5)}`])).changes).toBe(1);
         expect((await fixture.db.execute('UPDATE captureDetails SET body=? WHERE worktree=? AND id=?',
             [JSON.stringify({ truncated: true, preview: '{"span":{"clientType":"bot"' }), partition, `span:${traceId}:${spanId(6)}`])).changes).toBe(1);
-        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
-            services: { deploymentDatabases, storage } });
-        const input = { serverId: 'home', environmentId: 'shop', since: midnight - 2, until: midnight + 1, limit: 2 };
-        const requester = { requesterAccount: { accountId: 'team-member' }, surface: 'agent' as const,
-            agentCaller: true, authority: 'account_automation' as const, sessionId: 'agent',
-            chosenMachine: { machineId: 'collector', installationId: 'installation' } };
-        expect(await host.invokeAction('events/bot-traffic', input, requester)).toEqual({ source: 'traces', rows: [
+        expect(await botTraffic()).toEqual({ source: 'traces', requestTracesEnabled: true, rows: [
             { at: midnight - 86_400_000, family: 'gptbot', purpose: 'training', count: 2 },
             { at: midnight, family: 'googlebot', purpose: 'traditional_search', count: 1 },
         ], hasMore: true });
         expect(await host.invokeAction('events/bot-traffic', { ...input, offset: 2 }, requester)).toEqual({
-            source: 'traces', rows: [{ at: midnight, family: 'oai-searchbot', purpose: 'ai_search', count: 1 }], hasMore: false,
+            source: 'traces', requestTracesEnabled: true, rows: [{ at: midnight, family: 'oai-searchbot', purpose: 'ai_search', count: 1 }], hasMore: false,
         });
         await expect(host.invokeAction('events/bot-traffic', { ...input, environmentId: 'other' }, requester))
             .rejects.toMatchObject({ code: 'source_access_denied' });

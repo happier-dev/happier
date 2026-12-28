@@ -129,6 +129,23 @@ function changeResearchField(label: string, value: string) {
 }
 
 describe('the site surface', () => {
+  it.each([undefined, 'cloud', 'machine'] as const)('only promises a deploy crawl with a saved schedule on this placement (%s)', async placementKind => {
+    const site = { ...SITES[0]!, crawlAfterDeploy: true, ...(placementKind ? {
+      workflowTriggers: { deploy: { automationId: 'deploy-crawl', triggerId: 'deploy', placementKind } },
+    } : {}) };
+    const boundary = handlers(false, []);
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction: async call => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
+      if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+        placement: { revision: 1, placement: { kind: 'machine', machineId: site.homeMachineId } },
+      });
+      return boundary.executeAction(call);
+    } }, { siteId: site.id });
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-crawls')).not.toBeNull());
+    expect(mounted.byTestId('seo-crawls')?.textContent?.includes('Each deploy starts a crawl.')).toBe(placementKind === 'machine');
+  });
+
   it.each(['cloud', 'machine'] as const)('shows a failed daily Search Console run on the %s beside the last available data, and clears it after recovery', async placementKind => {
     const site = { ...SITES[0]!, syncGscDaily: true,
       workflowTriggers: { daily: { automationId: 'auto-daily', triggerId: 'daily', placementKind } } };
@@ -142,7 +159,9 @@ describe('the site surface', () => {
         } }], remainingAutomationIds: [] });
       }
       const localId = (call.action as { localId?: string }).localId;
-      if (localId === SEO_ACTION_IDS.sitePlacement && placementKind === 'cloud') return json({ placement: { revision: 1, placement: { kind: 'cloud' } } });
+      if (localId === SEO_ACTION_IDS.sitePlacement)
+        return json({ placement: placementKind === 'cloud' ? { revision: 1, placement: { kind: 'cloud' } } : null,
+          rebindPending: false });
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
       return boundary.executeAction(call);
     };

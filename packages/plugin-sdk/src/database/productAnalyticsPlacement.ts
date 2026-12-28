@@ -70,7 +70,11 @@ export function deploymentProductAnalyticsReader(
     let placement: ReturnType<typeof resolvePlacement> | undefined;
     return async (query: Query): Promise<unknown> => {
         const source = await (placement ??= resolvePlacement());
-        if (source.kind === 'disabled') throw new PluginError({ code: 'events_disabled' });
+        if (source.kind === 'disabled') {
+            if (query.operation === 'botTraffic')
+                return { source: 'traces', requestTracesEnabled: false, rows: [], hasMore: false };
+            throw new PluginError({ code: 'events_disabled' });
+        }
         if (source.kind === 'hosted') {
             // The canonical Action already admits botTraffic while its generated SDK DTO is refreshed.
             const input = query as PluginActionInputById[typeof hostedAnalytics];

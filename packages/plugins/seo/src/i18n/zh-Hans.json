@@ -358,6 +358,7 @@
   "plugins.seo.ui.botsFromTraces": "根据应用的请求追踪统计，最早可追溯到电脑保留的记录。",
   "plugins.seo.ui.botsFromScript": "只统计会运行页面脚本的机器人。大多数 AI 爬虫不会运行，因此这里没有它们。若也想看到它们，请将应用的请求追踪保存在电脑上：在应用的遥测设置中开启“请求和查询”。",
   "plugins.seo.ui.openTelemetry": "打开遥测",
+  "plugins.seo.ui.requestTracesAreOff": "请求追踪已关闭",
   "plugins.seo.ui.noBotsInTraces": "过去 28 天的请求追踪中没有机器人。",
   "plugins.seo.ui.noBotsRanScript": "过去 28 天没有机器人运行页面脚本。",
   "plugins.seo.ui.botVisitsPerDay": "每日机器人访问",

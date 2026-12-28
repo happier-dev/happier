@@ -118,7 +118,9 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                 const { partition } = await admit(input, context, TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1);
                 const lease = await localCaptureBackground.acquireRuntime(context);
                 try {
-                    return await readCapturedBotTraffic(await lease.openStorage(), { ...input, partition, signal: context.signal });
+                    // Admission requires this App to be assigned to this Collector.
+                    const page = await readCapturedBotTraffic(await lease.openStorage(), { ...input, partition, signal: context.signal });
+                    return { ...page, requestTracesEnabled: true };
                 } finally {
                     await lease.release();
                 }

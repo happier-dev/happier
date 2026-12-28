@@ -119,6 +119,8 @@ export function SeoSiteReferrals(
   }, [revision, retryChannels]);
   const analyticsMissing = environmentId === null ||
     (channelRead.kind === 'failed' && unavailableAnalytics.has(channelRead.code));
+  // A Collector can keep request traces with product events turned off.
+  const showBots = channelRead.kind === 'ready' || (channelRead.kind === 'failed' && channelRead.code === 'events_disabled');
   const hasTaggedPost = channelRead.kind === 'ready' && channelRead.value.posts?.some(post => post.targetKey !== null) === true;
   const [socialRead] = useSeoRead(
     hasTaggedPost ? signal => readSocialAvailability(host, signal) : null,
@@ -208,7 +210,7 @@ export function SeoSiteReferrals(
       onChooseGoal={channelRead.kind === 'ready' ? props.onChooseGoal : undefined}
       onOpenPost={openPost}
       onAddAnalytics={addAnalytics}
-      bots={environmentId && channelRead.kind === 'ready' ? (
+      bots={environmentId && showBots ? (
         <SeoSiteBots key={`${site.serverId}:${environmentId}`} address={{ serverId: site.serverId, environmentId }} since={since} until={until} />
       ) : null}
     />

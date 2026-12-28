@@ -14252,6 +14252,11 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the bot traffic result can report `requestTracesEnabled`.
+SEO keeps the previous wording when an older Collector omits the field.
+Earlier strict development readers need matching source to accept the field.
+The hosted script continues to report its existing source and page-view counts.
+
 In unreleased 0.3, the Machine maintenance write accepts individual fields.
 An omitted window or grant keeps its current stored value. A null window
 removes the schedule. Older Apps can continue to send the full policy.

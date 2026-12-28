@@ -8,6 +8,8 @@ import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { deleteSiteHistory } from './database.js';
+import { matchesSiteTriggerPlacement } from './siteTriggerPlacement.js';
+export { matchesSiteTriggerPlacement, wantsTrigger } from './siteTriggerPlacement.js';
 import { defineProtocolArray } from '@happier-dev/plugin-sdk/protocol';
 
 export const SITE_PAGE_LIMIT = 500;
@@ -217,19 +219,9 @@ export const triggerKinds: readonly TriggerKind[] = ['deploy', 'daily'];
 type TriggerRef = ReturnType<typeof triggerRef.parse>;
 export type SiteTriggers = Partial<Record<TriggerKind, TriggerRef>>;
 
-export function wantsTrigger(site: Site, kind: TriggerKind) {
-    return kind === 'deploy' ? site.crawlAfterDeploy : site.syncGscDaily;
-}
-
 export function requireCloudDailySyncSecret(site: Site): NonNullable<Site['cloudGscSecret']> {
     if (!site.cloudGscSecret) throw new PluginError({ code: 'cloud_credential_missing' });
     return site.cloudGscSecret;
-}
-
-export function matchesSiteTriggerPlacement(site: Site, kind: TriggerKind, ref: TriggerRef | undefined,
-    placementKind: 'cloud' | 'machine'): boolean {
-    if (!wantsTrigger(site, kind)) return ref === undefined;
-    return ref !== undefined && (ref.placementKind ?? 'machine') === placementKind;
 }
 
 export function siteTriggersNeedRebinding(site: Site, placementKind: 'cloud' | 'machine'): boolean {

@@ -358,6 +358,7 @@
   "plugins.seo.ui.botsFromTraces": "Counted from the app's request traces, as far back as the computer keeps them.",
   "plugins.seo.ui.botsFromScript": "Only bots that run the page's script are counted. Most AI crawlers don't, so they are missing here. To see them too, keep the app's request traces on a computer: turn on Requests and queries in its Telemetry settings.",
   "plugins.seo.ui.openTelemetry": "Open Telemetry",
+  "plugins.seo.ui.requestTracesAreOff": "Request traces are off",
   "plugins.seo.ui.noBotsInTraces": "No bot is in the request traces of the last 28 days.",
   "plugins.seo.ui.noBotsRanScript": "No bot ran the page's script in the last 28 days.",
   "plugins.seo.ui.botVisitsPerDay": "Bot visits per day",
