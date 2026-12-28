@@ -702,8 +702,20 @@ describe('ArtifactEditor', () => {
         const screens: Awaited<ReturnType<typeof renderScreen>>[] = [];
         try {
             const first = await renderScreen(host('first-artifact', true));
+            screens.push(first);
+            const unloadWasPrevented = () => {
+                const event: UnloadEvent = { preventDefault: vi.fn() };
+                for (const handler of unloadHandlers) handler(event);
+                return event.returnValue === '';
+            };
+            expect(unloadWasPrevented()).toBe(false);
+            editorBoundary.pendingValue = 'Pasted rich text';
+            expect(unloadWasPrevented()).toBe(true);
+            editorBoundary.pendingValue = '';
+            expect(unloadWasPrevented()).toBe(false);
+            editorBoundary.pendingValue = null;
             const second = await renderScreen(host('second-artifact', false));
-            screens.push(first, second);
+            screens.push(second);
             await act(async () => {
                 changeTextTestInstance(first.findHostByTestId('artifact-editor:body:source'), 'First draft');
                 changeTextTestInstance(second.findHostByTestId('artifact-editor:body:source'), 'Second draft');

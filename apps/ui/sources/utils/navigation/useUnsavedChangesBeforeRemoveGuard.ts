@@ -29,6 +29,8 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
     canLeaveHistoryWithoutDiscard?: () => boolean;
     /** Flush an editor-owned pending value before the dirty decision is read. */
     prepareGuard?: () => void | Promise<void>;
+    /** Read pending editor state synchronously when the browser is about to leave. */
+    readDirtyOnUnload?: () => boolean;
     /** Install the remove interceptor even before React draft state is dirty. */
     interceptWhenClean?: boolean;
     onContinue: (action: unknown) => void;
@@ -46,6 +48,7 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
         onHistoryLeave,
         canLeaveHistoryWithoutDiscard,
         prepareGuard,
+        readDirtyOnUnload,
         interceptWhenClean,
         onContinue,
         tag,
@@ -135,9 +138,9 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
     }, [onContinue, pendingContinuation]);
 
     React.useEffect(() => {
-        if (!enabled || ignoreRef?.current || !isDirty) return;
-        return installPageUnloadGuard(() => !ignoreRef?.current && isDirtyRef.current);
-    }, [enabled, ignoreRef, isDirty, isDirtyRef]);
+        if (!enabled || ignoreRef?.current || (!isDirty && !readDirtyOnUnload)) return;
+        return installPageUnloadGuard(() => !ignoreRef?.current && (readDirtyOnUnload?.() ?? isDirtyRef.current));
+    }, [enabled, ignoreRef, isDirty, isDirtyRef, readDirtyOnUnload]);
 
     return React.useCallback((continueExit: () => void = () => {}) => runUnsavedChangesGuard(guard, continueExit), [guard]);
 }

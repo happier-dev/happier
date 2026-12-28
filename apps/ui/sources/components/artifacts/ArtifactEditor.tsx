@@ -175,10 +175,12 @@ export function ArtifactEditor(props: Readonly<{
     }, [applyAgentEdit, mountedBase, offeredEdit, receiptLines, receiptState]);
     usePublishCurrentUiContext(mountedContext);
     const ignoreRef = React.useRef(false);
+    const readDirty = React.useCallback(() =>
+        draftChanged(titleRef.current, editorRef.current?.getValue() ?? bodyRef.current), [draftChanged]);
     const prepareGuard = React.useCallback(async () => {
         await editorRef.current?.flushPendingChange();
-        isDirtyRef.current = draftChanged(title, editorRef.current?.getValue() ?? bodyRef.current);
-    }, [draftChanged, title]);
+        isDirtyRef.current = readDirty();
+    }, [readDirty]);
 
     const save = React.useCallback(async () => {
         if (savingRef.current) return false;
@@ -250,7 +252,7 @@ export function ArtifactEditor(props: Readonly<{
         if (action && typeof dispatch === 'function') dispatch(action);
         else leave();
     }, [leave, navigation]);
-    useUnsavedChangesBeforeRemoveGuard({ ...guard, ignoreRef, isDirty: changed, interceptWhenClean: true,
+    useUnsavedChangesBeforeRemoveGuard({ ...guard, ignoreRef, isDirty: changed, readDirtyOnUnload: readDirty, interceptWhenClean: true,
         enabled: mode !== 'edit' || typeof opening?.body !== 'object' || opening.body === null,
         onContinue: continueNavigation });
     const cancel = React.useCallback(async () => { await runUnsavedChangesGuard(guard, leave); }, [guard, leave]);
