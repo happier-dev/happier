@@ -1,5 +1,6 @@
 import { readProviderEventText, readProviderUserMessageClientId, readProviderUserMessageContent } from '../wire/fields.js';
 import { projectCodexAppServerToolEventsFromNotification } from './toolEvents.js';
+import { isCodexHarnessUserRecord } from '../../../rollout/projection/harnessRecord.js';
 import type { CodexProjectedRolloutEvent } from '../../../rollout/projection/messages.js';
 
 /**
@@ -11,8 +12,10 @@ import type { CodexProjectedRolloutEvent } from '../../../rollout/projection/mes
 export function projectCodexNativeHistoryItem(item: Readonly<Record<string, unknown>>): CodexProjectedRolloutEvent[] | null {
   if (item.type === 'userMessage') {
     const content = readProviderUserMessageContent({ item });
+    if (!content) return null;
+    if (!content.nativeContent && isCodexHarnessUserRecord(content.text)) return [];
     const clientId = readProviderUserMessageClientId({ item });
-    return content ? [{ type: 'user-text', ...content, ...(clientId ? { clientId } : {}) }] : null;
+    return [{ type: 'user-text', ...content, ...(clientId ? { clientId } : {}) }];
   }
   if (item.type === 'agentMessage') {
     const text = readProviderEventText({ item }, ['text', 'message']);

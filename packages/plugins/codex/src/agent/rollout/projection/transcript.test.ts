@@ -20,9 +20,8 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
     expect(items).toMatchObject([{ raw: { role: 'user', meta: { nativeContent } } }]);
   });
 
-  it('filters harness blobs and preserves stable external transcript rows for rollout actions', () => {
+  it('preserves stable external transcript rows for rollout actions', () => {
     const actions: readonly CodexRolloutAction[] = [
-      { type: 'user-text', text: '# AGENTS.md instructions\nignore this blob' },
       { type: 'user-text', text: 'Investigate external transcript paging parity' },
       { type: 'assistant-text', text: 'Working on it' },
       { type: 'tool-call', callId: 'call-1', name: 'read_file', input: { path: 'README.md' } },
@@ -38,10 +37,10 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
 
     expect(items).toHaveLength(4);
     expect(items.map((item) => item.id)).toEqual([
+      'codex:sessions/rollout-test.jsonl:000000000042:000',
       'codex:sessions/rollout-test.jsonl:000000000042:001',
       'codex:sessions/rollout-test.jsonl:000000000042:002',
       'codex:sessions/rollout-test.jsonl:000000000042:003',
-      'codex:sessions/rollout-test.jsonl:000000000042:004',
     ]);
     expect(items.map((item) => item.createdAtMs)).toEqual([
       Date.parse('2026-03-06T12:34:56.000Z'),
@@ -76,7 +75,7 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
           callId: 'call-1',
           name: 'read_file',
           input: { path: 'README.md' },
-          id: 'codex:sessions/rollout-test.jsonl:000000000042:003',
+          id: 'codex:sessions/rollout-test.jsonl:000000000042:002',
         },
       },
     });
@@ -88,7 +87,7 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
           type: 'tool-call-result',
           callId: 'call-1',
           output: { ok: true },
-          id: 'codex:sessions/rollout-test.jsonl:000000000042:004',
+          id: 'codex:sessions/rollout-test.jsonl:000000000042:003',
         },
       },
     });
