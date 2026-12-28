@@ -11329,6 +11329,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           summaryPassed: ({ count }: { count: number }) => `пропустили: ${count}`,
           summaryFailed: ({ count }: { count: number }) => `не отправлено: ${count}`,
           summaryNotAnswered: ({ count }: { count: number }) => `не смогли ответить: ${count}`,
+          summaryNoAnswer: ({ count }: { count: number }) => `без ответа: ${count}`,
+          summaryCancelled: ({ count }: { count: number }) => `отменены: ${count}`,
           summaryUnsure: ({ count }: { count: number }) => `неясно: ${count}`,
           summarySent: ({ count }: { count: number }) => `отправлено: ${count}`,
           summaryWaiting: ({ count }: { count: number }) => `ожидают: ${count}`,

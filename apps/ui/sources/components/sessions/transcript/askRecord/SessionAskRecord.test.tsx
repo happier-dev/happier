@@ -55,7 +55,7 @@ async function activateHome(serverId: string) {
     publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://ask-record.test', generation: previousRuntime.generation + 1 });
 }
 
-function answerReplies(serverId: string, outcomes: Readonly<Record<string, 'answer' | 'pass' | 'cancelled'>>) {
+function answerReplies(serverId: string, outcomes: Readonly<Record<string, 'answer' | 'pass' | 'cancelled' | 'terminal_no_result'>>) {
     homes.answer(serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: input => ({ body: {
         results: SessionMessageReplyReadBatchRequestV1Schema.parse(input).requests.map(key => ({ ...key, reply: {
             v: 1, status: 'available', progress: { v: 1, mode: 'return', humanOrigin: { sessionId: 'source' },
@@ -169,6 +169,26 @@ describe('Ask record row', () => {
         expect(label(screen, 'session-ask-record-target-state:b')).toBe('Not sent');
         expect(screen.getTextContent()).toContain('1 answered · 1 passed · 1 not sent');
         await screen.unmount();
+    });
+
+    it('counts only a target that can still answer as waiting', async () => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const outcomes: Record<string, 'cancelled' | 'terminal_no_result' | 'pass'> = { a: 'cancelled', b: 'terminal_no_result' };
+        answerReplies(serverId, outcomes);
+        const message = composerEntry(serverId, { selector: 'siblings' }, [['a', accepted], ['b', accepted], ['c', accepted]]);
+        const view = () => <AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>;
+        const waiting = await renderScreen(view());
+        await flushHookEffects({ cycles: 20 });
+        expect(label(waiting, `session-ask-record-state:${message.id}`)).toBe('1 didn’t answer · 1 cancelled · 1 waiting');
+        await waiting.unmount();
+        outcomes.c = 'pass';
+        const settled = await renderScreen(view());
+        await flushHookEffects({ cycles: 20 });
+        expect(label(settled, `session-ask-record-state:${message.id}`)).toBe('1 passed · 1 didn’t answer · 1 cancelled');
+        await settled.unmount();
     });
 
     it('counts a target whose delivery is unknown as unsure in the summary, never as not delivered', async () => {

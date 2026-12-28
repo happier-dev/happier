@@ -158,36 +158,34 @@ function describeTargetState(
   }
 }
 
+/** Only a queued or held target still waits; every other status is final. */
+function isPendingTarget(target: SessionAskTargetChipTarget): boolean {
+  return target.status === 'queued' || target.status === 'held';
+}
+
 function summarize(
   targets: readonly SessionMessageInvocationTarget[],
   reply: 'none' | 'wait' | 'return',
 ): string {
-  const states = targets.map((target) => ({
-    target,
-    state: describeTargetState(target, reply),
-  }));
-  const count = (pick: (entry: (typeof states)[number]) => boolean) =>
-    states.filter(pick).length;
+  const count = (pick: (target: SessionMessageInvocationTarget) => boolean) =>
+    targets.filter(pick).length;
   const parts = [
     [
-      count((entry) => entry.target.status === 'answered'),
+      count((target) => target.status === 'answered'),
       'session.askRecord.summaryAnswered',
     ],
     [
-      count((entry) => entry.target.status === 'passed'),
+      count((target) => target.status === 'passed'),
       'session.askRecord.summaryPassed',
     ],
     // One word per chip state: a refusal, a request-bound failure and an unknown delivery are counted apart.
-    [count((entry) => entry.target.status === 'failed' && !entry.target.requestBound), 'session.askRecord.summaryFailed'],
-    [count((entry) => entry.target.status === 'failed' && entry.target.requestBound), 'session.askRecord.summaryNotAnswered'],
-    [count((entry) => entry.target.status === 'unknown'), 'session.askRecord.summaryUnsure'],
+    [count((target) => target.status === 'failed' && !target.requestBound), 'session.askRecord.summaryFailed'],
+    [count((target) => target.status === 'failed' && target.requestBound), 'session.askRecord.summaryNotAnswered'],
+    [count((target) => target.status === 'unknown'), 'session.askRecord.summaryUnsure'],
+    [count((target) => target.status === 'terminal_no_result'), 'session.askRecord.summaryNoAnswer'],
+    [count((target) => target.status === 'cancelled'), 'session.askRecord.summaryCancelled'],
     [
-      count(
-        (entry) =>
-          !entry.state.failed &&
-          entry.target.status !== 'answered' &&
-          entry.target.status !== 'passed',
-      ),
+      count(isPendingTarget),
       reply === 'none'
         ? 'session.askRecord.summarySent'
         : 'session.askRecord.summaryWaiting',
@@ -500,9 +498,7 @@ export function SessionAskRecordContent(
     ? {
         variant: 'neutral',
         // Waiting only while something still waits; a settled group with a failure is not a clock.
-        icon: targets.some(
-          (target) => target.status === 'queued' || target.status === 'held',
-        )
+        icon: targets.some(isPendingTarget)
           ? 'clock'
           : failedTargets.length > 0
             ? 'warning'

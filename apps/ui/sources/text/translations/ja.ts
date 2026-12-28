@@ -11095,6 +11095,8 @@ localTailscale: {
           summaryPassed: ({ count }: { count: number }) => `パス${count}件`,
           summaryFailed: ({ count }: { count: number }) => `未送信${count}件`,
           summaryNotAnswered: ({ count }: { count: number }) => `回答できず${count}件`,
+          summaryNoAnswer: ({ count }: { count: number }) => `回答なし${count}件`,
+          summaryCancelled: ({ count }: { count: number }) => `キャンセル${count}件`,
           summaryUnsure: ({ count }: { count: number }) => `送信不明${count}件`,
           summarySent: ({ count }: { count: number }) => `送信${count}件`,
           summaryWaiting: ({ count }: { count: number }) => `待機${count}件`,
