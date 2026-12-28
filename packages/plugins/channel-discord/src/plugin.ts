@@ -324,7 +324,6 @@ function createDiscordPlugin() {
       inputHints: { description: { key: 'plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications', fallback: 'Find the Discord channel Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
         fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectionId' } } },
           { path: 'query', title: { key: 'plugins.channelDiscord.text.channel', fallback: 'Channel' }, description: { key: 'plugins.channelDiscord.text.aChannelYourBotCanPostIn', fallback: 'A channel your bot can post in.' }, placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
-      hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
       run: setupDiscordNotificationDestination,
     },
     [DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID]: {

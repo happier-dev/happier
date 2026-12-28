@@ -1,5 +1,6 @@
 import {
   readConversationNotificationConnectionV1,
+  searchConversationNotificationDestinationsV1,
   ConversationNotificationDestinationSetupInputV1Schema,
   type ConversationNotificationDestinationSetupResultV1, type ConversationProviderConnectionInputV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -62,6 +63,7 @@ import {
   DISCORD_BOT_CREDENTIAL_PURPOSE,
   DISCORD_BOT_TOKEN_ENVIRONMENT_KEY,
   DISCORD_PLUGIN_ID,
+  DISCORD_CHANNEL_ACTION_IDS,
   readDiscordChannelEndpointId,
 } from './discordPluginConstants.js';
 import { createDiscordHomeConnectionKey, createDiscordHomeTransport, DISCORD_HOME_SHARED_ENDPOINT_INPUT_MODES, type DiscordHomeInstallation } from './homeConnection.js';
@@ -455,11 +457,6 @@ export async function testDiscordConnection(input: unknown, context: PluginInvoc
   });
 }
 
-export async function resolveDiscordEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
-  assertDiscordChannelsCoreCaller(context);
-  return resolveDiscordHostEndpoint(input, context);
-}
-
 export async function resolveDiscordPrincipal(input: unknown, context: PluginInvocationContext): Promise<ConversationPrincipalResolveResultV1> {
   assertDiscordChannelsCoreCaller(context);
   const request = ConversationPrincipalResolveInputV1Schema.parse(input);
@@ -486,8 +483,8 @@ export async function resolveDiscordPrincipal(input: unknown, context: PluginInv
   }] });
 }
 
-/** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function resolveDiscordHostEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
+export async function resolveDiscordEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
+  assertDiscordChannelsCoreCaller(context);
   const request = ConversationEndpointResolveInputV1Schema.parse(input);
   const ready = await readyConnection(context, request);
   if ('kind' in ready) return ready;
@@ -691,8 +688,6 @@ export async function setupDiscordNotificationDestination(input: unknown, contex
     return request.destination.newThread === undefined && (readDiscordChannelEndpointId(request.destination.endpoint.id) !== null)
       ? { kind: 'ready' } : { kind: 'unavailable', reason: 'notification_destination_unavailable' };
   }
-  const result = await resolveDiscordHostEndpoint({ ...connection, query: request.query }, context);
-  return result.kind === 'resolved'
-    ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
-    : { kind: 'unavailable', reason: result.reason };
+  return searchConversationNotificationDestinationsV1(connection,
+    { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_CHANNEL_ACTION_IDS.endpointResolve }, request.query, context);
 }

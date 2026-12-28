@@ -1,5 +1,6 @@
 import {
   readConversationNotificationConnectionV1,
+  searchConversationNotificationDestinationsV1,
   ConversationNotificationDestinationSetupInputV1Schema,
   type ConversationNotificationDestinationSetupResultV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -90,6 +91,7 @@ import {
   TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY,
   TELEGRAM_CHANNEL_PLUGIN_ID,
+  TELEGRAM_CHANNEL_ACTION_IDS,
   TELEGRAM_UPDATES_WEBHOOK_ID,
 } from './constants.js';
 
@@ -859,11 +861,6 @@ export async function testTelegramConnection(input: unknown, context: PluginInvo
 
 export async function resolveTelegramEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   assertTelegramChannelsCoreCaller(context);
-  return resolveTelegramHostEndpoint(input, context);
-}
-
-/** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function resolveTelegramHostEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   const request = ConversationEndpointResolveInputV1Schema.parse(input);
   const query = request.query.trim();
   const threadAddress = parseCanonicalTelegramThreadIdentity(query);
@@ -1222,8 +1219,6 @@ export async function setupTelegramNotificationDestination(input: unknown, conte
     return request.destination.newThread === undefined && (/^-?[0-9]+$/.test(request.destination.endpoint.id) || parseCanonicalTelegramThreadIdentity(request.destination.endpoint.id) !== null)
       ? { kind: 'ready' } : { kind: 'unavailable', reason: 'notification_destination_unavailable' };
   }
-  const result = await resolveTelegramHostEndpoint({ ...connection, query: request.query }, context);
-  return result.kind === 'resolved'
-    ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
-    : { kind: 'unavailable', reason: result.reason };
+  return searchConversationNotificationDestinationsV1(connection,
+    { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve }, request.query, context);
 }

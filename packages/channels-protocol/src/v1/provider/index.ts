@@ -217,4 +217,5 @@ export {
     CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
     createConversationNotificationDeliveryV1,
     readConversationNotificationConnectionV1,
+    searchConversationNotificationDestinationsV1,
 } from './notificationDelivery.js';

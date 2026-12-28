@@ -1,5 +1,6 @@
 import {
   readConversationNotificationConnectionV1,
+  searchConversationNotificationDestinationsV1,
   ConversationNotificationDestinationSetupInputV1Schema,
   type ConversationNotificationDestinationSetupResultV1, type ConversationProviderConnectionInputV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -24,7 +25,7 @@ import { createSlackApi, type SlackChannel, type SlackCredentials, type SlackIde
 import { createSlackMessagePayload, SLACK_MAX_MESSAGE_CODE_POINTS } from './slackDelivery.js';
 import { verifySlackSocketIdentity } from './slackSocketWorker.js';
 import {
-  SLACK_PLUGIN_ID, SLACK_CONNECTED_ACCOUNT_ID, SLACK_CREDENTIAL_PURPOSE,
+  SLACK_PLUGIN_ID, SLACK_CHANNEL_ACTION_IDS, SLACK_CONNECTED_ACCOUNT_ID, SLACK_CREDENTIAL_PURPOSE,
   SLACK_BOT_TOKEN_ENVIRONMENT_KEY, SLACK_APP_TOKEN_ENVIRONMENT_KEY,
   SLACK_EVENTS_WEBHOOK_ID,
   createSlackEndpointIdentity, createSlackPrincipalId, readSlackEndpointId, readSlackPrincipalId,
@@ -168,11 +169,6 @@ export async function testSlackConnection(input: unknown, context: PluginInvocat
 
 export async function resolveSlackEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   assertCore(context);
-  return resolveSlackHostEndpoint(input, context);
-}
-
-/** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function resolveSlackHostEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   const request = ConversationEndpointResolveInputV1Schema.parse(input);
   const ready = await readyConnection(context, request);
   if ('kind' in ready) return ready;
@@ -380,8 +376,6 @@ export async function setupSlackNotificationDestination(input: unknown, context:
     return request.destination.newThread === undefined && (readSlackEndpointId(request.destination.endpoint.id)?.teamId === config.teamId)
       ? { kind: 'ready' } : { kind: 'unavailable', reason: 'notification_destination_unavailable' };
   }
-  const result = await resolveSlackHostEndpoint({ ...connection, query: request.query }, context);
-  return result.kind === 'resolved'
-    ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
-    : { kind: 'unavailable', reason: result.reason };
+  return searchConversationNotificationDestinationsV1(connection,
+    { pluginId: SLACK_PLUGIN_ID, localId: SLACK_CHANNEL_ACTION_IDS.endpointResolve }, request.query, context);
 }

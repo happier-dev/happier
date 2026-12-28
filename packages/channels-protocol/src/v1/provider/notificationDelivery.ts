@@ -5,6 +5,8 @@ import { decodeBase64, defineProtocolArray, defineProtocolObject, defineProtocol
 
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1 } from '../bounds.js';
 import { encodeConversationAttachmentBytesV1 } from './attachments.js';
+import type { ConversationNotificationDestinationSetupResultV1 } from './notifications.js';
+import { ConversationEndpointResolveResultV1Schema } from './resolution.js';
 import {
     type ConversationProviderConnectionInputV1,
     ConversationProviderConnectionsSnapshotV1Schema,
@@ -52,6 +54,23 @@ export async function readConversationNotificationConnectionV1(
     })) return null;
     const { v, providerConnectionKey, providerConfigVersion, providerConfig, credentialRef } = current;
     return { v, connectionId, providerConnectionKey, providerConfigVersion, providerConfig, credentialRef };
+}
+
+/** The endpoint Action admits the credential on the selected Channels connection. */
+export async function searchConversationNotificationDestinationsV1(
+    connection: ConversationProviderConnectionInputV1,
+    endpointAction: Readonly<{ pluginId: string; localId: string }>,
+    query: string,
+    context: Pick<ConversationNotificationContextV1, 'signal' | 'services'>,
+): Promise<ConversationNotificationDestinationSetupResultV1> {
+    const executed = await context.services.actions.execute(
+        endpointAction, { ...connection, query }, { signal: context.signal },
+    );
+    if (isPluginActionApprovalRequestCreated(executed)) return { kind: 'unavailable', reason: 'approval_required' };
+    const result = ConversationEndpointResolveResultV1Schema.parse(executed);
+    return result.kind === 'resolved'
+        ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
+        : { kind: 'unavailable', reason: result.reason };
 }
 
 /** A notification invokes the same finite credential admission used by targeted transport Actions. */

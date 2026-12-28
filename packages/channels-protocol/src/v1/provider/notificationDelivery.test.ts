@@ -3,7 +3,29 @@ import { expect, it } from 'vitest';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 
 import { ConversationDeliveryInputV1Schema, type ConversationDeliveryInputV1, type ConversationDeliveryResultV1 } from './delivery.js';
-import { type ConversationNotificationContextV1, createConversationNotificationDeliveryV1 } from './notificationDelivery.js';
+import {
+    type ConversationNotificationContextV1,
+    createConversationNotificationDeliveryV1,
+    searchConversationNotificationDestinationsV1,
+} from './notificationDelivery.js';
+
+it('reports notification destination search as unavailable while endpoint approval is pending', async () => {
+    const endpointAction = { pluginId: 'example.chat', localId: 'resolve-endpoint' };
+    const context: Pick<ConversationNotificationContextV1, 'signal' | 'services'> = {
+        signal: new AbortController().signal,
+        services: { actions: { execute: async () => ({
+            kind: 'approval_request_created',
+            artifactId: 'approval-1',
+            actionId: 'example.chat/resolve-endpoint',
+        }) } },
+    };
+
+    await expect(searchConversationNotificationDestinationsV1({
+        v: 1, connectionId: 'connection-1', providerConnectionKey: 'example.chat:connection-1',
+        providerConfigVersion: 1, providerConfig: {},
+        credentialRef: { service: { pluginId: 'example.chat', localId: 'account' }, accountId: 'account-1' },
+    }, endpointAction, 'room', context)).resolves.toEqual({ kind: 'unavailable', reason: 'approval_required' });
+});
 
 it('reports a delivery that waits for an approval as not sent instead of failing to read the reply', async () => {
     const { sender } = createConversationNotificationDeliveryV1({

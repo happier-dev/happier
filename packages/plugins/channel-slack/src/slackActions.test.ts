@@ -7,6 +7,7 @@ import { assertConversationProviderContributionV1 } from '@happier-dev/channels-
 import { PLUGIN_MANIFEST, activate } from './manifest.js';
 import { setupSlackChannels, testSlackConnection, resolveSlackEndpoint, resolveSlackPrincipal, deliverSlackHostMessage, deliverSlackMessage, fetchSlackAttachments } from './slackActions.js';
 import * as slackActions from './slackActions.js';
+import { SLACK_CHANNEL_ACTION_IDS, SLACK_PLUGIN_ID } from './slackPluginConstants.js';
 
 const credentialRef = { service: { pluginId: 'happier.channel.slack', localId: 'slack-bot' }, accountId: 'slack-test' };
 const identity = { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Happier' };
@@ -54,8 +55,13 @@ describe('Slack provider Actions', () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
       const b = boundary();
-      const execute = vi.fn(async () => ({ [connection.connectionId]: { ...connection,
-        authorityEpoch: 1, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false } }));
+      const execute = vi.fn(async (action: { pluginId: string; localId: string }, input: unknown) => {
+        if (action.pluginId === SLACK_PLUGIN_ID && action.localId === SLACK_CHANNEL_ACTION_IDS.endpointResolve) {
+          return resolveSlackEndpoint(input, b.context);
+        }
+        return { [connection.connectionId]: { ...connection,
+          authorityEpoch: 1, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false } };
+      });
       const context = { ...b.context, caller: undefined,
         services: { ...b.context.services, actions: { execute } } as unknown as PluginInvocationContext['services'] };
       const destination = { connectionId: connection.connectionId,
