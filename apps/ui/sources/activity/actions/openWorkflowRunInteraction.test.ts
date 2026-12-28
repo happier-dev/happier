@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { buildActivityNotificationContent } from '../../../../cli/src/notifications/activity/buildActivityNotificationContent';
+
 import { parseActivityInteraction } from './parseActivityInteraction';
 import { resolveActivityInteractionCommand } from './resolveActivityInteractionCommand';
 
@@ -88,6 +90,18 @@ describe('workflow_run_update notification interaction', () => {
         expect(tap({ topic: 'workflow_run_update', runId: '', updateKind: 'completed' })).toMatchObject({ kind: 'ignore' });
         expect(tap({ topic: 'workflow_run_update', runId: 42, updateKind: 'completed' })).toMatchObject({ kind: 'ignore' });
         expect(tap({ topic: 'workflow_run_update', runId: 'run-42', updateKind: 'invented' })).toMatchObject({ kind: 'ignore' });
+    });
+
+    it('opens the scoped Run addressed by a Notify me push', () => {
+        const { data } = buildActivityNotificationContent({
+            topic: 'notify_me', message: 'The report is ready',
+            open: { kind: 'workflow_run', runId: 'run/42 a' },
+        }, { readyIncludeMessageText: false });
+        expect(tap({ ...data, serverId: 'home-b', serverUrl: 'https://other.example.test' })).toEqual({
+            kind: 'openWorkflowRun', runId: 'run/42 a', serverId: 'home-b',
+            serverUrl: 'https://other.example.test', route: '/workflows/runs/run%2F42%20a?serverId=home-b',
+        });
+        expect(tap({ topic: 'notify_me', runId: 42 })).toMatchObject({ kind: 'ignore' });
     });
 
     it('does not route a non-workflow payload that merely carries a runId', () => {

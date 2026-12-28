@@ -14,7 +14,7 @@ export type ActivityPermissionAction = Readonly<{
  */
 export type ActivityWorkflowRunTarget = Readonly<{
     runId: string;
-    updateKind: WorkflowRunUpdateNotificationV1['updateKind'];
+    updateKind?: WorkflowRunUpdateNotificationV1['updateKind'];
 }>;
 
 export type ParsedActivityInteraction = Readonly<{

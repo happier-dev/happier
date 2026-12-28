@@ -5,7 +5,7 @@ import { GuardStopWarningPushDataV1Schema, WorkflowRunUpdateNotificationV1Schema
 import { normalizeServerUrl } from '@/sync/domains/server/activeServerSwitch';
 import { coerceRelativeRoute } from '@/utils/path/routeUtils';
 
-import { createWorkflowRunUpdateRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunUpdateRoute, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
 
 import type { ActivityWorkflowRunTarget, ParsedActivityInteraction } from './activityActionTypes';
 import { createActivitySurfaceSessionRoute, parseActivitySurfaceSessionTarget } from './activitySurfaceTargets';
@@ -42,20 +42,14 @@ function readServerId(data: unknown): string | null {
     return serverId || null;
 }
 
-/**
- * The workflow Run a `workflow_run_update` notification points at.
- *
- * The four workflow fields are validated as a whole by the canonical
- * notification schema, so the exact topic, the Run id contract and the closed
- * update-kind vocabulary are all enforced by their owner. Only those fields are
- * projected into it: the schema is strict, while real push data also carries
- * the server routing the notification owner injects.
- *
- * A foreign topic, a malformed id or an update kind outside the closed set
- * fails closed and produces no navigation.
- */
 function readWorkflowRunTarget(data: unknown): ActivityWorkflowRunTarget | null {
     if (!isRecord(data)) return null;
+    if (data.topic === 'notify_me') {
+        const runId = readWorkflowRunId(data.runId);
+        return runId ? { runId } : null;
+    }
+    // Project the update fields into the strict schema alongside transport-owned Home data.
+
     const parsed = WorkflowRunUpdateNotificationV1Schema.safeParse({
         topic: data.topic,
         runId: data.runId,
