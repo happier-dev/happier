@@ -187,6 +187,7 @@ export function useEntityDragSource(runtime: EntityDragDropRuntime, source: Enti
         return runtime.registerSource({
             id: source.id, scope: source.scope,
             getItem: () => current.current.getItem(),
+            getEnclosingItem: () => current.current.getEnclosingItem?.() ?? null,
             describe: () => current.current.describe?.() ?? null,
             getBounds: () => current.current.getBounds?.() ?? null,
             isCurrent: () => current.current.id === source.id

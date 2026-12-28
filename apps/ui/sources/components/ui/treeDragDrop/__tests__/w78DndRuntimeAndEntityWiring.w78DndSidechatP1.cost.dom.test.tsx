@@ -8,7 +8,7 @@ import type { ComposerSnapshotV1 } from "@happier-dev/protocol/plugins/ui/compos
 import { renderHook, renderScreen, standardCleanup } from "@/dev/testkit";
 import { installPanelCommonModuleMocks } from "@/components/ui/panels/panelTestHelpers";
 import { createEntityDragDropRuntime } from "../entityDragDropRuntime";
-import { useEntityDragDropRuntime } from "../entityDragDropHooks";
+import { useEntityDragDropRuntime, useEntityDragSource } from "../entityDragDropHooks";
 import { EntityFlatReorderList, EntityFlatReorderRow, type EntityFlatReorderBinding } from "../ui/EntityFlatReorder";
 import { useEntityDropSettledNotices } from "../ui/EntityDropSettledFeedback";
 import { useEntityDragFeel } from "../ui/entityDragFeel";
@@ -351,7 +351,7 @@ describe("W78-WEB-DND-SIDECHAT-SPLIT-P1 Generic DnD Perf & Entity-Type Wiring Co
         }
     });
 
-    it("WIRING #5 (BoardCanvas / workBoardEntityDrop): Board Session & Workflow cards expose canonical enclosing items for Split Canvas, Composer, and Side Chat", () => {
+    it("offers the Session on a mounted Board card to Workspace and Side Chat", async () => {
         const sessionEnclosing = workBoardEnclosingEntityItem(SCOPE, {
             kind: "session",
             qualifiedId: { serverId: SCOPE.serverId, id: "sess-board-1" },
@@ -380,7 +380,7 @@ describe("W78-WEB-DND-SIDECHAT-SPLIT-P1 Generic DnD Perf & Entity-Type Wiring Co
 
         // Verify entityDragDropRuntime routes primary work-board-item to Board targets and enclosing session to Split Canvas + Side Chat!
         const runtime = createEntityDragDropRuntime();
-        runtime.registerSource({
+        const source = await renderHook(() => useEntityDragSource(runtime, {
             id: "board-card-src",
             scope: SCOPE,
             isCurrent: () => true,
@@ -391,7 +391,7 @@ describe("W78-WEB-DND-SIDECHAT-SPLIT-P1 Generic DnD Perf & Entity-Type Wiring Co
                 item: { kind: "session", qualifiedId: { serverId: SCOPE.serverId, id: "sess-board-1" } },
             }),
             getEnclosingItem: () => sessionEnclosing,
-        });
+        }));
         runtime.registerTarget({
             id: "split-pane-target",
             scope: SCOPE,
@@ -420,5 +420,6 @@ describe("W78-WEB-DND-SIDECHAT-SPLIT-P1 Generic DnD Perf & Entity-Type Wiring Co
         expect(runtime.getSnapshot().targetId).toBe("side-chat-launcher");
         expect(runtime.getSnapshot().admission?.status).toBe("allowed");
         carry.cancel("done");
+        await source.unmount();
     });
 });
