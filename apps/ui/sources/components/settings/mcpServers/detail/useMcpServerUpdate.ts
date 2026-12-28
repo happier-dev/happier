@@ -10,12 +10,14 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryItemPointerV1, type Mcp
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useRegistryUpdateCheck } from '@/registries/useRegistryUpdateCheck';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { mcpAddCreateInputs } from '../add/mcpAddModalConfig';
 
 export type McpServerUpdateReview =
     | Readonly<{ status: 'idle' | 'loading' }>
     | Readonly<{ status: 'failed'; code: string }>
     | Readonly<{ status: 'ready'; pointer: RegistryItemPointerV1; before: McpServerCatalogEntryV1;
         after: McpServerCatalogEntryV1 | null; missingValues: readonly McpRegistryMissingValueV1[];
+        requestedValues: readonly McpRegistryMissingValueV1[];
         inputs: ReturnType<typeof selectMcpRegistryServerTransportV1>['inputs'] }>;
 export type McpServerUpdateApplyState = Readonly<{
     status: 'idle' | 'applying' | 'applied' | 'failed'; code?: string;
@@ -30,12 +32,10 @@ type ReviewDraft = Readonly<{
 }>;
 
 /** Review uses the same mapping as Update; user refs and policies are owned by that mapper. */
-function projectReview(draft: ReviewDraft): Extract<McpServerUpdateReview, { status: 'ready' }> {
+function projectReview(draft: ReviewDraft, inputs = mcpAddCreateInputs(draft.values)) {
     const mapped = mapMcpRegistryServerV1({ server: draft.source, id: draft.before.id, name: draft.before.name,
-        nowMs: draft.before.updatedAt, previous: draft.before, inputs: draft.values });
-    return { status: 'ready', pointer: draft.pointer, before: draft.before,
-        after: mapped.ok ? mapped.entry : null, missingValues: mapped.ok ? [] : mapped.missingValues,
-        inputs: selectMcpRegistryServerTransportV1(draft.source, { previous: draft.before }).inputs };
+        nowMs: draft.before.updatedAt, previous: draft.before, inputs });
+    return { after: mapped.ok ? mapped.entry : null, missingValues: mapped.ok ? [] : mapped.missingValues };
 }
 
 export function useMcpServerUpdate(options: Readonly<{
@@ -97,7 +97,10 @@ export function useMcpServerUpdate(options: Readonly<{
                 pointer, source: item.payload.server, values: {} };
             const review = projectReview(reviewed);
             draft.current = reviewed;
-            setState({ key, review, apply: { status: 'idle' } });
+            setState({ key, review: { status: 'ready', pointer, before: server, ...review,
+                requestedValues: review.missingValues,
+                inputs: selectMcpRegistryServerTransportV1(reviewed.source, { previous: server }).inputs },
+                apply: { status: 'idle' } });
         } catch (error) {
             if (current()) refuse(projectMcpServerActionFailureV1(error).errorCode);
         } finally { if (request.current === token) request.current = null; }
@@ -109,7 +112,8 @@ export function useMcpServerUpdate(options: Readonly<{
         try {
             const review = projectReview(updated);
             draft.current = updated;
-            setState(previous => ({ ...previous, review }));
+            setState(previous => previous.review.status === 'ready'
+                ? { ...previous, review: { ...previous.review, ...review } } : previous);
         } catch (error) {
             setState(previous => ({ ...previous, apply: { status: 'failed', code: projectMcpServerActionFailureV1(error).errorCode } }));
         }
@@ -125,14 +129,16 @@ export function useMcpServerUpdate(options: Readonly<{
     const apply = React.useCallback(async () => {
         const reviewed = draft.current;
         const { options, key } = latest.current;
-        if (!reviewed || !eligible() || request.current || projectReview(reviewed).missingValues.length) return;
+        if (!reviewed || !eligible() || request.current) return;
+        const inputs = mcpAddCreateInputs(reviewed.values);
+        if (projectReview(reviewed, inputs).missingValues.length) return;
         const token = { kind: 'apply' } as const;
         request.current = token;
         setState(previous => ({ ...previous, apply: { status: 'applying' } }));
         const current = () => request.current === token && latest.current.key === key && options.execution.isCurrent();
         try {
             const result = await options.execution.execute('mcp.servers.update', { serverId: reviewed.before.id,
-                expectedRevision: reviewed.revision, from: { registry: reviewed.pointer }, inputs: reviewed.values });
+                expectedRevision: reviewed.revision, from: { registry: reviewed.pointer }, inputs });
             if (!current()) return;
             const parsed = result.ok ? MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.update'].safeParse(result.result) : null;
             const code = !result.ok ? result.errorCode : !parsed?.success ? 'invalid_action_output'
