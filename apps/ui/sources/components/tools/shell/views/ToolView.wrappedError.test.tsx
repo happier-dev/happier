@@ -63,6 +63,12 @@ describe('stored tool result presentation', () => {
             result: { value: '<tool_use_error>resource was removed</tool_use_error>', ...mcpMetadata },
             reason: 'resource was removed',
         },
+        { name: 'other', result: { output: 'connection refused', _acp: { kind: 'other' } }, reason: 'connection refused' },
+        {
+            name: 'other', result: { output: [{ type: 'content', content: { type: 'text', text: 'connection reset' } }], _acp: { kind: 'other' } },
+            reason: 'connection reset',
+        },
+        { name: 'db_query', result: { content: [{ type: 'text', text: 'connection refused' }], _acp: {} }, reason: 'connection refused' },
         { name: mcp, result: 'database unavailable', reason: 'database unavailable' },
     ])('shows $reason in the closed and open row', async ({ name, result, reason }) => {
         const screen = await renderStoredCall(name, result, true);
@@ -71,8 +77,17 @@ describe('stored tool result presentation', () => {
         await act(async () => screen.pressByTestId('tool-view-header-primary'));
         const openText = screen.getTextContent();
         expect(openText).toContain(reason);
+        expect(openText).not.toContain('"_acp"');
         expect(openText).not.toContain('"value"');
         expect(openText).not.toContain('<tool_use_error>');
+    });
+
+    it.each(['db_query', mcp])('renders a wrapped text success for %s without the storage envelope', async (name) => {
+        const screen = await renderStoredCall(name, { value: '3 rows', _acp: {} }, false);
+        await act(async () => screen.pressByTestId('tool-view-header-primary'));
+        expect(screen.getTextContent()).toContain('3 rows');
+        expect(screen.getTextContent()).not.toContain('"value"');
+        expect(screen.getTextContent()).not.toContain('"_acp"');
     });
 
     it.each([

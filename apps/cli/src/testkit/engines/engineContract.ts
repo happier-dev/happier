@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { compareTranscriptMessagesOldestFirst, type Message } from '@happier-dev/session-core/messages';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
+import { resolveToolErrorDetailsDisplay, resolveToolResultPreview } from '../../../../ui/sources/components/tools/shell/presentation/toolResultDisplayText';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
@@ -96,27 +98,16 @@ type AppRow =
   | { kind: 'tool'; name: string; failed: boolean; text: string }
   | { kind: 'compaction'; name: string; failed: boolean };
 
-function toolResultText(result: unknown): string {
-  if (typeof result === 'string') return result;
-  if (!result || typeof result !== 'object') return '';
-  if ('error' in result && typeof result.error === 'string') return result.error;
-  // A plain text result is stored under this name.
-  if ('value' in result && typeof result.value === 'string') return result.value;
-  if ('output' in result && typeof result.output === 'string') return result.output;
-  if ('content' in result && Array.isArray(result.content)) {
-    return result.content.flatMap((part: unknown) =>
-      part && typeof part === 'object' && 'type' in part && part.type === 'text'
-        && 'text' in part && typeof part.text === 'string' ? [part.text] : []).join('\n');
-  }
-  return '';
-}
-
 function readAppRows(messages: Iterable<Message>): AppRow[] {
   return [...messages].sort(compareTranscriptMessagesOldestFirst).flatMap<AppRow>(message => {
-    if (message.kind === 'tool-call') return [{
-      kind: 'tool', name: message.tool.name, failed: message.tool.state === 'error',
-      text: toolResultText(message.tool.result),
-    }];
+    if (message.kind === 'tool-call') {
+      const tool = normalizeToolCallForRendering(message.tool);
+      const failed = tool.state === 'error';
+      return [{
+        kind: 'tool', name: message.tool.name, failed,
+        text: failed ? resolveToolErrorDetailsDisplay(tool.result).text : resolveToolResultPreview(tool.result) ?? '',
+      }];
+    }
     if (message.kind === 'agent-event') {
       if (message.event.type === 'context-compaction') return [{
         kind: 'compaction', name: message.event.phase, failed: message.event.phase === 'failed',
@@ -657,21 +648,39 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
 
     scenario('shows a completed tool and a failed tool before the answer', async ({ vendor }, conversation) => {
       const rows = observeAppRows(conversation);
-      for (const [id, failed, text] of [['c1', false, '3 rows'], ['c2', true, 'connection refused']] as const) {
-        await vendor.replay!(agent === 'Pi' ? [
-          { type: 'tool_execution_start', toolCallId: id, toolName: 'db_query', args: { q: 1 } },
-          { type: 'tool_execution_end', toolCallId: id, toolName: 'db_query', isError: failed,
-            result: { content: [{ type: 'text', text }] } },
-        ] : [{ type: 'message.part.updated', properties: { sessionID: '$conversation', part: {
-          sessionID: '$conversation', messageID: '$assistant', id, type: 'tool', callID: id, tool: 'db_query',
-          state: { input: { q: 1 }, time: { start: 1, end: 2 },
-            ...(failed ? { status: 'error', error: text } : { status: 'completed', output: text }) },
-        } } }]);
-      }
-      const tools = [
-        { kind: 'tool', name: 'db_query', failed: false, text: '3 rows' },
-        { kind: 'tool', name: 'db_query', failed: true, text: 'connection refused' },
+      const acp = agent === 'Gemini' || agent === 'Kilo';
+      const name = acp ? 'other' : 'db_query';
+      const results = [
+        { id: 'c1', failed: false, text: '3 rows', rawOutput: false },
+        { id: 'c2', failed: true, text: 'connection refused', rawOutput: false },
+        ...(acp ? [
+          { id: 'c3', failed: false, text: '4 rows', rawOutput: true },
+          { id: 'c4', failed: true, text: 'connection reset', rawOutput: true },
+        ] : []),
       ];
+      for (const { id, failed, text, rawOutput } of results) {
+        if (acp) {
+          await vendor.replay!([
+            { sessionUpdate: 'tool_call', toolCallId: id, title: 'db_query', kind: 'other', status: 'in_progress', rawInput: { q: 1 } },
+            { sessionUpdate: 'tool_call_update', toolCallId: id, status: failed ? 'failed' : 'completed',
+              ...(rawOutput ? { rawOutput: text } : {}),
+              content: [{ type: 'content', content: { type: 'text', text: rawOutput ? 'secondary content' : text } }] },
+          ].map(update => ({ method: 'session/update', params: { sessionId: '$conversation', update } })));
+        } else if (agent === 'Pi') {
+          await vendor.replay!([
+            { type: 'tool_execution_start', toolCallId: id, toolName: name, args: { q: 1 } },
+            { type: 'tool_execution_end', toolCallId: id, toolName: name, isError: failed,
+              result: { content: [{ type: 'text', text }] } },
+          ]);
+        } else {
+          await vendor.replay!([{ type: 'message.part.updated', properties: { sessionID: '$conversation', part: {
+            sessionID: '$conversation', messageID: '$assistant', id, type: 'tool', callID: id, tool: name,
+            state: { input: { q: 1 }, time: { start: 1, end: 2 },
+              ...(failed ? { status: 'error', error: text } : { status: 'completed', output: text }) },
+          } } }]);
+        }
+      }
+      const tools = results.map(({ failed, text }) => ({ kind: 'tool', name, failed, text }));
       await waitFor(() => expect(rows.live(), 'live App tools before the answer').toEqual(tools));
       await vendor.say('The second query failed.');
       await vendor.finishTurn();
@@ -679,7 +688,8 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       const expected = [...tools, { kind: 'assistant', text: 'The second query failed.' }];
       await waitFor(() => expect(rows.live(), 'live App rows').toEqual(expected));
       expect(rows.reopened(), 'reopened App rows').toEqual(expected);
-    }, () => agent === 'Pi' || agent === 'OpenCode' ? false : 'this fixture sends native Pi RPC or OpenCode tool result frames', { runInSession: true });
+    }, () => agent === 'Pi' || agent === 'OpenCode' || agent === 'Gemini' || agent === 'Kilo'
+      ? false : 'tool result frames are recorded for Pi, OpenCode and ACP', { runInSession: true });
 
     check('removes the marker of every private folder with the folder', async engine => {
       const conversation = await start(engine, 'First message');

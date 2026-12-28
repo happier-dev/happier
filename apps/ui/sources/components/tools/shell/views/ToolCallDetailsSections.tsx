@@ -26,6 +26,7 @@ import {
 } from '@/components/tools/shell/presentation/resolveToolCallOutcome';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
 import { resolveToolErrorDetailsDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
+import { readAcpToolResultText } from '@/components/tools/shell/presentation/toolResultDisplayText';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
@@ -166,11 +167,15 @@ const GenericToolCallDetailsSections = React.memo(
     const approvalRequest = actionId && outcome.kind === 'approval_requested' ? outcome : null;
     const pending = outcome.kind === 'pending' ? outcome : null;
     const decoded = React.useMemo(
-      () =>
-        outcome.kind === 'status' && tool.state === 'completed' && tool.result != null
-          ? readDecodedToolResult(tool)
-          : undefined,
-      [outcome.kind, tool],
+      () => {
+        if (outcome.kind !== 'status' || tool.state !== 'completed' || tool.result == null) return undefined;
+        if (!actionId) {
+          const text = typeof tool.result === 'string' ? tool.result : readAcpToolResultText(tool.result);
+          if (text !== null) return text;
+        }
+        return readDecodedToolResult(tool, actionId);
+      },
+      [actionId, outcome.kind, tool],
     );
     // An Action's result reads by meaning through the same owner as its arguments; raw keys stay in Debug.
     const resultFields = React.useMemo(

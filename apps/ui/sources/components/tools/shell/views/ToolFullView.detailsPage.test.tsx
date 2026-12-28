@@ -196,6 +196,34 @@ describe('ToolFullView as the tool-details page', () => {
     expect(details.getTextContent()).toContain('"retryable": false');
   });
 
+  it('shows completed ACP text in Open details and retains the record in Debug', async () => {
+    const text = '3 rows';
+    const tool = makeToolCall({ name: 'other', state: 'completed', result: {
+      output: [{ type: 'content', content: { type: 'text', text } }], _acp: { kind: 'other' },
+    } });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="completed-tool" />);
+    expect(screen.getTextContent()).toContain(text);
+    expect(screen.getTextContent()).not.toContain('_acp');
+    expect(screen.getTextContent()).not.toContain('"content"');
+    await screen.pressByTestIdAsync('tool-details-debug-toggle');
+    expect(screen.getTextContent()).toContain('"_acp"');
+  });
+
+  it('shows literal OpenCode output in Open details and keeps the stored result in Debug', async () => {
+    const value = '{"text":"3 rows","diagnostic":"schema drift"}';
+    const tool = makeToolCall({ name: 'db_query', state: 'completed', result: {
+      value,
+      _happier: { v: 2, protocol: 'acp', provider: 'opencode', rawToolName: 'db_query', canonicalToolName: 'db_query' },
+      _raw: value,
+    } });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="completed-tool" />);
+    expect.soft(screen.tree.root.findAll((node) => node.props.code === value)).not.toHaveLength(0);
+    expect(screen.getTextContent()).not.toContain('"_raw"');
+    await screen.pressByTestIdAsync('tool-details-debug-toggle');
+    expect(screen.getTextContent()).toContain('"_raw"');
+    expect(screen.getTextContent()).toContain('"_happier"');
+  });
+
   it('reopens the exact Shell result on reconnect and drops expired output behind the cursor', async () => {
     let connection: 'live' | 'offline' = 'live';
     let expired = false;

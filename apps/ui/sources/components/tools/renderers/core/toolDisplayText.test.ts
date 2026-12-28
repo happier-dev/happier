@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { makeToolCall } from '@/dev/testkit';
+import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { projectToolFindText } from './toolDisplayText';
 
 describe('projectToolFindText', () => {
@@ -30,6 +33,85 @@ describe('projectToolFindText', () => {
         expect(blocks.find((block) => block.id === 'tool-error-override')?.text).toBeTruthy();
         expect(blocks.filter((block) => block.kind === 'toolBody').map((block) => block.id)).toEqual(['tool-error-override']);
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('hidden result');
+    });
+
+    it.each(['db_query', 'mcp__db__query'])('finds the complete unwrapped result of %s', (name) => {
+        const tool = makeToolCall({ name, state: 'completed', input: {}, result: { value: '3 rows', _acp: {} } });
+        const blocks = projectToolFindText(tool);
+        expect(blocks.find((block) => block.id === 'tool-output')?.text).toBe('3 rows');
+        expect(blocks.some((block) => block.text.includes('_acp'))).toBe(false);
+    });
+
+    it('finds the complete literal OpenCode output when its text looks like JSON', () => {
+        const value = '{"text":"3 rows","diagnostic":"schema drift"}';
+        const tool = makeToolCall({ name: 'db_query', state: 'completed', input: {}, result: {
+            value, _happier: { v: 2, protocol: 'acp', provider: 'opencode', rawToolName: 'db_query', canonicalToolName: 'db_query' },
+        } });
+        expect(projectToolFindText(tool).find((block) => block.id === 'tool-output')?.text).toBe(value);
+    });
+
+    it.each(['other', 'mcp__db__query'])('finds ACP text-only content without matching its metadata for %s', (name) => {
+        const tool = makeToolCall({ name, state: 'completed', input: {}, result: {
+            output: [
+                { type: 'content', content: { type: 'text', text: '3 rows' } },
+                { type: 'content', content: { type: 'text', text: 'query complete' } },
+            ],
+            _acp: { kind: 'other' },
+        } });
+        const blocks = projectToolFindText(tool);
+        expect(blocks.find((block) => block.id === 'tool-output')?.text).toBe('3 rows\nquery complete');
+        expect(blocks.some((block) => block.text.includes('_acp'))).toBe(false);
+    });
+
+    it.each([
+        { label: 'raw text', output: 'connection refused' },
+        { label: 'content', output: [{ type: 'content', content: { type: 'text', text: 'connection refused' } }] },
+    ])('finds the failed ACP output without matching its metadata ($label)', ({ output }) => {
+        const tool = makeToolCall({ name: 'other', state: 'error', input: {}, result: {
+            output, _acp: { kind: 'other' },
+        } });
+        const blocks = projectToolFindText(tool);
+        expect(blocks.find((block) => block.id === 'tool-error-append')?.text).toBe('connection refused');
+        expect(blocks.some((block) => block.text.includes('_acp'))).toBe(false);
+    });
+
+    it.each(['external page', 'imported Session'] as const)('finds text-only ACP replay output from an %s', (source) => {
+        const rows = [false, true].flatMap<ExternalSessionTranscriptRawMessageV1>((failed, index) => {
+            const callId = `query-${index}`;
+            const text = failed ? 'connection refused' : 'query complete';
+            const content = [{ type: 'content', content: { type: 'text', text } }];
+            const output = source === 'external page' ? content : {
+                value: content,
+                _happier: { v: 2, protocol: 'acp', provider: 'gemini', rawToolName: 'other', canonicalToolName: 'other' },
+            };
+            return [
+                { id: callId, raw: { role: 'agent', content: { type: 'acp', agentId: 'gemini', data: {
+                    type: 'tool-call', callId, name: 'other', input: {},
+                } } } },
+                { id: `${callId}-result`, raw: { role: 'agent', content: { type: 'acp', agentId: 'gemini', data: {
+                    type: 'tool-result', callId, output, isError: failed,
+                } } } },
+            ];
+        });
+        const messages = normalizeExternalSessionTranscriptMessages(rows);
+        const calls = reducer(createReducer(), messages).messages.filter((message) => message.kind === 'tool-call');
+        expect(calls.map(({ tool }) => projectToolFindText(tool)
+            .find((block) => block.id === (tool.state === 'error' ? 'tool-error-append' : 'tool-output'))?.text))
+            .toEqual(['query complete', 'connection refused']);
+    });
+
+    it('keeps structured ACP output alongside its text in Find', () => {
+        const result = {
+            output: [
+                { type: 'content', content: { type: 'text', text: 'here is the change' } },
+                { type: 'diff', path: '/workspace/config.txt', oldText: 'old', newText: 'new' },
+            ],
+            _acp: { kind: 'other' },
+        };
+        const tool = makeToolCall({ name: 'other', state: 'completed', input: {}, result });
+        const output = projectToolFindText(tool).find((block) => block.id === 'tool-output')?.text;
+        expect(output).toContain('here is the change');
+        expect(output).toContain('/workspace/config.txt');
     });
 
     it('includes the exact JSON error appended by the common shell', () => {

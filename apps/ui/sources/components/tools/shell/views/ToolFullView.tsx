@@ -97,15 +97,18 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     // Composed at render time: the module-scope stylesheet evaluates once, so a
     // baked-in `layout.maxWidth` would freeze the user's content-width preference.
     const contentMaxWidthStyle = useLayoutMaxWidthStyle();
-    const toolForRendering = React.useMemo<ToolCall>(() => {
+    const { currentTool, toolForRendering } = React.useMemo(() => {
         const currentTool = detachedOutput?.status === 'available' ? { ...tool, result: detachedOutput.result }
             : detachedOutput?.status === 'expired' ? { ...tool, toolOutputAvailability: detachedOutput, result: undefined }
             : tool;
-        return resolveInactiveSessionToolCallFailure({
-            tool: normalizeToolCallForRendering(currentTool),
-            permissionDisabledReason: interaction?.permissionDisabledReason,
-            machineOffline: interaction?.machineOffline,
-        });
+        return {
+            currentTool,
+            toolForRendering: resolveInactiveSessionToolCallFailure({
+                tool: normalizeToolCallForRendering(currentTool),
+                permissionDisabledReason: interaction?.permissionDisabledReason,
+                machineOffline: interaction?.machineOffline,
+            }),
+        };
     }, [detachedOutput, interaction?.machineOffline, interaction?.permissionDisabledReason, tool]);
 
     const renderedHeader = typeof header === 'function' ? header(toolForRendering) : header;
@@ -226,7 +229,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             state: toolForRendering.state,
             description: toolForRendering.description,
             input: toolForRendering.input,
-            result: outputExpired ? undefined : toolForRendering.result,
+            result: outputExpired ? undefined : currentTool.result,
             createdAt: toolForRendering.createdAt,
             startedAt: toolForRendering.startedAt,
             completedAt: toolForRendering.completedAt,
@@ -235,6 +238,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             jumpChildId: normalizedJumpChildId,
         }, null, 2);
     }, [
+        currentTool.result,
         messages,
         normalizedJumpChildId,
         normalizedToolName,
@@ -246,7 +250,6 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         toolForRendering.description,
         toolForRendering.input,
         toolForRendering.permission,
-        toolForRendering.result,
         toolForRendering.startedAt,
         toolForRendering.state,
     ]);

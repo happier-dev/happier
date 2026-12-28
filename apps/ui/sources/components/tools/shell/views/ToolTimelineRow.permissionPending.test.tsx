@@ -603,7 +603,8 @@ describe('ToolTimelineRow (permission pending)', () => {
             startedAt: 1,
             completedAt: 2,
             description: 'Write file',
-            result: { error: 'Filesystem unavailable' },
+            // The row's head states the reason when the body has more than the reason to show.
+            result: { error: 'Filesystem unavailable', path: './failed.txt' },
         };
 
         const screen = await renderWithSessionTranscriptSource(
