@@ -26029,6 +26029,7 @@ const de = completeWorkspaceSyncTranslation({
         manageRequired: "Du brauchst Verwaltungszugriff auf beide Rechner. Bitte den Eigentümer darum, wo er fehlt.",
         projectWorkspaceChanged: "Dieser Ordner gehört zu einem anderen Projekt. Wähle einen neuen Ordner oder nutze das Projekt, zu dem er bereits gehört.",
         requesterLinkUnavailable: "Um eine Kopie mitzunehmen, öffne das Projekt zuerst auf deinem eigenen Rechner. Oder übergib ohne Kopie.",
+        topologyInvalid: "Diese Ordner sind schon anders verknüpft und lassen sich so nicht synchron halten. Kopiere die Dateien einmal oder wähle den Ordner, aus dem sie kommen.",
         seedFromSharedMachineRefused: "Der Server hat es abgelehnt, den Arbeitsbereich mit dem Rechner einer anderen Person zu kopieren.",
         dependenciesUnavailable: "Auf dem anderen Rechner konnte nicht geprüft werden, ob Arbeit diese Kopie nutzt. Versuche es erneut oder frage den Eigentümer dieses Rechners.",
         provenanceConflict: "Diese Ordner werden bereits für einen anderen Zweck synchronisiert. Wähle einen anderen Ordner.",

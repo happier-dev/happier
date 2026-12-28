@@ -26531,6 +26531,7 @@ const ca = completeWorkspaceSyncTranslation({
         manageRequired: "Necessites accés de gestió a totes dues màquines. Demana'l al propietari on falti.",
         projectWorkspaceChanged: "Aquesta carpeta pertany a un altre projecte. Tria una carpeta nova o fes servir el projecte al qual ja pertany.",
         requesterLinkUnavailable: "Per portar-ne una còpia, primer obre el projecte a la teva pròpia màquina. O fes el traspàs sense còpia.",
+        topologyInvalid: "Aquestes carpetes ja estan enllaçades d’una altra manera i no es poden mantenir sincronitzades. Copia els fitxers una vegada o tria la carpeta d’on venen.",
         seedFromSharedMachineRefused: "El servidor ha rebutjat copiar l’espai de treball fent servir la màquina d’una altra persona.",
         dependenciesUnavailable: "No s’ha pogut comprovar a l’altra màquina si hi ha feina que utilitzi aquesta còpia. Torna-ho a provar o pregunta-ho al propietari d’aquella màquina.",
         provenanceConflict: "Aquestes carpetes ja estan sincronitzades amb un altre propòsit. Tria una altra carpeta.",

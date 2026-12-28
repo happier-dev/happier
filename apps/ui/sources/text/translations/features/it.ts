@@ -26514,6 +26514,7 @@ const it = completeWorkspaceSyncTranslation({
         manageRequired: "Serve l’accesso di gestione a entrambe le macchine. Chiedilo al proprietario dove manca.",
         projectWorkspaceChanged: "Quella cartella appartiene a un altro progetto. Scegli una nuova cartella o usa il progetto a cui appartiene già.",
         requesterLinkUnavailable: "Per portare una copia, apri prima il progetto sulla tua macchina. Oppure passa la sessione senza copia.",
+        topologyInvalid: "Queste cartelle sono già collegate in un altro modo e non possono restare sincronizzate. Copia i file una volta o scegli la cartella da cui provengono.",
         seedFromSharedMachineRefused: "Il server ha rifiutato di copiare l’area di lavoro usando la macchina di un’altra persona.",
         dependenciesUnavailable: "Non è stato possibile controllare sull’altra macchina il lavoro che usa questa copia. Riprova o chiedi al proprietario di quella macchina.",
         provenanceConflict: "Queste cartelle sono già sincronizzate per un altro scopo. Scegli un’altra cartella.",

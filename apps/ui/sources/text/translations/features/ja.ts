@@ -26444,6 +26444,7 @@ const ja = completeWorkspaceSyncTranslation({
         manageRequired: "両方のマシンの管理権限が必要です。権限がないマシンの所有者に依頼してください。",
         projectWorkspaceChanged: "そのフォルダは別のプロジェクトに属しています。新しいフォルダを選ぶか、そのフォルダが属するプロジェクトを使ってください。",
         requesterLinkUnavailable: "コピーを持っていくには、まず自分のマシンでプロジェクトを開いてください。コピーなしで引き継ぐこともできます。",
+        topologyInvalid: "これらのフォルダーはすでに別の形でリンクされているため、同期し続けることはできません。ファイルを一度だけコピーするか、コピー元のフォルダーを選んでください。",
         seedFromSharedMachineRefused: "サーバーは、他の人のマシンを使ったワークスペースのコピーを拒否しました。",
         dependenciesUnavailable: "このコピーを使う作業がもう一方のマシンにあるか確認できませんでした。もう一度試すか、そのマシンの所有者に確認してください。",
         provenanceConflict: "これらのフォルダは別の目的ですでに同期されています。別のフォルダを選んでください。",

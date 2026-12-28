@@ -65,6 +65,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.previousFilesSetAside'
     | 'workspaceSync.error.requesterLinkUnavailable'
     | 'workspaceSync.error.seedFromSharedMachineRefused'
+    | 'workspaceSync.error.topologyInvalid'
     | 'workspaceSync.error.dependenciesUnavailable'
     | 'sessionHandoff.failure.partialLinked'
     | 'files.pane.workspaceUnavailableReason'
@@ -212,6 +213,7 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'root_not_authorized':
         case 'workspace_root_unsafe':
             return 'workspaceSync.error.rootNoLongerAuthorized';
+        case 'workspace_sync_topology_invalid': return 'workspaceSync.error.topologyInvalid';
         case 'workspace_sync_recovery_needed': return 'workspaceSync.error.conflictRecoveryNeeded';
         case 'conflict_changed':
             return 'workspaceSync.error.conflictNeedsAttention';

@@ -26499,6 +26499,7 @@ const pt = completeWorkspaceSyncTranslation({
         manageRequired: "É necessário acesso de gestão às duas máquinas. Peça esse acesso ao proprietário onde ele faltar.",
         projectWorkspaceChanged: "Essa pasta pertence a outro projeto. Escolha uma pasta nova ou use o projeto ao qual ela já pertence.",
         requesterLinkUnavailable: "Para levar uma cópia, abra primeiro o projeto na sua própria máquina. Ou transfira sem cópia.",
+        topologyInvalid: "Estas pastas já estão ligadas de outra forma e não podem ser mantidas sincronizadas. Copie os ficheiros uma vez ou escolha a pasta de onde vieram.",
         seedFromSharedMachineRefused: "O servidor recusou copiar o espaço de trabalho usando a máquina de outra pessoa.",
         dependenciesUnavailable: "Não foi possível verificar na outra máquina se há trabalho usando esta cópia. Tente novamente ou fale com o dono dessa máquina.",
         provenanceConflict: "Estas pastas já são sincronizadas para outra finalidade. Escolha outra pasta.",

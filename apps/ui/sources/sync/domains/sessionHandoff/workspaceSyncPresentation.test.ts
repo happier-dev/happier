@@ -19,6 +19,7 @@ function failure(message: string, code: string) {
 
 describe('workspaceSyncPresentation', () => {
     it.each([
+        ['workspace_sync_topology_invalid', 'workspaceSync.error.topologyInvalid'],
         ['endpoint_unavailable', 'workspaceSync.error.machineCarrierUnavailable'],
         ['grant_endpoint_mismatch', 'workspaceSync.error.machineCarrierUnavailable'],
         ['grant_unknown_key', 'workspaceSync.error.machineCarrierUnavailable'],

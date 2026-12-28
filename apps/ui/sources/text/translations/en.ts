@@ -16483,6 +16483,7 @@ const enWorkspaceSync = {
     projectWorkspaceChanged:
       "That folder belongs to another Project. Pick a new folder, or use the Project it already belongs to.",
     requesterLinkUnavailable: "To bring a copy along, open the project on your own machine first. Or hand off without a copy.",
+    topologyInvalid: "These folders are already linked in another way and can’t be kept in sync too. Copy the files once, or pick the folder they came from.",
     seedFromSharedMachineRefused: "The server refused to copy the workspace using someone else’s machine.",
     dependenciesUnavailable: "The other machine couldn’t be checked for work that uses this copy. Try again, or ask that machine’s owner.",
     provenanceConflict:
