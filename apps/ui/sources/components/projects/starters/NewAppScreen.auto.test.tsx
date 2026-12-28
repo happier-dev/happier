@@ -3,7 +3,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import { beforeAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { makeToolCall, renderScreen, standardCleanup } from '@/dev/testkit';
+import { DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { checkDeploySuggestionV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 
 const routerMock = await vi.hoisted(async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -993,7 +995,11 @@ it('a run that hit a usage limit opens the runner choice on the Agent that hit i
   expect(other.runnerValue, 'any other failure keeps the stored choice').not.toMatchObject({ modelSelection: expect.anything() });
 });
 
-it('uses the exact Team route on one retry without changing the Account preference', async () => {
+it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment from %s with a one-time runner', async (entry) => {
+  const description = 'A bakery page';
+  const questions = { kind: 'questions', questions: [{ id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: true }] };
+  const answers = { purpose: { kind: 'text', value: 'Order bread' } };
+  const note = 'Keep it free';
   const run = terminal(undefined).run;
   const otherRunner = { ...runner, v: 1 as const, modelSelection: {
     source: 'team_resource' as const,
@@ -1004,42 +1010,117 @@ it('uses the exact Team route on one retry without changing the Account preferen
     expectedResourceRevision: 7,
     deliveryMode: 'brokered' as const,
   } };
-  const started = vi.fn<NonNullable<Ports['executionRunStart']>>(async () =>
-    ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+  let attempt = 0;
   suggestionBoundary({
     agentsModelsList: async ({ choice }) => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
       runner: choice && 'modelSelection' in choice ? choice : runner } }),
-    executionRunStart: started,
-    executionRunWait: async () => ({ ok: true, status: 'failed', result: { run: {
-      ...run, status: 'failed', error: { code: 'usage_limit', message: 'Usage limit reached.' },
-    } } }),
+    executionRunWait: async () => {
+      attempt++;
+      if (attempt <= 2) return { ok: true, status: 'succeeded', result: terminal(attempt === 1
+        ? { recommendations: [], questions } : { recommendations: [recommendation] }) };
+      return { ok: true, status: 'failed', result: { run: {
+        ...run, status: 'failed', error: { code: 'usage_limit', message: 'Usage limit reached.' },
+      } } };
+    },
   });
-  const { fixture, screen } = await openDescribe('auto-one-time-recovery-runner');
+  const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+  const homes = createHomeGovernanceHarness();
+  let fixture: Awaited<ReturnType<typeof openDescribe>>['fixture'] | undefined;
+  let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
   try {
-    await enterAutoDescription(screen);
-    await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
-    await screen.pressByTestIdAsync('newApp.auto.suggest');
+    let serverId: string;
+    if (entry === 'Session card') {
+      const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
+      const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+      const { Modal } = await import('@/modal');
+      const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+      await homes.reset();
+      const focusedHome = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://auto-retry-focused.test', accountId: 'focused-owner', currentAccount: true });
+      serverId = await homes.addHome({ name: 'Session Home', serverUrl: 'https://auto-retry-session.test',
+        accountId: 'session-owner', currentAccount: true, active: false });
+      expect(getActiveServerId()).toBe(focusedHome);
+      const { spies, module: { ModalProvider } } = createModalModuleMock({ renderCustomModals: true });
+      vi.mocked(Modal.show).mockImplementationOnce(spies.show);
+      const catalog: DeploySuggestionCatalogV1 = {
+        starters: [{ id: '["starter","website"]', title: 'Static website', sourceId: 'starter', itemId: 'website',
+          deploy: { framework: 'html', output: 'static' } }],
+        apps: [], targets, machines: [], stores: [], forges: [{ providerKind: 'github', title: 'GitHub' }],
+      };
+      const suggestion = { recommendations: [recommendation] };
+      const tool = makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
+        input: { actionId: DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, input: { description, suggestion } },
+        result: { ok: true, result: checkDeploySuggestionV1(suggestion, catalog) } });
+      screen = await renderScreen(<ModalProvider>
+        <TranscriptToolResultCard tool={tool} serverId={serverId} mediaPreviewEnabled={false} />
+      </ModalProvider>);
+      await screen.pressByTestIdAsync('deploy-suggestion-check.use');
+      const modal = screen;
+      await waitForHomeGovernance(() => expect(modal.findByTestId('newApp.nameField')).toBeTruthy());
+      const back = modal.findAllByType('ModalChromeFacts')[0]?.props.chrome.back;
+      expect(back?.testID).toBe('newApp.back');
+      await act(async () => back.onPress());
+      await waitForHomeGovernance(() => expect(modal.findByTestId('newApp.auto.adjust')).toBeTruthy());
+      await modal.pressByTestIdAsync('newApp.auto.adjust');
+      await waitForHomeGovernance(() => expect(modal.findByTestId('newApp.auto.adjust.note')).toBeTruthy());
+      await act(async () => modal.changeTextByTestId('newApp.auto.adjust.note', 'Add a contact form'));
+      await modal.pressByTestIdAsync('newApp.auto.suggestAgain');
+    } else {
+      const opened = await openDescribe('auto-adjustment-retry');
+      ({ fixture, screen } = opened);
+      serverId = opened.fixture.home.id;
+      await enterAutoDescription(opened.screen);
+      await act(async () => opened.screen.changeTextByTestId('newApp.auto.description', description));
+      await opened.screen.pressByTestIdAsync('newApp.auto.suggest');
+    }
+    const view = screen;
+    await waitForHomeGovernance(() => expect(view.findByTestId('app-shell-question-purpose-text')).toBeTruthy());
+    await act(async () => view.changeTextByTestId('app-shell-question-purpose-text', 'Order bread'));
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.suggestAgain')?.props.disabled).toBe(false));
+    await view.pressByTestIdAsync('newApp.auto.suggestAgain');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust')).toBeTruthy());
+    await view.pressByTestIdAsync('newApp.auto.adjust');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust.note')).toBeTruthy());
+    await act(async () => view.changeTextByTestId('newApp.auto.adjust.note', note));
+    await view.pressByTestIdAsync('newApp.auto.suggestAgain');
+
     const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
-    const picker = () => screen.findAllByType(LlmTaskRunnerPicker).find(node => node.props.task === 'deploy_suggestion');
+    const picker = () => view.findAllByType(LlmTaskRunnerPicker).find(node => node.props.task === 'deploy_suggestion');
     await waitForHomeGovernance(() => expect(picker()?.props.disabled).toBe(false));
+    expect(calls('execution.run.start').at(-1)?.[1]).toMatchObject({ intentInput: { input: { description, answers, note } } });
     await act(async () => picker()!.props.onChange(otherRunner));
-    await screen.pressByTestIdAsync('newApp.auto.tryAgain');
-    await waitForHomeGovernance(() => expect(started).toHaveBeenCalledTimes(2));
-    expect(started.mock.calls[0]?.[1]).toMatchObject({ modelSelection: { modelId: 'default' } });
+
+    execute.mockClear();
+    await view.pressByTestIdAsync('newApp.auto.tryAgain');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.failed')).toBeTruthy());
+    expect(calls('execution.run.start')).toHaveLength(1);
     const { source: _source, ...teamModel } = otherRunner.modelSelection;
-    expect(started.mock.calls[1]?.[1]).toMatchObject({
+    const retry = calls('execution.run.start')[0]!;
+    expect(retry[2]).toMatchObject({ serverId });
+    expect(retry[1]).toMatchObject({
+      intentInput: { input: { description, answers, note } },
       teamCredentialModel: { kind: 'team_credential_provider_model', ...teamModel },
     });
-    expect(started.mock.calls[1]?.[1]).not.toHaveProperty('modelSelection');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.tryAgain')).toBeTruthy());
-    await screen.pressByTestIdAsync('newApp.auto.tryAgain');
-    await waitForHomeGovernance(() => expect(started).toHaveBeenCalledTimes(3));
-    expect(started.mock.calls[2]?.[1]).toMatchObject({ modelSelection: { modelId: 'default' } });
-    expect(fixture.settingsWrites()).toBe(0);
-    await screen.unmount();
+    expect(calls('deployments.suggestions.catalog')).toHaveLength(0);
+
+    execute.mockClear();
+    const updatedDescription = 'A catering site';
+    await act(async () => view.changeTextByTestId('newApp.auto.description', updatedDescription));
+    await view.pressByTestIdAsync('newApp.auto.tryAgain');
+    await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.failed')).toBeTruthy());
+    expect(calls('execution.run.start')).toHaveLength(1);
+    expect(calls('deployments.suggestions.catalog')).toHaveLength(1);
+    const fresh = calls('execution.run.start')[0]!;
+    expect(fresh[2]).toMatchObject({ serverId });
+    expect(fresh[1]).toMatchObject({ modelSelection: { modelId: 'default' },
+      intentInput: { input: { description: updatedDescription } } });
+    expect(fresh[1].intentInput.input).not.toHaveProperty('answers');
+    expect(fresh[1].intentInput.input).not.toHaveProperty('note');
+    if (fixture) expect(fixture.settingsWrites()).toBe(0);
   } finally {
+    await screen?.unmount();
     await standardCleanup();
-    await fixture.dispose();
+    if (entry === 'Session card') await homes.reset();
+    await fixture?.dispose();
   }
 });
 

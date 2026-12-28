@@ -26,6 +26,7 @@ import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary } from '@
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { useDeploymentSuggestionRunner } from '@/components/settings/deployments/DeploySuggestionRunnerSetting';
 import { acknowledgeActionOperationSettlementPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
@@ -38,6 +39,11 @@ import type {
   NewAppAutoView,
 } from './NewAppAutoStep';
 import { deploySuggestionCardId, deploySuggestionCardIndex, presentDeploySuggestionCard, useDeclaredTargetPlans } from './DeploySuggestionCards';
+
+type SuggestionFollowUp = Readonly<{
+  answers?: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>;
+  note?: string;
+}>;
 
 type Runner = Extract<DeploySuggestionProgress, { kind: 'runner' }>;
 type Phase =
@@ -92,11 +98,10 @@ export function useNewAppAutoSuggestions(
   const [chosenCardId, setChosenCardId] = React.useState<string | null>(params.initial ? deploySuggestionCardId(0) : null);
   const abort = React.useRef<AbortController | null>(null);
   const round = React.useRef<Readonly<{
-    serverId: string;
-    catalog: DeploySuggestionCatalogV1;
-    answers: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>;
-    /** The Account's connections when this snapshot was read; a connect or reconnect since then makes it stale (PLAN §3). */
-    connections: string;
+    scope: ServerAccountScope;
+    description: string;
+    followUp: SuggestionFollowUp | undefined;
+    snapshot: Readonly<{ catalog: DeploySuggestionCatalogV1; connections: string }> | undefined;
   }> | null>(null);
   const connections = useStorage((state) => connectionsKey(state.profile.connectedAccountsV4), connectionKeys);
   const runStop = React.useRef<LlmTaskRunStop | null>(null);
@@ -150,14 +155,17 @@ export function useNewAppAutoSuggestions(
   const changeRetryChoice = React.useCallback((choice: LlmTaskRunnerChoiceV1) => setPhase(current =>
     current.kind === 'settled' && current.outcome.kind === 'failed' ? { ...current, retryChoice: choice } : current), []);
 
-  const runSuggestion = React.useCallback((followUp?: Readonly<{
-    answers?: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>;
-    note?: string;
-  }>) => {
+  const runSuggestion = React.useCallback((request?: SuggestionFollowUp | 'retry') => {
     if (!params.serverId || !description.trim() || runnerChoice === undefined || !binding?.isCurrent()) return;
-    const serverId = binding.scope.serverId;
-    const previous = followUp && round.current?.serverId === serverId ? round.current : null;
-    const answers = previous ? { ...previous.answers, ...followUp?.answers } : followUp?.answers;
+    const { scope } = binding;
+    const { serverId } = scope;
+    const previous = round.current?.description === description && areServerAccountScopesEqual(round.current.scope, scope)
+      ? round.current : null;
+    const followUp = request === 'retry' ? previous?.followUp : request && {
+      answers: request.answers ? { ...previous?.followUp?.answers, ...request.answers } : previous?.followUp?.answers,
+      note: request.note,
+    };
+    const snapshot = followUp ? previous?.snapshot : undefined;
     if (!followUp) { round.current = null; lastRecommendations.current = null; }
     abort.current?.abort();
     const controller = new AbortController();
@@ -179,8 +187,8 @@ export function useNewAppAutoSuggestions(
         description,
         ...(projectContext ? { projectContext } : {}),
         // A connect since the snapshot changes catalog facts: the follow-up reads the catalog once more.
-        ...(previous && previous.connections === connections ? { catalog: previous.catalog } : {}),
-        ...(answers ? { answers } : {}),
+        ...(snapshot?.connections === connections ? { catalog: snapshot.catalog } : {}),
+        ...(followUp?.answers ? { answers: followUp.answers } : {}),
         ...(followUp?.note === undefined ? {} : { note: followUp.note }),
         choice: retryChoice ?? runnerChoice,
         operationTitle: t('newApp.auto.suggest'),
@@ -217,7 +225,10 @@ export function useNewAppAutoSuggestions(
         setPhase({ kind: 'describe' });
         return;
       }
-      if ('catalog' in outcome) round.current = { serverId, catalog: outcome.catalog, answers: answers ?? {}, connections };
+      round.current = {
+        scope, description, followUp,
+        snapshot: 'catalog' in outcome ? { catalog: outcome.catalog, connections } : snapshot,
+      };
       if (outcome.kind === 'recommendations') { lastRecommendations.current = outcome; setChosenCardId(cardId(0)); }
       const settledRunId = (outcome.kind === 'failed' && outcome.stage === 'run' ? outcome.runId : undefined) ?? runId;
       setPhase({ kind: 'settled', outcome, runner, ...(settledRunId ? { runId: settledRunId } : {}) });
@@ -225,6 +236,7 @@ export function useNewAppAutoSuggestions(
   }, [binding, connections, description, params.projectSourceId, params.serverId, resolveSource, retryChoice, runnerChoice]);
 
   const suggest = React.useCallback(() => runSuggestion(), [runSuggestion]);
+  const retry = React.useCallback(() => runSuggestion('retry'), [runSuggestion]);
   const answerQuestions = React.useCallback((answers: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>) =>
     runSuggestion({ answers }), [runSuggestion]);
   const suggestAgain = React.useCallback((note: string) => runSuggestion({ note }), [runSuggestion]);
@@ -347,6 +359,7 @@ export function useNewAppAutoSuggestions(
     setDescription,
     view,
     suggest,
+    retry,
     questions,
     answerQuestions,
     skipQuestions,
