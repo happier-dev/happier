@@ -1,0 +1,9 @@
+──────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Red or blue?
+  ❯ 1. [ ] Red
+           Warm color.
+       Submit
+  +2 more options
+  ↑/↓ to navigate · space to toggle · esc to cancel

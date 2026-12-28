@@ -1,0 +1,8 @@
+──────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Red or blue?
+  ❯ 2. Blue
+       Cool color.
+  +2 more options
+  ↑/↓ to navigate · enter to select · esc to cancel

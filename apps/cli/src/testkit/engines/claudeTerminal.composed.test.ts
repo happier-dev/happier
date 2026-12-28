@@ -67,6 +67,7 @@ type TerminalVendor = SimulatedVendor & {
   readAppliedEffort(): string | null;
   failNextSettingSubmit(): void;
   showQuestion(screen: string, input: { questions: readonly unknown[] }, observedAnswers: Record<string, string>): Promise<string>;
+  resizeQuestion(screens: readonly string[]): void;
   readQuestionSubmissions(): number;
   showBashPermission(screen: string, command: string): Promise<{
     requestId: string;
@@ -107,6 +108,8 @@ const withTerminal = (
   let permissionMode = 'default';
   const modeChanges: string[] = [];
   let questionScreen: string | undefined;
+  let questionViewport: readonly string[] = [];
+  let questionFocus = 0;
   let permissionScreen: string | undefined;
   let submitQuestion: (() => Promise<void>) | undefined;
   let questionSubmissions = 0;
@@ -115,6 +118,11 @@ const withTerminal = (
     captures: [],
     onSendLiteralText(text) { draft += text; },
     async onSendSpecialKey(key) {
+      if (submitQuestion && (key === 'ArrowDown' || key === 'ArrowUp')) {
+        questionFocus += key === 'ArrowDown' ? 1 : -1;
+        questionScreen = questionViewport[questionFocus];
+        return;
+      }
       if (key === 'Enter' && submitQuestion) {
         await submitQuestion();
         return;
@@ -309,6 +317,11 @@ const withTerminal = (
             }
           },
         };
+      },
+      resizeQuestion(screens) {
+        questionViewport = screens;
+        questionFocus = 0;
+        questionScreen = screens[0];
       },
       async showQuestion(screen, toolInput, observedAnswers) {
         await input;
@@ -859,6 +872,37 @@ it('clears the command left in the composer by a failed App setting submit', () 
       const failed = await session.updateConfiguration({ configOption: { id: engine.effortOption, value: 'high' } });
       expect(vendor.readDraft()).toBe('');
       expect(failed).toMatchObject({ status: 'failed' });
+    } finally { await session.dispose(); }
+  }, true));
+
+const compactQuestionFixture = (frame: string) => readFile(new URL(
+  `../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.358-question-${frame}.txt`,
+  import.meta.url,
+), 'utf8');
+const compactColorQuestion = {
+  question: 'Red or blue?', header: 'Color', multiSelect: false,
+  options: [{ label: 'Red', description: 'Warm color.' }, { label: 'Blue', description: 'Cool color.' }],
+};
+
+it.each([
+  { initial: 'normal', answerFrame: 'small-10' },
+  { initial: 'small-13', answerFrame: 'small-10' },
+])('publishes the Claude question from $initial and accepts an App answer from $answerFrame', ({ initial, answerFrame }) =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Ask which color to use');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const question = compactColorQuestion.question;
+      const requestId = await vendor.showQuestion(await compactQuestionFixture(initial),
+        { questions: [compactColorQuestion] }, { [question]: 'Red' });
+      await vi.waitFor(() => expect(Object.keys(session.pendingAsks)).toEqual([requestId]));
+      vendor.resizeQuestion(await Promise.all([answerFrame, 'small-down-1', 'small-down-2'].map(compactQuestionFixture)));
+      await session.answerQuestions(['Red']);
+      expect(vendor.readQuestionSubmissions()).toBe(1);
+      expect(session.readAppTranscriptSources().agentState.completedRequests?.[requestId]).toMatchObject({
+        status: 'approved', structuredAnswersV1: { [question]: ['Red'] },
+      });
     } finally { await session.dispose(); }
   }, true));
 
