@@ -62,7 +62,7 @@ export async function saveUiProfileInContext(options: UiProfileOperationsOptions
     input: Parameters<ProfileOperations['save']>[0], resolveOperations: () => Promise<ProfileOperations>) {
     const { context } = options;
     assertProfileOperationCurrent(options, context);
-    const opened = !input.profile.artifactId && !input.legacyCloneSource
+    const opened = input.expectedRevision !== 'absent' && !input.profile.artifactId && !input.legacyCloneSource
         ? await captureAddressedActiveProfileRecordInContext(context, input.profile.id, options.signal) : null;
     if (opened?.status === 'unavailable') return opened;
     if (opened?.status === 'opened') {

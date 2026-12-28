@@ -26,6 +26,7 @@ import { beginProfileCatalogLoad, getProfileCatalogSnapshot, resetProfileCatalog
 import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadRequestV1Schema,
     ProfileRecordV1Schema, ProfileRowMutationV1Schema, type ProfileRecordV1, type ProfileRowMutationV1,
     type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SessionSkillSelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -542,6 +543,26 @@ describe('UI Profile Action front door', () => {
             expect(f.profileMutations).toHaveLength(secretBindings ? 1 : 0);
             await hook.unmount();
         });
+    it.each([
+        { approval: undefined, admissionReads: 1 },
+        { approval: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, admissionReads: 0 },
+    ])('creates a fresh Preset with only the approval admission reads ($admissionReads), and refuses a stale create', async ({ approval, admissionReads }) => {
+        const f = await fixture();
+        const addressedReads = () => f.requests.filter(request => request === `POST ${PROFILE_RECORD_READ_ROUTE_V1}`).length;
+        const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'fresh-preset', name: 'Fresh preset', createdAt: 1, updatedAt: 1,
+            approvalProfileId: approval };
+        const save = { id: profile.id, expectedRevision: 'absent' as const, profile };
+        await expect(f.executor.execute('launch_profiles.save', save, f.context))
+            .resolves.toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 1 } });
+        expect(addressedReads()).toBe(admissionReads);
+        await expect(f.executor.execute('launch_profiles.save', { ...save, profile: { ...profile, name: 'Stale copy' } }, f.context))
+            .resolves.toMatchObject({ ok: true, result: { status: 'conflict', id: profile.id, revision: 1 } });
+        expect(f.profileRows().find(row => row.id === profile.id)?.content).toMatchObject({
+            t: 'plain', v: { definition: { profile: { name: 'Fresh preset' } } },
+        });
+        expect(f.profileMutations).toMatchObject([{ id: profile.id, operation: 'create', expectedRevision: 'absent' }]);
+        expect(addressedReads()).toBe(2 * admissionReads);
+    });
     it('admits a Profile save from active destination rows without waiting for unrelated history maintenance', async () => {
         const f = await fixture();
         f.setProfile();
