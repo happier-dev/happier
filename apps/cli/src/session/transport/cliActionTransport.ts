@@ -217,10 +217,15 @@ export function createCliSessionActionTransport(
     // metadata may only open on the guest's device; the Workflow holder knows its kept placement.
     const metadataInput = { credentials, sessionId: resolved.sessionId, rawSession: resolved.rawSession,
       accountEncryptionMode: resolved.accountEncryptionCurrentness.mode };
-    const { readSessionOwnerMetadata } = await import('@/daemon/workflows/heldWorkflowStepSession');
-    const heldSessionOwnerMetadata = tryDecryptSessionOwnerMetadataView(metadataInput) ?? await readSessionOwnerMetadata(metadataInput);
+    const ownerMetadata = tryDecryptSessionOwnerMetadataView(metadataInput);
+    const { readHeldWorkflowStepSession } = await import('@/daemon/workflows/heldWorkflowStepSession');
+    const held = ownerMetadata === null ? await readHeldWorkflowStepSession(metadataInput) : null;
     signal?.throwIfAborted();
-    return { ...transport, heldSessionOwnerMetadata };
+    return {
+      ...transport,
+      heldSessionOwnerMetadata: ownerMetadata ?? held?.metadata ?? null,
+      ...(held?.personStoppedAt === undefined ? {} : { heldSessionPersonStoppedAt: held.personStoppedAt }),
+    };
   };
 
   const resumeInactiveSessionTransport = async (input: Readonly<{
@@ -271,6 +276,7 @@ export function createCliSessionActionTransport(
     const executionAuthority = automaticWake ? 'account_automation' as const : input.executionAuthority ?? input.context?.authority;
     const author = { ...(executionAuthority ? { executionAuthority } : {}),
       ...(!automaticWake && input.context ? { actionContext: input.context } : {}) };
+    const localPersonStopAt = input.transport.heldSessionPersonStoppedAt;
     const { projectResumeActionFailure, requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
     const resumed = await requestInactiveSessionResume({
       credentials,
@@ -279,6 +285,7 @@ export function createCliSessionActionTransport(
       rawSession: input.transport.rawSession,
       metadata,
       ...author,
+      ...(localPersonStopAt === undefined ? {} : { localPersonStopAt }),
       ...(explicitResumeRequestedAt !== undefined ? { explicitResumeRequestedAt } : {}),
       ...(resumeControls ? { incomingOptions: resumeControls,
         ...(input.resumeRequest?.initialGoal ? { initialGoal: input.resumeRequest.initialGoal } : {}),
@@ -301,7 +308,7 @@ export function createCliSessionActionTransport(
       }),
     });
     // A message is a request that waits at the Home; its sender decides what follows.
-    if (resumed.ok || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send'
+    if (resumed.ok || resumed.code === 'held_by_person' || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send'
       || input.effectActionId === 'session.open' && input.transport.rawSession.replacementContinuation) return resumed;
     const { sessionId, rawSession } = input.transport;
     const machineId = normalizeStringValue(rawSession.machineId) ?? normalizeStringValue(metadata.machineId);

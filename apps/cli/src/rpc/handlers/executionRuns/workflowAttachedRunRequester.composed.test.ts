@@ -25,7 +25,7 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createNativeSessionBoundary, createVoiceSessionRuntimeThroughNativeFactory } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
-import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { keepScopedSessionStoppedByPerson, readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { createWorkflowActionContextResolver } from '@/daemon/workflows/workflowActionContext';
@@ -33,6 +33,7 @@ import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMa
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { bindHeldWorkflowRun } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createEncryptedSessionContentFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -64,7 +65,7 @@ const serverHttpBaseUrl = 'https://home.test';
 const machineId = 'machine';
 const backendTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
 
-it.each([
+it.each(([
   { accountId: 'owner', role: 'manage', sessionOwner: 'owner', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: true },
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: true },
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', encryptionMode: 'plain', keptBy: null, allowed: true },
@@ -73,8 +74,10 @@ it.each([
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', encryptionMode: 'e2ee', keptBy: 'guest', allowed: true },
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: null, allowed: false },
   { accountId: 'other-guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: false },
-] as const)('$accountId’s claimed $principal Workflow in a $sessionOwner Session ($encryptionMode, kept by $keptBy)', async ({
-  accountId, role, sessionOwner, principal, encryptionMode, keptBy, allowed,
+  { accountId: 'owner', role: 'manage', sessionOwner: 'owner', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: false, stopped: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: false, stopped: true },
+] as const).map(row => ({ ...row, stopped: 'stopped' in row })))('$accountId’s claimed $principal Workflow in a $sessionOwner Session ($encryptionMode, kept by $keptBy, stopped: $stopped)', async ({
+  accountId, role, sessionOwner, principal, encryptionMode, keptBy, allowed, stopped,
 }) => {
   const sessionId = randomUUID();
   const runId = randomUUID();
@@ -120,12 +123,14 @@ it.each([
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: encryptionMode }) };
       }
       if (path === `/v2/sessions/${sessionId}`) {
-        const metadata = createTestMetadata({ machineId, path: directory });
+        const metadata = createTestMetadata({ machineId, path: directory, ...(stopped && encryptionMode === 'plain' ? {
+          sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 },
+        } : {}) });
         const content = encryptionMode === 'e2ee'
           ? createEncryptedSessionContentFixture({ sessionId, metadata,
             machineKey: new Uint8Array(32).fill(7), contentRoot, keyMadeByAccount: true })
           : { encryptionMode, metadata: JSON.stringify(metadata) };
-        return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: true,
+        return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: !stopped,
           activeAt: Date.now(), ...content }) } };
       }
       const transcriptPrefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
@@ -151,9 +156,22 @@ it.each([
     const trackingKey = legacyPidSessionTrackingKey(process.pid);
     await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId,
       metadata: createTestMetadata({ machineId, path: directory }),
+      ...(stopped ? { respawn: { version: 1, directory, backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } } } : {}),
       scopedSessionRequester: { homeServerIdentityId: serverIdentityId,
-        attribution: { serverId, accountId: keptBy, machineId, installationId } } });
-    onTestFinished(() => removeSessionMarker(trackingKey));
+        attribution: { serverId, accountId: keptBy, machineId, installationId },
+        ...(stopped ? { start: { v: 1, token: 'signed-start', binding: {
+          actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'e2ee', accountId: keptBy, custodianAccountId: 'owner', serverIdentityId,
+          machineId, installationId, requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43),
+          restrictedTarget: true, target: { kind: 'machine', machineId },
+        } } } : {}) } });
+    if (stopped) {
+      await keepScopedSessionStoppedByPerson(sessionId);
+      await removeSessionMarker(trackingKey);
+      expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toEqual(expect.any(Number));
+    } else {
+      onTestFinished(() => removeSessionMarker(trackingKey));
+    }
   }
   const machineInputs = new Set<string>();
   const admittedTarget = { homeId: serverIdentityId, accountId: sessionOwner, sessionId, machineId, installationId };
@@ -241,7 +259,12 @@ it.each([
     boundary: { serverId, serverHttpBaseUrl, happyHomeDir: directory, getObservedServerIdentityId: () => serverIdentityId },
     isCurrent: async () => home.isHomeCurrent(),
     signal: home.signal,
-    transport: { machineId, invoke: async () => { throw new Error('No Machine hop for this attached Start'); } },
+    transport: { machineId, invoke: async () => {
+      if (stopped && encryptionMode === 'e2ee') {
+        return projectDaemonSpawnUnavailable('authority_unavailable', 'Automatic Session resume authority unavailable');
+      }
+      throw new Error('No Machine hop for this attached Start');
+    } },
   });
   onTestFinished(() => claimed.dispose());
 
@@ -371,7 +394,9 @@ it.each([
   const result = await running;
   const actions = actionRows();
   if (!allowed) {
-    expect(actions).toMatchObject([{ blockId: 'start', reason: 'execution_run_target_unavailable' }]);
+    expect(actions).toMatchObject([stopped
+      ? { blockId: 'start', reason: 'held_by_person', reasonMessage: expect.stringMatching(/stopped.*resume/i) }
+      : { blockId: 'start', reason: 'execution_run_target_unavailable' }]);
     expect(manager.listPublic()).toEqual([]);
     expect(native.opens).toEqual([]);
     expect(native.inputs).toEqual([]);

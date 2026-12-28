@@ -94,37 +94,52 @@ export function isSessionNamedByHeldWorkflowStart(credentials: StoredCredentials
   return sessionId !== undefined && credentials?.heldWorkflowRun?.birth.namedSessions?.some(named => named.sessionId === sessionId) === true;
 }
 
-/** Where a Session works that the Run's start named and that has no process now: what this computer keeps to run it again. */
-async function readStoppedNamedSessionMetadata(sessionId: string, accountId: string | null): Promise<Record<string, unknown> | null> {
+type HeldWorkflowStepSession = Readonly<{
+  metadata: Record<string, unknown>;
+  personStoppedAt?: number;
+}>;
+
+/** What this computer keeps for a Session the Run named that has no process now. */
+async function readStoppedNamedSession(sessionId: string, accountId: string | null): Promise<HeldWorkflowStepSession | null> {
   const kept = await readKeptScopedSession(sessionId);
   if (kept?.scopedSessionRequester.attribution.accountId !== accountId) return null;
   const { respawn: { directory, permissionMode, permissionModeUpdatedAt, backendTarget, backendTargetV2 }, scopedSessionRequester } = kept;
   const target = backendTargetV2 ?? backendTarget;
   const agent = target && resolveConcreteCompatBackendTargetRefs(target)?.backendTargetV2;
-  return { machineId: scopedSessionRequester.attribution.machineId, path: directory,
-    ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
-    ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }) };
+  return {
+    metadata: {
+      machineId: scopedSessionRequester.attribution.machineId,
+      path: directory,
+      ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
+      ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
+    },
+    ...(kept.personStoppedAt === undefined ? {} : { personStoppedAt: kept.personStoppedAt }),
+  };
 }
 
 /**
  * Where a running step Session of an encrypted guest's Run works. Once the guest's App has taken over the Session's
  * private facts only the guest can open them, so this computer reads what it recorded itself when it started the Session.
  */
-async function readHeldWorkflowStepSessionMetadata(input: Readonly<{
+export async function readHeldWorkflowStepSession(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   /** The step that must have started the Session. Without it, only a caller that opened the Session with a key derived from the Run key may ask. */
   creationKey?: string;
-}>): Promise<Record<string, unknown> | null> {
+}>): Promise<HeldWorkflowStepSession | null> {
   const { credentials: { heldWorkflowRun, token }, sessionId, creationKey } = input;
   if (!heldWorkflowRun) return null;
   if (creationKey !== undefined && !isHeldWorkflowStepSession(heldWorkflowRun, sessionId, creationKey)) return null;
   const accountId = readAccountIdFromToken(token);
   const marker = (await listSessionMarkers()).find(({ happySessionId, scopedSessionRequester }) => happySessionId === sessionId
     && scopedSessionRequester !== undefined && scopedSessionRequester.attribution.accountId === accountId);
-  if (!marker && isSessionNamedByHeldWorkflowStart(input.credentials, sessionId)) return await readStoppedNamedSessionMetadata(sessionId, accountId);
+  if (!marker && isSessionNamedByHeldWorkflowStart(input.credentials, sessionId)) return await readStoppedNamedSession(sessionId, accountId);
   const metadata: unknown = marker?.metadata;
-  return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as Record<string, unknown> : null;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  return {
+    metadata: metadata as Record<string, unknown>,
+    ...(marker?.personStoppedAt === undefined ? {} : { personStoppedAt: marker.personStoppedAt }),
+  };
 }
 
 /** A Session's private facts for these credentials: this computer's own record for an encrypted guest's Run, the Session's otherwise. */
@@ -133,5 +148,7 @@ export async function readSessionOwnerMetadata(input: Parameters<typeof tryDecry
   sessionId: string;
   creationKey?: string;
 }>): Promise<Record<string, unknown> | null> {
-  return input.credentials.heldWorkflowRun ? await readHeldWorkflowStepSessionMetadata(input) : tryDecryptSessionOwnerMetadataView(input);
+  return input.credentials.heldWorkflowRun
+    ? (await readHeldWorkflowStepSession(input))?.metadata ?? null
+    : tryDecryptSessionOwnerMetadataView(input);
 }

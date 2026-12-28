@@ -225,6 +225,8 @@ export async function requestInactiveSessionResume(params: Readonly<{
   sessionId: string;
   rawSession: RawSessionRecord;
   metadata: Record<string, unknown>;
+  /** Existing Stop recorded by the computer holding this requester's Session. */
+  localPersonStopAt?: number;
   incomingOptions?: InactiveSessionResumeRuntimeOptions;
   selectedWorkspaceDirectory?: string;
   timeoutMs?: number;

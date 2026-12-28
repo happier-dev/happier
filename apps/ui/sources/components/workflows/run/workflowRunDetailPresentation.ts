@@ -35,7 +35,7 @@ import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/re
 import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
-import { isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
@@ -401,6 +401,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? (reportedMessage && execution?.kind === 'action' && isScmActionIdV1(execution.actionId)
                 ? getScmUserFacingError({ errorCode: ScmOperationErrorCodeSchema.safeParse(params.progress.reason.code).data,
                     error: reportedMessage, fallback: reportedMessage }) : null)
+            ?? (params.progress.reason.code === 'held_by_person'
+                && execution?.kind === 'action' && execution.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+                ? reportedMessage : null)
             ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
                 || presentActionFailureOutcome({
                     error: reportedMessage ?? params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,

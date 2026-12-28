@@ -890,6 +890,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         waitForReady: true,
       });
       if (!resumed.ok) {
+        if (opts?.workflowRunId && resumed.code === 'held_by_person') {
+          return {
+            ok: false,
+            code: resumed.code,
+            message: 'A person stopped this Session. Open the Session and choose Resume.',
+            details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
+            ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}),
+          };
+        }
         return {
           ...unavailable('session_resume_failed'),
           message: resumed.message,

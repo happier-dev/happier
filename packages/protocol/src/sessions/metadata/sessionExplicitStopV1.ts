@@ -56,6 +56,7 @@ export function resolveSessionResumeControlIntent(input: Parameters<typeof resol
     manager?: Readonly<{ sessionId: string }> | null;
   }> & Parameters<typeof readSessionAccessProjectionRoleV1>[0];
   metadata: unknown;
+  localPersonStopAt?: number;
 }>): 'person' | 'manager' | 'automatic' | 'session_archived' | 'held_by_person' | 'other_persons_session' | 'authority_unavailable' {
   if (input.rawSession.archivedAt !== null && input.rawSession.archivedAt !== undefined) return 'session_archived';
   const stop = readSessionExplicitStopV1FromMetadata(input.metadata);
@@ -70,7 +71,8 @@ export function resolveSessionResumeControlIntent(input: Parameters<typeof resol
   // where an unnamed author errs toward recording the hold.
   const resumeIntent = intent === 'person' && (input.actionContext?.authority ?? input.executionAuthority) !== 'present_user'
     ? 'automatic' : intent;
-  if (stop && (resumeIntent === 'automatic' || resumeIntent === 'manager' && !stop.managerSessionId)) return 'held_by_person';
+  if ((stop || input.localPersonStopAt !== undefined)
+    && (resumeIntent === 'automatic' || resumeIntent === 'manager' && !stop?.managerSessionId)) return 'held_by_person';
   return resumeIntent;
 }
 

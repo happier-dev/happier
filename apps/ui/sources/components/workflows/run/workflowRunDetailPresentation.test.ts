@@ -27,7 +27,7 @@ import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolv
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -259,6 +259,25 @@ describe('managed workflow Run presentation', () => {
         const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
             structure: new Map(), projection: null });
         expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(says);
+    });
+
+    it('shows the attached Run’s Resume instruction when a person stopped its Session', () => {
+        const code = 'held_by_person';
+        const message = 'A person stopped this Session. Open the Session and choose Resume.';
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1',
+            blockKind: 'action',
+            attempt: '0',
+            logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'start', scope: [] },
+            reason: { code, message },
+            execution: { kind: 'action', actionId: EXECUTION_RUN_START_ACTION_ID_V1, actionRequestId: 'request', localInputId: 'input', input: {} },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null });
+        expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(message);
     });
 
     it('names the sign-in or token behind the Run when it no longer allows the step, on the Run and on the step', () => {
