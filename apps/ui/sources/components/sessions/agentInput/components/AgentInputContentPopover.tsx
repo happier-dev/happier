@@ -96,6 +96,8 @@ export type AgentInputContentPopoverProps = Readonly<{
     content: AgentInputPopoverContent;
     header?: AgentInputContentPopoverHeader;
     onRequestClose: () => void;
+    /** An editor decides when to dismiss, including when it is a submenu. */
+    onRequestDismiss?: () => void;
     /** `null`: no cap, the shared Popover sizes it from the room beside its anchor (the + menu). */
     maxHeightCap?: number | null;
     /** `shift` (a menu, with no cap): keeps its whole content height, sliding over its trigger when no side holds it (`Popover`'s `fit`). */
@@ -163,6 +165,7 @@ function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
             sheetSubtitle={props.header?.description}
             onSheetHeightChange={props.onSheetHeightChange}
             onRequestClose={props.onRequestClose}
+            onRequestDismiss={props.onRequestDismiss}
         >
             {({ maxHeight, presentation, pushesSubmenus }) => {
                 // A phone sheet's band already shows the title and purpose.

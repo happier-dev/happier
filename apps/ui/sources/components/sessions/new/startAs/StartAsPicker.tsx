@@ -407,6 +407,7 @@ const NOOP_PUSH_STACK = Object.freeze({
   set: () => {},
   remove: () => {},
   back: () => {},
+  getDismissHandler: () => undefined,
   subscribe: () => () => {},
   getChrome: () => null,
   getVersion: () => 0,

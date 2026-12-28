@@ -313,6 +313,8 @@ export type AgentInputExtraActionChip = Readonly<{
     collapsedOptionsPopover?: AgentInputCollapsedOptionsPopover;
     collapsedContentPopover?: Readonly<{
         title: string;
+        /** An editor opens only when deliberately activated and stays open while hovering other rows. */
+        openOnHover?: false;
         label?: string | null;
         /**
          * The value alone ("ChatGPT · Work"), for a field select or a + menu row that names its field apart from it;

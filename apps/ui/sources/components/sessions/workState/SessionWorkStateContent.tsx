@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { AgentInputContentPopover, type AgentInputContentPopoverProps } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import { AgentInputActionMenuSubmenuContext } from '@/components/sessions/agentInput/selection/agentInputActionMenuSubmenu';
 
 import { renderSessionWorkflowActivitySection } from './SessionWorkflowActivitySection';
 import type { GoalActionCapabilities } from './goalActionVisibility';
@@ -52,6 +53,7 @@ export function SessionWorkStateContent(props: Readonly<{
     const workflowSection = props.workflowActivity
         ? renderSessionWorkflowActivitySection(props.workflowActivity)
         : null;
+    const submenu = React.useContext(AgentInputActionMenuSubmenuContext);
     const { content, dirty, guardedRequestClose } = useSessionWorkStateGoalController({
         open: props.open ?? true,
         snapshot: props.snapshot,
@@ -60,7 +62,7 @@ export function SessionWorkStateContent(props: Readonly<{
         workflowSection,
         showEmptyGoalControls: props.showEmptyGoalControls,
         continuation: props.continuation ?? null,
-        onRequestClose: props.requestClose,
+        onRequestClose: submenu?.returnToMenu ?? props.requestClose,
         onSetGoal: props.onSetGoal,
         onClearGoal: props.onClearGoal,
     });
@@ -76,6 +78,7 @@ export function SessionWorkStateContent(props: Readonly<{
             anchorRef={props.anchorRef}
             content={() => content}
             onRequestClose={guardedRequestClose}
+            onRequestDismiss={guardedRequestClose}
             maxWidthCap={420}
             maxHeightCap={520}
         />;

@@ -19,6 +19,7 @@ export type PhoneSheetPushEntry = Readonly<{
     footer?: React.ReactNode;
     /** The pushed popover's own close: Back, Escape and the hardware back, and its content's close. */
     close: () => void;
+    dismiss?: () => void;
     render: (renderProps: PopoverRenderProps) => React.ReactNode;
 }>;
 
@@ -29,6 +30,7 @@ export type PhoneSheetPushStack = Readonly<{
     set: (entry: PhoneSheetPushEntry) => void;
     remove: (key: string) => void;
     back: () => void;
+    getDismissHandler: () => (() => void) | undefined;
     subscribe: (listener: () => void) => () => void;
     getChrome: () => PhoneSheetPushChrome | null;
     getVersion: () => number;
@@ -62,6 +64,7 @@ export function createPhoneSheetPushStack(): PhoneSheetPushStack {
         back: () => {
             list[list.length - 1]?.close();
         },
+        getDismissHandler: () => list[list.length - 1]?.dismiss,
         subscribe: (listener) => {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
@@ -133,10 +136,11 @@ export const ANCHORED_PHONE_PUSH_ROOT_TEST_ID = 'popover-push.root';
  * content's floating surface draws that Back (`PhonePushedViewContext`).
  */
 export function AnchoredPhonePushHost(props: Readonly<{
+    stack: PhoneSheetPushStack;
     renderProps: PopoverRenderProps;
     children: React.ReactNode;
 }>) {
-    const [stack] = React.useState(createPhoneSheetPushStack);
+    const { stack } = props;
     React.useSyncExternalStore(stack.subscribe, stack.getVersion, stack.getVersion);
     const entries = stack.getEntries();
     const top = entries[entries.length - 1];
@@ -181,6 +185,7 @@ export function usePhoneSheetPush(input: Readonly<{
     subtitle?: string;
     footer?: React.ReactNode;
     onRequestClose?: () => void;
+    onRequestDismiss?: () => void;
     render: (renderProps: PopoverRenderProps) => React.ReactNode;
 }>): void {
     const key = React.useId();
@@ -195,7 +200,15 @@ export function usePhoneSheetPush(input: Readonly<{
             stack.remove(key);
             return;
         }
-        stack.set({ key, title: input.title, subtitle: input.subtitle, footer: input.footer, close, render: input.render });
+        stack.set({
+            key,
+            title: input.title,
+            subtitle: input.subtitle,
+            footer: input.footer,
+            close,
+            dismiss: input.onRequestDismiss,
+            render: input.render,
+        });
     });
     React.useLayoutEffect(() => () => stack.remove(key), [stack, key]);
 }

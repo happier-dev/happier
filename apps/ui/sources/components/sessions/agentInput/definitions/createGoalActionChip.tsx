@@ -75,6 +75,7 @@ export function createGoalActionChip(params: Readonly<{
         placement: { id: 'goal', title: t('session.workState.goal.title'), icon: 'target', defaultPlacement: 'overflow', pending: hasGoal },
         labelPolicy: 'auto-hide',
         collapsedContentPopover: {
+            openOnHover: false,
             title: t('session.workState.goal.title'),
             label,
             icon: (tint: string) => normalizeNodeForView(<Icon name="target" color={tint} size={AGENT_INPUT_MENU_ICON_SIZE_PX} />),

@@ -99,34 +99,60 @@ describe('Popover phone-sheet focus return', () => {
         }
     });
 
-    it('steps Escape back from a view pushed inside a phone sheet, keeping the sheet open', async () => {
+    it.each(['panel', 'sheet'] as const)('steps Escape back and closes the whole phone %s on an outside press', async presentation => {
         const container = document.createElement('div');
         document.body.append(container);
         const root = createRoot(container);
         const parentClose = vi.fn();
-        let openPicker: () => void = () => {};
+        const outsidePress = vi.fn();
+        const pushedView = () => document.querySelector(presentation === 'sheet'
+            ? '[data-testid="popover-sheet.back"]'
+            : '[data-testid="popover-push.view"]');
         function Harness() {
+            const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
+            const [open, setOpen] = React.useState(true);
             const [picker, setPicker] = React.useState(false);
-            openPicker = () => setPicker(true);
-            return <Popover open phonePresentation="sheet" sheetHeader="none" accessibilityLabel="Add" onRequestClose={parentClose}>
-                {() => <View>
-                    <Text>Menu rows</Text>
-                    {picker ? <Popover open phonePresentation="sheet" accessibilityLabel="Session type" onRequestClose={() => setPicker(false)}>
-                        {() => <Text>Picker choices</Text>}
-                    </Popover> : null}
-                </View>}
-            </Popover>;
+            return <>
+                <View ref={anchorRef}><Text>Anchor</Text></View>
+                <button data-testid="outside-picker" onClick={outsidePress}>Outside picker</button>
+                <Popover open={open} anchorRef={anchorRef} phonePresentation={presentation} sheetHeader="none"
+                    accessibilityLabel="Add" consumeOutsidePointerDown={false} onRequestClose={() => {
+                        parentClose();
+                        setOpen(false);
+                    }}>
+                    {() => <View>
+                        <button data-testid="open-picker" onClick={() => setPicker(true)}>Open picker</button>
+                        {picker ? <Popover open phonePresentation="sheet" accessibilityLabel="Session type" onRequestClose={() => setPicker(false)}>
+                            {() => <Text>Picker choices</Text>}
+                        </Popover> : null}
+                    </View>}
+                </Popover>
+            </>;
         }
+        const pickerButton = () => document.querySelector<HTMLButtonElement>('[data-testid="open-picker"]');
         try {
             await act(async () => root.render(<Harness />));
-            await act(async () => openPicker());
-            expect(document.querySelector('[data-testid="popover-sheet.back"]')).not.toBeNull();
+            await vi.waitFor(() => expect(pickerButton()).not.toBeNull());
+            await act(async () => pickerButton()!.click());
+            expect(pushedView()).not.toBeNull();
             await act(async () => {
                 document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
             });
-            expect(document.querySelector('[data-testid="popover-sheet.back"]')).toBeNull();
-            expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+            expect(pushedView()).toBeNull();
+            expect(pickerButton()).not.toBeNull();
             expect(parentClose).not.toHaveBeenCalled();
+
+            await act(async () => pickerButton()!.click());
+            expect(pushedView()).not.toBeNull();
+            const outside = document.querySelector(presentation === 'sheet' ? '[role="dialog"]' : '[data-testid="outside-picker"]')!;
+            await act(async () => {
+                const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true });
+                Object.defineProperty(down, 'pointerType', { value: 'mouse' });
+                outside.dispatchEvent(down);
+                outside.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+            });
+            await vi.waitFor(() => expect(parentClose).toHaveBeenCalledOnce());
+            if (presentation === 'panel') expect(outsidePress).toHaveBeenCalledOnce();
         } finally {
             await act(async () => root.unmount());
             container.remove();
