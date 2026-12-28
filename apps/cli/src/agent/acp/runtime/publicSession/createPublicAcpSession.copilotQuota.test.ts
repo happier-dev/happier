@@ -37,6 +37,7 @@ describe('Copilot account allowance on the active Session', () => {
         if (args.includes('--headless')) {
           assert.deepEqual(args, ['--headless', '--stdio', '--no-auto-update']);
           assert.equal(process.env.COPILOT_GITHUB_TOKEN, 'gho_synthetic_subject');
+          assert.equal(process.env.GH_TOKEN, 'gho_synthetic_subject');
           assert.equal(process.env.COPILOT_GH_HOST, 'github.com');
           assert.equal(process.env.COPILOT_HOME, process.cwd());
           let bytes = Buffer.alloc(0);

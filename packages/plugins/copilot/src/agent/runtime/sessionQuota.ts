@@ -51,7 +51,8 @@ async function readCopilotQuota(context: AgentSessionRuntimeContext, token: stri
     const peer = await context.services.exec.clients.spawn({ kind: 'jsonRpc', framing: 'contentLength', launch: {
       executable: { kind: 'systemTool', id: COPILOT_ACP_COMMAND.toolId },
       args: ['--headless', '--stdio', '--no-auto-update'], cwd: profile.path,
-      env: { [COPILOT_GITHUB_TOKEN_ENV_VAR]: token, [COPILOT_NATIVE_HOME.environmentKey]: profile.path,
+      // Copilot can ask gh when GitHub refuses its token; gh must answer with the same account.
+      env: { [COPILOT_GITHUB_TOKEN_ENV_VAR]: token, GH_TOKEN: token, [COPILOT_NATIVE_HOME.environmentKey]: profile.path,
         [COPILOT_GITHUB_HOST_ENV_VAR]: 'github.com' },
     } }, { signal });
     try {
