@@ -311,13 +311,22 @@ describe('daemon browser runtime action executor', () => {
         async openPage() {
           const targetId = String(++nextTarget);
           nativePages.add(targetId);
-          return { targetId };
+          return { targetId, sessionId: targetId };
         },
         async dispatchBrowserCommand({ method, params }) {
           if (method === 'Target.closeTarget') return { success: nativePages.delete(String(params?.targetId)) };
           return {};
         },
-        async dispatchPageCommand() { return {}; },
+        async dispatchPageCommand({ method, params }) {
+          if (method === 'Page.getFrameTree') {
+            return { frameTree: { frame: { id: 'main', url: 'https://example.test' } } };
+          }
+          if (method === 'Runtime.evaluate' && params?.expression === 'document.readyState') {
+            return { result: { value: 'complete' } };
+          }
+          return {};
+        },
+        subscribeCdpEvents: () => () => undefined,
       },
     });
     const broker = createBrowserDaemonControlBroker();

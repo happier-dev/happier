@@ -269,8 +269,7 @@ it('reads the captured Window image while accessibility evidence is still in fli
     });
 });
 
-it.each(['ready on open', 'ready on listing', 'still loading'] as const)('reads a Website with navigation %s', async state => {
-    const readyOnOpen = state === 'ready on open';
+it.each(['ready', 'still loading', 'failed'] as const)('handles a Website open that returns %s', async state => {
     const browserSessionId = 'requester-session';
     const viewId = 'reference';
     const input = { kind: 'website', url: 'https://website.example.com/page', viewId };
@@ -290,17 +289,15 @@ it.each(['ready on open', 'ready on listing', 'still loading'] as const)('reads 
             if (id === 'browser.view.open') {
                 expect(value).toMatchObject({ browserSessionId, retireOnAbort: true });
                 browserLifetime = options?.signal;
-                return BrowserCommandDispatchResultV1Schema.parse({
-                v: 1, status: 'dispatched', commandId: (value as { commandId: string }).commandId, adapterKind: 'chromiumSidecar',
-                events: [navigation(readyOnOpen ? 'ready' : 'loading', 0)],
-                });
+                const { commandId } = value as { commandId: string };
+                return BrowserCommandDispatchResultV1Schema.parse(state === 'failed'
+                    ? { v: 1, status: 'failed', commandId, adapterKind: 'chromiumSidecar',
+                        error: { code: 'adapter_unavailable', message: 'Chromium could not load the requested website.' } }
+                    : { v: 1, status: 'dispatched', commandId, adapterKind: 'chromiumSidecar',
+                        events: [navigation(state === 'ready' ? 'ready' : 'loading', 1)] });
             }
-            if (id === 'browser.view.list') return { protocolVersion: 1, views: [{ ...view, sourceId: viewId, platform: 'web',
-                target: { kind: 'externalUrl', targetId: viewId, url: input.url }, adapterKind: 'chromiumSidecar',
-                events: [navigation(state === 'still loading' ? 'loading' : 'ready', readyOnOpen ? 0 : 1)],
-            }] };
             if (id === 'browser.context.captureScreenshot') {
-                const navigationGeneration = readyOnOpen ? 0 : 1;
+                const navigationGeneration = 1;
                 expect(value).toEqual({ ...view, navigationGeneration, includeDesignStyles: true });
                 return BrowserContextItemV1Schema.parse({
                     v: 1, contextId: 'capture', kind: 'browserScreenshot', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
@@ -321,12 +318,14 @@ it.each(['ready on open', 'ready on listing', 'still loading'] as const)('reads 
         expect(calls).toEqual([]);
         const result = kit.invokeAction(DESIGN_ACTION_IDS.extract, input, { sessionId: browserSessionId });
         if (state === 'still loading') await expect(result).rejects.toMatchObject({ code: 'design_website_loading' });
+        else if (state === 'failed') await expect(result).rejects.toMatchObject({
+            code: 'adapter_unavailable', message: 'Chromium could not load the requested website.',
+        });
         else await expect(result).resolves.toMatchObject({ evidence: { source: 'website', locator: 'https://redirect.example.com' } });
         expect(browserLifetime?.aborted).toBe(true);
         expect(calls).toEqual([
             'browser.view.open',
-            ...(readyOnOpen ? [] : ['browser.view.list']),
-            ...(state === 'still loading' ? [] : ['browser.context.captureScreenshot']),
+            ...(state === 'ready' ? ['browser.context.captureScreenshot'] : []),
         ]);
     } finally { await kit.dispose(); }
 });

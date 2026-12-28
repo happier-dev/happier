@@ -98,6 +98,12 @@ describe('browser sidecar product source owner', () => {
                     return { transport: {
                         openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
                         dispatchPageCommand: async command => {
+                            if (command.method === 'Page.getFrameTree') {
+                                return { frameTree: { frame: { id: 'main', url: 'https://example.test' } } };
+                            }
+                            if (command.method === 'Runtime.evaluate' && command.params?.expression === 'document.readyState') {
+                                return { result: { value: 'complete' } };
+                            }
                             if (command.method === 'Runtime.evaluate') return { result: { value: `selected:${input.browserSessionId}` } };
                             if (command.method === 'Input.insertText') pasted.push(String(command.params?.text));
                             return {};

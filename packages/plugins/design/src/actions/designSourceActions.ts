@@ -166,15 +166,10 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
                 target: { kind: 'externalUrl', targetId: viewId, url: url.href }, retireOnAbort: true,
             }, captureOptions));
             if (opened.status !== 'dispatched') {
-                if ('error' in opened) unavailable(opened.error.code, 'Managed Browser could not open the website.');
+                if ('error' in opened) unavailable(opened.error.code, opened.error.message);
                 unavailable('design_website_loading', 'Wait for Managed Browser provisioning to finish, then retry.');
             }
-            let navigation = readReadyNavigation(opened.events, browserSessionId, viewId);
-            if (!navigation) {
-                const listed = completed(await context.services.actions.execute('browser.view.list', { browserSessionId }, captureOptions));
-                const view = listed.views.find(entry => entry.viewId === viewId);
-                navigation = readReadyNavigation(view?.events ?? [], browserSessionId, viewId);
-            }
+            const navigation = readReadyNavigation(opened.events, browserSessionId, viewId);
             if (!navigation) unavailable('design_website_loading', 'Wait for the Browser to finish opening the website, then retry.');
             const response = completed(await context.services.actions.execute('browser.context.captureScreenshot', {
                 browserSessionId, viewId, navigationGeneration: navigation.generation, includeDesignStyles: true,

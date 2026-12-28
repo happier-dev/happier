@@ -125,13 +125,25 @@ async function setup(pageOpenFailure?: Error, publishControlBeforeInstall = fals
             // Match the publication owner's idempotent reuse of an existing adapter.
             if (routes.browserAutomation) return;
             // CDP is the other external boundary; real adapter/broker own view state.
+            const targets = new Map<string, string>();
             const transport = { openPage: async ({ url }: { url: string }) => {
                     if (pageOpenFailure) throw pageOpenFailure;
-                    opened.push(url); return { targetId: 'target', sessionId: 'cdp' };
+                    opened.push(url);
+                    const targetId = String(opened.length);
+                    targets.set(targetId, url);
+                    return { targetId, sessionId: targetId };
                 },
-                dispatchPageCommand: async (command: { method: string; params?: Record<string, unknown> }) => snapshotReadBoundaryFixture(command)
-                    ?? (command.method === 'Runtime.evaluate' ? { result: { type: 'string', value: 'Provisioned page' } } : {}),
-                dispatchBrowserCommand: async () => ({}) };
+                dispatchPageCommand: async (request: { targetId: string; method: string; params?: Record<string, unknown> }) => {
+                    if (request.method === 'Page.getFrameTree') {
+                        return { frameTree: { frame: { id: 'main', url: targets.get(request.targetId) } } };
+                    }
+                    if (request.method === 'Runtime.evaluate' && request.params?.expression === 'document.readyState') {
+                        return { result: { value: 'complete' } };
+                    }
+                    return snapshotReadBoundaryFixture(request)
+                        ?? (request.method === 'Runtime.evaluate' ? { result: { type: 'string', value: 'Provisioned page' } } : {});
+                },
+                dispatchBrowserCommand: async () => ({}), subscribeCdpEvents: () => () => undefined };
             const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'session', sidecarId: 'sidecar', transport });
             broker.registerAdapter(adapter);
             const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
