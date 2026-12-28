@@ -2,6 +2,7 @@ import {
   MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
   MAX_TRIAGE_LOCATION_UTF8_BYTES_V1,
   MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
+  TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
   normalizeTriageSingleLineV1,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -411,39 +412,44 @@ export type BitbucketProjectedDiffstatRowV1 = Readonly<{
   truncated?: true;
 }>;
 
+const SINGLE_LINE = new RegExp(TRIAGE_SINGLE_LINE_STRING_PATTERN_V1, 'u');
+
+function fitsDiffstatPath(path: string, maximumBytes: number): boolean {
+  return SINGLE_LINE.test(path) && new TextEncoder().encode(path).length <= maximumBytes;
+}
+
 /** Projects Bitbucket's JSON diffstat companion without interpreting the raw diff text. */
 export function projectBitbucketDiffstatRows(
   values: readonly unknown[],
   bounds: BitbucketDetailBoundsV1,
 ): BitbucketPageProjectionV1<BitbucketProjectedDiffstatRowV1> {
   return projectRows(values, (raw) => {
-    const oldPath = isRecord(raw.old) ? readString(raw.old.path) : null;
-    const newPath = isRecord(raw.new) ? readString(raw.new.path) : null;
-    const rawPath = newPath ?? oldPath;
+    const oldPath = isRecord(raw.old) && typeof raw.old.path === 'string' ? raw.old.path : null;
+    const newPath = isRecord(raw.new) && typeof raw.new.path === 'string' ? raw.new.path : null;
+    const path = newPath ?? oldPath;
+    const previousPath = oldPath !== path ? oldPath : null;
     const rawStatus = readString(raw.status);
-    if (rawPath === null || rawStatus === null) return null;
-    const path = toBoundedDisplayLine(rawPath, bounds.textUtf8Bytes);
+    if (path === null || rawStatus === null) return null;
+    // Diff viewers and capture join patch sections by these exact paths.
+    if (!fitsDiffstatPath(path, bounds.textUtf8Bytes)
+      || (previousPath !== null && !fitsDiffstatPath(previousPath, bounds.textUtf8Bytes))) return null;
     const status = normalizeTriageSingleLineV1(rawStatus);
-    if (path === null || status === '') return null;
+    if (status === '') return null;
     const linesAdded = typeof raw.lines_added === 'number'
       && Number.isSafeInteger(raw.lines_added) && raw.lines_added >= 0
       ? raw.lines_added : 0;
     const linesRemoved = typeof raw.lines_removed === 'number'
       && Number.isSafeInteger(raw.lines_removed) && raw.lines_removed >= 0
       ? raw.lines_removed : 0;
-    const previousPath = oldPath && newPath && oldPath !== newPath
-      ? toBoundedDisplayLine(oldPath, bounds.textUtf8Bytes) : null;
-    const truncated = path.truncated || previousPath?.truncated === true;
     return {
       row: Object.freeze({
-        path: path.value,
-        ...(previousPath ? { previousPath: previousPath.value } : {}),
+        path,
+        ...(previousPath === null ? {} : { previousPath }),
         status,
         linesAdded,
         linesRemoved,
-        ...(truncated ? { truncated: true as const } : {}),
       }),
-      truncated,
+      truncated: false,
     };
   });
 }
