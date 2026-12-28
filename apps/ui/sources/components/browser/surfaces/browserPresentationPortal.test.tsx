@@ -370,20 +370,20 @@ describe('browser presentation portal (UX-6 webview-above-router)', () => {
         await result.unmount();
     });
     it("keeps its slot's bottom-chrome reservation for the body it hosts above the router", async () => {
-        // A phone cockpit screen already reserves the floating tab bar and zeroes it for what it holds;
-        // the retained body must read that, not the shell's raw height, or its bottom bar reserves it twice.
-        const { SessionCockpitBottomChromeHeightContext, useSessionCockpitBottomChromeHeight } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        // A phone cockpit screen already reserves the floating tab bar and the Voice bar and zeroes them for what it
+        // holds; the retained body must read that, not the shell's raw heights, or its bottom bar reserves them twice.
+        const { CLEARED_SESSION_COCKPIT_BOTTOM_CHROME, SessionCockpitBottomChromeProvider, useSessionCockpitBottomChrome } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
         function ReservationProbe() {
-            return React.createElement('RetainedReservationProbe', { height: useSessionCockpitBottomChromeHeight() });
+            return React.createElement('RetainedReservationProbe', { chrome: useSessionCockpitBottomChrome() });
         }
-        const result = await renderWithAppProviders(<SessionCockpitBottomChromeHeightContext.Provider value={56}>
+        const result = await renderWithAppProviders(<SessionCockpitBottomChromeProvider value={{ bar: 56, floating: 70 }}>
             <BrowserPresentationRetentionProvider>
-                <SessionCockpitBottomChromeHeightContext.Provider value={0}>
+                <SessionCockpitBottomChromeProvider value={CLEARED_SESSION_COCKPIT_BOTTOM_CHROME}>
                     <RetainedPresentationSlotBinder slotId="reservation" enabled><ReservationProbe /></RetainedPresentationSlotBinder>
-                </SessionCockpitBottomChromeHeightContext.Provider>
+                </SessionCockpitBottomChromeProvider>
             </BrowserPresentationRetentionProvider>
-        </SessionCockpitBottomChromeHeightContext.Provider>);
-        expect(result.tree.root.findByType('RetainedReservationProbe').props.height).toBe(0);
+        </SessionCockpitBottomChromeProvider>);
+        expect(result.tree.root.findByType('RetainedReservationProbe').props.chrome).toEqual({ bar: 0, floating: 0 });
         await result.unmount();
     });
     it('retires presentation demand inside a retained body while its binder is parked', async () => {

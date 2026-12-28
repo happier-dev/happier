@@ -13,11 +13,8 @@ import type { BrowserControlState } from '@/sync/domains/browser/control';
 // Collect the shell's module graph before timed interactions; a cold in-test import can outlive
 // the test and leave its renderer work overlapping the next case.
 import { BrowserShell } from './BrowserShell';
-import {
-    SessionCockpitChromeRegistryProvider,
-    useReportSessionCockpitFloatingBottomChromeHeight,
-    useSessionCockpitBottomChromeHeightSetter,
-} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
+import { SessionCockpitFullscreenSurface } from '@/components/workspaceCockpit/session/SessionCockpitFullscreenSurface';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import { createBrowserAnnotationCaptureProvider, createBrowserContextState } from '@/sync/domains/browser/context';
 
@@ -318,16 +315,9 @@ describe('BrowserShell on a phone', () => {
         const annotationCaptureProvider = createBrowserAnnotationCaptureProvider({ captureScreenshot: async () => ({ ok: true,
             snapshot: { bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png', width: 40, height: 30, sizeBytes: 3 } }) });
         let context = createBrowserContextState();
-        function FloatingChrome(props: Readonly<{ voice: number }>) {
-            const setBar = useSessionCockpitBottomChromeHeightSetter();
-            const reportVoice = useReportSessionCockpitFloatingBottomChromeHeight(props.voice > 0);
-            React.useEffect(() => { setBar(56); reportVoice(props.voice); }, [props.voice, reportVoice, setBar]);
-            return null;
-        }
         function Harness(props: Readonly<{ voice: number }>) {
             const [current, publish] = React.useState(context);
-            return <SessionCockpitChromeRegistryProvider>
-                <FloatingChrome voice={props.voice} />
+            return <PhoneFloatingChromeFixture bar={56} voice={props.voice}>
                 <BrowserShell browserSessionId="browser_session_1" platform="web" state={state} onCommand={vi.fn()} testID="browser-shell"
                     browserContext={{ state: current, readState: () => context, attachmentsUploadsEnabled: true, annotationCaptureProvider,
                         accountScope: { serverId: 'home_1', accountId: 'viewer' },
@@ -337,7 +327,7 @@ describe('BrowserShell on a phone', () => {
                             disabledReasons: [], policyDeniedReasons: [] },
                         commitAnnotation: async () => ({ ok: false, reason: 'not_attached' }),
                         onStateChange: (next) => { context = next; publish(next); } }} />
-            </SessionCockpitChromeRegistryProvider>;
+            </PhoneFloatingChromeFixture>;
         }
         const clearance = () => ['browser-shell', 'browser-shell-bottom-bar'].reduce((sum, id) => {
             const node = screen.findHostByTestId(id);
@@ -353,6 +343,36 @@ describe('BrowserShell on a phone', () => {
         expect(clearance()).toBe(126);
         await screen.update(<Harness voice={0} />);
         expect(clearance()).toBe(56);
+        await screen.unmount();
+    });
+
+    it.each([
+        { name: 'in the Session cockpit, under its tab bar and the Voice bar', scene: true, bar: 56, voice: 70, page: 'web' },
+        { name: 'in the Session cockpit, under its tab bar alone', scene: true, bar: 56, voice: 0, page: 'web' },
+        { name: 'in the Session cockpit, under the Voice bar alone', scene: true, bar: 0, voice: 70, page: 'web' },
+        { name: 'with a simulator open', scene: false, bar: 56, voice: 70, page: 'simulator' },
+        { name: 'with a simulator open under the Voice bar alone', scene: false, bar: 0, voice: 70, page: 'simulator' },
+        { name: 'with a simulator open in the Session cockpit', scene: true, bar: 56, voice: 70, page: 'simulator' },
+    ] as const)('clears the floating bars exactly once $name', async ({ scene, bar, voice, page }) => {
+        const initial = await createPageState();
+        const view = initial.viewsById.view_1!;
+        const state: BrowserControlState = page === 'web' ? initial : { ...initial, viewsById: { ...initial.viewsById, view_1: { ...view,
+            target: { kind: 'simulatorPreview', targetId: 'simulator_1', deviceId: 'device_1', display: { title: 'iPhone 16' } },
+            adapterKind: 'simulatorPreview', engineKind: 'streamedSurface', currentUrl: null,
+            adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'simulatorPreview',
+                supportedTargetKinds: ['simulatorPreview'], supportedRenderEngines: ['streamedSurface'] }) } } };
+        const shell = <BrowserShell browserSessionId="browser_session_1" platform="web" state={state} onCommand={vi.fn()} testID="browser-shell"
+            simulatorPreviewRuntime={{ viewerId: 'viewer_1', selectedSimulatorId: 'sim_1', actions: {}, resources: [{ v: 1,
+                simulatorId: 'sim_1', platform: 'ios', deviceId: 'device_1', displayName: 'iPhone 16',
+                capture: { status: 'available', sourceId: 'source_1', supportedCodecs: ['image.mjpeg'], inputMode: 'exclusive' } }] }} />;
+        const screen = await renderScreen(<PhoneFloatingChromeFixture bar={bar} voice={voice}>
+            {scene ? <SessionCockpitFullscreenSurface screenTestID="session-browser-screen" safeAreaPadding={false}>{shell}</SessionCockpitFullscreenSurface> : shell}
+        </PhoneFloatingChromeFixture>);
+        const simulator = 'browser-shell-view-simulator-preview';
+        if (page === 'simulator') await vi.waitFor(() => expect(screen.findHostByTestId(simulator)).toBeTruthy());
+        const paddings = ['session-browser-screen', 'browser-shell', simulator].map((id) =>
+            Number(StyleSheet.flatten(screen.findHostByTestId(id)?.props.style)?.paddingBottom ?? 0));
+        expect(paddings.reduce((sum, padding) => sum + padding, 0)).toBe(bar + voice);
         await screen.unmount();
     });
 });

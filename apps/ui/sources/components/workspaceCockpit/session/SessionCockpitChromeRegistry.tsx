@@ -116,7 +116,7 @@ export function resetSessionSwitcherStateForTests(): void {
 }
 
 // Exported so a screen-level surface that already reserves the bottom-chrome
-// height (e.g. `SessionCockpitFullscreenSurface`) can provide `0` to its subtree,
+// height (e.g. the side chat's pane) can provide `0` to its subtree,
 // preventing nested scroll content (`ItemList`) from reserving it a second time.
 export const SessionCockpitBottomChromeHeightContext = React.createContext(0);
 const SessionCockpitBottomChromeHeightSetterContext = React.createContext<SessionCockpitBottomChromeHeightSetter>(NOOP_SET_BOTTOM_CHROME_HEIGHT);
@@ -548,6 +548,28 @@ export function useSessionCockpitPageBottomClearance(): number {
     const shellBar = React.useContext(SessionCockpitShellBarHeightContext);
     if (bar > 0) return bar + floating;
     return shellBar === 0 ? floating : 0;
+}
+
+/** What still floats over the bottom of a subtree: the tab bar and the band above it. */
+export type SessionCockpitBottomChrome = Readonly<{ bar: number; floating: number }>;
+
+/** For the content of a screen that keeps both clear itself: nothing inside, not even a composer, reserves them again. */
+export const CLEARED_SESSION_COCKPIT_BOTTOM_CHROME: SessionCockpitBottomChrome = Object.freeze({ bar: 0, floating: 0 });
+
+export function useSessionCockpitBottomChrome(): SessionCockpitBottomChrome {
+    const bar = useSessionCockpitBottomChromeHeight();
+    const floating = React.useContext(SessionCockpitFloatingBottomChromeHeightContext);
+    return React.useMemo(() => ({ bar, floating }), [bar, floating]);
+}
+
+export function SessionCockpitBottomChromeProvider(props: React.PropsWithChildren<Readonly<{ value: SessionCockpitBottomChrome }>>) {
+    return (
+        <SessionCockpitBottomChromeHeightContext.Provider value={props.value.bar}>
+            <SessionCockpitFloatingBottomChromeHeightContext.Provider value={props.value.floating}>
+                {props.children}
+            </SessionCockpitFloatingBottomChromeHeightContext.Provider>
+        </SessionCockpitBottomChromeHeightContext.Provider>
+    );
 }
 
 /** The shell withdraws its measured floating band on suppression, container change or unmount. */

@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 
@@ -90,6 +91,13 @@ async function renderPane(viewModel: SimulatorPreviewViewModel, actions: Record<
 }
 
 describe('SimulatorPreviewPane', () => {
+    it('ends above the Voice bar that floats over the phone tab bar', async () => {
+        const screen = await renderScreen(<PhoneFloatingChromeFixture bar={56} voice={70}>
+            <SimulatorPreviewPane viewModel={selectedViewModel()} actions={{}} testID="simulator-preview" />
+        </PhoneFloatingChromeFixture>);
+        expect(StyleSheet.flatten(screen.findHostByTestId('simulator-preview')!.props.style).paddingBottom).toBe(126);
+    });
+
     it('qualifies retained devices after a failed inventory read without replacing the playing stream', async () => {
         const { selectSimulatorPreviewViewModel } = await import('@/sync/domains/devices/simulator/selectors');
         const { createSimulatorPreviewDaemonState, applySimulatorPreviewDaemonSnapshot } = await import('@/sync/domains/devices/simulator/runtimeState');

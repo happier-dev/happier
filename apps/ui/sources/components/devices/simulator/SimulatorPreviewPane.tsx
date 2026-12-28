@@ -6,7 +6,7 @@ import { containRect, useFirstFrameSize } from '@/components/browser/adapters/Br
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/useSimulatorPreview';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -64,7 +64,7 @@ export function SimulatorPreviewPane(props: Readonly<{
     const { viewModel, actions, recording } = props;
     const activeRecording = recording?.activeRecording;
     const onDiscard = recording?.onDiscard;
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    const bottomClearance = useSessionCockpitPageBottomClearance();
     const [paneWidth, setPaneWidth] = React.useState(0);
     const [toolsOpen, setToolsOpen] = React.useState(false);
     const [controlsHidden, setControlsHidden] = React.useState(false);
@@ -131,7 +131,7 @@ export function SimulatorPreviewPane(props: Readonly<{
         <GlassLivePictureBackdropContext.Provider value>
             <View
                 testID={props.testID}
-                style={[simulatorStreamStyles.paneRoot, { paddingBottom: bottomChromeHeight }]}
+                style={[simulatorStreamStyles.paneRoot, { paddingBottom: bottomClearance }]}
                 onLayout={onLayout}
             >
                 {viewModel.resource && viewModel.snapshotRefreshState === 'error' ? (

@@ -36,7 +36,7 @@ import { SESSION_VIEWER_DEFAULT_ASPECT, SESSION_VIEWER_PERMISSION_MIN_BODY, SESS
 import { SessionViewerMachineMark } from '@/components/sessions/viewer/SessionViewerMachineMark';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import type { BrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import type { LiveStreamInputGesture } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 import { t } from '@/text';
@@ -358,9 +358,9 @@ function ComputerPictureChanges({ live, ...props }: Omit<React.ComponentProps<ty
 
 function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.ReactElement {
     const { theme } = useUnistyles();
-    // The Details pane sits under the phone cockpit's floating tab bar, so its stage (and the presence
-    // capsule on it) ends above that bar like every other cockpit pane; the floating frame needs none.
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    // The Details pane sits under the phone cockpit's floating tab bar and Voice bar, so its stage (and the
+    // presence capsule on it) ends above both; the floating frame needs none.
+    const bottomClearance = useSessionCockpitPageBottomClearance();
     const testID = props.testID ?? 'computer-screen-viewer';
     const stream = useComputerScreenChrome();
     const streamSurfaceState = props.shared ? stream.surfaceState : 'unavailable';
@@ -612,7 +612,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
         // Its menus, capsules and lines float over the live picture: they take the picture-safe coat.
         <GlassLivePictureBackdropContext.Provider value>
         <RemoteViewerHandBackScope>
-        <View style={[stylesheet.root, props.inPage && stylesheet.inPage, props.inPage || props.chrome === 'none' ? null : { paddingBottom: bottomChromeHeight }]} testID={testID}>
+        <View style={[stylesheet.root, props.inPage && stylesheet.inPage, props.inPage || props.chrome === 'none' ? null : { paddingBottom: bottomClearance }]} testID={testID}>
             {props.chrome === 'none' ? null : <View style={stylesheet.bar}>
                 {/* The pane's tab already says Computer, so the bar names only what isn't said yet:
                     the shared window, when there is one, and the Machine as its identity chip

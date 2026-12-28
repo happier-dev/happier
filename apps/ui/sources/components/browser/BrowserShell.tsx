@@ -98,7 +98,12 @@ import { useBrowserToolbarOverflowItems } from './toolbar/useBrowserToolbarOverf
 import type { BrowserPluginPanelToggle } from './surfaces/BrowserPluginSurfacePlacements';
 import { useBrowserPluginActions } from './useBrowserPluginActions';
 import { BROWSER_CHROME_WIDTH, BROWSER_PAGE_BASIS, resolveBrowserChromeControlMetrics, useBrowserChromeDensity } from './browserChromeDensity';
-import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import {
+    CLEARED_SESSION_COCKPIT_BOTTOM_CHROME,
+    SessionCockpitBottomChromeProvider,
+    useSessionCockpitBottomChrome,
+    useSessionCockpitPageBottomClearance,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { BrowserStatusBar } from './BrowserStatusBar';
@@ -433,6 +438,7 @@ export function BrowserShell(props: Readonly<{
     const chromeDensity = useBrowserChromeDensity();
     // What the shell floats over this screen (the tab bar and the Voice bar); 0 when nothing does.
     const bottomClearance = useSessionCockpitPageBottomClearance();
+    const bottomChrome = useSessionCockpitBottomChrome();
     // Where a streamed page is drawn (it is letterboxed): the agent cursor maps its target into it.
     // Reported by the streamed target only when the fit changes (a new connection or a resize).
     const [streamedPageRect, setStreamedPageRect] = React.useState<BrowserStreamedPageRect | null>(null);
@@ -820,6 +826,7 @@ export function BrowserShell(props: Readonly<{
     const chromeTabEndOverPicture = React.useMemo(() => chromeTabEnd && !inViewer ? { end: chromeTabEnd.end } : chromeTabEnd,
         [chromeTabEnd, inViewer]);
     const showPhoneChrome = phone && (!showLaunchpad || firstUseConnecting !== null) && !inViewer;
+    const clearsBottomChrome = showPhoneChrome && bottomClearance > 0;
     const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
     const controlMetrics = resolveBrowserChromeControlMetrics(chromeDensity.density, { touch: touchPrimaryPointer });
     // On the web a typed address opens in the Machine's managed Browser. While that Machine is out of
@@ -975,7 +982,7 @@ export function BrowserShell(props: Readonly<{
         <SurfaceStateSizeProvider size={phone ? 'phone' : 'details'}>
         <RemoteViewerHandBackScope>
         <View ref={browserRootRef} testID={testID}
-            style={[stylesheet.root, showPhoneChrome && bottomClearance > 0 ? [stylesheet.clearedRoot, { paddingBottom: bottomClearance }] : null]}
+            style={[stylesheet.root, clearsBottomChrome ? [stylesheet.clearedRoot, { paddingBottom: bottomClearance }] : null]}
             onLayout={chromeDensity.onLayout}>
             {annotatorSession ? <BrowserAnnotatorMount key={annotatorSession.heldPictureId ?? annotatorSession.draftId} session={annotatorSession} onAnnotator={setAnnotator} /> : null}
             {annotating ? (
@@ -1010,6 +1017,8 @@ export function BrowserShell(props: Readonly<{
                     {props.headerAccessory}
                 </View>
             ) : null}
+            {/* The shell's own menus still keep off the bars; the page and its panels stand above them already. */}
+            <SessionCockpitBottomChromeProvider value={clearsBottomChrome ? CLEARED_SESSION_COCKPIT_BOTTOM_CHROME : bottomChrome}>
             <View style={stylesheet.viewHost}>
                 <View testID={`${testID}-page-region`} style={stylesheet.pageContent}>
                 <BrowserLoadProgressBar
@@ -1147,6 +1156,7 @@ export function BrowserShell(props: Readonly<{
                 view={activeView}
                 onRetry={toolbar.canReload ? () => dispatchViewCommand('reload') : undefined}
             />
+            </SessionCockpitBottomChromeProvider>
             {showPhoneChrome && !annotating ? (
                 <View
                     testID={`${testID}-bottom-bar`}

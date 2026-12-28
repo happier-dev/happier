@@ -8,6 +8,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { BrowserPresenceCapsule } from '@/components/browser/copresence/BrowserPresenceCapsule';
@@ -1155,6 +1156,13 @@ describe('ComputerScreenViewer', () => {
     };
     expect(await reservedBy('bar')).toBe(84);
     expect(await reservedBy('none')).toBe(0);
+  });
+
+  it('ends above the Voice bar that floats over the phone tab bar', async () => {
+    const screen = await renderScreen(
+      <PhoneFloatingChromeFixture bar={56} voice={70}><ComputerScreenViewer {...props({ chrome: 'bar' })} /></PhoneFloatingChromeFixture>,
+    );
+    expect(StyleSheet.flatten(screen.findHostByTestId('v')!.props.style).paddingBottom).toBe(126);
   });
 });
 

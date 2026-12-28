@@ -9,7 +9,7 @@ import { useRetainedCurrentUiContextNode } from '@/components/appShell/currentUi
 import { useRetainedDestinationNode } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useRetainedDetailsTabNode } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { RightSidebarActionsContext } from '@/components/appShell/rightSidebar/rightSidebarActions';
-import { SessionCockpitBottomChromeHeightContext, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { SessionCockpitBottomChromeProvider, useSessionCockpitBottomChrome } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { RetainedPresentationEntryLifetime, RetainedPresentationInlineLifetime } from './retainedPresentationEntryLifetime';
 import { intersectRetainedPresentationRects, observeWebRetainedPresentationLayout, readWebRetainedPresentationGeometry, scrollTargetCanMoveNode } from './retainedPresentationGeometry';
 import { requireReactDOM } from '@/utils/web/reactDomCjs';
@@ -752,13 +752,13 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
     // Go to Services opens that scope's own Services tab). The owner is a stable ref per scope.
     const sideActions = React.useContext(RightSidebarActionsContext);
     // It also keeps the slot's bottom-chrome reservation: a phone cockpit screen that already reserves the
-    // floating tab bar zeroes it for its subtree, and a body hosted above the router must not reserve it again.
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    // tab bar and the Voice bar zeroes them for its subtree, and a body hosted above the router must not reserve them again.
+    const bottomChrome = useSessionCockpitBottomChrome();
     const retainedScope = React.useMemo(() => (
         <RightSidebarActionsContext.Provider value={sideActions}>
-            <SessionCockpitBottomChromeHeightContext.Provider value={bottomChromeHeight}>{retainedDestination}</SessionCockpitBottomChromeHeightContext.Provider>
+            <SessionCockpitBottomChromeProvider value={bottomChrome}>{retainedDestination}</SessionCockpitBottomChromeProvider>
         </RightSidebarActionsContext.Provider>
-    ), [bottomChromeHeight, retainedDestination, sideActions]);
+    ), [bottomChrome, retainedDestination, sideActions]);
     const retainedFocus = useRetainedPluginSurfaceFocusNode(retainedScope);
     // Placement echoes must not mint a new content tree and notify the portal's subscribers.
     // Captured scope and actual child changes still replace their respective wrappers.
