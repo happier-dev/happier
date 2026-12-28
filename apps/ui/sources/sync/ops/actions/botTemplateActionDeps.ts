@@ -13,7 +13,7 @@ import { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artif
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { readUiPreparedBirthTarget } from './preparedSessionBirth';
-import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -107,7 +107,9 @@ export async function readUiBotTemplateAuthorDraft(input: Readonly<{
                     await readUiOwnedSessionForAction(account, draft.sourceSessionRef, signal ? { signal } : {});
                     canEdit = true;
                 } catch (error) {
-                    if (!(error instanceof Error) || Reflect.get(error, 'code') !== 'session_target_unavailable') throw error;
+                    const sourceMissing = error instanceof SessionSnapshotReadError && error.errorCode === 'not_found';
+                    const sourceUnavailable = error instanceof Error && Reflect.get(error, 'code') === 'session_target_unavailable';
+                    if (!sourceMissing && !sourceUnavailable) throw error;
                 }
             }
             return { draft, revision: resource.revision, team: { name: resource.ownerDisplayName,
