@@ -9,6 +9,9 @@ import { activatePaneWindowTab, closePaneWindowTab, listPaneWindowTabs, movePane
 import { createPaneOverlayFocusReturnOwner } from '../panes/paneOverlayFocusReturn';
 import { createFileFindSeedHandoff } from '../panes/fileFindSeedHandoff';
 import { detailsTabNavigationKey } from '../panes/details/workspace/detailsTabLifetime';
+import { createPluginDetailsDestinationTab } from '../panes/details/workspace/pluginDetailsDestinationResource';
+import { serializePersistedPaneScope } from '../panes/model/paneScopePersistence';
+import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 
 describe('workspace Action qualified addresses', () => {
@@ -68,6 +71,69 @@ describe('workspace Action qualified addresses', () => {
             expect(state.tabs[address.tabKey]).toBeDefined();
         } finally { release(); context.fileFindSeedHandoff.dispose(); }
     });
+    it('moves a listed plugin viewer before its anchor while retaining the live file input', async () => {
+        const owner = { serverId: 'home-a', accountId: 'account-a', layoutId: 'main' };
+        const scopeId = 'workspace:pane:viewer-tab:session:address:home-a:viewer-session';
+        const state = createWorkspaceState({ id: 'viewer-tab', target: { kind: 'session', params: { id: 'viewer-session' } },
+            pinned: false, preview: false });
+        let paneState = createAppPaneState({ maxScopesInMemory: 1 });
+        const dispatch: AppPaneContextValue['dispatch'] = action => (paneState = appPaneReduce(paneState, action));
+        const sourceKey = 'file:demo.cast';
+        const anchorKey = 'file:anchor.ts';
+        dispatch({ type: 'openDetailsTab', scopeId, tab: { key: sourceKey, kind: 'file', title: 'demo.cast',
+            resource: { kind: 'file', path: 'demo.cast' } }, openAs: 'pinned' });
+        const sourceGroupId = paneState.scopes[scopeId].details.focusedGroupId;
+        dispatch({ type: 'splitDetailsGroup', scopeId, axis: 'horizontal' });
+        const targetGroupId = Object.keys(paneState.scopes[scopeId].details.groupsById).find(id => id !== sourceGroupId)!;
+        dispatch({ type: 'openDetailsTab', scopeId, tab: { key: anchorKey, kind: 'file', title: 'anchor.ts',
+            resource: { kind: 'file', path: 'anchor.ts' } }, openAs: 'pinned' });
+        dispatch({ type: 'moveDetailsTabToGroup', scopeId, tabKey: anchorKey, targetGroupId });
+        const viewer = createPluginDetailsDestinationTab({
+            destination: { pluginId: 'example.player', localId: 'player' }, title: 'Recording',
+        });
+        dispatch({ type: 'replaceDetailsTab', scopeId, tabKey: sourceKey, tab: viewer, restoreSourceOnRehydrate: true });
+        const fileViewerLaunch = { binding: { read: () => 'live file bytes' } };
+        dispatch({ type: 'patchDetailsTabState', scopeId, tabKey: viewer.key, patch: { fileViewerLaunch } });
+        const context: AppPaneContextValue = { get state() { return paneState; }, getReadState: () => paneState,
+            dispatch, registerDriver: () => () => {}, getDriver: () => null, driverRegistryVersion: 0,
+            detailsStartScopeId: null, presentDetailsStart: () => {},
+            overlayFocusReturnOwner: createPaneOverlayFocusReturnOwner(), fileFindSeedHandoff: createFileFindSeedHandoff(),
+            fileFindSeedAccountBindings: new Map() };
+        const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => [],
+            dispatch: () => { throw new Error('Pane Action must keep workspace membership'); },
+            transport: { commit: () => {} }, createId: () => 'new', onChange: () => {} });
+        const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, owner,
+            readCanvas: () => null, createId: () => 'new', panes: {
+                listTabs: () => listPaneWindowTabs(context, { ...owner, scopeIds: [scopeId] }),
+                activateTab: address => activatePaneWindowTab(context, address),
+                closeTab: address => closePaneWindowTab(context, address),
+                moveTab: (address, group, beforeTabId) => movePaneWindowTab(context, address, group, beforeTabId),
+            } });
+        try {
+            const saved = serializePersistedPaneScope(paneState.scopes[scopeId], { preserveDesktopVisibility: false });
+            expect(saved.details.tabsByKey[sourceKey]?.key).toBe(sourceKey);
+            expect(saved.details.tabsByKey[viewer.key]).toBeUndefined();
+            paneUiState.set(scopeId, saved);
+
+            const listed = WorkspaceTabsListOutputSchema.parse(await execute('workspace.tabs.list', {}));
+            const selected = listed.tabs.find(tab => tab.address?.kind === 'paneTab' && tab.address.tabKey === viewer.key)!;
+            const anchor = listed.tabs.find(tab => tab.address?.kind === 'paneTab' && tab.address.tabKey === anchorKey)!;
+            expect(selected.groupId).toBe(sourceGroupId);
+            expect(anchor.groupId).toBe(targetGroupId);
+            expect(await execute('workspace.tabs.move', { address: selected.address, targetGroupId, beforeTabId: anchor.id }))
+                .toEqual({ ok: true });
+
+            const details = paneState.scopes[scopeId].details;
+            expect(details.groupsById[targetGroupId].tabKeys).toEqual([viewer.key, anchorKey]);
+            expect(details.tabsByKey[sourceKey]).toBeUndefined();
+            expect((details.tabState[viewer.key] as { fileViewerLaunch?: unknown } | undefined)?.fileViewerLaunch)
+                .toBe(fileViewerLaunch);
+        } finally {
+            paneUiState.remove(scopeId);
+            context.fileFindSeedHandoff.dispose();
+        }
+    });
+
     it('keeps colliding window tab ids qualified by their owning Home, Account and layout', async () => {
         let state = createWorkspaceState({ id: 'same', target: { kind: 'session', params: { id: 'local' } }, pinned: false, preview: false });
         const owner = { serverId: 'home-a', accountId: 'account-a', layoutId: 'main' };
