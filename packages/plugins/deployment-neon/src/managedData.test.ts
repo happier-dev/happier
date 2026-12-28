@@ -215,23 +215,38 @@ describe('activated Neon managed data target', () => {
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
     } finally { await h.kit.dispose(); }
   });
-  it('verifies Link project choices with a Neon key scoped to the selected project', async () => {
+  it('links a typed project when a project-scoped key cannot list projects', async () => {
     const projectUrl = `https://console.neon.tech/api/v2/projects/${project.id}`;
-    const h = await host(request => request.url === projectUrl ? { project } : { message: 'Key scoped to one project' },
-      undefined, request => request.url === projectUrl ? 200 : 404);
+    const allowed = new Map([
+      [projectUrl, { project }],
+      [`${projectUrl}/branches`, { branches: [mainBranch], pagination: {} }],
+      [`${projectUrl}/branches/${mainBranch.id}`, { branch: mainBranch }],
+    ]);
+    const h = await host(request => allowed.get(request.url) ?? { message: 'Project not found' },
+      undefined, request => allowed.has(request.url) ? 200 : 404);
     try {
       const resource = h.kit.registration('resources', 'input-options');
       if (!resource) throw new Error('Missing input options');
       const context = createTestResourceInvocationContext({ context: { kind: 'global' },
         async readAction(ref, input, cancellation) { return { ok: true, result: await h.kit.invokeAction(ref.localId, input,
           { signal: cancellation?.signal, surface: 'plugin' }) }; } });
-      const draftInput = { ...preparation('projects-link'), projectId: project.id, branchId: mainBranch.id };
-      const read = (draft: typeof draftInput) => resource.read({ ...context, query: { draftInput: draft, fieldPath: 'projectId' } });
-      expect(JSON.parse(String(await read(draftInput)))).toEqual({ options: [{ value: project.id, label: project.name }] });
-      expect(h.requests.map(request => request.url)).toEqual([projectUrl]);
-      await expect(read({ ...draftInput, projectId: 'another-project' }))
+      const draft = preparation('projects-link');
+      const read = (draftInput: Record<string, unknown>, fieldPath: string) => resource.read({ ...context, query: { draftInput, fieldPath } });
+      await expect(read(draft, 'projectId')).rejects.toMatchObject({ code: 'provider_request_failed' });
+      expect(h.requests.map(request => request.url)).toEqual(['https://console.neon.tech/api/v2/projects?org_id=org-example']);
+      const typed = { ...draft, projectId: project.id };
+      expect(JSON.parse(String(await read(typed, 'projectId')))).toEqual({ options: [{ value: project.id, label: project.name }] });
+      expect(JSON.parse(String(await read(typed, 'branchId')))).toEqual({ options: [{ value: mainBranch.id, label: mainBranch.name }] });
+      const selected = { ...typed, branchId: mainBranch.id };
+      await expect(h.kit.invokeAction('projects-link', selected, { surface: 'ui' }))
+        .resolves.toMatchObject({ status: 'configured', providerIdentity: { providerResourceId: project.id, providerEnvironment: mainBranch.id } });
+      const wrong = { ...selected, projectId: 'another-project' };
+      await expect(read(wrong, 'projectId')).rejects.toMatchObject({ code: 'provider_request_failed' });
+      await expect(h.kit.invokeAction('projects-link', wrong, { surface: 'ui' }))
         .rejects.toMatchObject({ code: 'provider_request_failed' });
-      expect(h.requests.map(request => request.url)).toEqual([projectUrl, 'https://console.neon.tech/api/v2/projects/another-project']);
+      expect(entry.manifest.contributes.actions?.find(action => action.id === 'projects-link')?.inputHints).toMatchObject({
+        fields: expect.arrayContaining([expect.objectContaining({ path: 'projectId', widget: 'select', allowCustomValue: true })]),
+      });
     } finally { await h.kit.dispose(); }
   });
 
