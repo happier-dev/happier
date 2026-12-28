@@ -10,7 +10,7 @@ export type InlineTextEditor = Readonly<{
     accessibilityLabel: string;
     accessibilityHint?: string;
     onChangeText: (next: string) => void;
-    onCommit?: () => void;
+    onCommit?: (value: string) => void;
     onFocus?: () => void;
     editable?: boolean;
     /** The field a new document starts in. */
@@ -50,13 +50,13 @@ export function InlineTextField(props: Readonly<{
     const [editingValue, setEditingValue] = React.useState(editor.value);
     // A change that doesn't answer typing was made elsewhere (another device, Undo). Show it, so the next key
     // doesn't write the old text over it.
-    const typedRef = React.useRef(false);
+    const typedRef = React.useRef<string | null>(null);
     React.useLayoutEffect(() => {
-        if (!typedRef.current) {
+        if (typedRef.current === null) {
             valueAtFocusRef.current = editor.value;
             setEditingValue(editor.value);
         }
-        typedRef.current = false;
+        typedRef.current = null;
     }, [editor.value]);
     const singleLine = props.multiline !== true;
     const [contentHeight, setContentHeight] = React.useState<number | null>(null);
@@ -92,8 +92,11 @@ export function InlineTextField(props: Readonly<{
         const key = event.nativeEvent.key;
         if (key === 'Escape') {
             event.preventDefault?.();
-            setEditingValue(valueAtFocusRef.current);
-            latestRef.current.onChangeText(valueAtFocusRef.current);
+            const restored = valueAtFocusRef.current;
+            // Web blur can run before React applies the restored draft.
+            typedRef.current = restored;
+            setEditingValue(restored);
+            latestRef.current.onChangeText(restored);
             inputRef.current?.blur?.();
             return;
         }
@@ -123,16 +126,16 @@ export function InlineTextField(props: Readonly<{
             submitBehavior={singleLine ? 'blurAndSubmit' : 'newline'}
             onKeyPress={handleKeyPress as never}
             onFocus={() => {
-                typedRef.current = false;
+                typedRef.current = null;
                 valueAtFocusRef.current = latestRef.current.value;
                 setEditingValue(latestRef.current.value);
                 setFocused(true);
                 latestRef.current.onFocus?.();
             }}
-            onBlur={() => { setFocused(false); latestRef.current.onCommit?.(); }}
+            onBlur={() => { setFocused(false); latestRef.current.onCommit?.(typedRef.current ?? editingValue); }}
             onChangeText={(next) => {
                 const value = singleLine ? next.replace(/[\r\n]+/g, ' ') : next;
-                typedRef.current = true;
+                typedRef.current = value;
                 setEditingValue(value);
                 latestRef.current.onChangeText(value);
             }}

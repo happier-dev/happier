@@ -298,7 +298,7 @@ describe('Project Source detail › Sharing', () => {
       const audience = () => screen.findAllByType(Item).find(node => node.props.testID === 'projects.sources.detail.audience')!;
       const setupAudience = () => screen.findByType(SourceSetupSection).props.audience;
       await act(async () => { header().props.titleEditor.onChangeText('Renamed Shop'); });
-      await act(async () => { header().props.titleEditor.onCommit(); });
+      await act(async () => { header().props.titleEditor.onCommit('Renamed Shop'); });
       await addPayments(screen);
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-source-share:project-source-share-grant-team:payments')).not.toBeNull());
       expect.soft(audience().props.detail).toBe(t('projects.sources.teamEveryone', { team: 'Payments' }));

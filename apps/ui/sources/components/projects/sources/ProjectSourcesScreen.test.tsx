@@ -286,7 +286,7 @@ async function typeSourceAddress(screen: SourceScreen) {
 
 async function typeSourceTitle(screen: SourceScreen, title: string) {
   await act(async () => { sourceTitle(screen).onChangeText(title); });
-  await act(async () => { sourceTitle(screen).onCommit?.(); });
+  await act(async () => { sourceTitle(screen).onCommit?.(title); });
 }
 
 describe('Projects › Sources', () => {

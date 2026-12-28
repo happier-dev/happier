@@ -41,7 +41,7 @@ import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -50,7 +50,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-import { SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID } from '@/components/sessions/actions/sessionActionIds';
+import { SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID } from '@/components/sessions/actions/sessionActionIds';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ServerIdentityCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -864,7 +864,7 @@ describe('/session/[id]/info', () => {
         }
     }
 
-    async function renderInfoScreen(options?: Readonly<{ publishMachineCensus?: true; onRender?: React.ProfilerOnRenderCallback }>) {
+    async function renderInfoScreen(options?: Readonly<{ publishMachineCensus?: true; onRender?: React.ProfilerOnRenderCallback; blurTitle?: () => void }>) {
         await restoreInfoAccountIfNeeded();
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { getStorage } = await import('@/sync/domains/state/storageStore');
@@ -878,7 +878,16 @@ describe('/session/[id]/info', () => {
         const content = options?.onRender
             ? <React.Profiler id="session-info" onRender={options.onRender}><SessionInfoScreen /></React.Profiler>
             : <SessionInfoScreen />;
-        const screen = await renderScreen(content, { wrapper: SessionInfoTestProviders, createNodeMock: browserHostNode });
+        const screen = await renderScreen(content, {
+            wrapper: SessionInfoTestProviders,
+            createNodeMock: element => {
+                const node = browserHostNode(element);
+                if (element.props.testID === 'session-info-title-field' && options?.blurTitle) {
+                    node.blur = options.blurTitle;
+                }
+                return node;
+            },
+        });
         // The page's Actions belong to the Session Home's Account once its saved credential is read; press only after that.
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
         const account = await renderHook(() => useMountedActionExecution(mockSession?.serverId ?? mockServerId ?? resolvedServerId));
@@ -3227,6 +3236,41 @@ describe('/session/[id]/info', () => {
             expect.objectContaining({ serverUrl: 'https://server-1.example', method: 'POST' }),
         ]);
         expect(modalAlertSpy).not.toHaveBeenCalled();
+    });
+
+    it('discards an inline title on Escape and saves on Enter or outside blur', async () => {
+        mockSession = createSessionFixture({ encryptionMode: 'plain', metadata: { path: '/repo', host: 'tester.local', summary: { text: 'Ready', updatedAt: 1 } } });
+        const screen = await renderInfoScreen({ blurTitle: () => field().props.onBlur() });
+        const field = () => screen.findByTestId('session-info-title-field')!;
+        const renamedTitles = () => requestsFor('/v2/sessions/session-1')
+            .filter(request => request.method === 'PATCH')
+            .flatMap(request => {
+                const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
+                const ciphertext = patch.mode === 'owner' ? patch.sharedMetadata.ciphertext
+                    : patch.mode === 'owner_migration' ? patch.target.sharedMetadata.ciphertext : null;
+                if (!ciphertext) return [];
+                const title = SessionSharedMetadataV1Schema.parse(JSON.parse(ciphertext)).summary?.text;
+                return title && title !== 'Ready' ? [title] : [];
+            });
+        const edit = async (value: string) => {
+            await act(async () => field().props.onFocus());
+            await act(async () => field().props.onChangeText(value));
+            expect(field().props.value).toBe(value);
+        };
+
+        await edit('Discard this title');
+        await act(async () => field().props.onKeyPress({ nativeEvent: { key: 'Escape' } }));
+        expect(field().props.value).toBe('Ready');
+        expect(executeSessionActionSpy.mock.calls.filter(([input]) => input.actionId === SESSION_ACTION_RENAME_ID)).toEqual([]);
+        expect(renamedTitles()).toEqual([]);
+
+        await edit('Save on Enter');
+        await act(async () => field().props.onKeyPress({ nativeEvent: { key: 'Enter' } }));
+        await waitForHeaderMenuOutcome(() => expect(renamedTitles()).toEqual(['Save on Enter']));
+
+        await edit('Save on outside click');
+        await act(async () => field().props.onBlur());
+        await waitForHeaderMenuOutcome(() => expect(renamedTitles()).toEqual(['Save on Enter', 'Save on outside click']));
     });
 
     it('offers rename from the page header menu to a session owner', async () => {

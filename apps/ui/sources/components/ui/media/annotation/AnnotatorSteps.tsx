@@ -142,19 +142,19 @@ const AnnotatorStepItem = React.memo(function AnnotatorStepItem(
   React.useEffect(() => {
     if (!focused) setDraft(row.note);
   }, [focused, row.note]);
-  const commit = React.useCallback(() => {
+  const commit = React.useCallback((value: string) => {
     const mark = annotator.store
       .getState()
       .document.marks.find((candidate) => candidate.id === row.id);
     if (!mark || mark.kind !== 'step') return;
-    const note = draft.trim();
+    const note = value.trim();
     if (note === (mark.note ?? '')) return;
     const { note: _previous, ...bare } = mark;
     annotator.apply(
       [{ kind: 'mark.update', mark: note ? { ...bare, note } : bare }],
       row.id,
     );
-  }, [annotator, draft, row.id]);
+  }, [annotator, row.id]);
   // The field draws its box while it is empty or being typed in, with its edge on the note column.
   const boxed = draft.length === 0 || focused;
   return (
@@ -213,8 +213,8 @@ const AnnotatorStepItem = React.memo(function AnnotatorStepItem(
               number: row.number,
             }),
             onChangeText: setDraft,
-            onCommit: () => {
-              commit();
+            onCommit: (value) => {
+              commit(value);
               setFocused(false);
               annotator.setCanvasFocused(canvasFocusBefore.current);
             },

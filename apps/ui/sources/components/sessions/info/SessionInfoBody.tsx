@@ -1053,8 +1053,8 @@ function SessionInfoContent({
     findCurrentSessionModel(sessionModels)?.name ?? null;
   // The route's title is the Session's name, renamed in place through the same Action as the menu.
   const [titleDraft, setTitleDraft] = React.useState<string | null>(null);
-  const commitTitle = React.useCallback(() => {
-    const next = titleDraft?.trim() ?? '';
+  const commitTitle = React.useCallback((value: string) => {
+    const next = value.trim();
     setTitleDraft(null);
     if (!next || next === sessionName) return;
     void executeSessionAction({
@@ -1064,7 +1064,7 @@ function SessionInfoContent({
     }).catch((error) => {
       Modal.alert(t('common.error'), error instanceof HappyError ? error.message : t('errors.unknownError'));
     });
-  }, [sessionActionTarget, sessionName, titleDraft]);
+  }, [sessionActionTarget, sessionName]);
   const routeTitleEditor =
     presentation === 'route' && canRenameSession
       ? {

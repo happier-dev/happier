@@ -627,9 +627,9 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
                   onChangeText: props.creating
                     ? (name: string) => controller.editCreation({ name })
                     : setTitleDraft,
-                  onCommit: () => {
+                  onCommit: (value: string) => {
                     if (props.creating) return;
-                    const name = (titleDraft ?? '').trim();
+                    const name = value.trim();
                     setTitleDraft(null);
                     if (name && name !== view!.name) controller.edit({ name });
                   },

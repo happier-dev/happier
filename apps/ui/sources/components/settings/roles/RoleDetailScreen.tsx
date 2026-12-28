@@ -400,8 +400,8 @@ const RoleDetail = React.memo(function RoleDetail(
           accessibilityLabel: t('roles.settings.nameTitle'),
           testID: 'settings.roles.detail.title',
           onChangeText: setNameDraft,
-          onCommit: () => {
-            const name = nameDraft.trim();
+          onCommit: (value) => {
+            const name = value.trim();
             if (name && name !== role.name) void commit({ name });
             else setNameDraft(role.name);
           },

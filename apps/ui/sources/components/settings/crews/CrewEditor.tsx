@@ -453,19 +453,19 @@ function CrewEditorHeader(props: Readonly<{
     });
     props.allowLeaving.current = allowSavedNavigation;
 
-    const commitName = () => {
-        const value = name.trim();
+    const commitName = (text: string) => {
+        const value = text.trim();
         if (value && value !== crew.name) void model.commit('identity', current => current.name === value ? current : { ...current, name: value },
             current => current.name === (nameDraft?.from ?? crew.name));
     };
-    const commitDescription = () => {
-        const value = description || undefined;
+    const commitDescription = (text: string) => {
+        const value = text || undefined;
         if (value !== crew.description) void model.commit('identity', current => current.description === value ? current : { ...current, description: value },
             current => (current.description ?? '') === (descriptionDraft?.from ?? crew.description ?? ''));
     };
     const create = () => {
-        commitName();
-        commitDescription();
+        commitName(name);
+        commitDescription(description);
         void model.create(props.owner);
     };
     const primaryAction = creating
