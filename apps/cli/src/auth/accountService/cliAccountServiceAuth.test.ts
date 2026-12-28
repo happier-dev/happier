@@ -537,6 +537,121 @@ describe('CLI Account Service authentication', () => {
     });
   });
 
+  describe('when the answer to a sign-up is lost', () => {
+    const key = new Uint8Array(32).fill(11);
+    const shownKey = formatRecoveryKey(key);
+    async function signUp(way: 'account key' | 'provider', service: Readonly<{
+      /** The service stores the Account before its answer goes missing. */
+      creates: boolean;
+      answer: () => Response;
+      /** How many questions with the key fail before the service can be reached again. */
+      unreachable?: number;
+      answers?: readonly string[];
+      signal?: AbortSignal;
+    }>) {
+      let storedLocator: string | null = null;
+      let unreachable = service.unreachable ?? 0;
+      const signUps: string[] = [];
+      const keySignIns: Array<Record<string, unknown>> = [];
+      const events: string[] = [];
+      const answers = [...service.answers ?? []];
+      const outcome = await authenticateCliAccountService({
+        service: selection,
+        method: way === 'provider'
+          ? { kind: 'provider', providerId: 'github', action: 'provision', mode: 'keyed' }
+          : { kind: 'key', action: 'provision', mode: 'keyed' },
+        signal: service.signal,
+      }, {
+        randomBytes: () => key.slice(),
+        request: async (path, init) => {
+          if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
+          if (path.endsWith('/challenge')) return Response.json(keyChallenge('sign-up'));
+          const body: Record<string, unknown> = JSON.parse(String(init?.body));
+          if (path === '/v1/auth/account-directory' && body.requireExistingAccount) {
+            keySignIns.push(body);
+            if (unreachable-- > 0) throw new TypeError('fetch failed');
+            if (body.proofSuite !== 'ed25519') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            return body.publicKey === storedLocator
+              ? Response.json({ token: 'directory-token' })
+              : Response.json({ error: 'account-not-found' }, { status: 401 });
+          }
+          signUps.push(path);
+          if (service.creates) storedLocator = String(body.publicKey);
+          return service.answer();
+        },
+        runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
+        write: (line) => { events.push(line.includes(shownKey) ? 'key shown' : 'text'); },
+        prompt: async (_question, options) => {
+          events.push('question');
+          options?.signal?.throwIfAborted();
+          const answer = answers.shift();
+          if (answer === undefined) throw new Error('Unexpected terminal question');
+          return answer;
+        },
+      });
+      expect(signUps).toHaveLength(1);
+      return { outcome, events, keySignIns };
+    }
+    const lost = () => { throw new TypeError('fetch failed'); };
+    const signedIn = {
+      kind: 'authenticated',
+      credential: {
+        token: 'directory-token',
+        accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(key),
+        accountContentRoot: deriveAccountContentRootV2(key),
+      },
+      recoveryKey: key,
+    };
+
+    it.each([
+      { way: 'provider', name: 'connection breaks', answer: lost },
+      { way: 'provider', name: 'answer is cut off', answer: () => new Response('{"success":tr') },
+      { way: 'provider', name: 'server error', answer: () => new Response('Bad gateway', { status: 502 }) },
+      { way: 'provider', name: 'request arrived twice', answer: () => Response.json({ error: 'invalid-pending' }, { status: 400 }) },
+      { way: 'account key', name: 'connection breaks', answer: lost },
+      { way: 'account key', name: 'server error', answer: () => Response.json({ error: 'internal' }, { status: 500 }) },
+    ] as const)('signs in to the new Account and returns its key ($way, $name)', async ({ way, answer }) => {
+      const { outcome, events, keySignIns } = await signUp(way, { creates: true, answer });
+
+      expect(outcome).toEqual(signedIn);
+      expect(events).toEqual([]);
+      expect(keySignIns.every((request) => request.requireExistingAccount === true)).toBe(true);
+    });
+
+    it.each(['provider', 'account key'] as const)('shows the key once before it asks to check again (%s)', async (way) => {
+      const { outcome, events } = await signUp(way, { creates: true, answer: lost, unreachable: 2, answers: ['', 'y'] });
+
+      expect(outcome).toEqual({ ...signedIn, recoveryKeyShown: true });
+      expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question', 'question']);
+    });
+
+    it('leaves the person with the key when they stop checking', async () => {
+      const { outcome, events } = await signUp('provider', { creates: true, answer: lost, unreachable: 1, answers: ['n'] });
+
+      expect(outcome).toEqual({ kind: 'account_service_unavailable' });
+      expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question']);
+    });
+
+    // Also the case of a person whose Account existed before: the new key opens nothing and is never shown.
+    it.each(['provider', 'account key'] as const)('shows no key when no Account has it (%s)', async (way) => {
+      const { outcome, events } = await signUp(way, { creates: false, answer: lost });
+
+      expect(outcome).toEqual({ kind: 'account_service_unavailable' });
+      expect(events).toEqual([]);
+    });
+
+    it('still shows the key when the person cancels after the request was sent', async () => {
+      const controller = new AbortController();
+      const { outcome, events } = await signUp('provider', { creates: true, signal: controller.signal, answer: () => {
+        controller.abort();
+        throw controller.signal.reason;
+      } });
+
+      expect(outcome).toEqual({ kind: 'cancelled' });
+      expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question']);
+    });
+  });
+
   // Services from before `accountCreated` also can't check this proof: they refuse before they create an Account.
   it('shows no key when an older Account Service refuses the proof of a new Account', async () => {
     const { outcome, paths } = await continueWithGitHub({ action: 'provision', encryptionMode: 'e2ee',

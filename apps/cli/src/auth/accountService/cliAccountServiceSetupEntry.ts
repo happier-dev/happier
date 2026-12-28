@@ -731,13 +731,19 @@ export async function runCliAccountServiceSetupEntry(
               recoveredDirectoryHistory = { accountId, history };
             },
             write: announce,
+            prompt: async (message, options) => {
+              progress.pause();
+              const answer = await (input.promptInputFn ?? promptInput)(message, options);
+              progress.start(currentStage);
+              return answer;
+            },
           },
         );
         if (result.kind !== 'authenticated') throw Object.assign(new Error(result.kind), { outcome: result.kind });
         if (result.recoveryKey) {
           freshRecoveryKey?.fill(0);
           freshRecoveryKey = result.recoveryKey;
-          presentNewRecoveryKey(result.recoveryKey, announce);
+          if (!result.recoveryKeyShown) presentNewRecoveryKey(result.recoveryKey, announce);
         }
         const renewal = await renewAccountServiceCredential({
           requestOrigin,

@@ -18,6 +18,7 @@ import { assertRecoveryKeySignInAllowed } from '@/auth/assertRecoveryKeySignInAl
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
 import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
+import { signInWithUnansweredKey } from '@/auth/signInWithUnansweredKey';
 import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import type { TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
@@ -93,41 +94,6 @@ function readToken(payload: CertificatePayload): string | null {
 
 function readRefusal(response: Response, payload: CertificatePayload): CertificateOutcome {
   return { kind: response.status === 409 && payload.error === 'restore-required' ? 'restore' : 'refused' };
-}
-
-/**
- * The Home may have created the Account without its answer arriving. The new key is itself a way to sign in, so ask
- * with it; this never creates an Account. Without a `token` the Home has none for this key, or the person gave up. While the
- * Home cannot be reached the key is shown before the first question, because the person may close the terminal instead of answering.
- */
-async function signInWithUnansweredKey(secret: Uint8Array, home: Readonly<{
-  runtimeOrigin: string;
-  canonicalServerUrl: string;
-  serverIdentityId: string;
-  signal?: AbortSignal;
-}>): Promise<Readonly<{ token: string | null; keyShown: boolean }>> {
-  const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
-  let keyShown = false;
-  for (;;) {
-    try {
-      const token = await runWithServerHttpBaseUrl(home.runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
-        secret, serverApiUrl: home.runtimeOrigin, serverIdentityId: home.serverIdentityId, canonicalServerUrl: home.canonicalServerUrl,
-        signal: home.signal,
-      }));
-      return { token, keyShown };
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'account-not-found') return { token: null, keyShown };
-      if (!keyShown) {
-        console.log('The Home did not answer, so your Account may already exist. If it does, this key opens it:');
-        presentNewRecoveryKey(secret);
-        keyShown = true;
-      }
-      // A cancelled question is the same answer as no.
-      const again = await promptInput('Check again [Y/n]? ', { signal: home.signal })
-        .catch(() => 'n');
-      if (/^n(?:o)?$/iu.test(again.trim())) return { token: null, keyShown };
-    }
-  }
 }
 
 /** Runs once this computer is registered. The Account exists and its key was shown, so a failure never undoes the sign-in. */
@@ -250,9 +216,14 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
       // A claim works once. A used code can mean this same request arrived twice and the first one created the Account.
       const spent = 'response' in answer && answer.response.status === 401 && answer.payload.error === 'invalid-code';
       if ('response' in answer && !answer.response.ok && answer.response.status < 500 && !spent) return readRefusal(answer.response, answer.payload);
-      ({ token, keyShown } = await signInWithUnansweredKey(secret, {
-        runtimeOrigin: input.runtime.runtimeOrigin, canonicalServerUrl: input.canonicalServerUrl,
-        serverIdentityId: input.serverIdentityId, signal: input.signal,
+      const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
+      const { runtimeOrigin } = input.runtime;
+      ({ signedIn: token, keyShown } = await signInWithUnansweredKey(secret, {
+        name: 'Home', signal: input.signal,
+        signIn: () => runWithServerHttpBaseUrl(runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
+          secret, serverApiUrl: runtimeOrigin, serverIdentityId: input.serverIdentityId, canonicalServerUrl: input.canonicalServerUrl,
+          signal: input.signal,
+        })),
       }));
       if (!token) {
         if ('failure' in answer) throw answer.failure;

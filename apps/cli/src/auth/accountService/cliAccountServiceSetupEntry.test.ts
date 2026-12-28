@@ -1398,7 +1398,11 @@ describe('production CLI Account Service approval continuation', () => {
     });
   });
 
-  it.each(['confirmed', 'unavailable'] as const)('connects the same Home terminal after creating an Account key when old sign-out is %s', async (signOut) => {
+  it.each([
+    { signOut: 'confirmed', answerLost: false },
+    { signOut: 'unavailable', answerLost: false },
+    { signOut: 'confirmed', answerLost: true },
+  ] as const)('connects the same Home terminal after creating an Account key (old sign-out $signOut, answer lost $answerLost)', async ({ signOut, answerLost }) => {
     const homeToken = createJwtWithSub('account-1', 'restricted-home');
     const accountToken = createJwtWithSub('account-1', 'recovery-account');
     const challenge = {
@@ -1407,6 +1411,7 @@ describe('production CLI Account Service approval continuation', () => {
       issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
     };
     let provisionedPublicKey: string | undefined;
+    let keyQuestions = 0;
     authenticateCliAccountServiceMock.mockImplementation(async (auth, deps) =>
       await authenticateCliAccountServiceActual.fn!(
         auth as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
@@ -1417,7 +1422,17 @@ describe('production CLI Account Service approval continuation', () => {
       directorySignIn(path, init) {
         if (path === '/v1/auth/account-directory/challenge') return Response.json(challenge);
         if (path === '/v1/auth/account-directory') {
-          provisionedPublicKey = JSON.parse(String(init?.body)).publicKey;
+          const body = JSON.parse(String(init?.body));
+          if (body.requireExistingAccount) {
+            keyQuestions += 1;
+            // Unreachable at first, so the person sees the key and is asked to check again.
+            if (keyQuestions === 1) throw new TypeError('fetch failed');
+            if (body.proofSuite === 'ml-dsa-65') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            expect(body.publicKey).toBe(provisionedPublicKey);
+            return Response.json({ token: createJwtWithSub('account-1', 'directory') });
+          }
+          provisionedPublicKey = body.publicKey;
+          if (answerLost) throw new TypeError('fetch failed');
           return Response.json({ token: createJwtWithSub('account-1', 'directory') });
         }
         return undefined;
@@ -1446,13 +1461,15 @@ describe('production CLI Account Service approval continuation', () => {
     const output = captureConsoleText();
     try {
       const outcome = await runCliAccountServiceSetupEntry({
-        endpoint: home.canonicalServerUrl, promptInputFn: async () => 'n', promptSecretInputFn,
+        endpoint: home.canonicalServerUrl, promptSecretInputFn,
+        promptInputFn: async (question) => question.startsWith('Check again') ? 'y' : 'n',
         timeoutMs: 10_000, continueMachineAndService: harness.continueMachineAndService,
       });
       expect(outcome).toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
       if (outcome.kind !== 'home_entered') throw new Error('Expected the Home profile created by setup');
       expect(promptSecretInputFn).not.toHaveBeenCalled();
       expect(output.text().match(/Account recovery key:/gu)).toHaveLength(1);
+      expect(keyQuestions).toBe(answerLost ? 3 : 0);
       expect(registerMachineWithAuthenticatedHomeRuntimeMock).toHaveBeenCalledWith(expect.objectContaining({
         credentials: { token: accountToken, encryption: expect.objectContaining({ type: 'dataKey' }) },
         runtimeOrigin: home.canonicalServerUrl,

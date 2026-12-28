@@ -17,6 +17,8 @@ import { captureLoopbackOauthRedirect } from '@/cloud/loopbackOauthPkce';
 import { describeBrowserHandoffFallback, openBrowser } from '@/ui/openBrowser';
 import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { configuration } from '@/configuration';
+import { signInWithUnansweredKey } from '@/auth/signInWithUnansweredKey';
+import type { promptInput } from '@/terminal/prompts/promptInput';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -40,6 +42,8 @@ export type CliAccountServiceAuthOutcome =
       kind: 'authenticated';
       credential: CliAccountServiceRestrictedCredential;
       recoveryKey?: Uint8Array;
+      /** The person already saw the key, while it was unclear whether the Account exists. */
+      recoveryKeyShown?: true;
     }>
   | Readonly<{ kind: 'key_required' | 'account-not-found' | 'signup-disabled' | 'update_required' | 'account_service_unavailable' | 'cancelled' | 'timed_out' | 'identity_mismatch' | 'destination_mismatch' | typeof RestrictedMachineRecoveryKeySignInError.code | 'failed' }>;
 
@@ -59,10 +63,11 @@ type AuthDependencies = Readonly<{
   takeRecoveryHistory?: (accountId: string, history: RecoverySelectedResealHistory) => void;
   randomBytes?: (size: number) => Uint8Array;
   /**
-   * Terminal writer for the headless browser handoff. The composing coordinator
-   * injects one that yields its progress animation before writing.
+   * Terminal writer and question. The composing coordinator injects ones that
+   * yield its progress animation first.
    */
   write?: (line: string) => void;
+  prompt?: typeof promptInput;
   runBrowserCallback?: (input: Readonly<{
     providerId: string;
     expected: Omit<CallbackBinding, 'pending' | 'provisioning'>;
@@ -247,6 +252,23 @@ export async function authenticateCliAccountService(
     const contentKeys = await acquireContentKeys();
     return contentKeys && { token, ...contentKeys };
   };
+  /** The request that creates an Account for this new key was sent, and no readable answer came back. */
+  const settleUnansweredSignUp = async (key: Uint8Array, failure: unknown): Promise<CliAccountServiceAuthOutcome> => {
+    const { signedIn: credential, keyShown } = await signInWithUnansweredKey(key, {
+      name: 'sign-in service', signal: input.signal, write: deps.write, prompt: deps.prompt,
+      signIn: async () => {
+        const outcome = await authenticateCliAccountService({
+          service: input.service, method: { kind: 'key', action: 'login', mode: 'keyed' }, key, signal: input.signal,
+        }, deps);
+        if (outcome.kind !== 'authenticated') throw Object.assign(new Error(outcome.kind), { code: outcome.kind });
+        return outcome.credential;
+      },
+    });
+    input.signal?.throwIfAborted();
+    if (!credential) throw failure;
+    return { kind: 'authenticated', credential, ...(credential.accountContentPrivateKey
+      ? { recoveryKey: key, ...(keyShown ? { recoveryKeyShown: true as const } : {}) } : {}) };
+  };
 
   try {
     if (input.method.kind === 'key') {
@@ -263,6 +285,7 @@ export async function authenticateCliAccountService(
       const locator = rotatedKey?.locator ?? keyPair?.publicKey;
       if (!locator) return { kind: 'key_required' };
       const contentBinding = keyPair ? createContentKeyBinding(key, keyPair.secretKey) : {};
+      let signUpSent = false;
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         input.signal?.throwIfAborted();
         const issue = KeyChallengeV2IssueResponseSchema.safeParse(await readJson(await request(
@@ -278,6 +301,7 @@ export async function authenticateCliAccountService(
         const proof = await signCliRecoveryChallenge({ key, locator, legacySigningKey: keyPair?.secretKey, proofSuite,
           credentialKind: 'account_directory', challenge: { ...issue.data, ...(bootstrap ? {} : { requireExistingAccount: true }) } });
         input.signal?.throwIfAborted();
+        signUpSent = bootstrap;
         const response = await request('/v1/auth/account-directory', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -307,7 +331,11 @@ export async function authenticateCliAccountService(
             return { kind: 'signup-disabled' };
           }
         }
+        if (bootstrap && attempt.response.status >= 500) throw new Error(`Sign-in request failed (${attempt.response.status})`);
         if (!attempt.response.ok) return { kind: 'account_service_unavailable' };
+      } catch (error) {
+        if (!signUpSent || error instanceof CredentialRequestRedirectError) throw error;
+        return await settleUnansweredSignUp(key, error);
       } finally {
         keyPair?.secretKey.fill(0);
       }
@@ -408,6 +436,8 @@ export async function authenticateCliAccountService(
       const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
       const contentBinding = createContentKeyBinding(recoveryKey, keyPair.secretKey);
       const operation = createExternalOAuthFinalizeContinuationV1({ providerId, pending: callback.pending });
+      const provisions = input.method.action === 'provision';
+      let signUpSent = false;
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         const issue = KeyChallengeV2IssueResponseSchema.parse(await readJson(await request('/v1/auth/challenge', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -423,16 +453,29 @@ export async function authenticateCliAccountService(
           challenge: issue, proofSuite, continuation: operation, credentialKind: 'account_directory',
         });
         input.signal?.throwIfAborted();
+        signUpSent = provisions;
         return await finalize({ pending: callback.pending, ...proof, ...contentBinding });
       };
       try {
-        finalizeResponse = await redeem(input.method.action === 'provision' ? 'ed25519' : 'ml-dsa-65');
-        if (input.method.action !== 'provision' && finalizeResponse.status === 400) {
+        finalizeResponse = await redeem(provisions ? 'ed25519' : 'ml-dsa-65');
+        if (provisions) {
+          const { ok, status } = finalizeResponse;
+          const answer: unknown = ok || status === 400 ? await finalizeResponse.clone().json().catch(() => null) : null;
+          // A sign-in works once. A used one can mean this same request arrived twice and the first one created the Account.
+          const spent = typeof answer === 'object' && answer !== null && 'error' in answer && answer.error === 'invalid-pending';
+          if (status >= 500 || spent || (ok && !ExternalOAuthFinalizeAuthSuccessResponseSchema.safeParse(answer).success)) {
+            throw new Error(`Sign-in request failed (${status})`);
+          }
+        }
+        if (!provisions && finalizeResponse.status === 400) {
           const failure: unknown = await finalizeResponse.clone().json().catch(() => null);
           if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'invalid-signature') {
             finalizeResponse = await redeem('ed25519');
           }
         }
+      } catch (error) {
+        if (!signUpSent || error instanceof CredentialRequestRedirectError) throw error;
+        return await settleUnansweredSignUp(recoveryKey, error);
       } finally {
         keyPair.secretKey.fill(0);
       }
