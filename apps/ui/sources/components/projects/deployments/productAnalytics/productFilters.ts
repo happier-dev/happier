@@ -47,6 +47,7 @@ function optionsOf(
 export function buildProductConditionModel(
   data: Pick<ProductAnalyticsData, 'breakdowns' | 'releases' | 'surfaces'> | null,
   filters: readonly ProductFilter[],
+  shown: Partial<Record<ProductFilterDimension, ProductBreakdownList>> = {},
 ): CollectionConditionModel {
   const b = data?.breakdowns;
   const values: Readonly<
@@ -74,7 +75,8 @@ export function buildProductConditionModel(
   };
   const fields = PRODUCT_FILTER_DIMENSIONS.map(
     (dimension): CollectionConditionField => {
-      const options = values[dimension];
+      const list = shown[dimension];
+      const options = list ? optionsOf(list) : values[dimension];
       const active = filters.find((filter) => filter.dimension === dimension);
       const kept =
         active && !options.some((option) => option.value === active.value)

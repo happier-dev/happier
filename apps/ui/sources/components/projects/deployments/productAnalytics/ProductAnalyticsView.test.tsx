@@ -1050,6 +1050,34 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
+  it('offers the current card values in Add filter before a row is clicked', async () => {
+    const { reads, calls } = productReads({
+      readPath: async () => ({ rows: [{ key: '/pricing', events: 2, uniqueActors: 2 }], hasMore: false }),
+    });
+    const root = 'project-deployments.telemetry.product';
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    const fieldValues = (id: string) => {
+      const filter: CollectionFilter = screen.findAll(node => node.props.testID === `${root}.filter-menu` && node.props.filter)[0]?.props.filter;
+      return filter.model.availableFields.find(field => field.id === id)?.valueOptions?.map(option => option.value);
+    };
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.pages.row./pricing`)).toBeTruthy());
+      const initialReadCount = calls.length;
+      expect.soft(fieldValues('page')).toContain('/pricing');
+      expect(fieldValues('browser')).toContain('browser');
+      expect(calls).toHaveLength(initialReadCount);
+      await screen.pressByTestIdAsync(`${root}.devices.segment:os`);
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.devices.row.os`)).toBeTruthy());
+      expect(fieldValues('os')).toContain('os');
+      expect(fieldValues('browser')).toEqual([]);
+      expect(calls.slice(initialReadCount)).toEqual([
+        { actionId: database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, input: expect.objectContaining({ dimension: { kind: 'os' } }) },
+      ]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('selects a Page filter from an All drawer row beyond the initial Analytics page', async () => {
     const fixture = createCaptureSqliteFixture();
     try {

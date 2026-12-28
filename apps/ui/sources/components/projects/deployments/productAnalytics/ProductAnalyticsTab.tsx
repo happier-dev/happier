@@ -449,7 +449,7 @@ export function ProductAnalyticsTab(
       readEventNames={active ? readEventNames : undefined}
       readReleaseNames={active ? readReleaseNames : undefined}
       readPropertyChoices={active ? readPropertyChoices : undefined}
-      propertySelection={selection}
+      selection={selection}
       onLiveOpenChange={liveReference || hasHostedUpdates ? setLiveOpen : undefined}
       liveFailure={hasHostedUpdates ? hostedLiveFailure : live?.error ? live.error.code ?? 'telemetry_unavailable' : null}
       onLiveRetry={hasHostedUpdates ? retryHostedLive : live?.refresh}

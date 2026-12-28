@@ -33,6 +33,7 @@ import { telemetryCaptureFailure, telemetryCompareRecoveryReason } from '../tele
 import {
   PRODUCT_BREAKDOWN_CARDS,
   ProductBreakdownCard,
+  type LoadedProductBreakdown,
   type ProductBreakdownSegment,
   type ReadProductBreakdown,
 } from './ProductBreakdownCard';
@@ -43,9 +44,11 @@ import {
   removeProductFilter,
   setProductFilter,
   type ProductAnalyticsData,
+  type ProductBreakdownList,
   type ProductDeployImpact,
   type ProductDeployMarker,
   type ProductFilter,
+  type ProductFilterDimension,
   type ProductFunnelEdit,
   type ProductImpactDimension,
   type ProductMetricId,
@@ -71,6 +74,7 @@ export const PRODUCT_PHONE_BELOW_PX = 600;
 /** At this width the four breakdown cards stand two by two: the Telemetry tab's content column (~820 px) holds two. */
 const TWO_UP_FROM_PX = 760;
 const ALL_RELEASES = '';
+const NO_LOADED_BREAKDOWNS: Partial<Record<ProductImpactDimension, LoadedProductBreakdown>> = Object.freeze({});
 const NO_FUNNELS: NonNullable<ProductAnalyticsData['funnels']> = Object.freeze([]);
 
 const CLOSED_IMPACT = Object.freeze({ kind: 'closed' } as const);
@@ -100,7 +104,7 @@ export type ProductAnalyticsViewProps = Readonly<{
   readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
   readReleaseNames?: (signal: AbortSignal) => Promise<readonly string[]>;
   readPropertyChoices?: ReadProductPropertyChoices;
-  propertySelection?: object;
+  selection?: object;
   onLiveOpenChange?: (open: boolean) => void;
   liveFailure?: string | null;
   onLiveRetry?: () => void;
@@ -155,6 +159,19 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const twoUp = width !== null && width >= TWO_UP_FROM_PX;
   const [metric, setMetric] = React.useState<ProductMetricId>('visitors');
   const [breakdownSegments, setBreakdownSegments] = React.useState<Partial<Record<ProductImpactDimension, ProductBreakdownSegment>>>({});
+  const { selection, readBreakdown } = props;
+  const [loadedBreakdowns, setLoadedBreakdowns] = React.useState<{
+    selection?: object;
+    cards: Partial<Record<ProductImpactDimension, LoadedProductBreakdown>>;
+  } | null>(null);
+  const loadedCards = loadedBreakdowns && loadedBreakdowns.selection === selection
+    ? loadedBreakdowns.cards : NO_LOADED_BREAKDOWNS;
+  const onBreakdownLoaded = React.useCallback((id: ProductImpactDimension, result: LoadedProductBreakdown) => {
+    setLoadedBreakdowns(current => ({
+      selection,
+      cards: { ...(current?.selection === selection ? current?.cards : undefined), [id]: result },
+    }));
+  }, [selection]);
   const [form, setForm] = React.useState<ProductChartForm>('line');
   const [vsPrevious, setVsPrevious] = React.useState(true);
   const [compared, setImpactState] = React.useState<ImpactState>(CLOSED_IMPACT);
@@ -399,7 +416,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const labels = useCollectionConditionEditorLabels();
   // The filter model reads only the page's filter facts, so a Live now tick or a funnel switch never rebuilds it.
   const breakdowns = props.data?.breakdowns;
-  const { readPropertyChoices, readReleaseNames, propertySelection } = props;
+  const { readPropertyChoices, readReleaseNames } = props;
   const [releaseMenuOpen, setReleaseMenuOpen] = React.useState(false);
   const [releaseCatalog, setReleaseCatalog] = React.useState<Readonly<{
     read: NonNullable<typeof readReleaseNames>;
@@ -418,10 +435,21 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const catalog = releaseCatalog?.read === readReleaseNames ? releaseCatalog : null;
   const releases = catalog?.names ?? props.data?.releases;
   const surfaces = props.data?.surfaces;
-  const model = React.useMemo(
-    () => buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters),
-    [breakdowns, releases, surfaces, filters],
-  );
+  const shownCards = React.useMemo(() => PRODUCT_BREAKDOWN_CARDS.map(card => {
+    const segment = breakdownSegments[card.id] ?? card.segments[0]!;
+    const loaded = readBreakdown ? loadedCards[card.id] : undefined;
+    return { card, segment, loaded: loaded?.segment === segment ? loaded : undefined };
+  }), [breakdownSegments, loadedCards, readBreakdown]);
+  const model = React.useMemo(() => {
+    const shown: Partial<Record<ProductFilterDimension, ProductBreakdownList>> = {};
+    if (breakdowns) {
+      for (const { card, segment, loaded } of shownCards) {
+        const dimension = card.dimension(segment);
+        if (dimension && loaded) shown[dimension] = loaded.list;
+      }
+    }
+    return buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters, shown);
+  }, [breakdowns, releases, surfaces, filters, shownCards]);
   const onConditionChange = React.useCallback(
     (edit: CollectionConditionEdit) => {
       onFiltersChange(applyProductConditionEdit(filters, edit));
@@ -432,7 +460,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     ({ field, values, onChange, close, maxHeight }) => field.id === 'property' && readPropertyChoices ? (
       <ProductPropertyPicker
         read={readPropertyChoices}
-        selection={propertySelection}
+        selection={selection}
         active={readProductPropertySelection(values[0])}
         label={t('deploymentTelemetry.product.cards.columns.property')}
         labels={labels}
@@ -442,7 +470,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         testID={`${testID}.property-picker`}
       />
     ) : null,
-    [labels, readPropertyChoices, propertySelection, testID],
+    [labels, readPropertyChoices, selection, testID],
   );
   const filter = React.useMemo<CollectionFilter>(
     () => ({
@@ -797,15 +825,17 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         </View>
       </TelemetryCard>
       <View style={[styles.cards, twoUp ? styles.cardsTwoUp : null]}>
-        {PRODUCT_BREAKDOWN_CARDS.map((card) => (
+        {shownCards.map(({ card, segment, loaded }) => (
           <View key={card.id} style={twoUp ? styles.half : null}>
             <TelemetryCard testID={`${testID}.card.${card.id}`} title={null} inGrid>
               <ProductBreakdownCard
                 card={card}
                 breakdowns={ready.breakdowns}
-                segment={impact ? card.segments[0]! : breakdownSegments[card.id] ?? card.segments[0]!}
+                segment={impact ? card.segments[0]! : segment}
                 onSelectSegment={(segment) => setBreakdownSegments((current) => ({ ...current, [card.id]: segment }))}
-                readBreakdown={props.readBreakdown}
+                readBreakdown={readBreakdown}
+                loaded={impact ? undefined : loaded}
+                onLoad={onBreakdownLoaded}
                 onCreateView={onCreateView && impactState.kind === 'closed' && ready.actorsAvailable ? createBreakdownView : undefined}
                 createViewBusy={actionBusy}
                 filters={filters}
