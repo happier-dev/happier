@@ -1311,6 +1311,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && (fact.resultContract === undefined || sameStrictJsonValue(refreshed.resultContract, fact.resultContract))
         && (fact.wait === undefined || sameStrictJsonValue(refreshed.wait, fact.wait))
         && (fact.replyOutcome === undefined || sameStrictJsonValue(refreshed.replyOutcome, fact.replyOutcome))
+        // A terminal row already retired its interaction; late interaction updates are inert.
+        && (!updatesInteraction || isTerminalWorkflowInvocationLifecycleV1(refreshed.lifecycle)
+          || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.interaction, progress.interaction))
         && (fact.usage === undefined || sameStrictJsonValue(refreshed.usage, fact.usage))
         && (fact.reason === undefined || refreshed.reason === fact.reason)
         && (fact.reasonMessage === undefined || refreshed.reasonMessage === fact.reasonMessage)

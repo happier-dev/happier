@@ -5495,6 +5495,77 @@ describe('production workflow coordinator', () => {
     expect(requests ?? {}).toEqual({});
   });
 
+  it.each([
+    { mode: 'plain', committed: false }, { mode: 'plain', committed: true },
+    { mode: 'e2ee', committed: false }, { mode: 'e2ee', committed: true },
+  ] as const)('only acknowledges a second Workflow permission after the write commits ($mode, committed=$committed)', async ({ mode, committed }) => {
+    const rootId = 'permission-write-root';
+    const leafId = 'permission-write-leaf';
+    const runDataKey = new Uint8Array(32).fill(7);
+    const encryption: WorkflowRunEncryptionV1 = {
+      witness: { mode, version: 1, contentKeyFingerprint: mode === 'plain' ? null : 'a'.repeat(64) },
+      runCrypto: mode === 'plain' ? { mode } : { mode, runDataKey },
+    };
+    const seal = encryption.runCrypto.mode === 'plain'
+      ? encryption.runCrypto : { ...encryption.runCrypto, randomBytes: getRandomBytes };
+    const checkpoint = {
+      kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId: rootId,
+      nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false },
+    };
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope: 'accepted' });
+    await boundary.execute({
+      operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint',
+      rootInvocation: {
+        id: rootId,
+        contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          ...seal,
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootId,
+            sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+          progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId },
+        })),
+      },
+    });
+    const writeError = new Error('second permission write interrupted');
+    let interruptWrite = false;
+    const storage = { execute: async (operation: Parameters<typeof boundary.execute>[0]) => {
+      if (!interruptWrite || operation.operation !== 'invocations.fact' || operation.invocationId !== leafId) {
+        return boundary.execute(operation);
+      }
+      interruptWrite = false;
+      if (committed) await boundary.execute(operation);
+      throw writeError;
+    } };
+    const load = () => DurableWorkflowCoordinatorStore.load({
+      accountId, runId, parentAttempt: 0, rootRecordId: rootId,
+      checkpoint, revision: boundary.run().revision, encryption, storage,
+    });
+    const store = await load();
+    const path = { blockId: 'work', scope: [] };
+    const key = workflowInvocationKey({ runId, ...path, attempt: 0 });
+    await store.ensureIntent({ key, recordId: leafId, runId, blockId: path.blockId, blockKind: 'step',
+      path, memberOrdinal: '0', attempt: 0, acceptedAtMs: 1, lifecycle: 'running' });
+    const requestStore = new AgentStateRequestStore({ target: store.createInteractionPersistenceTarget(key), logPrefix: '[WORKFLOW TEST]' });
+    await requestStore.publishRequestAndWait({
+      requestId: 'permission-1', toolName: 'Bash', toolInput: { command: 'echo first' }, createdAt: 1,
+    });
+    expect(store.read(key)?.lifecycle).toBe('waiting_for_approval');
+
+    interruptWrite = true;
+    const secondPublication = requestStore.publishRequestAndWait({
+      requestId: 'permission-2', toolName: 'Bash', toolInput: { command: 'echo second' }, createdAt: 2,
+    });
+    if (committed) await expect(secondPublication).resolves.toBeUndefined();
+    else await expect(secondPublication).rejects.toBe(writeError);
+
+    const reopened = await load();
+    await expect(reopened.readByLogicalInvocation(leafId)).resolves.toMatchObject({ lifecycle: 'waiting_for_approval' });
+    expect(reopened.createInteractionPersistenceTarget(key).readState()?.requests).toEqual({
+      'permission-1': expect.objectContaining({ tool: 'Bash', arguments: { command: 'echo first' } }),
+      ...(committed ? { 'permission-2': expect.objectContaining({ tool: 'Bash', arguments: { command: 'echo second' } }) } : {}),
+    });
+  });
+
   it.each([false, true])('acknowledges a competing terminal fact only when its reply custody matches (matching=%s)', async matching => {
     const rootId = 'root-reply-conflict';
     const encryption: WorkflowRunEncryptionV1 = { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } };
