@@ -149,6 +149,7 @@ async function mountFeedback(
   input: JsonValue,
   platform: 'web' | 'ios' = 'web',
   feedbackContext?: Parameters<typeof readGithubFeedback>[1],
+  readThreadReplies?: (cursor: string) => JsonValue,
 ): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
   let refreshPage = () => {};
@@ -217,7 +218,9 @@ async function mountFeedback(
             } as JsonValue;
           }
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback) {
-            const connection = (actionInput as { connection: keyof typeof answers | 'all' }).connection;
+            const { connection, cursor } = actionInput as {
+              connection: keyof typeof answers | 'all' | 'threadReplies'; cursor?: string;
+            };
             dispatched.push(`${localId}:${connection}`);
             if (feedbackContext !== undefined) {
               return projectNativeJsonValueForTransport(await readGithubFeedback(actionInput, feedbackContext));
@@ -236,6 +239,10 @@ async function mountFeedback(
                 reviews: slice(answers.reviews),
                 requests: slice(answers.requests),
               } as JsonValue;
+            }
+            if (connection === 'threadReplies') {
+              if (readThreadReplies === undefined || cursor === undefined) throw new Error('Unexpected thread reply request');
+              return withFeedbackPageEvidence(readThreadReplies(cursor));
             }
             return withFeedbackPageEvidence(answers[connection]);
           }
@@ -1198,6 +1205,38 @@ describe('the mounted GitHub Feedback plane', () => {
     )).resolves.toMatchObject({ content: expect.any(String) });
     await expect(detail.queryByText('This check suite is larger than GitHub will list'))
       .resolves.toBeUndefined();
+  });
+
+  it('keeps earlier replies when the preview cursor stays put and rereads them when it moves', async () => {
+    const threadId = 'PRRT_thread';
+    const [a, b, c, d, e] = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map((name, index) => ({
+      id: `PRRC_${name}`, author: 'octocat', body: `Reply ${name}.`, createdAtMs: OBSERVED_AT_MS + index,
+    }));
+    const preview = (replies: JsonValue[], previousRepliesCursor: string) => ({
+      kind: 'threads', rows: [{ id: threadId, isResolved: false, path: 'src/pump.ts', line: 42,
+        firstReply: a!, replies, replyCount: 5, previousRepliesCursor }],
+    });
+    answers.threads = preview([b!, c!, d!], 'before-bravo');
+    const cursors: string[] = [];
+    const detail = await mountFeedback(launchInput('pull-request'), 'web', undefined, cursor => {
+      cursors.push(cursor);
+      return { kind: 'threadReplies', threadId, rows: cursor === 'before-bravo' ? [a!] : [a!, b!] };
+    });
+    await openFeedback(detail);
+    await expect(detail.getByText(a!.body)).resolves.toBeDefined();
+    expect(cursors).toEqual(['before-bravo']);
+
+    await refreshPage(detail);
+    await expect(detail.getByText(a!.body)).resolves.toBeDefined();
+    expect(cursors).toEqual(['before-bravo']);
+
+    answers.threads = preview([c!, d!, e!], 'before-charlie');
+    await refreshPage(detail);
+    for (const reply of [a!, b!, c!, d!, e!]) {
+      await expect(detail.getByText(reply.body)).resolves.toBeDefined();
+      expect(document.body.textContent?.split(reply.body)).toHaveLength(2);
+    }
+    expect(cursors).toEqual(['before-bravo', 'before-charlie']);
   });
 
   it('collapses a mobile review thread to its first reply and exact reply count', async () => {

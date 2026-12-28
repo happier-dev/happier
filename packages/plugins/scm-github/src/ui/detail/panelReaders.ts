@@ -721,8 +721,8 @@ export function useGithubFeedbackThreadReplies(
   const { execute } = useExecutePluginAction(action);
   const { instance, localRef } = useTriageDetailRequest(input);
   const routingToken = useGithubRoutingToken(input);
-  // A walk answers for one exact entry and route: another one clears its rows in the reader itself.
-  const authority = useMemo(() => ({ instance, localRef, routingToken }), [instance, localRef, routingToken]);
+  const authority = useMemo(() => ({ instance, localRef, routingToken, threadId, firstCursor }),
+    [instance, localRef, routingToken, threadId, firstCursor]);
   const readPage: GithubPageReaderV1<GithubFeedbackCommentV1> = useCallback(async (continuation, signal) => {
     const execution = await execute({
       v: 1,
