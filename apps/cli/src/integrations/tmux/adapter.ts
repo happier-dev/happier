@@ -143,6 +143,16 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
   const tmuxForHandle = (handle: TerminalHostHandle): TmuxTerminalHostUtility =>
     tmuxForEnvironment(resolveTmuxCommandEnvironmentForHostHandle(handle));
 
+  async function leaveCopyMode(handle: TerminalHostHandle): Promise<boolean> {
+    const target = targetFromHandle(handle);
+    // tmux parses the conditional command separately from the format's target.
+    const quotedTarget = `'${target.replaceAll("'", `'"'"'`)}'`;
+    const result = await tmuxForHandle(handle).executeTmuxCommand([
+      'if-shell', '-F', '-t', target, '#{pane_in_mode}', `send-keys -t ${quotedTarget} -X cancel`,
+    ]);
+    return result?.returncode === 0;
+  }
+
   async function evaluateLiveness(handle: TerminalHostHandle) {
     const handleTmux = tmuxForHandle(handle);
     const target = targetFromHandle(handle);
@@ -294,6 +304,18 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
         });
       }
 
+      if (!await leaveCopyMode(handle)) {
+        return failedInjectionResult({
+          handle,
+          reason: 'write_failed',
+          phase: 'before_write',
+          duplicateRisk: 'none',
+          recoverable: true,
+          observedAt,
+          diagnostic: 'Failed to leave tmux copy mode before writing the prompt',
+        });
+      }
+
       if (input.scheduling.deferredUntilQuietMs !== undefined && input.scheduling.deferredUntilQuietMs > 0) {
         const inputState = await captureInputState(handle);
         if (!inputState.stable) {
@@ -368,6 +390,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
       };
     },
     async interruptTurn(handle): Promise<void> {
+      if (!await leaveCopyMode(handle)) throw new Error('Failed to leave tmux copy mode before stopping the turn');
       const success = await tmuxForHandle(handle).sendKeys('Escape', targetFromHandle(handle));
       if (!success) throw new Error('Failed to interrupt tmux terminal host');
     },

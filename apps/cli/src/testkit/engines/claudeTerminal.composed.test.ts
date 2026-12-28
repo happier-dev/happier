@@ -1,3 +1,4 @@
+import { createTmuxTerminalHostAdapter } from '@/integrations/tmux/adapter';
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -74,6 +75,7 @@ type TerminalVendor = SimulatedVendor & {
   writeDraft(text: string): void;
   setGenerating(generating: boolean): void;
   readQueuedAppPrompt(): string | null;
+  enterCopyMode(exitFails?: boolean): void;
   readDraft(): string;
   readDraftCaptures(): number;
   readAppliedEffort(): string | null;
@@ -117,6 +119,33 @@ const withTerminal = (
   let draft = '';
   let generating = false;
   let queuedAppPrompt: string | null = null;
+  let copyMode = false;
+  let copyModeExitFails = false;
+  let tmuxSubmitted = false;
+  const tmux = createTmuxTerminalHostAdapter({
+    wait: async () => {},
+    tmux: {
+      async executeTmuxCommand(args) {
+        const exiting = args[0] === 'if-shell' && args[4] === '#{pane_in_mode}';
+        if (exiting && args[5] !== `send-keys -t '${args[3]}' -X cancel`) {
+          return { command: [...args], returncode: 1, stdout: '', stderr: 'Wrong copy-mode target' };
+        }
+        if (exiting && !copyModeExitFails) copyMode = false;
+        if (args[0] === 'send-keys' && args[3] === 'C-m' && !copyMode) tmuxSubmitted = true;
+        return { command: [...args], returncode: exiting && copyModeExitFails ? 1 : 0,
+          stdout: args[0] === 'display-message' ? '0|12345|claude\n' : '', stderr: '' };
+      },
+      async spawnInTmux() { throw new Error('Already spawned by the fixture'); },
+      async captureCurrentInput() { return captureComposer(); },
+      async captureCursorPosition() { return null; },
+      async sendKeys(key) {
+        // tmux acknowledges the key even when copy mode consumes it.
+        if (key === 'Escape' && !copyMode) stops++;
+        return true;
+      },
+      async killWindow() { return true; },
+    },
+  });
   let draftCaptures = 0;
   let appliedEffort: string | null = null;
   let failSettingSubmit = false;
@@ -278,7 +307,10 @@ const withTerminal = (
   const write = inject.getMockImplementation()!;
   inject.mockImplementation(async (handle, payload) => {
     const terminalMode = permissionMode;
-    const receipt = await write(handle, payload);
+    const viaTmux = copyMode;
+    tmuxSubmitted = false;
+    const receipt = viaTmux ? await tmux.injectUserPrompt(handle, payload) : await write(handle, payload);
+    if (receipt.status !== 'injected' || (viaTmux && !tmuxSubmitted)) return receipt;
     // Claude follows the terminal input with its hook and native JSONL user row.
     const text = payload.text;
     input = setImmediate().then(async () => {
@@ -300,7 +332,11 @@ const withTerminal = (
     void input.catch(() => undefined);
     return receipt;
   });
-  vi.mocked(terminal.service.interruptTurn).mockImplementation(async () => {
+  vi.mocked(terminal.service.interruptTurn).mockImplementation(async handle => {
+    if (copyMode) {
+      await tmux.interruptTurn(handle);
+      return;
+    }
     if (draft) {
       draft = '';
       return;
@@ -375,6 +411,7 @@ const withTerminal = (
         if (!value) queuedAppPrompt = null;
       },
       readQueuedAppPrompt: () => queuedAppPrompt,
+      enterCopyMode(exitFails = false) { copyMode = true; copyModeExitFails = exitFails; },
       readDraft: () => draft,
       readDraftCaptures: () => draftCaptures,
       readAppliedEffort: () => appliedEffort,
@@ -1489,5 +1526,34 @@ it('protects a busy terminal draft without creating uncertain input custody', ()
       expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining('Keep working')]);
       await send;
       expect(JSON.stringify(session.shown())).not.toContain('unknown_provider_input_custody');
+    } finally { await session.dispose(); }
+  }));
+
+it('delivers an App prompt and Stop while a tmux pane is in copy mode', () =>
+  withTerminal(async engine => {
+    const session = await openSession(engine, 'First prompt');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      await session.outcome();
+      engine.vendor.enterCopyMode();
+      await session.send('Continue after scrolling');
+      await vi.waitFor(() => expect(engine.vendor.prompts[1]?.text).toContain('Continue after scrolling'));
+      engine.vendor.enterCopyMode();
+      await session.stop();
+      expect(engine.vendor.stops).toBe(1);
+      expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed', 'cancelled']);
+    } finally { await session.dispose(); }
+  }));
+
+it('reports a tmux Stop failure when the pane will not exit copy mode', () =>
+  withTerminal(async engine => {
+    const session = await openSession(engine, 'Keep working');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      engine.vendor.enterCopyMode(true);
+      await expect(session.stop()).rejects.toThrow();
+      expect(session.readOutcomes()).toEqual([]);
+      expect(engine.vendor.stops).toBe(0);
     } finally { await session.dispose(); }
   }));

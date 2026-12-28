@@ -448,6 +448,8 @@ export async function openSession(
         return { accepted: true, epoch: 0 };
       },
       settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
+      // The offline Home fixture has no archived pending input.
+      hasArchivedPendingProviderInput: () => false,
       ...(engine.sessionPlan?.externalSessionHostOperations ? {
         // Home reports the committed rows from both the previous and current host.
         fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
