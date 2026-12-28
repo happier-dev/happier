@@ -148,6 +148,7 @@ describe('plugin notification Account Artifact custody', () => {
       return encodeBase64(encryptWithDataKey(header, key));
     };
     let dismissDuringUpdate = false;
+    let noticeStorageUnavailable = false;
     const wireRow = (row: Row) => {
       const kind = decodeArtifactKindV1(row.kind);
       return { ...row, kind: kind.kind, ...(kind.classified ? { kindHint: kind.kindHint } : {}),
@@ -200,6 +201,7 @@ describe('plugin notification Account Artifact custody', () => {
       }
       if (request.method === 'GET') {
         request.resume();
+        if (noticeStorageUnavailable) return reply(503, {});
         return existing ? reply(200, wireRow(existing)) : reply(404, {});
       }
       const chunks: Buffer[] = [];
@@ -535,6 +537,20 @@ describe('plugin notification Account Artifact custody', () => {
         victim.header = encodeHeader(victim, { ...decodeHeader(victim) as object,
           source: { kind: 'plugin', pluginId: 'acme.tasks', itemId: 'task-1' } });
         await expect(other.send({ ...input, clientRequestId: 'corrupt-ownership' })).rejects.toMatchObject({ code: 'notice_owner_mismatch' });
+
+        const inboundNotice = { clientRequestId: 'conversation', categoryId: 'updates', itemId: 'conversation',
+          type: 'update' as const, resolved: false, title: 'External conversation', channelIds: [] };
+        noticeStorageUnavailable = true;
+        await expect(service.send(inboundNotice)).rejects.toThrow();
+        noticeStorageUnavailable = false;
+
+        const beforeRecovery = rows.size;
+        const recovered = await service.send(inboundNotice);
+        expect(recovered).toMatchObject({ replayed: false, deliveries: [], notice: { changed: true } });
+        await expect(service.send(inboundNotice)).resolves.toMatchObject({ replayed: true, deliveries: [] });
+        expect(rows.size).toBe(beforeRecovery + 1);
+        expect(readAccountNoticeArtifactV1((await activeStore.read(recovered.notice!.artifactId))!))
+          .toMatchObject({ title: 'External conversation', resolved: false });
       });
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
