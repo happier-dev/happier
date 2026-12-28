@@ -305,6 +305,8 @@ export type SessionItemProps = SessionItemBaseProps & Readonly<{
     hideInactiveSessions?: boolean;
 }>;
 
+type SessionItemFollowTarget = Parameters<NonNullable<SessionActionExecutionOperations['openFollowEditor']>>[0];
+
 type SessionItemContentProps = SessionItemBaseProps & Readonly<{
     sessionStatus: SessionStatus;
     externalSessionIdentity: ExternalSessionIdentityPresentation | null;
@@ -722,11 +724,10 @@ const SessionItemContent = React.memo(
         // The row's picture: an accepted Pin to rail travels from here (lab `b-rail` signature move).
         const identityRef = React.useRef<View>(null);
         const followTriggerRef = React.useRef<React.ComponentRef<typeof Pressable>>(null);
-        const openFollowEditorRef = React.useRef<SessionActionExecutionOperations['openFollowEditor'] | undefined>(undefined);
         const [followEnabled, setFollowEnabled] = React.useState(false);
-        const [followEditorOpen, setFollowEditorOpen] = React.useState(false);
+        const [followRequest, setFollowRequest] = React.useState<SessionItemFollowTarget | null>(null);
         const handleOpenFollowEditor = React.useCallback<NonNullable<SessionActionExecutionOperations['openFollowEditor']>>(
-            (target) => openFollowEditorRef.current?.(target) ?? Promise.resolve(),
+            async (target) => setFollowRequest(target),
             [],
         );
         const railPinSessionKey = serverId
@@ -2152,16 +2153,16 @@ const SessionItemContent = React.memo(
             ) : null}
         </>;
 
-        const mountFollowEditorHost = moreMenuOpen || contextMenuOpen || snoozeOpen || followEditorOpen;
+        const mountFollowEditorHost = moreMenuOpen || contextMenuOpen || snoozeOpen || followRequest !== null;
         const followEditorNode = mountFollowEditorHost ? (
             <SessionItemFollowEditorHost
                 serverId={serverId ?? null}
                 sessionId={resolvedSession.id}
                 anchorRef={contextMenuAnchorRef}
                 triggerRef={followTriggerRef}
-                openEditorRef={openFollowEditorRef}
+                request={followRequest}
+                setFollowRequest={setFollowRequest}
                 onEnabledChange={setFollowEnabled}
-                onOpenChange={setFollowEditorOpen}
             />
         ) : null;
 
@@ -2257,32 +2258,39 @@ function SessionItemForkProjectionReader({ target, onRead }: Readonly<{
     return null;
 }
 
-/** Mounts Follow feature/router/viewport hooks only while a row menu or the Follow editor is open. */
+/** Mounts the Follow hooks while a row menu is open or a Follow request is pending. */
 const SessionItemFollowEditorHost = React.memo(function SessionItemFollowEditorHost(props: Readonly<{
     serverId: string | null;
     sessionId: string;
     anchorRef: React.RefObject<View | null>;
     triggerRef: React.RefObject<React.ComponentRef<typeof Pressable> | null>;
-    openEditorRef: React.MutableRefObject<SessionActionExecutionOperations['openFollowEditor'] | undefined>;
+    request: SessionItemFollowTarget | null;
+    setFollowRequest: React.Dispatch<React.SetStateAction<SessionItemFollowTarget | null>>;
     onEnabledChange: (enabled: boolean) => void;
-    onOpenChange: (open: boolean) => void;
 }>) {
+    const { request, setFollowRequest } = props;
     const followEditor = useAccountSessionFollowEditorHost({
         serverId: props.serverId,
         sessionId: props.sessionId,
         anchorRef: props.anchorRef,
     });
     followEditor.triggerRef.current = props.triggerRef.current;
-    props.openEditorRef.current = followEditor.openEditor;
+    const openEditor = React.useEffectEvent(followEditor.openEditor);
     React.useLayoutEffect(() => {
         props.onEnabledChange(followEditor.enabled);
     }, [followEditor.enabled, props.onEnabledChange]);
-    React.useLayoutEffect(() => {
-        props.onOpenChange(followEditor.open);
-    }, [followEditor.open, props.onOpenChange]);
-    React.useEffect(() => () => {
-        props.openEditorRef.current = undefined;
-    }, [props.openEditorRef]);
+    React.useEffect(() => {
+        if (!request) return;
+        let active = true;
+        const finish = () => {
+            if (active) setFollowRequest(current => current === request ? null : current);
+        };
+        // A mount effect replay must not dispatch the same request twice.
+        void Promise.resolve().then(() => {
+            if (active) return openEditor(request);
+        }).then(finish, finish);
+        return () => { active = false; };
+    }, [request, setFollowRequest]);
     return followEditor.editor;
 });
 
