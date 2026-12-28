@@ -1240,7 +1240,7 @@ source, with rendered and real-model acceptance owned by the editor UI boundary.
 - optional legacy-profile migration descriptors.
 
 In 0.3 development, the broker looks up `quotaTelemetry.errorFields` by the upstream
-error type or numeric error code. Field names can identify a top-level property
+error type or error code. Field names can identify a top-level property
 or a nested path such as `metadata.headers`. OpenRouter declares the rate-limit
 details in its 429 body and the credit details in its 402 body. Recipients with
 hidden quota still receive the error code and `metadata.limit_source`.

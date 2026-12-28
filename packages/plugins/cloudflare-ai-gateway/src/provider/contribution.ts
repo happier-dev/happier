@@ -43,7 +43,10 @@ const accountGatewayHeaders = {
 };
 const accountBearer = { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } as const;
 const gatewayBearer = { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' } as const;
-const quotaTelemetry = { headers: ['anthropic-ratelimit-*', 'anthropic-priority-*', 'x-ratelimit-*', 'retry-after'] };
+const quotaTelemetry = {
+  headers: ['anthropic-ratelimit-*', 'anthropic-priority-*', 'x-ratelimit-*', 'retry-after'],
+  errorFields: { rate_limit_error: ['message'], rate_limit_exceeded: ['message'], insufficient_quota: ['message'] },
+};
 
 export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
   v: 1,
