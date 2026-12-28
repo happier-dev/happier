@@ -87,7 +87,6 @@
 /* The people stand below the names. */
 @media (min-width: 820px) { .ed--servers .bd__v { height: 436px; } .ed--servers .bd__f { height: 158px; } .ed--servers .bd ul { bottom: 98px; } }
 /* A landscape of servers */
-@media (min-width: 820px) { .ed--servers .ed-hero__scene { margin-top: 16px; } }
 .ed--servers .fl { position: relative; width: 100vw; height: calc(var(--base, 199px) + 178px); margin-left: calc(50% - 50vw); overflow: clip; text-align: left; }
 .ed--servers .fl > canvas { position: absolute; left: 0; top: 0; width: 100%; height: 383px; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 .ed--servers .fl__k button { position: absolute; left: calc(var(--at) * 100%); top: calc(var(--base, 199px) + 10px); transform: translateX(-50%); display: grid; justify-items: center; min-width: 116px; min-height: 58px; padding: 8px 12px; border-radius: 14px; font-size: 14px; line-height: 1.35; color: var(--fg-2); white-space: nowrap; transition: background .25s; }

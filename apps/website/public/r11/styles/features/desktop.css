@@ -399,7 +399,7 @@
 .ed--desktop :is(.kb__k, .pt__k) button[aria-pressed="true"] { background: var(--key, var(--fill-2)); color: var(--key-on, var(--fg)); }
 
 /* The opening: your screen, as wide as the page */
-.ed--desktop .ed-hero__scene { width: 100vw; margin: clamp(26px, 4svh, 46px) 0 0 calc(50% - 50vw); }
+.ed--desktop .ed-hero__scene { width: 100vw; margin-left: calc(50% - 50vw); }
 .ed--desktop .scn { position: relative; padding-top: 10px; background: #0b0c0e; --d0: #35264d; --d1: #6a3b57; --d2: #9a4d4a; --d3: #3b2440; --moon: #f3d6a4; }
 :root[data-theme="light"] .ed--desktop .scn { --d0: #f3d9c2; --d1: #e2a987; --d2: #c98274; --d3: #8f5a68; --moon: #fff6e2; }
 .ed--desktop .scn .dk-scr { aspect-ratio: auto; height: clamp(480px, 60svh, 600px); min-height: 0; border-radius: 16px 16px 0 0; --cam: 172px; }

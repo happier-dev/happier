@@ -112,7 +112,9 @@
 .ed--scenes .mk--codex { color: var(--codex); }
 .ed--scenes .mk--antigravity { color: var(--antigravity); }
 .ed--scenes .go { background: var(--btn); color: var(--on-btn); }
-.ed--scenes .ed-hero__scene { margin-top: clamp(20px, 3svh, 44px); }
+/* Room between an opening's buttons and its scene, the same on every page. */
+.ed--scenes { --hero-gap: clamp(52px, 8.5svh, 96px); }
+.ed--scenes .ed-hero__scene { margin-top: var(--hero-gap); }
 /* A chapter's scene, then its details close behind it */
 .ed--scenes .ed-sec--custom + .ed-sec--spots { padding-top: clamp(72px, 8vw, 120px); }
 .ed--scenes .ed-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 28px; margin: 44px 0 0; font-size: 15px; font-weight: 500; }

@@ -128,7 +128,6 @@
 .ed--plugins .pl-s b { font-weight: 500; color: var(--fg); }
 
 /* The knife */
-.ed--plugins .ed-hero__scene { margin-top: -34px; }
 .ed--plugins .kn { --red: #b3262e; --red-d: #8f1a22; --st: #d9dce1; --sd: #a9aeb8; width: 100vw; margin-left: calc(50% - 50vw); overflow: clip; }
 :root[data-theme="light"] .ed--plugins .kn { --red: #cf343c; --red-d: #ab232b; --st: #c3c8d1; --sd: #99a0ac; }
 .ed--plugins .kn ul { position: relative; list-style: none; display: flex; justify-content: center; margin: 0; padding: 216px 0 0; }

@@ -17,7 +17,7 @@
 
 /* ── Opening: two cans and a string ── */
 .ed--voice .ed-hero__words { position: relative; z-index: 1; }
-.ed--voice .ed-hero__scene { margin: clamp(6px, 1.5svh, 22px) calc(-1 * var(--out)) 0; }
+.ed--voice .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
 .ed--voice .vca { --tin: #bcc2ca; --tin-2: #8f96a1; --tin-3: #d5dae0; --paper: #ece6da; position: relative; height: clamp(312px, 37svh, 380px); }
 :root[data-theme="light"] .ed--voice .vca { --tin: #aeb5be; --tin-2: #7f8691; --tin-3: #c8ced6; --paper: #fffaf0; }
 .ed--voice .vca__c { position: absolute; inset: 0; width: 100%; height: 100%; }

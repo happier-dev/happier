@@ -30,7 +30,6 @@
 
 /* Opening: the long table */
 .ed--teams .ed-hero__words { position: relative; z-index: 2; }
-.ed--teams .ed-hero__scene { margin-top: clamp(10px, 2.4svh, 30px); }
 .ed--teams .tb { --s: clamp(92px, 7.6vw, 138px); position: relative; width: 100vw; height: calc(var(--s) * 1.1 + 196px); margin-left: calc(50% - 50vw); overflow: clip; }
 .ed--teams .tb::before { content: ""; position: absolute; inset: 0 0 90px; background: radial-gradient(46% 78% at 50% 74%, color-mix(in srgb, #f0a35e 26%, transparent), transparent); }
 .ed--teams .tb ol { position: absolute; left: 50%; top: 14px; display: flex; transform: translateX(-50%); }

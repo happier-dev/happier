@@ -12,7 +12,6 @@
 
 /* Opening: a lighthouse, and everything its light goes over. --foot is where the tower stands. */
 .ed--monitoring .ed-hero__words { position: relative; z-index: 1; }
-.ed--monitoring .ed-hero__scene { margin-top: 0; }
 .ed--monitoring .bm { --foot: 208px; position: relative; width: 100vw; height: 384px; margin-left: calc(50% - 50vw); text-align: left; }
 .ed--monitoring .bm > canvas { position: absolute; left: 0; top: -240px; width: 100%; height: 624px; pointer-events: none; -webkit-mask-image: linear-gradient(transparent, #000 34%, #000 76%, transparent); mask-image: linear-gradient(transparent, #000 34%, #000 76%, transparent); }
 .ed--monitoring .bm__k { position: absolute; inset: 0; }

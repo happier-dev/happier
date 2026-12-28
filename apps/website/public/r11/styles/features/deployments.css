@@ -48,7 +48,6 @@
 }
 .ed--deployments .mp.is-dark { --p: #241812; --i: #f6e7d2; --b: #e09a4e; --o: #241812; }
 /* The road round the app */
-.ed--deployments .ed-hero__scene { margin-top: 0; }
 .ed--deployments .rd { position: relative; width: 100vw; height: 540px; margin-left: calc(50% - 50vw); }
 .ed--deployments .rd__c { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ed--deployments .rd__app { position: absolute; left: 50%; top: 50%; width: clamp(390px, 24vw, 440px); transform: translate(-50%, -54%) scale(var(--pop, 1)); text-align: left; }

@@ -41,7 +41,6 @@
 
 /* Opening: the flock */
 .ed--agent-swarms .ed-hero__words { position: relative; z-index: 1; }
-.ed--agent-swarms .ed-hero__scene { margin-top: 0; }
 .ed--agent-swarms .sw-fl { overflow-x: clip; width: 100vw; margin-left: calc(50% - 50vw); touch-action: pan-y; }
 .ed--agent-swarms .sw-fl > canvas { height: 640px; margin-top: -336px; -webkit-mask-image: linear-gradient(#000 88%, transparent); mask-image: linear-gradient(#000 88%, transparent); }
 .ed--agent-swarms .sw-fl__n { position: absolute; left: 0; top: 0; text-align: left; font-size: 14.5px; line-height: 1.4; color: var(--fg-2); white-space: nowrap; pointer-events: none; }

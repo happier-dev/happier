@@ -47,7 +47,6 @@
 /* The words lie over the scene, so their links can be pressed */
 .ed--bots .ed-hero__words { position: relative; z-index: 2; }
 .ed--bots .ed-hero { padding-top: clamp(96px, 11svh, 112px); }
-.ed--bots .ed-hero__scene { margin-top: clamp(0px, 1.4svh, 20px); }
 .ed--bots .cw__i { position: relative; z-index: 1; height: calc(var(--up, 1) * (46 * var(--c) + var(--l)) + 45 * var(--c)); }
 .ed--bots .cw__i canvas { position: absolute; left: 0; bottom: 0; }
 .ed--bots .cw__k { position: absolute; inset: 0 0 -42px; display: grid; grid-template-columns: repeat(calc(2 * var(--n)), minmax(0, 1fr)); grid-template-rows: repeat(var(--up, 1), calc(46 * var(--c) + var(--l))) calc(45 * var(--c) + 42px); --n: 11; }
