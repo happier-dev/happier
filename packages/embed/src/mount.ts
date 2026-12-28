@@ -160,6 +160,8 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
       options.onSessionCreated?.({ sessionId: payload.sessionId });
     } else {
       if (currentId !== null && payload.sessionId !== currentId) return;
+      // A named state can arrive from the previous view after the host opens New Chat.
+      if (currentId === null && payload.sessionId !== null && payload.sessionId !== pendingCreatedSessionId) return;
       if (payload.phase === 'ready' || payload.phase === 'error') {
         if (currentId === null && payload.phase === 'ready') currentId = payload.sessionId;
         if (payload.phase === 'ready') pendingCreatedSessionId = null;
