@@ -543,11 +543,8 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
         // Secondary cleanup must not replace the initiating native diagnostic.
         // Retain its failures as a cause; only the redacted preview is public.
         executionFailure.cause = new AggregateError(cleanupFailures, 'Agent launch cleanup failed');
-        throw executionFailure;
       }
-      if (executionFailure !== undefined) throw new AggregateError([executionFailure, ...cleanupFailures], 'Agent launch and cleanup failed');
-      if (cleanupFailures.length === 1) throw cleanupFailures[0];
-      throw new AggregateError(cleanupFailures, 'Agent launch cleanup failed');
+      await pipeline(Readable.from(['agent_launch_cleanup_failed\n']), io.stderr, { end: false }).catch(() => undefined);
     }
     if (operationRuntimeRetired) {
       io.terminal?.operationRuntimeRetired?.();

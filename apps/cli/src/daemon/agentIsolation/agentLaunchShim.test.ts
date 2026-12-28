@@ -620,6 +620,7 @@ describe('Agent launch runtime home', () => {
     // When retireAgentLaunchOperationRuntime fails (non-operations runtimeHome), callback must NOT fire.
     const badRuntimeHome = join(agentHome, 'runtime', 'not-an-operation');
     const failedRetired = vi.fn();
+    const stderr = new PassThrough();
     await expect(executeAgentLaunchPayload({
       v: 1,
       executable: process.execPath,
@@ -633,9 +634,10 @@ describe('Agent launch runtime home', () => {
       agentHome,
       input: new PassThrough(),
       stdout: new PassThrough(),
-      stderr: new PassThrough(),
+      stderr,
       terminal: { accepted: () => {}, operationRuntimeRetired: failedRetired },
-    })).rejects.toThrow('agent_launch_material_invalid');
+    })).resolves.toEqual({ code: 0, signal: null });
+    expect(stderr.read()?.toString()).toBe('agent_launch_cleanup_failed\n');
     expect(failedRetired).not.toHaveBeenCalled();
   });
 });

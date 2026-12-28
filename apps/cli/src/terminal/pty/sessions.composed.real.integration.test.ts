@@ -430,7 +430,7 @@ describe.skipIf(process.platform === 'win32')('finite PTY process custody', () =
 });
 
 describe.skipIf(process.platform === 'win32')('native inherited PTY launch transport', () => {
-  it('runs the real shim payload with TTY input/output, native dimensions and an observed nonzero exit', async () => {
+  it.each([false, true])('preserves the real shim exit with native TTY input and dimensions (cleanup fails: %s)', async cleanupFails => {
     const provider = createPythonPtyRelayProvider({ env: process.env, platform: process.platform });
     if (!provider) throw new Error('POSIX PTY relay is unavailable');
     const root = await mkdtemp(join(tmpdir(), 'happier-native-pty-'));
@@ -454,9 +454,16 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
         terminal: { accepted: () => process.stdout.write(AGENT_LAUNCH_TERMINAL_ACCEPTED) } });
       process.exitCode = observed.code ?? 1;
     `;
+    const runtimeHome = join(root, 'runtime/person');
+    // Replace the harmless published fixture with a directory so the shim's file unlink fails after exit.
+    const materialPath = JSON.stringify(join(runtimeHome, 'fixture'));
+    const failCleanup = cleanupFails
+      ? `const fs=require('node:fs');fs.unlinkSync(${materialPath});fs.mkdirSync(${materialPath});`
+      : '';
     const payload = { v: 1 as const, executable: process.execPath, cwd: root,
-      args: ['-e', 'process.stdout.write(JSON.stringify({tty:process.stdin.isTTY&&process.stdout.isTTY,cols:process.stdout.columns,rows:process.stdout.rows})+"\\n");process.stdin.once("data", data=>{process.stdout.write("echo:"+data);process.exit(7)});'],
-      runtimeHome: join(root, 'runtime/person'), environment: {}, selectedMaterials: [] };
+      args: ['-e', failCleanup + 'process.stdout.write(JSON.stringify({tty:process.stdin.isTTY&&process.stdout.isTTY,cols:process.stdout.columns,rows:process.stdout.rows})+"\\n");process.stdin.once("data", data=>{process.stdout.write("echo:"+data);process.exit(7)});'],
+      runtimeHome, environment: {}, selectedMaterials: cleanupFails
+        ? [{ relativePath: 'fixture', contentBase64: 'Zml4dHVyZQ==' }] : [] };
     const manager = createTerminalPtySessionManager({ ptyProvider: provider, config, env: process.env });
     try {
       const opened = await manager.ensure({ terminalKey: 'native-inherited', cwd: root, cols: 99, rows: 31,
@@ -473,6 +480,8 @@ describe.skipIf(process.platform === 'win32')('native inherited PTY launch trans
       expect(output).toContain('"tty":true');
       expect(output).toContain('"cols":99,"rows":31');
       expect(output).toContain('echo:member-input');
+      if (cleanupFails) expect(output).toContain('agent_launch_cleanup_failed');
+      else expect(output).not.toContain('agent_launch_cleanup_failed');
       expect(output).not.toContain('happier-agent-launch-');
     } finally { manager.dispose(); await rm(root, { recursive: true, force: true }); }
   });
