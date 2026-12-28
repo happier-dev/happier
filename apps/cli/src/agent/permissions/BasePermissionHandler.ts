@@ -2135,7 +2135,7 @@ export abstract class BasePermissionHandler {
             const workflowRunId = workflowQuestionEligible ? verifiedAutomation?.workflowRunId : undefined;
             const localAction = rpcContext?.localActionContext;
             const invocation = workflowRunId ? readWorkflowActionInvocationV1(workflowRunId,
-                localAction?.actionCaller?.kind === 'workflowRun' ? localAction.actionRequestId
+                localAction?.actionCaller?.kind === 'workflowRun' ? localAction.actionRequestId ?? undefined
                     : rpcContext?.callerInputAuthorization?.binding.workflowActionOrigin?.requestId) : null;
             const outcome = await this.handleIncomingPermissionResponse(response, {
                 expectedRequestKind: 'user_action',
