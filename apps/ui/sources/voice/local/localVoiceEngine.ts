@@ -659,6 +659,7 @@ async function ensureLocalConversationBindingForSession(
   localVoicePreparationAbortController?.abort();
   const preparationController = new AbortController();
   localVoicePreparationAbortController = preparationController;
+  const failedBefore = voiceConversationRuntimeMachine.getSnapshot().error !== null;
   voiceConversationRuntimeMachine.transitionToConnecting({ controlSessionId });
   try {
     // A Session-root carrier can run on a different Machine from speech.
@@ -691,6 +692,8 @@ async function ensureLocalConversationBindingForSession(
       ),
       binding?.persistence,
     ]);
+    // The computer may have restarted since the call failed. Listening starts when somebody can take the words.
+    if (failedBefore) await voiceAgentSessions.replaceEndedRun(controlSessionId);
   } catch (error) {
     if (!localVoicePreparationAttemptGuard.isCurrent(attempt)) {
       return false;

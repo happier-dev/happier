@@ -33,6 +33,8 @@ export type VoiceExecutionTransport = Readonly<{
     commitUserTranscript: (sessionId: string, text: string, localId: string) => Promise<void>;
     commit: (sessionId: string) => Promise<string>;
     ensureRunning: (sessionId: string) => Promise<void>;
+    /** Before a failed call listens again: a Run that ended meanwhile is started again. */
+    replaceEndedRun: (sessionId: string) => Promise<void>;
     prepareAgentSelection: (sessionId: string, signal: AbortSignal, preparation?: VoiceCarrierPreparation) => Promise<void>;
     ensureRunningAndMaybeWelcome: (sessionId: string) => Promise<string | null>;
     isActive: (sessionId: string) => boolean;
@@ -337,6 +339,7 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         commitUserTranscript,
         commit: recovery.commit,
         ensureRunning: recovery.ensureRunning,
+        replaceEndedRun: recovery.replaceEndedRun,
         prepareAgentSelection,
         ensureRunningAndMaybeWelcome: sessionId =>
             trackActiveTurn(sessionId, () => welcomePolicy.ensureRunningAndMaybeWelcome(sessionId)),

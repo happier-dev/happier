@@ -239,6 +239,8 @@ describe('local voice engine stop', () => {
       if (!previousRun || !retained) throw new Error('Expected admitted Voice Run and carrier');
       const primaryTerminal = ['terminal_run', 'inactive_terminal_carrier', 'terminal_with_duplicate', 'terminal_inventory_unreachable'].includes(targetState);
       if (primaryTerminal) previousRun.status = 'failed';
+      // With an ended Run and others still running, the turn moves to one of those; End then stops that one.
+      const primaryStopRefused = targetState !== 'sweep_terminal_member' && targetState !== 'terminal_with_duplicate';
       if (targetState === 'inactive_carrier' || targetState === 'inactive_terminal_carrier') {
         const carrier = storage.getState().sessions[retained.metadataSessionId];
         if (!carrier) throw new Error('Expected hydrated carrier');
@@ -267,6 +269,8 @@ describe('local voice engine stop', () => {
         if ((request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP && targetState !== 'sweep_terminal_member')
           || (targetState === 'terminal_inventory_unreachable' && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST)
           || ((targetState === 'unreachable' || targetState === 'inactive_carrier' || targetState === 'unreachable_with_duplicate') && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)
+          || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+          || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1
           || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
           refusedRequests.push(request.method);
           return { ok: false, errorCode: 'target_unavailable', error: 'Target unavailable' };
@@ -291,14 +295,14 @@ describe('local voice engine stop', () => {
       expect(end.status).toBe('completed');
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
       expect(voiceAgentSessions.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(false);
-      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(targetState === 'sweep_terminal_member' ? 0 : 1);
+      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(primaryStopRefused ? 1 : 0);
       const endRequests = sessionRpcWithServerScope.mock.calls.slice(callsBeforeEnd).map(([request]) => request);
       // Only a refused primary Stop needs its exact Run observation. A lost
       // Session read retries that same observation through the retained Action.
       const readRouteUnavailable = targetState === 'inactive_carrier' || targetState === 'unreachable'
         || targetState === 'unreachable_with_duplicate';
       const endReads = endRequests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET);
-      expect(endReads).toHaveLength(targetState === 'sweep_terminal_member' ? 0 : readRouteUnavailable ? 2 : 1);
+      expect(endReads).toHaveLength(!primaryStopRefused ? 0 : readRouteUnavailable ? 2 : 1);
       expect(endReads.every(request => (request.payload as { runId?: string }).runId === previousRun.runId)).toBe(true);
       if (duplicateRuns.length) expect(duplicateRuns.map(run => run.status)).toEqual(
         targetState === 'sweep_terminal_member' ? ['failed', 'cancelled'] : ['cancelled', 'cancelled'],
@@ -340,7 +344,7 @@ describe('local voice engine stop', () => {
       else expect(freshDaemon.readRetainedRun()?.runId).toBe('after-unavailable-end');
       expect(freshDaemon.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(0);
       expect(previousRun.status).toBe(primaryTerminal ? 'failed' : 'running');
-      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(targetState === 'sweep_terminal_member' ? 0 : 1);
+      expect(refusedRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(primaryStopRefused ? 1 : 0);
     } finally {
       warnings.mockRestore();
       sessionRpcWithServerScope.mockImplementation(targetState === 'unreachable_with_duplicate'

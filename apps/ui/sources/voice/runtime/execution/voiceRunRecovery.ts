@@ -15,7 +15,7 @@ import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString'
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRpcCallError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
-import { isVoiceRunGone, observeVoiceRunEnd, VoiceRunStopUnconfirmedError } from './voiceRunStopReconciliation';
+import { isVoiceRunGone, observeVoiceRunEnd, readVoiceRunState, VoiceRunStopUnconfirmedError } from './voiceRunStopReconciliation';
 import {
   clearVoiceAgentRunMetadata,
   persistVoiceAgentRunMetadata,
@@ -36,6 +36,7 @@ export function createVoiceRunRecovery(
   appendAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
   commit: (sessionId: string) => Promise<string>;
   ensureRunning: (sessionId: string) => Promise<void>;
+  replaceEndedRun: (sessionId: string) => Promise<void>;
   getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
   isActive: (sessionId: string) => boolean;
   resetCachedHandle: (sessionId: string) => void;
@@ -78,6 +79,15 @@ export function createVoiceRunRecovery(
   const resetCachedHandle = (sessionId: string): void => {
     args.voiceAgentBySessionId.delete(sessionId);
     args.onHandleChanged?.(sessionId, undefined);
+  };
+
+  /** For Retry: a kept Run that ended meanwhile is started again like any other, Session included. One that still runs is kept. */
+  const replaceEndedRun = async (sessionId: string): Promise<void> => {
+    const handle = args.voiceAgentBySessionId.get(sessionId);
+    if (!handle || await readVoiceRunState({ accountLifetime: handle.accountLifetime, rpcSessionId: handle.rpcSessionId,
+      runId: handle.voiceAgentId, signal: handle.signal }) === 'running') return;
+    if (args.voiceAgentBySessionId.get(sessionId) === handle) resetCachedHandle(sessionId);
+    await getVoiceAgentHandle(sessionId);
   };
 
   const releaseCachedState = (sessionId: string): void => {
@@ -332,6 +342,7 @@ export function createVoiceRunRecovery(
     ensureRunning: async (sessionId: string) => {
       await getVoiceAgentHandle(sessionId);
     },
+    replaceEndedRun,
     getVoiceAgentHandle,
     isActive: (sessionId: string) => args.voiceAgentBySessionId.has(sessionId),
     resetCachedHandle,

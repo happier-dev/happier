@@ -147,7 +147,9 @@ const initialSpeechBoundary = localVoiceSpeechOutputBoundary.reset();
 localVoiceSpeechOutputBoundary.subscribeSpeech(event => publishLocalVoiceBoundaryEvent(event === 'speak' ? 'speech' : 'speech-stop'));
 localVoiceSpeechOutputBoundary.subscribeFileRecording(event => publishLocalVoiceBoundaryEvent(event === 'start' ? 'audio-start' : 'recording-stop'));
 
-export const sessionRpcWithServerScope = vi.fn<(request: Readonly<{ sessionId: string; serverId: string; method: string; payload: unknown }>) => Promise<unknown>>();
+export const sessionRpcWithServerScope = vi.fn<(request: Readonly<{ sessionId: string; serverId: string; method: string; payload: unknown;
+    /** The computer answers from its records, also without the Session's own process. */
+    fromRecords?: true }>) => Promise<unknown>>();
 export const machineRpcWithServerScope = vi.fn();
 export let localVoiceAgentRpc: Awaited<ReturnType<typeof createRetainedVoiceAgentRpcBoundary>>;
 export const localVoiceSpeechTranscription = vi.fn<(request: DaemonVoiceSpeechTranscribeRequest) => Promise<string>>();
@@ -735,7 +737,7 @@ async function createLocalVoiceAccountHarness() {
                         }
                         const { sessionId, ...payload } = input;
                         return await sessionRpcWithServerScope({ sessionId, serverId: localVoiceHomeId,
-                            method: actionId, payload });
+                            method: actionId, payload, fromRecords: true });
                     },
                     failure(result) {
                         const failed = ActionExecuteFailureSchema.safeParse(result);

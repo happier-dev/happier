@@ -35,6 +35,7 @@ import {
     publishLocalVoiceSocketUpdate,
     publishLocalVoiceTranscriptMessage,
     localVoiceSpeechTranscription,
+    setRecorderUri,
     localVoiceSpeechOutputBoundary,
     localVoiceRouteState,
     switchLocalVoiceAccount,
@@ -48,7 +49,7 @@ import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/
 import { DaemonVoiceInferenceModelsWarmResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
-import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunActionResponseSchema } from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunActionResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { VoiceAssistantActionSchema } from '@happier-dev/protocol/voice/actions';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
@@ -1089,6 +1090,114 @@ describe('local voice engine agent behavior', () => {
         } finally {
             startup.reply.resolve(undefined);
         }
+    });
+
+    /** A call whose computer can restart: the Session's process ends with its Run, and only the computer's records answer for them. */
+    async function startCallOnRestartingComputer() {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation',
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...config, conversationMode: 'agent', tts: { ...config.tts, autoSpeakReplies: false },
+            } } },
+        } } });
+        const computer = sessionRpcWithServerScope.getMockImplementation()!;
+        const machine = machineRpcWithServerScope.getMockImplementation()!;
+        const scope = { sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, serverId: localVoiceHomeId };
+        const resumed = createDeferred<void>();
+        const resumes: string[] = [];
+        const heard: string[] = [];
+        let hasProcess = true;
+        let endedRun: ReturnType<typeof ExecutionRunPublicStateSchema.parse> | null = null;
+        let runsStarted = 0;
+        let homeAway = false;
+        const noProcess = { ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false };
+        sessionRpcWithServerScope.mockImplementation(async request => {
+            if (homeAway) return { ok: false, error: 'Socket not connected', errorCode: 'RPC_TRANSPORT_UNAVAILABLE' };
+            if (!hasProcess && !request.fromRecords) return noProcess;
+            const { runs } = ExecutionRunListResponseSchema.parse(await computer({ ...request, method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, payload: {} }));
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return { runs: [...runs, ...(endedRun ? [endedRun] : [])] };
+            const input = request.payload as { runId?: string; message?: string; start?: unknown };
+            if (runs.length === 0 && endedRun && input.runId === endedRun.runId) {
+                return request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET ? { run: endedRun }
+                    : { ok: false, error: 'Not running', errorCode: 'execution_run_not_allowed' };
+            }
+            if (runs.length === 0 && input.runId) return { ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' };
+            if (input.start) runsStarted += 1;
+            if (input.message) heard.push(input.message);
+            return await computer(request);
+        });
+        machineRpcWithServerScope.mockImplementation(async (request: MachineRequest) => {
+            if (request.method !== RPC_METHODS.SPAWN_HAPPY_SESSION && request.method !== RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) return await machine(request);
+            resumes.push((request.payload as { sessionId: string }).sessionId);
+            await resumed.promise;
+            hasProcess = true;
+            return await machine(request);
+        });
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+        return {
+            resumed, resumes, heard, readRunsStarted: () => runsStarted,
+            async say(words: string) {
+                const { File } = await import('expo-file-system');
+                const uri = `file:///spoken-${heard.length}-${words.length}.m4a`;
+                await new File(uri).write(new Uint8Array([1, 2, 3]));
+                setRecorderUri(uri);
+                localVoiceSpeechTranscription.mockResolvedValueOnce(words);
+                // A failed turn also shows on the call, which is what the tests read.
+                await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID).catch(() => undefined);
+            },
+            setHomeAway(away: boolean) { homeAway = away; },
+            /** How the Run ended, or 'forgotten' when the computer has no record of it. */
+            async restart(record: 'failed' | 'cancelled' | 'forgotten') {
+                const { runs } = ExecutionRunListResponseSchema.parse(await computer({ ...scope, method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, payload: {} }));
+                await computer({ ...scope, method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, payload: { runId: runs[0]!.runId } });
+                endedRun = record === 'forgotten' ? null : ExecutionRunPublicStateSchema.parse({ ...runs[0], status: record, finishedAtMs: 2 });
+                hasProcess = false;
+            },
+        };
+    }
+
+    it.each(['failed', 'forgotten'] as const)('listens after Retry only when the restarted computer can answer again (%s)', async record => {
+        const { toggleLocalVoiceTurn, getLocalVoiceState } = localVoiceEngine;
+        const computer = await startCallOnRestartingComputer();
+        try {
+            computer.setHomeAway(true);
+            await computer.say('Lost with the connection');
+            expect(getLocalVoiceState()).toMatchObject({ status: 'idle', error: expect.any(String) });
+            await computer.restart(record);
+            computer.setHomeAway(false);
+
+            const retry = toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+            await vi.waitFor(() => expect(computer.resumes).toHaveLength(1));
+            expect(getLocalVoiceState().status).not.toBe('recording');
+            computer.resumed.resolve();
+            await retry;
+            expect(getLocalVoiceState().status).toBe('recording');
+            expect(computer.readRunsStarted()).toBe(2);
+
+            await computer.say('After the restart');
+            expect(computer.heard.filter(words => words.includes('After the restart'))).toHaveLength(1);
+            expect(computer.resumes).toHaveLength(1);
+            expect(computer.readRunsStarted()).toBe(2);
+        } finally {
+            computer.resumed.resolve();
+        }
+    });
+
+    it.each(['failed', 'cancelled'] as const)('brings words to the resumed Session once, unless somebody stopped its Run (%s)', async record => {
+        const computer = await startCallOnRestartingComputer();
+        computer.resumed.resolve();
+        await computer.restart(record);
+        await computer.say('Said while it starts');
+
+        const answered = record === 'failed';
+        expect(computer.heard.filter(words => words.includes('Said while it starts'))).toHaveLength(answered ? 1 : 0);
+        expect(computer.resumes).toHaveLength(answered ? 1 : 0);
+        expect(computer.readRunsStarted()).toBe(answered ? 2 : 1);
+        expect(localVoiceEngine.getLocalVoiceState().error === null).toBe(answered);
     });
 
     it('prewarmOnConnect warms daemon inference when voice home becomes active', async () => {
