@@ -206,6 +206,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <PlanOutputMessageCard
                 payload={payload}
                 sessionId={params.sessionId}
+                serverId={params.serverId}
                 canSendMessages={params.interaction.canSendMessages === true}
             />
         ),

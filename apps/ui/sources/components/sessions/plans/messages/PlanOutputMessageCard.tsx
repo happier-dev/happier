@@ -126,6 +126,7 @@ export function projectPlanOutputFindText(payload: PlanOutputV1, options: Readon
 type PlanOutputMessageCardProps = Readonly<{
     payload: PlanOutputV1;
     sessionId: string;
+    serverId?: string | null;
     canSendMessages: boolean;
     presentation?: ExecutionRunResultPresentation;
     /** Page only: what closes the result's body (the Run's steps disclosure). */
@@ -139,15 +140,12 @@ export function PlanOutputMessageCard(props: PlanOutputMessageCardProps) {
 }
 
 function PlanOutputWithTaskAdoption(props: PlanOutputMessageCardProps) {
-    const source = useOptionalSessionTranscriptSource();
-    const serverId = source?.sessionId === props.sessionId ? source.serverId : null;
-    const adoptTasks = useAdoptStructuredPlanTasks(props.sessionId, serverId);
-    return <PlanOutputMessageCardBody {...props} adoptTasks={adoptTasks} serverId={serverId} />;
+    const adoptTasks = useAdoptStructuredPlanTasks(props.sessionId, props.serverId);
+    return <PlanOutputMessageCardBody {...props} adoptTasks={adoptTasks} />;
 }
 
 function PlanOutputMessageCardBody(props: PlanOutputMessageCardProps & Readonly<{
     adoptTasks?: ReturnType<typeof useAdoptStructuredPlanTasks>;
-    serverId?: string | null;
 }>) {
     const styles = stylesheet;
     const [error, setError] = React.useState<string | null>(null);

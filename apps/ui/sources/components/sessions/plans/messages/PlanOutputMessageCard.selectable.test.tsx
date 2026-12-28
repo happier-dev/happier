@@ -250,6 +250,95 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(screen.findByTestId('adopt-plan-button')).toBeNull();
   });
 
+  it.each(['transcript', 'run'] as const)('adopts a plan from the %s on its original Home', async (surface) => {
+    await import('fake-indexeddb/auto');
+    await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+    await loadSyncSingletonForTests();
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+    const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { renderStructuredMessage } = await import('@/components/sessions/transcript/structured/StructuredMessageBlock');
+    const { renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta');
+
+    const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+
+    const sessionId = 'same-plan-session';
+    const sourceHome = 'srv_plan_source';
+    const focusedHome = 'srv_plan_focused';
+    const serverId = await homes.addHome({ name: 'Plan Home', serverUrl: 'https://plan-source.test',
+      serverIdentityId: sourceHome, accountId: 'plan-owner', currentAccount: true, active: false });
+    const focusedId = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://plan-focus.test',
+      serverIdentityId: focusedHome, accountId: 'other-owner', currentAccount: true });
+    const session = installSessionActionFixture({ homes, storage, serverId, session: {
+      id: sessionId, metadata: null, accessLevel: 'edit', canApprovePermissions: false, pendingVersion: 2,
+    } });
+    installSessionActionFixture({ homes, storage, serverId: focusedId, session: {
+      id: sessionId, metadata: null, accessLevel: 'edit', canApprovePermissions: false, pendingVersion: 2,
+    } });
+    for (const [id, serverIdentityId] of [[serverId, sourceHome], [focusedId, focusedHome]]) {
+      const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+      features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+      homes.answer(id, '/v1/features', { body: features });
+      homes.answer(id, '/v1/features/authenticated', { body: features });
+      primeServerFeaturesSnapshot({ serverId: id, snapshot: { status: 'ready', features } });
+    }
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const credentials = await TokenStorage.getCredentialsForServerUrl('https://plan-focus.test', { serverId: focusedId });
+    if (!credentials) throw new Error('Focused Home credentials unavailable');
+    await restoreConnectionToActiveServer(credentials);
+    storage.setState(state => ({
+      settings: { ...state.settings, sessionMessageSendMode: 'server_pending' },
+    }));
+    const pending = new Map([serverId, focusedId].map(id => [id, createSessionPendingHttpBoundary(sessionId)] as const));
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    for (const [id, boundary] of pending) {
+      homes.answer(id, 'POST /v1/kv/bulk', { body: { values: [] } });
+      homes.answer(id, 'POST /v1/kv', { select: input => {
+        const { mutations } = input as { mutations: { key: string; version: number }[] };
+        return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
+      } });
+      homes.answer(id, `GET ${pendingPath}`, { body: { pending: [], discarded: [], pendingVersion: 2, pendingCount: 0 } });
+      homes.answer(id, `POST ${pendingPath}`, { select: async (_body, request) => {
+        const response = boundary.handle(request.url, request.init);
+        if (!response) throw new Error('Expected plan adoption at the Pending endpoint');
+        return { status: response.status, body: await response.json() };
+      } });
+    }
+
+    const meta = { kind: 'plan_output.v1', payload: {
+      runRef: { runId: 'run1', callId: 'call1', backendId: 'codex' },
+      generatedAtMs: 123, summary: 'Adopt the captured plan', sections: [],
+      tasks: [{ id: 'check', title: 'Check the plan' }],
+    } satisfies PlanOutputV1 };
+    const interaction = deriveTranscriptInteractionFromSession(session);
+    const card = surface === 'transcript'
+      ? renderStructuredMessage({ sessionId, serverId, interaction, onJumpToAnchor: () => {},
+        message: { id: 'plan-output', kind: 'agent-text', localId: null, createdAt: 123,
+          text: '', meta: { happier: meta } } })
+      : renderExecutionRunStructuredMeta({ sessionId, serverId, interaction, meta, presentation: 'page' });
+    const screen = await renderScreen(card!);
+    await screen.pressByTestIdAsync('adopt-plan-button');
+
+    await waitForHomeGovernance(() => {
+      const deliveries = [...pending].flatMap(([id, boundary]) => [...boundary.enqueued.values()]
+        .map(row => ({ id, content: row.content })));
+      expect(deliveries, JSON.stringify({
+        text: screen.getTextContent(),
+        requests: homes.requests.map(({ serverId: id, path, method }) => ({ id, path, method })),
+      })).toEqual([{ id: serverId, content: expect.objectContaining({ t: 'plain',
+        v: expect.objectContaining({ content: expect.objectContaining({
+          text: expect.stringContaining(meta.payload.summary),
+        }) }),
+      }) }]);
+      const writes = homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
+      expect(writes.map(write => write.serverId)).toEqual([serverId]);
+    });
+  });
+
   it('renders plan content text as selectable (but keeps action label non-selectable)', async () => {
     const payload: any = {
       kind: 'plan_output.v1',
