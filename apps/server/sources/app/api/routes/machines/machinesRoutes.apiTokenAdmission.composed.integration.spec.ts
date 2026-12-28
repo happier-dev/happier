@@ -14,6 +14,7 @@ import {
     sealEncryptedDataKeyEnvelopeV1,
     signRunnerClaimV1,
 } from "@happier-dev/protocol";
+import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 
@@ -197,6 +198,35 @@ describe("machinesRoutes API-token admission (integration)", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it.each(["plain", "e2ee"] as const)("lists a limited token's own computers only (%s)", async (mode) => {
+        const secret = tweetnacl.randomBytes(32);
+        const account = await db.account.create({ data: mode === "plain" ? { publicKey: null, encryptionMode: "plain" }
+            : { ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, tweetnacl.sign.keyPair.fromSeed(secret)), encryptionMode: "e2ee" },
+            select: { id: true } });
+        if (mode === "e2ee") await enrollE2eeFixtureAccount(account.id, secret);
+        for (const id of ["given", "other"]) await db.machine.create({ data: { id: `${id}-${mode}`, accountId: account.id,
+            installationId: `installation-${id}-${mode}`, metadata: mode === "plain" ? encodePlainMachineStoredContent({ host: id, platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }) : "opaque",
+            ...(mode === "plain" ? { dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } : {}) } });
+        const app = createTestApp();
+        await app.ready();
+        try {
+            const list = async (targets: ApiTokenGrantV1["targets"]) => {
+                const tokenId = crypto.randomUUID();
+                const pat = await auth.createApiToken({ accountId: account.id, tokenId, grant: { ...API_TOKEN_FULL_GRANT_V1, targets },
+                    label: mode === "plain" ? await preparePlainAccountApiTokenLabel(account.id, "Own computers")
+                        : await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Own computers") });
+                const response = await app.inject({ method: "GET", url: "/v1/machines", headers: { authorization: `Bearer ${pat.token}` } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().map((row: { id: string }) => row.id).sort();
+            };
+            expect(await list(null)).toEqual([`given-${mode}`, `other-${mode}`]);
+            expect.soft(await list({ sessions: [], machines: [`given-${mode}`] })).toEqual([`given-${mode}`]);
+            // The SDK reads this list before it sends to a Session, so the answer is empty rather than a refusal.
+            expect.soft(await list({ sessions: ["any"], machines: [] })).toEqual([]);
+        } finally { await app.close(); }
     });
 
     it("carries the Runner content-key facts a protected SDK request seals against", async () => {

@@ -386,6 +386,8 @@ When connected to the Account server, `machines.list()` reads its existing
 authenticated `/v1/machines` bootstrap and returns the target-selection fields
 plus each machine's `kind` (`persistent`, or `ephemeral_session_runner` for a
 Temporary computer). Use the selected id with `machine(id).sessions.spawn(...)`.
+A token limited to chosen computers lists only those; a token limited to Sessions
+gets an empty list and can still use its Sessions.
 This bootstrap is separate from the `actions.machines.list(...)` operation and
 does not select a default machine for a server Action request.
 

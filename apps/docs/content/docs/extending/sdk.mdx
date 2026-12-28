@@ -959,8 +959,9 @@ input or caller authority.
 route defaults an omitted target to its current machine. The server origin has
 no default machine: callers first select one through the API Token-authenticated
 `GET /v1/machines` discovery route (the SDK exposes this as
-`happier.machines.list()`), then send that exact machine target. That listing
-also names Temporary computers, and a protected Action targeting one is sealed
+`happier.machines.list()`), then send that exact machine target. A token limited
+to chosen computers lists only those, and a token limited to Sessions gets an
+empty list. That listing also names Temporary computers, and a protected Action targeting one is sealed
 with that machine's own published content key instead of the Account key. A session
 target is also valid when Happier can establish one exact current machine for
 that Session. A server Action that needs a machine returns `target_required`

@@ -1381,8 +1381,9 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         },
         config: {
             allowApiToken: true,
-            // Scoped SDK callers need the same content-free target bootstrap;
-            // this never admits them to ordinary Machine detail or execution.
+            // Scoped SDK callers need the same content-free target bootstrap for their own computers;
+            // this never admits them to ordinary Machine detail or execution. A token limited to Sessions gets
+            // an empty list, because the SDK reads it before it sends to a Session.
             allowScopedApiToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "machines"),
         },
@@ -1397,9 +1398,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const isApiTokenCaller = request.authTokenKind === "api_token";
         const projection = readMachineProjection(request);
         const discovery = { includeRevoked: includeRevokedOwned, persistentOnly: !isApiTokenCaller };
-        // An Action of a token limited to chosen targets sees exactly the computers it was given.
-        const grantedMachineIds = request.externalActionExecutionAuthorized === true
-            ? request.apiTokenPrincipal?.grant.targets?.machines : undefined;
+        // A token limited to chosen targets sees exactly the computers it was given, itself or through an Action.
+        const grantedMachineIds = request.apiTokenPrincipal?.grant.targets?.machines;
         const byLastActive = (left: { machine: { lastActiveAt: Date } }, right: { machine: { lastActiveAt: Date } }) =>
             right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime();
         const result = await inReadSnapshot(async (tx) => {
