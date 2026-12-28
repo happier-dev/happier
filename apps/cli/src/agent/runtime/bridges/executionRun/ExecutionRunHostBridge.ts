@@ -172,6 +172,7 @@ import {
   readPendingExecutionRunWorkerUpdates,
   reconcileRetainedExecutionRunRecord,
   reconcileRetainedExecutionRunRecords,
+  releaseRetainedExecutionRunHost,
   retainExecutionRunState,
   subscribeToRetainedExecutionRunExpiry,
   type RetainedExecutionRunWorkerUpdate,
@@ -5328,8 +5329,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || this.controllers.get(runId) !== controller || controller?.cancelled) return false;
 
     if (disposition === 'host_shutdown' && isRestingExecutionRunAfterHostLoss(run)) {
-      if (controller) controller.cancelled = true;
-      await this.enqueueMarkerWrite(runId, () => retainExecutionRunState(run));
+      if (controller) {
+        controller.cancelled = true;
+        await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+        if (this.controllers.has(runId)) return true;
+      }
+      await this.enqueueMarkerWrite(runId, () => releaseRetainedExecutionRunHost(run));
       return true;
     }
     if (isExecutionRunActive(run) || !isExecutionRunResultSettled(run)) return false;

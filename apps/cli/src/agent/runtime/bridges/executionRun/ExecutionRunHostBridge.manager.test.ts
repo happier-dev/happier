@@ -4040,7 +4040,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
   ] as const)('keeps the $access Run idle after shutdown with Session $sessionId', async ({ sessionId, access }) => {
     const requesterAccountId = access === 'owner' ? managerFixtureAccountId : 'guest-account';
     const attribution = { accountId: requesterAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
-    const manager = createExecutionRunManager({
+    const openHost = () => createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       runtimeAccountId: managerFixtureAccountId,
@@ -4049,6 +4049,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       sendAcp: async () => {},
     });
 
+    const manager = openHost();
+    const successor = openHost();
     try {
       const { runId } = await manager.start({
         sessionId, intent: 'agent',
@@ -4070,17 +4072,18 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         return record;
       });
 
+      expect(before?.ownerPid).toBe(process.pid);
+      await expect(successor.getForRequest(runId, sessionId, attribution)).resolves.toBeNull();
       await manager.dispose('host_shutdown');
 
-      expect(await readRetainedExecutionRunRecord(runId)).toEqual(before);
-      const recovered: string[] = [];
-      const record = await reconcileRetainedExecutionRunRecord(runId, {
-        nowMs: Date.now(), isPidAlive: () => false,
-        onRestingWithoutHost: value => { recovered.push(value.state.runId); },
+      await expect(successor.getForRequest(runId, sessionId, attribution)).resolves.toMatchObject({
+        runId, sessionId, status: 'running', latestToolResult: before?.state.latestToolResult,
+        inputTurns: before?.state.inputTurns,
       });
-      expect(record).toEqual(before);
-      expect(recovered).toEqual([runId]);
-    } finally { await manager.dispose(); }
+    } finally {
+      await successor.dispose();
+      await manager.dispose();
+    }
   });
 
   it.each(['shutdown', 'stop'] as const)('keeps the partial words when %s ends an in-flight turn', async (ending) => {

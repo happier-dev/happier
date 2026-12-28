@@ -111,7 +111,8 @@ const RetainedRunStateSchema = z.strictObject({
 });
 
 export const RetainedExecutionRunRecordSchema = z.strictObject({
-  ownerPid: z.number().check(z.int(), z.positive()), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  // A retired host leaves its resting checkpoint without a process owner.
+  ownerPid: z.nullable(z.number().check(z.int(), z.positive())), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
   /** Original signed admission for requester hints after host loss; sealed with the private record. */
   executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),

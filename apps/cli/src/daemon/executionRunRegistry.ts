@@ -519,15 +519,24 @@ export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
 
 export async function retainExecutionRunState(state: ExecutionRunState, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
   requesterWorkAttributionV1?: RequesterWorkAttributionV1): Promise<void> {
+  await writeRetainedExecutionRunCheckpoint(state, process.pid, terminalWorkerUpdate, requesterWorkAttributionV1);
+}
+
+export async function releaseRetainedExecutionRunHost(state: ExecutionRunState): Promise<void> {
+  await writeRetainedExecutionRunCheckpoint(state, null);
+}
+
+async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, ownerPid: number | null,
+  terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate, requesterWorkAttributionV1?: RequesterWorkAttributionV1): Promise<void> {
   await serializeRetainedStateWrite(state.runId, async () => {
-    const ownerProcessStartTimeMs = await readCurrentProcessStartTimeMs();
+    const ownerProcessStartTimeMs = ownerPid === null ? undefined : await readCurrentProcessStartTimeMs();
     const current = await readRetainedExecutionRunRecord(state.runId);
     const attribution = requesterWorkAttributionV1 ?? state.requesterWorkAttributionV1 ?? current?.requesterWorkAttributionV1;
     const executionAuthorizationToken = state.executionAuthorization?.token ?? current?.executionAuthorizationToken;
     const pendingEventId = terminalWorkerUpdate ? state.terminalOccurrenceId : state.status !== 'running'
       && current?.state.finishedAtMs === state.finishedAtMs ? current?.terminalEventId : undefined;
     const record: RetainedExecutionRunRecord = {
-      ownerPid: process.pid,
+      ownerPid,
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
@@ -772,10 +781,16 @@ async function reconcileRetainedExecutionRunRecordInternal(
     unavailableRetainedEntries.delete(retainedStatePath(runId));
     let next = record;
     if (record.state.status === 'running') {
-      const alive = await (params.isPidAlive ?? isPidPresent)(record.ownerPid);
+      const { ownerPid } = record;
+      if (ownerPid === null) {
+        params.onReconciled?.(record, true);
+        params.onRestingWithoutHost?.(record);
+        return record;
+      }
+      const alive = await (params.isPidAlive ?? isPidPresent)(ownerPid);
       // Process recognition can be inconclusive. Its visibility-only boolean
       // is not authority to settle a live owner's lifecycle or admit resume.
-      const identity = alive && record.ownerProcessStartTimeMs !== undefined ? await readProcessIdentityByPid(record.ownerPid) : null;
+      const identity = alive && record.ownerProcessStartTimeMs !== undefined ? await readProcessIdentityByPid(ownerPid) : null;
       const reused = processGenerationProvesReuse(record.ownerProcessStartTimeMs, identity?.processStartTimeMs);
       if (!alive || reused) {
         const lost = projectExecutionRunHostLoss(record, params.nowMs);
@@ -791,10 +806,10 @@ async function reconcileRetainedExecutionRunRecordInternal(
         const run = next.state;
         const { requestedConfiguration, resolvedSelection } = projectExecutionRunPublicState(run);
         const previousMarker = await readExecutionRunMarkerFile(resolveExecutionRunMarkerPath(run.runId));
-        const cleanupReceipt = previousMarker?.runId === run.runId && previousMarker.pid === record.ownerPid
+        const cleanupReceipt = previousMarker?.runId === run.runId && previousMarker.pid === ownerPid
           ? previousMarker.executionRunConnectedServicesCleanupReceiptV1 : undefined;
         await writeExecutionRunMarker({
-          pid: record.ownerPid, happySessionId: run.sessionId, runId: run.runId, callId: run.callId,
+          pid: ownerPid, happySessionId: run.sessionId, runId: run.runId, callId: run.callId,
           ...(next.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: next.requesterWorkAttributionV1 } : {}),
           ...(cleanupReceipt ? { executionRunConnectedServicesCleanupReceiptV1: cleanupReceipt } : {}),
           sidechainId: run.sidechainId, intent: run.intent, backendTarget: readBackendTargetRefV2(run.backendTarget),
@@ -1464,7 +1479,8 @@ export async function listExecutionRunEntries(scope?: Parameters<typeof listExec
   return Promise.all(markers.map(async marker => {
     if (marker.status !== 'running' && marker.status !== 'failed') return marker;
     const record = await readRetainedExecutionRunRecordWithStorage(marker.runId, getStorage).catch(() => null);
-    if (record?.ownerPid !== marker.pid || record.state.status !== marker.status) return marker;
+    if (!record || record.state.status !== marker.status
+      || (record.ownerPid !== null && record.ownerPid !== marker.pid)) return marker;
     if (marker.status === 'failed') {
       const error = ExecutionRunSessionUpdateStateSchema.shape.error.parse(record.state.error);
       return error ? { ...marker, error } : marker;
@@ -1538,7 +1554,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   let retainedStateUnavailable = false;
   const markStateUnavailable = () => { retainedStateUnavailable = true; };
   let directoryMutated = false;
-  const restingOwners = new Map<string, number>();
+  const restingOwners = new Map<string, number | null>();
   const retainedRecords = params.expiredEphemeralRunsOnly
     ? await readRetainedExecutionRunProjections({
       onUnavailable: markStateUnavailable,
@@ -1655,7 +1671,8 @@ export async function gcExecutionRunMarkers(params: Readonly<{
       continue;
     }
 
-    if (!isTerminal && restingOwners.get(marker.runId) === marker.pid) continue;
+    const restingOwner = restingOwners.get(marker.runId);
+    if (!isTerminal && (restingOwner === null || restingOwner === marker.pid)) continue;
     const alive = await params.isPidAlive(marker.pid);
     if (!alive) {
       await removeMarker(marker.runId);
