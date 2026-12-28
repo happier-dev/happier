@@ -22,7 +22,7 @@ describe('AE.P02 approved effect', () => {
   afterEach(async () => { await fixture?.stop(); fixture = undefined; }, 0);
 
 
-  it('continues the real CLI Account effect with a visible Skip when its own check has an assignment but no invoking Machine', async () => {
+  it('runs an own check on its assigned Machine when the real CLI Account effect names no Machine', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'ae-p02-no-machine-'));
     fixture = await startProjectDaemonFixture({ testDir,
       serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
@@ -42,7 +42,7 @@ describe('AE.P02 approved effect', () => {
     });
     const cliHomeDir = join(testDir, 'no-machine-home');
     const { serverId: cliServerId } = await seedCliAuthForTestAccount({ cliHome: cliHomeDir,
-      serverUrl: fixture.server.baseUrl, auth: actor.auth, mode: 'dataKey' });
+      serverUrl: fixture.server.baseUrl, auth: actor.terminal, mode: 'dataKey' });
     // The shared auth fixture seeds a fake local Machine for daemon tests;
     // this independent signed-in device deliberately has no local Machine.
     const settingsPath = join(cliHomeDir, 'settings.json');
@@ -60,8 +60,13 @@ describe('AE.P02 approved effect', () => {
       const result = await actor.execute('approval.request.get', { artifactId });
       expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) throw new Error(result.errorCode);
-      return ApprovalRequestGetResultV1Schema.parse(result.result).request;
+      const { request } = ApprovalRequestGetResultV1Schema.parse(result.result);
+      if (request.v !== 2) throw new Error('Expected the current Approval Request');
+      return request;
     };
+    // A change the person types runs at once unless their saved rule for typed commands is Ask.
+    expect(await actor.executeAsPerson('actions.policy.set', { actionId: 'account.name.set', audience: 'cli', mode: 'ask_first' }))
+      .toMatchObject({ ok: true });
     const control = await cli('no-machine-control', ['actions', 'invoke', 'account.name.set',
       '--server-id', cliServerId,
       '--input-json', JSON.stringify({ name: 'R24 Account control' }), '--json']);
@@ -85,16 +90,17 @@ describe('AE.P02 approved effect', () => {
     const request = await readApproval(artifactId);
     expect(request.executionOriginV1).not.toHaveProperty('machineId');
     expect(request.executionOriginV1).not.toHaveProperty('target');
-    expect(request.automaticChecks).toMatchObject({ selected: [], runs: [], notices: [{
-      code: 'action_automation_skipped', reason: 'machineRequired', automationId: saved.set.automationId,
-      triggerId: saved.triggerId,
-    }] });
+    // Only a teammate's check needs the invoking Machine; a person's own keeps its assignment.
+    expect(request.automaticChecks).toMatchObject({ runs: [], notices: [], selected: [
+      expect.objectContaining({ automationId: saved.set.automationId, triggerId: saved.triggerId })] });
     expect(await actor.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' })).toMatchObject({ ok: true });
-    await waitFor(async () => (await readApproval(artifactId)).status === 'executed',
-      { failFast: true, context: 'No-Machine Account effect continues after the visible check Skip' });
-    expect(await actor.executeAsPerson('account.profile.get', {})).toMatchObject({ ok: true, result: { name: 'R24 Account effect' } });
-    expect((await readApproval(artifactId)).automaticChecks).toMatchObject({ selected: [], runs: [] });
-    await expect(access(join(machine.workspaceDir, 'r24-check.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await waitFor(async () => (await readApproval(artifactId)).status === 'failed',
+      { failFast: true, context: 'The failing own check refuses the approved Account effect' });
+    expect(await readApproval(artifactId)).toMatchObject({
+      execution: { ok: false, errorCode: 'action_interception_rejected' },
+      automaticChecks: { phase: 'refused', results: [expect.objectContaining({ outcome: 'failed' })] } });
+    expect(await readFile(join(machine.workspaceDir, 'r24-check.txt'), 'utf8')).toBe('check');
+    expect(await actor.executeAsPerson('account.profile.get', {})).toMatchObject({ ok: true, result: { name: 'R24 Account control' } });
   });
 
   it('selects a newly saved unscoped before check on the real CLI command and refuses its original effect after approval', async () => {
@@ -117,6 +123,9 @@ describe('AE.P02 approved effect', () => {
       if (!result.ok) throw new Error(result.errorCode);
       return ApprovalRequestGetResultV1Schema.parse(result.result).request;
     };
+    // A command the person types runs at once unless their saved rule for typed commands is Ask.
+    expect(await actor.executeAsPerson('actions.policy.set', { actionId: 'machines.command.run', audience: 'cli', mode: 'ask_first' }))
+      .toMatchObject({ ok: true });
     // Establish the real command/approval path before adding the check, also
     // warming the daemon's initially empty Account index.
     const control = await cli('before-command-control', 'echo control');
@@ -196,7 +205,7 @@ describe('AE.P02 approved effect', () => {
 
     const invoked = await actor.execute('machines.access.grant.set', {
       ...machine.target, principal, level: 'view',
-    } satisfies MachineAccessGrantSetInputV1, { machineId: machine.target.machineId });
+    } satisfies MachineAccessGrantSetInputV1);
     expect(invoked.ok, JSON.stringify(invoked)).toBe(true);
     if (!invoked.ok) throw new Error(invoked.errorCode);
     const pending = ActionApprovalRequestCreatedResultSchema.parse(invoked.result);
