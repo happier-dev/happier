@@ -428,6 +428,65 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     expect(status).toMatchObject({ task: 'background-removal', runtimeState: 'cold', inUse: false });
   });
 
+  it('withdraws a Machine removal cancelled while a cutout holds the same installed pack', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { BIREFNET_LITE_MODEL_PACK_ID: packId } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const entry = getModelPackCatalogEntry(packId);
+    if (entry?.runtimeFamily !== 'transformers_onnx') throw new Error('expected Vision catalog fixture');
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, packId);
+    await mkdir(packDir, { recursive: true });
+    const packManifest = join(packDir, 'pack.json');
+    await writeFile(packManifest, JSON.stringify(entry.manifest));
+
+    const cutoutStarted = deferred<void>();
+    const finishCutout = deferred<void>();
+    const worker = createVoiceInferenceWorkerLifecycle({
+      visionRuntime: {
+        async warmModel() {},
+        async runBackgroundRemoval() {
+          cutoutStarted.resolve();
+          await finishCutout.promise;
+        },
+        async synthesizeTts() { throw new Error('unexpected speech request'); },
+        async transcribeAudio() { throw new Error('unexpected speech request'); },
+      },
+    });
+    disposeRuntimes.push(worker.stop);
+    const manager = new RpcHandlerManager({
+      scopePrefix: 'vision-removal-test',
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy',
+      encryptionMode: 'plain',
+      logger: () => {},
+    });
+    registerMachineInferenceModelRpcHandlers({ rpcHandlerManager: manager, worker });
+    const status = () => manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, { packIds: [packId] });
+    const cutout = worker.runBackgroundRemoval({
+      packId, inputPath: join(homeDir, 'input.png'), outputPath: join(homeDir, 'output.png'),
+      signal: new AbortController().signal,
+    });
+    const cancelRemoval = new AbortController();
+    try {
+      await Promise.race([cutout, cutoutStarted.promise]);
+      await expect(status()).resolves.toMatchObject({ ok: true, models: [{ installState: 'installed', inUse: true }] });
+      const removal = manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE, { packId }, {
+        signal: cancelRemoval.signal,
+      });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      cancelRemoval.abort();
+      finishCutout.resolve();
+      await cutout;
+
+      expect(await removal).toMatchObject({ ok: false, errorCode: 'cancelled' });
+      await expect(readFile(packManifest, 'utf8')).resolves.toBe(JSON.stringify(entry.manifest));
+      await expect(status()).resolves.toMatchObject({ ok: true, models: [{ installState: 'installed', inUse: false }] });
+    } finally {
+      finishCutout.resolve();
+      await cutout;
+    }
+  });
+
   it('admits a contributed Vision pack through the same warm path for Warm and Run', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);

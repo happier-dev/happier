@@ -105,7 +105,7 @@ export type VoiceInferenceWorkerLifecycleHandle = Readonly<{
     reportProgress?: (progress: InstallProgress) => void;
   }>) => Promise<DaemonVoiceInferenceModelStatus>;
   acceptModelPackLicense: (input: Parameters<DaemonPublicVoiceModelPackRuntime['acceptLicense']>[0]) => Promise<DaemonVoiceInferenceModelStatus>;
-  removeModel: (packId: string) => Promise<void>;
+  removeModel: (packId: string, options?: Readonly<{ signal?: AbortSignal | null }>) => Promise<void>;
   warmModelPack: (packId: string, signal?: AbortSignal | null) => Promise<void>;
 }>;
 
@@ -1062,7 +1062,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       const accepted = await publicModelPacks.acceptLicense(input);
       return await buildModelStatus(accepted.key, await readPublicModelPackSnapshot([accepted.key]));
     },
-    removeModel: async (packId) => {
+    removeModel: async (packId, { signal } = {}) => {
       const normalizedPackId = normalizePackId(packId);
       if (!normalizedPackId) {
         return;
@@ -1074,7 +1074,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
           await clearWarmRuntimeForPack(normalizedPackId);
           await publicModelPacks!.remove(normalizedPackId);
           await installBookkeeping.remove(normalizedPackId);
-        });
+        }, { signal });
         return;
       }
       const safePackId = assertVoiceInferencePackIdFilesystemSafe(normalizedPackId);
@@ -1082,7 +1082,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         await clearWarmRuntimeForPack(safePackId);
         await removeInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId: safePackId });
         await installBookkeeping.remove(safePackId);
-      });
+      }, { signal });
     },
     warmModelPack: async (packId, callerSignal) => {
       const warmSignal = callerSignal
