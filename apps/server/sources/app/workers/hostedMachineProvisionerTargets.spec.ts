@@ -249,7 +249,7 @@ describe('Maritime preparation through hosted HTTP', () => {
         };
         const fetchProvider: typeof undici.fetch = async (input, init) => {
             const url = new URL(String(input));
-            const headers = new Headers(init?.headers as HeadersInit);
+            const headers = new native.Headers(init?.headers);
             if (url.hostname === guestHost) {
                 expect(url.pathname).toBe('/v1/commands');
                 expect(headers.get('authorization')).toBeNull();
@@ -342,7 +342,11 @@ describe('Maritime ordinary-user hosted startup', () => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/cli.tar.gz') return new Response('archive');
             if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
-                acquiredFrom = (await new Response(init.body).json()).from;
+                const body = await new Response(init.body).json();
+                if (!body || typeof body !== 'object' || !('from' in body) || typeof body.from !== 'string') {
+                    throw new Error('Expected a sandbox acquisition image');
+                }
+                acquiredFrom = body.from;
                 return Response.json(native);
             }
             if (url.pathname === '/v1/sandboxes/guest') return Response.json(native);

@@ -974,11 +974,12 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
             const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
                 serverId, requestKey: randomUUID(), name: 'Native link source', owner: scope }));
             if (!source.ok) throw new Error(source.error);
+            const environmentContent = await content('deployment-environment.v1');
             const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
                 createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-                controllerMachineId: controller.id, ...await content('deployment-environment.v1') } });
+                controllerMachineId: controller.id, ...environmentContent } });
             const reference = await content('deployment-target-link.v1');
-            if (scope.kind === 'team') for (const ref of [environment, reference]) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
+            if (scope.kind === 'team') for (const ref of [environmentContent, reference]) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
             const input = DeploymentTargetLinkInputV1Schema.parse({ serverId, environmentId: environment.id, expectedRevision: 1,
                 role: 'data', source: { kind: 'plugin', contribution: { pluginId: 'example.deploy', localId: 'database' } },
                 targetId: 'example.deploy/database', targetKind: 'database', machines: [], machineId: machine.id,

@@ -181,6 +181,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
                 expect(scopedPage.items.map(row => row.domain.id)).toEqual([domains[1]!.id]);
             } finally { await app.close(); }
             // A stale head is partial content, never a current body silently attached to an older reference.
+            if (!base.contentArtifactId) throw new Error('Expected the seeded Environment artifact');
             await db.artifact.update({ where: { id: base.contentArtifactId }, data: { headerVersion: 2 } });
             statements.length = 0;
             const stale = await client.$transaction(tx => listDeploymentDomainPageInTx(tx, reader.id, { serverId }));

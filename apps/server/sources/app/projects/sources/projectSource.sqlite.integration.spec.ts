@@ -598,8 +598,10 @@ describe('Source catalog real SQLite owner', () => {
                         expect(await inTx(tx => listDeploymentDomainsInTx(tx, actorAccountId, {
                             serverId: deploymentHomeId, environmentId: removed.id,
                         }))).toMatchObject({ ok: true, domains: [{ id: domain.id, contentArtifactId: domain.contentArtifactId }] });
+                        const { contentArtifactId } = domain;
+                        if (!contentArtifactId) throw new Error('Expected the seeded Domain artifact');
                         expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, {
-                            actorAccountId, artifactId: domain.contentArtifactId,
+                            actorAccountId, artifactId: contentArtifactId,
                         }))).toMatchObject({ ok: true });
                     }
                     return { ok: true };

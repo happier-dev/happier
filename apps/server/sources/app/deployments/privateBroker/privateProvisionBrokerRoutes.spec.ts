@@ -1105,7 +1105,11 @@ describe('private provision broker arm route', () => {
                 const creates = requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');
                 expect(creates).toHaveLength(1);
                 if (scenario === 'lost create response') {
-                    const { timeout, autoPause } = await creates[0].json();
+                    const body = await creates[0].json();
+                    if (!body || typeof body !== 'object' || !('timeout' in body) || typeof body.timeout !== 'number' || !('autoPause' in body)) {
+                        throw new Error('Expected a sandbox create body with timeout and autoPause');
+                    }
+                    const { timeout, autoPause } = body;
                     expect(autoPause).toBe(false);
                     expect(timeout).toBeLessThan(3600);
                     expect(cleaned.json()).toMatchObject({ providerResource: { sandboxId: native.sandboxID, timeoutSeconds: timeout } });
