@@ -37,6 +37,7 @@ import type {
 import { forkCodexNativeAppServerConversation } from '../../surfaces/sessions/fork/native.js';
 import { describeOpenedCodexTranscriptSource } from '../../surfaces/sessions/external/models.js';
 import { fetchCodexRateLimitResetCredits } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
+import { resolveCodexAppServerApprovalReviewer } from './permissionProfile.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, resolveCodexHome, type CodexAppServerLaunchPreparation } from './client.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
@@ -1065,6 +1066,10 @@ export async function openCodexNativeAppServerConversation(
   const onStartupWaiting = session
     ? (waiting: boolean) => session.context.session.services.publishWorkStatus?.(waiting ? 'waiting_for_startup_lock' : null)
     : undefined;
+  const initialPermissionMode = readPermissionMode(request);
+  const permissionPolicy = resolveCodexTerminalPermissionPolicy(
+    initialPermissionMode, request.configuration?.workspaceWrites, request.configuration?.unlistedTools, request.configuration?.nativeSandbox,
+  );
   let providerSessionId = admission.request.kind === 'resume'
     ? admission.scope === 'session' ? admission.request.providerSessionId : admission.request.checkpointId
     : null;
@@ -1108,8 +1113,10 @@ export async function openCodexNativeAppServerConversation(
             message: 'Update Codex to fork from a historical turn. This requires App Server 0.143.0 or newer.' });
         }
       }
+      const forkPolicy = await resolveCodexAppServerApprovalReviewer(permissionPolicy, forkClient);
       const forked = await forkCodexNativeAppServerConversation({
         client: forkClient,
+        approvalsReviewer: forkPolicy?.approvalsReviewer,
         config: mcpConfig,
         parentCodexSessionId: forkSource,
         ...(lastTurnId ? { lastTurnId } : {}),
@@ -1162,7 +1169,7 @@ export async function openCodexNativeAppServerConversation(
     initialCollaborationModeId: request.configuration?.mode.value,
     initialWorkspaceWrites: request.configuration?.workspaceWrites,
     initialNativeSandbox: request.configuration?.nativeSandbox,
-    initialPermissionMode: readPermissionMode(request),
+    initialPermissionMode,
     toolRestriction: request.configuration,
     ...(request.backgroundTask ? { backgroundTask: request.backgroundTask } : {}),
     codeModePreference,
@@ -1173,7 +1180,7 @@ export async function openCodexNativeAppServerConversation(
     ...(request.mcpServers ? { mcpServers: request.mcpServers } : {}),
     ...(request.mcpToolPolicy ? { mcpToolPolicy: request.mcpToolPolicy } : {}),
     ...(request.skills ? { skills: request.skills } : {}),
-    resolveCurrentPolicy: () => resolveCodexTerminalPermissionPolicy(readPermissionMode(request), request.configuration?.workspaceWrites, request.configuration?.unlistedTools, request.configuration?.nativeSandbox),
+    resolveCurrentPolicy: () => permissionPolicy,
     ...(session ? { observePlan: createSessionTaskSnapshotPublisher(session.context.workState.publisher('plan'), { kind: 'todo', origin: 'vendor' }) } : {}),
     ...(session && goalProjection
       ? {

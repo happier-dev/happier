@@ -33,6 +33,7 @@ type CodexEngine = SimulatedEngine & {
       request: Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string },
       runAllowedTool?: Parameters<SimulatedEngine['vendor']['askForTool']>[1],
     ): ReturnType<SimulatedEngine['vendor']['askForTool']>;
+    permissionRequests(method: string): readonly Record<string, unknown>[];
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
     endConnection(): void;
     finishWithoutTerminal(): void;
@@ -43,7 +44,8 @@ type CodexEngine = SimulatedEngine & {
 
 /** Codex's app server, its default route, over its own JSON-RPC socket. */
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
-  stdioMaxFrameBytes?: number, connectedAccount = false) => {
+  stdioMaxFrameBytes?: number, connectedAccount = false,
+  approvals?: Readonly<{ nativeVersion?: string; configRequirements?: { allowedApprovalsReviewers: readonly string[] } }>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -125,6 +127,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         info() {}, warn() {}, error() {},
       } }, vendor: {
+        permissionRequests: sent,
         endConnection() { readNative().socket.terminate(); },
         emitStdout(line) { readNative().socket.send(line); },
         get prompts() {
@@ -243,6 +246,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
       } });
   }, {
+    ...approvals,
     ...(stdioMaxFrameBytes === undefined ? {} : { stdioMaxFrameBytes }),
     ...(connectedAccount ? { processEnv: connectedAccountEnvironment,
       accountRead: () => ({ account: { type: 'chatgpt', planType: 'plus' } }) } : {}),

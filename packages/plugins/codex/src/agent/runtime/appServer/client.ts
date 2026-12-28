@@ -77,6 +77,7 @@ export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
         codexHome: string | null;
         requestedSqliteHome: string | null;
     }>;
+    allowsAutoReview?: () => Promise<boolean>;
     readRuntimeSqliteHome?: (options?: CodexAppServerRequestOptions) => Promise<string | undefined>;
     launchFeatures: Readonly<{
         realtimeConversationAdvertised: boolean;
@@ -349,8 +350,23 @@ function wrapNativeCodexAppServerClient(
         for (const listener of [...exitListeners]) listener(settledExit);
     });
 
-    return {
+    let autoReviewAllowed: Promise<boolean> | undefined;
+    const client: DisposableCodexAppServerClient = {
         launchFeatures,
+        async allowsAutoReview() {
+            // 0.124.0 documents the auto_review value and reports managed reviewer constraints.
+            const version = parseCodexCliStableVersion(launchFeatures.nativeVersion ?? '');
+            if (!version || (version.major === 0 && version.minor < 124)) return false;
+            autoReviewAllowed ??= client.request('configRequirements/read').then(response => {
+                if (!response || typeof response !== 'object' || !('requirements' in response)) return false;
+                const requirements = response.requirements;
+                if (requirements === null) return true;
+                if (!requirements || typeof requirements !== 'object') return false;
+                const allowed = 'allowedApprovalsReviewers' in requirements ? requirements.allowedApprovalsReviewers : undefined;
+                return allowed === null || (Array.isArray(allowed) && allowed.includes('auto_review'));
+            }, () => false);
+            return await autoReviewAllowed;
+        },
         onNativeEvent(observer) {
             nativeEventObservers.get(observer)?.();
             const subscription = handle.client.onNotificationReceived(message => {
@@ -427,6 +443,7 @@ function wrapNativeCodexAppServerClient(
             await handle.dispose();
         },
     };
+    return client;
 }
 
 function buildNativeCodexAppServerClientSpec(params: Readonly<{

@@ -4,10 +4,11 @@ import { resolveCodexTerminalPermissionPolicy } from './permissionPolicy.js';
 
 describe('Codex terminal permission policy', () => {
   it.each([
-    ['default', 'untrusted'], ['safe-yolo', 'on-request'], ['yolo', 'never'], ['read-only', 'untrusted'],
-  ] as const)('disables the sandbox independently of %s approvals', (mode, approvalPolicy) => {
+    ['default', 'untrusted', 'user'], ['safe-yolo', 'on-request', 'auto_review'],
+    ['yolo', 'never', undefined], ['read-only', 'untrusted', 'user'],
+  ] as const)('disables the sandbox independently of %s approvals', (mode, approvalPolicy, approvalsReviewer) => {
     expect(resolveCodexTerminalPermissionPolicy(mode, undefined, undefined, 'off')).toEqual({
-      approvalPolicy, sandbox: 'danger-full-access',
+      approvalPolicy, sandbox: 'danger-full-access', ...(approvalsReviewer ? { approvalsReviewer } : {}),
     });
   });
 
@@ -17,6 +18,9 @@ describe('Codex terminal permission policy', () => {
     });
     expect(resolveCodexTerminalPermissionPolicy('yolo', undefined, 'deny', 'off')).toEqual({
       approvalPolicy: 'never', sandbox: 'read-only',
+    });
+    expect(resolveCodexTerminalPermissionPolicy('safe-yolo', 'deny', undefined, 'off')).toEqual({
+      approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'auto_review',
     });
   });
 
@@ -39,15 +43,15 @@ describe('Codex terminal permission policy', () => {
   it.each([
     {
       mode: 'read_only',
-      expected: { approvalPolicy: 'never', sandbox: 'read-only' },
+      expected: { approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user' },
     },
     {
       mode: 'no_tools',
-      expected: { approvalPolicy: 'never', sandbox: 'read-only' },
+      expected: { approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user' },
     },
     {
       mode: 'workspace_write',
-      expected: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
+      expected: { approvalPolicy: 'on-request', sandbox: 'workspace-write', approvalsReviewer: 'auto_review' },
     },
   ])('accepts public protocol permission alias $mode', ({ mode, expected }) => {
     expect(resolveCodexTerminalPermissionPolicy(mode)).toEqual(expected);
@@ -57,6 +61,7 @@ describe('Codex terminal permission policy', () => {
     expect(resolveCodexTerminalPermissionPolicy('safe-yolo')).toEqual({
       approvalPolicy: 'on-request',
       sandbox: 'workspace-write',
+      approvalsReviewer: 'auto_review',
     });
   });
 

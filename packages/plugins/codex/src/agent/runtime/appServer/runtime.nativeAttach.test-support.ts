@@ -94,6 +94,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   skillListResponseForRoots?: (extraRoots: readonly string[], params: Readonly<Record<string, unknown>>) => unknown;
   sessionFactory?: Pick<AgentSessionRuntimeFactory, 'open'>;
   skillListFailure?: Readonly<{ code: number; message: string }>;
+  nativeVersion?: string;
+  configRequirements?: Readonly<{ allowedApprovalsReviewers: readonly string[] | null }>;
   initializeFailure?: Readonly<{ code: number; message: string }>;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
   threadStartFailure?: Readonly<{ code: number; message: string }>;
@@ -238,8 +240,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       const turnId = message.method === 'turn/start'
         ? options.turnIdForStart?.(turnStartOccurrence) ?? `provider-turn-${turnStartOccurrence}` : 'fixture-turn';
       if (message.method === 'initialize') {
-        result = { userAgent: `happier_cli/0.162.1 (fixture)`, codexHome: root };
+        result = { userAgent: `happier_cli/${options.nativeVersion ?? '0.162.1'} (fixture)`, codexHome: root };
         error = options.initializeFailure;
+      } else if (message.method === 'configRequirements/read') {
+        result = { requirements: options.configRequirements ?? null };
       } else if (message.method === 'config/read') {
         result = { config: { ...(options.configuredModel ? { model: options.configuredModel } : {}), ...(options.configuredWorkspace ? { sandbox_workspace_write: options.configuredWorkspace } : {}), cli_auth_credentials_store: 'file', mcp_servers: options.nativeMcpServers ?? {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
       } else if (message.method === 'account/login/start') {

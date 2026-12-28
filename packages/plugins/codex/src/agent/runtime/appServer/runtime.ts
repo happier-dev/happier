@@ -114,6 +114,7 @@ import {
   buildCodexAppServerLegacyPermissionParams,
   buildCodexAppServerPermissionParams,
   readCodexNativeWorkspaceAccess,
+  resolveCodexAppServerApprovalReviewer,
   shouldRetryWithoutCodexAppServerPermissionProfile,
   type CodexAppServerPermissionSupport,
   type CodexAppServerPermissionTarget,
@@ -174,6 +175,7 @@ import {
   readTurnId,
   trimStringValue,
 } from './wire/fields.js';
+import type { CodexTerminalPermissionPolicy } from '../terminal/invocation.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { handleTokenUsageNotification, type CodexTokenUsageRuntimeObservation } from '../../usage/handleTokenUsageNotification.js';
 import { buildCodexAppServerTokenCountObservationInput } from '../../usage/tokenCountMessage.js';
@@ -186,7 +188,7 @@ import { readCodexAsyncUserInputItem } from '../core/requestUserInputQuestions.j
 
 export type CodexAppServerPolicy = Readonly<{
   approvalPolicy?: unknown;
-  approvalsReviewer?: string;
+  approvalsReviewer?: CodexTerminalPermissionPolicy['approvalsReviewer'];
   sandboxPolicy?: unknown;
   sandbox?: unknown;
 }>;
@@ -3109,8 +3111,9 @@ export function createCodexAppServerRuntime(
     if (requestedThreadId && !preserveRequestedThreadId && !strictRequestedThreadId) {
       publishThreadIdentity(requestedThreadId, true);
     }
-    const policy = resolveCurrentPolicy();
-    const policyKey = serializeCodexAppServerPolicy(policy);
+    const requestedPolicy = resolveCurrentPolicy();
+    const policyKey = serializeCodexAppServerPolicy(requestedPolicy);
+    const policy = await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
     const permissionFields = buildCodexAppServerPermissionParams({
       policy,
       support: permissionSupport,
@@ -3513,7 +3516,8 @@ export function createCodexAppServerRuntime(
       if (currentCollaborationModeId && !currentCollaborationModePayload) {
         await resolveCollaborationMode(currentCollaborationModeId);
       }
-      const policy = resolveCurrentPolicy();
+      const requestedPolicy = resolveCurrentPolicy();
+      const policy = await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
       // A turn's sandbox replaces the one the thread started with, so it carries the person's own Codex settings.
       if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
         nativeWorkspaceAccess = await appServerClient.request('config/read', { cwd: params.directory, includeLayers: false })
@@ -3578,7 +3582,7 @@ export function createCodexAppServerRuntime(
       const dispatchTurnStart = async (params: Record<string, unknown>) => {
         await captureRequestAccount();
         assertConnectedAccountModelSelection(explicitModel, 'turn_start');
-        activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(policy);
+        activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
         turnStartDispatched = true;
         const responseWait = new AbortController();
         const response = appServerClient.request('turn/start', params, { signal: responseWait.signal })

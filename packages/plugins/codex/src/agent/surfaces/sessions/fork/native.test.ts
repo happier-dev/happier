@@ -15,11 +15,13 @@ describe('forkCodexNativeAppServerConversation', () => {
       client: { request },
       parentCodexSessionId: EXACT_PARENT_SESSION_ID,
       lastTurnId: 'native-turn-2',
+      approvalsReviewer: 'auto_review',
     })).resolves.toEqual({ providerSessionId: EXACT_CHILD_SESSION_ID });
 
     expect(request).toHaveBeenCalledWith('thread/fork', {
       threadId: EXACT_PARENT_SESSION_ID,
       lastTurnId: 'native-turn-2',
+      approvalsReviewer: 'auto_review',
       persistExtendedHistory: true,
       excludeTurns: true,
     }, { timeoutMs: null });

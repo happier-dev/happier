@@ -888,6 +888,84 @@ it('keeps the typed start refusal on the failed background Run, which the App re
   });
 });
 
+describe('Codex approval reviewer requests', () => {
+  // Codex was recorded choosing its own reviewer when none was named with these scalar policies.
+  it.each([
+    ['default', 'untrusted', 'user'],
+    ['plan', 'untrusted', 'user'],
+    ['read-only', 'never', 'user'],
+    ['safe-yolo', 'on-request', 'auto_review'],
+    ['acceptEdits', 'on-request', 'auto_review'],
+    ['yolo', 'never', undefined],
+    ['bypassPermissions', 'never', undefined],
+  ] as const)('names the reviewer for %s on start, turn and resume', async (mode, approvalPolicy, approvalsReviewer) => {
+    await withCodexEngine(async engine => {
+      const session = await openSession(engine, 'First message', undefined, undefined, undefined, mode);
+      let reopened: Awaited<ReturnType<typeof session.reopen>> | undefined;
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await engine.vendor.finishTurn();
+        expect(await session.outcome()).toEqual({ status: 'completed', reason: '' });
+        reopened = await session.reopen('Second message');
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+        await engine.vendor.finishTurn();
+        expect(await reopened.outcome()).toEqual({ status: 'completed', reason: '' });
+        for (const method of ['thread/start', 'thread/resume', 'turn/start']) {
+          const requests = engine.vendor.permissionRequests(method);
+          expect(requests.length, method).toBeGreaterThan(0);
+          for (const request of requests) {
+            expect.soft(request.approvalPolicy, method).toBe(approvalPolicy);
+            expect.soft(request.approvalsReviewer, method).toBe(approvalsReviewer);
+          }
+        }
+      } finally {
+        await (reopened ?? session).dispose();
+      }
+    });
+  });
+  it.each([
+    ['managed Codex allows automatic review', { configRequirements: { allowedApprovalsReviewers: ['user', 'auto_review'] } }, 'auto_review'],
+    ['managed Codex allows only the person', { configRequirements: { allowedApprovalsReviewers: ['user'] } }, 'user'],
+    ['Codex predates auto_review', { nativeVersion: '0.120.0' }, 'user'],
+  ] as const)('uses the available Auto reviewer when %s', async (_name, approvals, reviewer) => {
+    await withCodexEngine(async engine => {
+      const session = await openSession(engine, 'First message');
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        await engine.vendor.finishTurn();
+        await session.outcome();
+        await session.updateConfiguration({ permissionMode: 'safe-yolo' });
+        await session.send('Second message');
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+        expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+          approvalPolicy: 'on-request', approvalsReviewer: reviewer,
+        });
+        await engine.vendor.finishTurn();
+        await session.outcome();
+      } finally {
+        await session.dispose();
+      }
+    }, undefined, undefined, false, approvals);
+  });
+
+  it.each([
+    ['kept Run', { permissionMode: 'workspace_write' }, 'auto_review'],
+    ['one-task Run', { bounded: true, permissionMode: 'workspace_write' }, 'auto_review'],
+    ['Review', { bounded: true, review: true, permissionMode: 'default' }, 'user'],
+  ] as const)('names the reviewer for a %s', async (_name, options, reviewer) => {
+    await withCodexEngine(async engine => {
+      const run = await startRun(engine, 'Check this project', options);
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+        expect(engine.vendor.permissionRequests('thread/start')).toContainEqual(expect.objectContaining({ approvalsReviewer: reviewer }));
+        expect(engine.vendor.permissionRequests('turn/start')).toContainEqual(expect.objectContaining({ approvalsReviewer: reviewer }));
+      } finally {
+        await run.dispose();
+      }
+    });
+  });
+});
+
 /** Codex can let its own reviewer decide. Shapes and order from Codex CLI 0.177.3; its reviewer decides without the host. */
 describe('Codex automatic review in a Session', () => {
   const command = { type: 'commandExecution', id: 'command-1', command: 'rm -rf build', cwd: '/work', processId: null, source: 'agent',

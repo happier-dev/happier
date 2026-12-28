@@ -205,7 +205,7 @@ Codex enforcement combines **Happier tool-approval gating** (what Happier auto-a
 - **Read-only** is enforced by Happier by denying write-like actions (edits, patches, exec) when Happier is the approver.
 - In 0.3 development, Codex App Server Read-only uses a native read-only sandbox unless the native sandbox is off. With the sandbox off, command and write requests go through Happier’s approval owner. This also applies to read-only ceilings imposed by a source Session, workflow, or channel sender. Happier reapplies the policy when starting or resuming a Session and before each prompt.
 - In 0.3 development, **Default** and **Auto** keep the extra writable folders and network access you set in Codex under `sandbox_workspace_write`. Read-only ignores both.
-- **Auto** and **YOLO** select the closest supported automatic approval policy for the active Codex runtime.
+- In 0.3 development, when an action requires approval in **Default**, **Plan**, or **Read-only**, Codex App Server asks you. In **Auto**, Codex reviews them when its runtime and managed policy allow it. Otherwise, you review them. **YOLO** skips approval prompts.
 - Codex runtimes may have sandbox policies **fixed at session start**. Changing permission mode mid-session updates Happier’s approval behavior, but may not change Codex’s internal sandbox until you start a new session.
 
 ### Plan mode

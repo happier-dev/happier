@@ -17,20 +17,24 @@ export function resolveCodexTerminalPermissionPolicy(
   unlistedTools?: 'ask' | 'deny',
   nativeSandbox?: 'on' | 'off',
 ): CodexTerminalPermissionPolicy {
-  if (workspaceWrites === 'deny' || unlistedTools === 'deny') return { approvalPolicy: 'never', sandbox: 'read-only' };
+  const mode = normalizeAcpPermissionIntent(permissionMode);
+  if (workspaceWrites === 'deny' || unlistedTools === 'deny') {
+    const approvalsReviewer = mode === 'safe-yolo' ? 'auto_review' : 'user';
+    return { approvalPolicy: 'never', sandbox: 'read-only', ...(mode === 'yolo' ? {} : { approvalsReviewer }) };
+  }
   const writableSandbox = nativeSandbox === 'off' ? 'danger-full-access' : 'workspace-write';
-  switch (normalizeAcpPermissionIntent(permissionMode)) {
+  switch (mode) {
     case 'read-only':
       return nativeSandbox === 'off'
-        ? { approvalPolicy: 'untrusted', sandbox: 'danger-full-access' }
-        : { approvalPolicy: 'never', sandbox: 'read-only' };
+        ? { approvalPolicy: 'untrusted', sandbox: 'danger-full-access', approvalsReviewer: 'user' }
+        : { approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user' };
     case 'safe-yolo':
-      return { approvalPolicy: 'on-request', sandbox: writableSandbox };
+      return { approvalPolicy: 'on-request', sandbox: writableSandbox, approvalsReviewer: 'auto_review' };
     case 'yolo':
       return { approvalPolicy: 'never', sandbox: nativeSandbox === 'on' ? 'workspace-write' : 'danger-full-access' };
     case 'plan':
     case 'default':
     default:
-      return { approvalPolicy: 'untrusted', sandbox: writableSandbox };
+      return { approvalPolicy: 'untrusted', sandbox: writableSandbox, approvalsReviewer: 'user' };
   }
 }

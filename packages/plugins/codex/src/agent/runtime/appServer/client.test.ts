@@ -323,6 +323,7 @@ describe('createCodexAppServerClient', () => {
             expect(vi.mocked(capture.exec.run).mock.calls.flatMap(([request]) => request.args).join(' ')).not.toContain('fixture-fork-mcp-bearer');
             expect(capture.requests.find(request => request.method === 'thread/fork')?.params).toMatchObject({
                 lastTurnId: 'codex-turn-2',
+                approvalsReviewer: 'user',
                 config: {
                     'mcp_servers.happier.command': 'fixture-bridge',
                     'mcp_servers.happier.env': { HAPPIER_SESSION_MCP_BEARER: 'fixture-fork-mcp-bearer' },
