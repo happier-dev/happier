@@ -35,6 +35,36 @@ async function hostedFixture(): Promise<string> {
 }
 
 describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
+    it('validates the renderer export through a relative star re-export', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-ui-renderer-barrel-'));
+        roots.push(root);
+        await mkdir(join(root, '.happier-plugin'));
+        await mkdir(join(root, 'src'));
+        await writeFile(join(root, 'package.json'), JSON.stringify({
+            name: 'fixture',
+            exports: { './happier-plugin-ui/panel': './src/panel.ts' },
+        }));
+        await writeFile(join(root, '.happier-plugin/plugin.json'), JSON.stringify({
+            contributes: { ui: { renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }] } },
+        }));
+        await writeFile(join(root, 'src/panel.ts'), 'export * from "./renderer";');
+        const rendererPath = join(root, 'src/renderer.ts');
+        await writeFile(rendererPath, 'export default function renderSurface() { return "default"; }');
+        await expect(buildUniversalPluginUiArtifacts(root)).rejects.toMatchObject({ code: 'requested_export_missing' });
+
+        await writeFile(rendererPath, 'export function renderSurface() { return "panel"; }');
+        const result = await buildUniversalPluginUiArtifacts(root);
+        expect(result.manifest.entries).toHaveLength(1);
+        const [artifact] = result.manifest.entries;
+        if (!artifact) throw new Error('Missing renderer artifact');
+        expect(artifact.executable?.exports).toEqual(['renderSurface']);
+        const module: { exports: Record<string, unknown> } = { exports: {} };
+        evaluatePortableCommonJs(await readFile(join(result.artifactsRoot, artifact.entry), 'utf8'), module);
+        const renderSurface = module.exports.renderSurface;
+        if (typeof renderSurface !== 'function') throw new Error('Missing renderer export');
+        expect(renderSurface()).toBe('panel');
+    });
+
     it('builds the exact Collection migration artifact declared by the Account Collection owner', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-ui-collection-migration-'));
         roots.push(root);
