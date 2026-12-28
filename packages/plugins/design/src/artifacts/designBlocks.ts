@@ -37,8 +37,8 @@ export function stampDesignBlockProvenance(layerTree: DesignLayerTreeV1, provena
 export function collectDesignBlockLayer(tree: DesignLayerTreeV1, nodeId: string): DesignLayerTreeV1 {
     const copy = collectDesignLayerCopy(tree, nodeId);
     const layer = tree.nodes[nodeId];
-    if (copy.roots.length === 1 || layer?.kind !== 'element' || layer.namespace !== 'svg' || layer.tag === 'svg') return copy;
-    // The primitive and its copied sibling filter need an SVG viewport when saved as one block.
+    if (layer?.kind !== 'element' || layer.namespace !== 'svg' || layer.tag === 'svg') return copy;
+    // A shape and any copied definitions need their SVG viewport when saved as a block.
     for (let id = designLayerLocation(tree, nodeId)?.parentId; id; id = designLayerLocation(tree, id)?.parentId) {
         const viewport = tree.nodes[id];
         if (viewport?.kind === 'element' && viewport.tag === 'svg') return designBlockInstanceTree(copy, viewport);
@@ -108,7 +108,7 @@ export function projectDesignBlockLayer(work: DesignWorkV1, frame: DesignFrameV1
 
 /** A reusable instance has one placement and one refresh address, even for a forest template. */
 export function designBlockInstanceTree(tree: DesignLayerTreeV1, viewport?: Element): DesignLayerTreeV1 {
-    if (tree.roots.length === 1 && tree.nodes[tree.roots[0]!]!.kind === 'element') return tree;
+    if (!viewport && tree.roots.length === 1 && tree.nodes[tree.roots[0]!]!.kind === 'element') return tree;
     let id = 'block-root';
     while (Object.hasOwn(tree.nodes, id)) id += '-root';
     const wrapper: Element = viewport ? {

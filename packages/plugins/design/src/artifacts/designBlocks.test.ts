@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { placeDesignBlock, refreshDesignBlockInstance, stampDesignBlockProvenance } from './designBlocks.js';
+import { collectDesignBlockLayer, placeDesignBlock, refreshDesignBlockInstance, stampDesignBlockProvenance } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { DesignSystemV1Schema } from './designSystemV1.js';
 import { collectDesignLayerSubtree, DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, editLayers,
     type DesignWorkV1 } from './designWorkV1.js';
+import { compileDesignRenderDocument, compileDesignRenderSvg } from '../render/compileDesignRenderDocument.js';
 import { duplicateDesignLayers } from '../ui/editor/designLayerCommands.js';
 
 const ref = { systemId: 'system', blockId: 'hero', revision: 1 };
@@ -271,6 +272,25 @@ it('gives each placement its own colour however the component writes the token',
         return token;
     });
     expect(first).not.toBe(second);
+});
+
+it('renders a placed circle inside its original SVG viewport beside HTML', () => {
+    const source = importDesignHtml('<div><svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /></svg></div>');
+    const circle = Object.keys(source.nodes).find(id => {
+        const node = source.nodes[id];
+        return node?.kind === 'element' && node.tag === 'circle';
+    })!;
+    const layerTree = collectDesignBlockLayer(source, circle);
+    const block = { id: 'circle', title: 'Circle', revision: 1, layerTree };
+    const placement = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const heading = importDesignHtml('<h1>Heading</h1>');
+    const original = { frameId: 'frame', frameRevision: 1, layerTree: heading, stylesheet: '', styles: {} };
+    const { frame } = editLayers(original, [{ op: 'insert_layers', parentId: null, index: 1, layerTree: placement }], 2);
+    const reopened = DesignWorkV1Schema.shape.frames.parse({ frame }).frame!;
+    const input = { frame: reopened, viewport: { width: 144, height: 96 }, tokens: {} };
+    for (const rendered of [compileDesignRenderDocument(input), compileDesignRenderSvg(input)]) {
+        expect(rendered).toMatch(/<svg [^>]*viewBox="0 0 24 24"[^>]*>\s*<circle\b/u);
+    }
 });
 
 it('always shows a field whose switch was not saved with the component', () => {
