@@ -4,6 +4,12 @@ import { type HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/p
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { HomeGovernancePolicyFieldV1Schema, type HomeGovernanceErrorCodeV1 } from "@happier-dev/protocol/home/governance";
+import { normalizeAuthMethodId } from "@happier-dev/protocol/auth/providers";
+import {
+    captureTeamAuthenticationPolicyFactsBatchInTx,
+    evaluateCapturedTeamAuthenticationPolicy,
+    resolveTeamAuthenticationPolicy,
+} from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import { managedPlacementAudienceInTx } from "@/app/teams/managedPlacementAudience";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { compareHomeAuthenticationPolicyMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
@@ -304,13 +310,15 @@ async function assessAuthenticationPolicyChangeInTx(
         ? (await settings.readHomeConfigEnvAndPolicyInTx(tx, origin.base, storedPolicy)).env
         : requestEnv;
     const prospective: HomeAuthenticationPolicyReadV1 = policy === null ? { status: "inherited" } : { status: "narrowed", policy };
-    const { current, prospective: effective, prospectiveLoginDecisions } = await compareHomeAuthenticationPolicyMethodsInTx(tx, {
+    const afterRestartEnv = settings?.projectHomeSignInEnvAfterRestart(env, prospective);
+    const { current, prospectiveAvailability, prospectiveLoginDecisions } = await compareHomeAuthenticationPolicyMethodsInTx(tx, {
         env,
-        afterRestartEnv: settings?.projectHomeSignInEnvAfterRestart(env, prospective),
+        afterRestartEnv,
         homeGovernancePolicy: storedPolicy,
         prospective,
         emailDeliveryReady,
     });
+    const effective = prospectiveAvailability.effectiveHome;
     if (effective.status !== "ready" || prospectiveLoginDecisions === null) return { valid: false };
 
     if (policy?.enabledMethodIds) {
@@ -331,6 +339,44 @@ async function assessAuthenticationPolicyChangeInTx(
     if (withdrawsCertificateTeamProof) {
         const teams = await readTeamsUsingHomeIdentityMethodsInTx(tx, ["mtls"]);
         if (teams.get("mtls")?.length) return { valid: false, code: "home_policy_certificate_required_by_team" };
+    }
+    const hasPasswordLogin = (decisions: readonly EffectiveAuthMethodDecision[]) => decisions.some(
+        decision => decision.id === "email_password" && decision.actions.some(action => action.id === "login" && action.enabled),
+    );
+    if (hasPasswordLogin(currentDecisions)) {
+        const affected = [
+            { env, decisions: effective.decisions },
+            ...(afterRestartEnv && prospectiveLoginDecisions.afterRestart
+                ? [{ env: afterRestartEnv, decisions: prospectiveLoginDecisions.afterRestart }]
+                : []),
+        ].filter(({ decisions }) => !hasPasswordLogin(decisions)
+            && !resolveMtlsHomeAdmissionForDecisions(decisions).teamProof.available);
+        if (affected.length > 0) {
+            const teams = await tx.team.findMany({
+                where: { archivedAt: null },
+                select: { id: true, authenticationPolicy: true },
+            });
+            const candidates = teams.flatMap(({ id, authenticationPolicy }) => {
+                const team = resolveTeamAuthenticationPolicy({ policy: authenticationPolicy, homeMethods: [], teamConnections: [] });
+                if (team.status !== "restricted") return [];
+                const homeMethods = new Set(team.choices.flatMap(({ reference }) =>
+                    reference.kind === "home_method" ? [normalizeAuthMethodId(reference.methodId)] : []));
+                return homeMethods.has("mtls") && homeMethods.has("email_password")
+                    ? [{ teamId: id, policy: authenticationPolicy }]
+                    : [];
+            });
+            for (const state of affected) {
+                const facts = await captureTeamAuthenticationPolicyFactsBatchInTx(tx, {
+                    env: state.env,
+                    teams: candidates,
+                    homeAvailability: { ...prospectiveAvailability, effectiveHome: { ...effective, decisions: state.decisions } },
+                });
+                if (facts.some(fact => {
+                    const { resolution } = evaluateCapturedTeamAuthenticationPolicy(fact);
+                    return resolution.status !== "restricted" || !resolution.choices.some(choice => choice.availability === "usable");
+                })) return { valid: false, code: "home_policy_certificate_required_by_team" };
+            }
+        }
     }
     const loginStranding = await checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(tx, {
         env,

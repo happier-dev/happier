@@ -192,18 +192,22 @@ export async function compareHomeAuthenticationPolicyMethodsInTx(
     }>,
 ): Promise<Readonly<{
     current: EffectiveHomeAuthMethodsResult;
-    prospective: EffectiveHomeAuthMethodsResult;
+    prospectiveAvailability: HomeAuthenticationAvailabilityCapture;
     prospectiveLoginDecisions: HomeLoginDecisions | null;
 }>> {
     // Other live settings in the same save can change the provider inventory.
     if (input.refreshProviderInventory) {
         const home = { homeGovernancePolicy: input.homeGovernancePolicy };
         const current = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.env });
-        const prospective = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.prospectiveEnv ?? input.env });
+        const prospectiveAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { ...home, env: input.prospectiveEnv ?? input.env });
         const afterRestart = input.afterRestartEnv
             ? await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.afterRestartEnv })
             : null;
-        return { current, prospective, prospectiveLoginDecisions: resolveHomeLoginDecisions(prospective, afterRestart) };
+        return {
+            current,
+            prospectiveAvailability,
+            prospectiveLoginDecisions: resolveHomeLoginDecisions(prospectiveAvailability.effectiveHome, afterRestart),
+        };
     }
     // Authentication policy changes method decisions. Provider descriptors are
     // resolved against the same deployment, stored provider policy, and inventory.
@@ -221,7 +225,7 @@ export async function compareHomeAuthenticationPolicyMethodsInTx(
     const afterRestart = input.afterRestartEnv ? project(input.afterRestartEnv, input.prospective) : null;
     return {
         current: project(input.env, input.homeGovernancePolicy.authentication),
-        prospective,
+        prospectiveAvailability: { effectiveHome: prospective, providerDescriptors },
         prospectiveLoginDecisions: resolveHomeLoginDecisions(prospective, afterRestart),
     };
 }
