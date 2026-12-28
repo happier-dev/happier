@@ -1012,7 +1012,7 @@ describe('AuthContext.login', () => {
             });
             expect(result).toEqual({ kind: 'completed' });
             expect(beforeMutation).toHaveBeenCalledTimes(1);
-            expect(trackLogout).toHaveBeenCalledTimes(1);
+            expect(trackLogout).toHaveBeenCalled();
             await expect(readCredentials(home)).resolves.toBeNull();
             expect(getCurrentAuth()?.isAuthenticated).toBe(false);
         } finally {

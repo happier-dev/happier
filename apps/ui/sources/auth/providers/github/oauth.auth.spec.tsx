@@ -158,8 +158,8 @@ describe('/oauth/[provider] (auth flow)', () => {
     });
 
     it('uses the pending external auth serverUrl for finalize requests when present', async () => {
-        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'http://api.example.test' });
-        setPendingExternalAuthState({ provider: 'github', secret: OAUTH_SECRET, serverUrl: 'http://api.example.test' });
+        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'https://api.example.test' });
+        setPendingExternalAuthState({ provider: 'github', secret: OAUTH_SECRET, serverUrl: 'https://api.example.test' });
         replaceSpy.mockReset();
         modal.alert.mockClear();
         modal.prompt.mockReset();
@@ -179,7 +179,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                     headers: { 'Content-Type': 'application/json' },
                 });
             }
-            if (urlString === 'http://api.example.test/v1/auth/external/github/finalize') {
+            if (urlString === 'https://api.example.test/v1/auth/external/github/finalize') {
                 expect(init?.method).toBe('POST');
                 return new Response(JSON.stringify(ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token: createAccountTokenForTests('tok_1') })), {
                     status: 200,
@@ -193,7 +193,7 @@ describe('/oauth/[provider] (auth flow)', () => {
         await runWithOAuthScreen(async () => {
             await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
             expect(fetchMock).toHaveBeenCalled();
-            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
+            expect(await TokenStorage.getCredentialsForServerUrl('https://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) });
         });
     });
 
@@ -455,12 +455,12 @@ describe('/oauth/[provider] (auth flow)', () => {
         { count: 3, confirmed: true },
         { count: 3, confirmed: false },
     ])('asks once after the provider verifies a reset (items $count, confirm $confirmed)', async ({ count, confirmed }) => {
-        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'http://api.example.test' });
+        setActiveServerSnapshot({ serverId: 'srv_api', serverUrl: 'https://api.example.test' });
         setPendingExternalAuthState({
             provider: 'github',
             secret: OAUTH_SECRET,
             intent: 'reset',
-            serverUrl: 'http://api.example.test',
+            serverUrl: 'https://api.example.test',
         });
         replaceSpy.mockReset();
         modal.alert.mockClear();
@@ -503,7 +503,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                 count > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count })].join('\n\n') : body,
                 expect.objectContaining({ destructive: true }),
             );
-            expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual(confirmed
+            expect(await TokenStorage.getCredentialsForServerUrl('https://api.example.test')).toEqual(confirmed
                 ? { token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET, encryptionOffAtMs: expect.any(Number) }
                 : null);
         });
