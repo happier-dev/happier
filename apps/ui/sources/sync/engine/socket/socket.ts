@@ -102,7 +102,7 @@ import {
     settleReceivedSessionMessages,
     trackSessionMessageMaterialization,
 } from '@/sync/engine/sessions/sessionMessageMaterializationBarrier';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
     isUiSessionEncryptionModeAllowed,
@@ -1197,6 +1197,7 @@ export async function handleSocketUpdate(params: {
     settingsSecretsKey?: Uint8Array | null;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
     settingsScope?: AccountSettingsScope | null;
+    getPendingSettings?: () => Partial<Settings>;
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
     onAccountChangeWake?: (wake: Extract<ApiUpdateContainer['body'], { t: 'account-change' | 'account-settings-changed' }>) => void;
@@ -1287,6 +1288,7 @@ export async function handleSocketUpdate(params: {
         encryption,
         sessionContentReader: params.sessionContentReader,
         credentials: params.credentials ?? null,
+        getPendingSettings: params.getPendingSettings,
         readAccountMode: params.readAccountMode,
         settingsSecretsKey: params.settingsSecretsKey,
         settingsSecretsReadKeys: params.settingsSecretsReadKeys,
@@ -1341,6 +1343,7 @@ export async function handleUpdateContainer(params: {
     settingsSecretsKey?: Uint8Array | null;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
     settingsScope?: AccountSettingsScope | null;
+    getPendingSettings?: () => Partial<Settings>;
     sourceServerId?: string | null;
     shouldContinue?: () => boolean;
     onAccountChangeWake?: (wake: Extract<ApiUpdateContainer['body'], { t: 'account-change' | 'account-settings-changed' }>) => void;
@@ -2166,6 +2169,7 @@ export async function handleUpdateContainer(params: {
             applySettingsForScope: (scope, settings, version) =>
                 shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version, accountUpdate.remoteAlertPolicyStatus) : undefined,
             getLocalSettings: () => storage.getState().settings,
+            getPendingSettings: params.getPendingSettings,
             log,
         });
     } else if (updateData.body.t === 'new-machine') {

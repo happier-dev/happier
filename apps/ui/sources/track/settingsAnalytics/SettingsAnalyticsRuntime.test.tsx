@@ -47,6 +47,7 @@ vi.mock('@/sync/domains/features/featureDecisionRuntime', async (importOriginal)
 });
 
 vi.mock('@/track', () => ({
+    tracking: null,
     getTrackingAnonymousUserId: () => trackingAnonymousUserId,
     subscribeTrackingAnonymousUserId: (listener: () => void) => {
         trackingIdentityListeners.add(listener);

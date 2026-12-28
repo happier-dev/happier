@@ -1,6 +1,5 @@
 import { isHomeCredentialCurrent } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { AccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
-import { tracking } from '@/track';
 import { hasReleasedThemeProfileMigrationInput, migrateReleasedThemeProfiles, type WithThemeProfileLibrary } from './themeProfileMigration';
 import { runAccountSettingsMutation } from './accountSettingsMutationOrder';
 import { applySettings, settingsParse, type Settings } from '@/sync/domains/settings/settings';
@@ -70,7 +69,6 @@ import {
     readRemoteAlertPolicyStatusHeader,
     type AccountSettingsBaselineContent,
 } from './accountSettingsBaseline';
-import { applyCrashReportsOptOut } from '@/utils/system/sentry';
 import { emitAccountSettingChangedEvents } from '@/track/settingsAnalytics/emitSettingChangedEvent';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import {
@@ -434,18 +432,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         storage.getState().applySettings(nextSettings, nextVersion, remoteAlertPolicyStatus);
     }
 
-    function applyActiveSettingsSideEffects(): void {
-        if (!isSettingsScopeActive()) return;
-        // The store may reject an older acknowledgement or publish a newer
-        // update synchronously. Privacy effects follow its accepted projection,
-        // never the incoming document that merely attempted to replace it.
-        const nextSettings = storage.getState().settings;
-        if (tracking) {
-            nextSettings.analyticsOptOut ? tracking.optOut() : tracking.optIn();
-        }
-        applyCrashReportsOptOut(nextSettings.crashReportsOptOut);
-    }
-
     /** The envelope and its cipher format are opened at the read seam; the write loop reads only the document. */
     type AccountSettingsWriteBaseline = Omit<AccountSettingsBaselineContent, 'content' | 'format'>;
     type AccountSettingsServerBaseline = AccountSettingsWriteBaseline & {
@@ -692,7 +678,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             : parsedSettings;
         const nextSettings = mergedWithPending;
         applySettingsForCapturedScope(nextSettings, params.version, params.remoteAlertPolicyStatus);
-        applyActiveSettingsSideEffects();
         return nextSettings;
     }
 
@@ -1417,17 +1402,15 @@ export function applySettingsLocalDelta(params: {
     const deltaForServer = stripLocalOnlyAccountSettings(
         normalizeVoiceSettingsServerDelta(delta, currentSettings, readAdmittedVoiceProviderSettings(currentScope)) as Partial<Settings>,
     );
-    // Apply analytics opt-out before emitting any setting-changed events so turning
-    // analytics off sends zero outbound events (matching privacy policy).
-    if (tracking && 'analyticsOptOut' in delta && nextSettings.analyticsOptOut) {
-        tracking.optOut();
-    }
-    emitAccountSettingChangedEvents({
-        previousSettings: currentSettings,
-        nextSettings,
-        source: params.source,
-    });
     storage.getState().applySettingsLocal(delta);
+    // A settings change is reportable only if analytics was allowed before and after the edit.
+    if (!currentSettings.analyticsOptOut) {
+        emitAccountSettingChangedEvents({
+            previousSettings: currentSettings,
+            nextSettings,
+            source: params.source,
+        });
+    }
 
     if (Object.keys(deltaForServer).length === 0) {
         dbgSettings('applySettings: local-only delta (no pending sync)', {
@@ -1442,14 +1425,6 @@ export function applySettingsLocalDelta(params: {
     dbgSettings('applySettings: pendingSettings updated', {
         pendingKeys: Object.keys(nextPending).sort(),
     });
-
-    // Sync PostHog opt-in state if analytics was re-enabled
-    if (tracking && 'analyticsOptOut' in delta && !nextSettings.analyticsOptOut) {
-        tracking.optIn();
-    }
-    if ('crashReportsOptOut' in delta) {
-        applyCrashReportsOptOut(nextSettings.crashReportsOptOut);
-    }
 
     schedulePendingSettingsFlush();
 }

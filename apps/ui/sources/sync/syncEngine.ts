@@ -369,9 +369,8 @@ import { buildMachineDisplayCacheEntryFromRenderable, readWarmMachineDisplays } 
 import {
     initializeTracking,
     trackLogout,
-    tracking,
 } from '@/track';
-import { applyCrashReportsOptOut, captureExceptionIfEnabled, resetCrashReportsOnLogout } from '@/utils/system/sentry';
+import { captureExceptionIfEnabled, resetCrashReportsOnLogout } from '@/utils/system/sentry';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
@@ -4439,18 +4438,6 @@ class Sync {
         // The Account's own settings are active here, so nothing of the Account before is published under this id.
         if (this.anonID) {
             initializeTracking(this.anonID);
-        }
-
-        // Stored settings decide telemetry only once this device has read them from the Home;
-        // until then analytics stays held and crash reports stay off (the server baseline decides).
-        if (!this.embedSessionScope && storage.getState().settingsVersion !== null) {
-            const currentSettings = storage.getState().settings;
-            if (currentSettings.analyticsOptOut) {
-                tracking?.optOut();
-            } else {
-                tracking?.optIn();
-            }
-            applyCrashReportsOptOut(currentSettings.crashReportsOptOut);
         }
 
         // Core admission and independent background queues share one bootstrap owner.
@@ -16680,6 +16667,7 @@ class Sync {
               settingsSecretsKey: this.settingsSecretsKey,
               settingsSecretsReadKeys: this.settingsSecretsReadKeys,
               settingsScope: this.pendingSettingsScope,
+              getPendingSettings: () => this.pendingSettings,
               sourceServerId,
               shouldContinue,
               onAccountChangeWake: (wake) => {

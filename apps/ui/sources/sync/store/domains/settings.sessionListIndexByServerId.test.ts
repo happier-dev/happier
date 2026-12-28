@@ -9,6 +9,8 @@ async function seedSettingsDomainPersistence(): Promise<void> {
     vi.doMock('@/track', () => ({
         tracking: {
             capture: vi.fn(),
+            optIn: vi.fn(),
+            optOut: vi.fn(),
         },
     }));
     const { clearPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');

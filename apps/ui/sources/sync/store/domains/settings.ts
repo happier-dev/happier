@@ -31,6 +31,8 @@ import {
     buildSessionListIndexWithServerScope,
 } from '../sessionListIndex/buildSessionListIndexWithServerScope';
 import { resolveSessionListIndexSettingsImpact } from './settingsSessionListIndexImpact';
+import { tracking } from '@/track';
+import { applyCrashReportsOptOut } from '@/utils/system/sentry';
 import { emitLocalSettingChangedEvents } from '@/track/settingsAnalytics/emitSettingChangedEvent';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import { areTranslationsReadyForSettings, getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text/i18n';
@@ -284,6 +286,16 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
     function projectSettings(state: S, incoming: Settings, nextVersion: number | null, nextScope: AccountSettingsScope | null,
         remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']): S {
         const projected = buildSettingsProjectionState(state, incoming, nextVersion, nextScope, remoteAlertPolicyStatus);
+        if (projected.settingsScope && projected.settingsVersion !== null) {
+            const previousChoiceKnown = state.settingsScope === projected.settingsScope && state.settingsVersion !== null;
+            if (!previousChoiceKnown || state.settings.analyticsOptOut !== projected.settings.analyticsOptOut) {
+                if (projected.settings.analyticsOptOut) tracking?.optOut();
+                else tracking?.optIn();
+            }
+            if (!previousChoiceKnown || state.settings.crashReportsOptOut !== projected.settings.crashReportsOptOut) {
+                applyCrashReportsOptOut(projected.settings.crashReportsOptOut);
+            }
+        }
         const selected = projected.settings.preferredLanguage;
         safeSetPreferredLanguageFromSettings(selected);
         if (!areTranslationsReadyForSettings(selected)) {
