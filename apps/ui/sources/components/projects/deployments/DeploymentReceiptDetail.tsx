@@ -1,5 +1,6 @@
 import { isDeploymentBackupInSavedPlaceV1, type DeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
@@ -486,6 +487,9 @@ export const DeploymentReceiptDetail = React.memo(
       && content.sourceIntent.kind !== 'repositoryRef'
       ? content.sourceIntent : null;
     const releasePruned = facts.releasePruned === true;
+    // After a failure, changed files or a changed Compose file are the repair to deploy; the failed copy would only conflict.
+    const againSavedDefinition = deployment.state === 'failed' && againSourceIntent !== null
+      && (againSourceIntent.kind === 'folder' || !sameStrictJsonValue(againSourceIntent, environmentValue?.content?.definition));
     const retryTeardown = deployment.operation === 'teardown'
       && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
       && teardown != null && content.teardown !== undefined;
@@ -515,11 +519,13 @@ export const DeploymentReceiptDetail = React.memo(
         const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource });
         void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource, requestKey }), options);
       } else if (deploy && !hosted) {
-        const retry = { environmentId, targetLinkId: againTarget, retryDeploymentId: deployment.id, requestKey,
+        const current = { environmentId, targetLinkId: againTarget, requestKey,
           ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}),
           ...('onFailure' in content ? { onFailure: content.onFailure } : {}),
           ...('services' in content && content.services ? { services: content.services } : {}) };
-        if (againSha) void againPress.press(() => deploy({ ...retry, sha: againSha }), options);
+        const retry = { ...current, retryDeploymentId: deployment.id };
+        if (againSavedDefinition) void againPress.press(() => deploy(current), options);
+        else if (againSha) void againPress.press(() => deploy({ ...retry, sha: againSha }), options);
         else if (againSourceIntent) void againPress.press(() => deploy({ ...retry, sourceIntent: againSourceIntent }), options);
       }
     };

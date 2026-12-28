@@ -672,7 +672,7 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
-  it('offers Deploy again for a settled failed own-server stored Compose receipt and retries its exact stored revision', async () => {
+  it.each(['stored', 'stored and edited since', 'folder'] as const)('offers Deploy again for a failed own-server receipt and deploys what is saved now (%s)', async (origin) => {
     const { t } = await import('@/text');
     const homeId = `srv_${'c'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Stored Retry', serverUrl: 'https://receipt-stored-retry.test',
@@ -685,17 +685,23 @@ describe('failed deployment migration recovery', () => {
       profiles: [],
       services: ['web'],
     };
+    const folderDefinition = { kind: 'folder' as const, workspaceId: 'workspace-a',
+      compose: { path: 'compose.yaml', profiles: [], services: ['web'] } };
+    const failedSource = origin === 'folder' ? { ...folderDefinition, manifestFingerprint: `sha256:${'d'.repeat(64)}`,
+      fileCount: 1, totalBytes: 128, excludedPaths: [] } : storedDefinition;
     const baseEnvironment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
     const environment = {
       ...baseEnvironment,
-      content: { ...baseEnvironment.content, definition: storedDefinition },
+      content: { ...baseEnvironment.content, definition: origin === 'folder' ? folderDefinition
+        : origin === 'stored' ? storedDefinition
+          : { ...storedDefinition, contentRevision: 2, composeDigest: `sha256:${'2'.repeat(64)}`, document: 'services:\n  web:\n    image: nginx:1\n' } },
     };
     const base = createDeploymentReceiptDetailV1();
     const receipt = createDeploymentReceiptDetailV1({
       deployment: createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed', settledAtMs: 2000 }),
       content: DeploymentOwnServerContentV1Schema.parse({
         ...base.content,
-        sourceIntent: storedDefinition,
+        sourceIntent: failedSource,
         failure: { code: 'native_health_check_failed', phase: 'observe' },
       }),
     });
@@ -719,9 +725,12 @@ describe('failed deployment migration recovery', () => {
       expect(deploy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         environmentId: environment.environment.id,
         targetLinkId: environment.targetLinks[0]!.targetLink.id,
-        sourceIntent: storedDefinition,
-        retryDeploymentId: receipt.deployment.id,
+        requestKey: expect.any(String),
       }));
+      // An exact retry names the failed version; files or a Compose file changed since are what the person wants deployed.
+      const sent = deploy.mock.calls[0]![0];
+      expect('sourceIntent' in sent ? sent.sourceIntent : undefined).toEqual(origin === 'stored' ? storedDefinition : undefined);
+      expect('retryDeploymentId' in sent ? sent.retryDeploymentId : undefined).toBe(origin === 'stored' ? receipt.deployment.id : undefined);
       await screen.unmount();
     } finally {
       controller.retire();
