@@ -54,6 +54,29 @@ function renderPictureHost(): HTMLElement {
 }
 
 describe('AgentInputDocumentPreview tools (web)', () => {
+    it('returns to the composer when keyboard activation removes the last attachment', async () => {
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        const activate = vi.fn();
+        function Preview() {
+            const [attached, setAttached] = React.useState(true);
+            return <AgentInputDocumentPreview value="Check the build" references={[]} placeholder="" onActivate={activate}
+                attachmentRowItems={attached ? [{
+                    kind: 'badge', key: 'note', label: 'Notes', testID: 'preview-note', onRemove: () => setAttached(false),
+                }] : []} />;
+        }
+        await act(async () => root!.render(<Preview />));
+        const remove = container.querySelector<HTMLElement>('[data-testid="preview-note-remove"]')!;
+        act(() => remove.focus());
+        expect(document.activeElement).toBe(remove);
+        // jsdom does not synthesize the click after keyboard activation.
+        await act(async () => remove.click());
+        expect(container.querySelector('[data-testid="preview-note-remove"]')).toBeNull();
+        expect(activate).toHaveBeenCalledOnce();
+        expect(container.querySelector('[data-testid="agent-input-document-preview-attachments"]')).toBeNull();
+    });
+
     it('keeps the library and dictation in the field corner, as a Session composer does, never in the chip row', () => {
         container = document.createElement('div');
         document.body.appendChild(container);

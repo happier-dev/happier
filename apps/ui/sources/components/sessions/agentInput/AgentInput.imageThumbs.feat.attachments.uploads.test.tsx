@@ -158,6 +158,34 @@ describe('AgentInput (image attachment thumbnails)', () => {
         expect(screen.findHostByTestId('agent-input-attachment-image:a1')?.props.role).toBe('button');
     });
 
+    it('moves focus from the remaining remove button back to the editor after the last removal', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const focused: string[] = [];
+        function Composer() {
+            const [keys, setKeys] = React.useState(['first', 'second']);
+            return <AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
+                autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                attachmentRowItems={keys.map(key => ({
+                    kind: 'badge', key, label: key, testID: key,
+                    onRemove: () => setKeys(current => current.filter(candidate => candidate !== key)),
+                }))}
+            />;
+        }
+        const screen = await renderPanelScreen(<Composer />, {
+            wrapper: runtime.Wrapper,
+            createNodeMock: (element) => Object.assign(new EventTarget(), {
+                focus: () => { focused.push(element.props.testID); },
+            }),
+        });
+        focused.length = 0;
+        await screen.pressByTestIdAsync('first-remove');
+        expect(focused).toEqual(['second-remove']);
+        await screen.pressByTestIdAsync('second-remove');
+        expect(screen.findByTestId('second-remove')).toBeNull();
+        expect(focused).toEqual(['second-remove', 'new-session-composer-input']);
+        expect(screen.findByTestId('agent-input-attachment-rail-viewport')).toBeNull();
+    });
+
     it('keeps image removal available while uploading', async () => {
         const onRemove = vi.fn();
         const attachments = [

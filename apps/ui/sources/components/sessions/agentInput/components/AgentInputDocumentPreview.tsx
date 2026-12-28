@@ -38,6 +38,7 @@ import {
   resolveAgentInputPanelLayoutStyle,
 } from './agentInputChromeStyles';
 import { AgentInputAttachmentsRow } from './AgentInputAttachmentsRow';
+import { useAttachmentRowFocus } from './useAttachmentRowFocus';
 import { AgentInputDocumentPreviewText } from './AgentInputDocumentPreviewText';
 import { resolveAgentInputFieldAccessoryGeometry } from './AgentInputFieldAccessories';
 import type {
@@ -50,6 +51,7 @@ export type {
   AgentInputDocumentPreviewSelection,
 } from './agentInputDocumentPreviewTypes';
 
+const NO_ATTACHMENTS: readonly AgentInputAttachmentsRowItem[] = [];
 const NO_ANCHOR: React.RefObject<View | null> = { current: null };
 /** The field accessories' drawn circle; its target grows to the platform minimum around it. */
 const ACCESSORY_VISUAL_SIZE = AGENT_INPUT_QUIET_ICON_SIZE_PX;
@@ -207,6 +209,8 @@ export const AgentInputDocumentPreview = React.memo(
       pointerDown.current = false;
       latestActivate.current(selection);
     }, []);
+    const attachments = props.attachmentRowItems ?? NO_ATTACHMENTS;
+    const attachmentFocus = useAttachmentRowFocus(attachments, activate);
     const activateOnFocus = React.useCallback(() => {
       if (!pointerDown.current) activate();
     }, [activate]);
@@ -374,12 +378,11 @@ export const AgentInputDocumentPreview = React.memo(
           finishRole="composer"
           style={styles.panel}
         >
-          {props.attachmentRowItems !== undefined &&
-          props.attachmentRowItems.length > 0 ? (
+          {attachments.length > 0 ? (
             <View testID="agent-input-document-preview-attachments">
               <AgentInputAttachmentsRow
-                items={props.attachmentRowItems}
-                onRequestComposerFocus={activate}
+                items={attachments}
+                focus={attachmentFocus}
               />
             </View>
           ) : null}

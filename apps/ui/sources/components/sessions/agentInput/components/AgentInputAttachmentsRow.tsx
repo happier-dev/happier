@@ -40,7 +40,7 @@ import { AGENT_INPUT_CARD_CONTENT_LEADING_INSET } from './agentInputChromeStyles
 import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge';
 import { HappierUiThemeProvider, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
-import { useAttachmentRowFocus } from './useAttachmentRowFocus';
+import { useAttachmentRowFocus, type AttachmentRowFocus } from './useAttachmentRowFocus';
 import { AgentInputContentPopover } from './AgentInputContentPopover';
 
 /** A draft image the composer already holds as a direct URI (the draft owns and revokes it). */
@@ -495,7 +495,7 @@ function AttachmentRowPreviewTrigger(props: Readonly<{
 /** Owns native scroll-content coordinates without re-rendering the composer. */
 export function AgentInputNativeAttachmentViewport(props: Readonly<{
     items: readonly AgentInputAttachmentsRowItem[];
-    onRequestComposerFocus?: () => void;
+    focus: AttachmentRowFocus;
     style: ScrollViewProps['style'];
     contentContainerStyle: ScrollViewProps['contentContainerStyle'];
     children: React.ReactNode;
@@ -535,13 +535,13 @@ export function AgentInputNativeAttachmentViewport(props: Readonly<{
                 items={props.items}
                 verticalViewport={verticalViewport}
                 onLayout={onRowLayout}
-                onRequestComposerFocus={props.onRequestComposerFocus}
+                focus={props.focus}
             />
         </ScrollView>
     );
 }
 
-export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachmentsRow(props: Readonly<{
+type AttachmentRowProps = Readonly<{
     items: readonly AgentInputAttachmentsRowItem[];
     /**
      * Native `AgentInput` owns the sole vertical attachment viewport. The row
@@ -554,9 +554,23 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
      * coordinates can be translated before they reach the row-local bodies.
      */
     onLayout?: (event: LayoutChangeEvent) => void;
-    /** Reuses AgentInput's mounted input focus method when no attachment remains. */
+}>;
+
+export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachmentsRow(props: AttachmentRowProps & Readonly<{
+    focus?: AttachmentRowFocus;
     onRequestComposerFocus?: () => void;
 }>) {
+    return props.focus
+        ? <AttachmentRow {...props} focus={props.focus} />
+        : <StandaloneAttachmentRow {...props} />;
+});
+
+function StandaloneAttachmentRow(props: AttachmentRowProps & Readonly<{ onRequestComposerFocus?: () => void }>) {
+    const focus = useAttachmentRowFocus(props.items, props.onRequestComposerFocus);
+    return <AttachmentRow {...props} focus={focus} />;
+}
+
+function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentRowFocus }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const stage = useMediaStage();
@@ -570,9 +584,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         top: null,
         width: 0,
     });
-    const { attachmentFocusRef, readAttachmentFocusTarget, requestAttachmentRemoval, createFocusReturnRef } = useAttachmentRowFocus(
-        props.items, props.onRequestComposerFocus,
-    );
+    const { attachmentFocusRef, readAttachmentFocusTarget, requestAttachmentRemoval, createFocusReturnRef } = props.focus;
     const compactItems = React.useMemo(
         () => props.items.filter(isCompactAttachmentRowItem),
         [props.items],
@@ -1107,7 +1119,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             ) : null}
         </View>
     );
-});
+}
 
 /**
  * The rail folded to one chip when the composer has no room for a whole chip row beside a line of the prompt
@@ -1116,7 +1128,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
  */
 export const AgentInputAttachmentsSummaryChip = React.memo(function AgentInputAttachmentsSummaryChip(props: Readonly<{
     items: readonly AgentInputAttachmentsRowItem[];
-    onRequestComposerFocus?: () => void;
+    focus: AttachmentRowFocus;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -1145,7 +1157,7 @@ export const AgentInputAttachmentsSummaryChip = React.memo(function AgentInputAt
                 anchorRef={anchorRef}
                 onRequestClose={close}
                 testID="agent-input-attachments-summary-popover"
-                content={<AgentInputAttachmentsRow items={props.items} onRequestComposerFocus={props.onRequestComposerFocus} />}
+                content={<AgentInputAttachmentsRow items={props.items} focus={props.focus} />}
             />
         </>
     );

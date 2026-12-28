@@ -183,6 +183,7 @@ import {
 } from './instrumentStrip';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import { AgentInputAttachmentsRow, AgentInputAttachmentsSummaryChip, AgentInputNativeAttachmentViewport } from './components/AgentInputAttachmentsRow';
+import { useAttachmentRowFocus } from './components/useAttachmentRowFocus';
 import { AgentInputReadOnlyDocumentText, AgentInputTextField, AgentInputTextSync } from './components/AgentInputTextLeaves';
 import { resolveComposerReferenceChipLabel } from './composerReferenceChipLabel';
 import { resolveAgentInputEngineOptionId } from './controls/resolveAgentInputEngineOptionId';
@@ -3616,6 +3617,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             };
         })
     ), [dictationEditable, flushComposerInput, openPastedTextEditor, props.attachmentRowItems, removePastedText]);
+    const attachmentFocus = useAttachmentRowFocus(attachmentRowItems, requestComposerFocus);
     // Only tray items (those with an `attachmentId`) can be referenced inline, so a plugin or Review badge arriving
     // or leaving keeps the editor's inputs equal and the text and selection owner does not render for it (QB-40).
     const referencedAttachmentItemsRef = React.useRef<readonly AgentInputAttachmentsRowItem[] | undefined>(undefined);
@@ -4508,7 +4510,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             return (
                 <AgentInputNativeAttachmentViewport
                     items={attachmentRowItems}
-                    onRequestComposerFocus={requestComposerFocus}
+                    focus={attachmentFocus}
                     style={[
                         styles.nativeKeyboardVariableSection,
                         typeof nativeAttachmentMaxHeight === 'number'
@@ -4525,7 +4527,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const attachmentsRow = (
             <AgentInputAttachmentsRow
                 items={attachmentRowItems}
-                onRequestComposerFocus={requestComposerFocus}
+                focus={attachmentFocus}
             />
         );
 
@@ -4841,7 +4843,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     }}
                 >
                     {attachmentRailFolded ? (
-                        <AgentInputAttachmentsSummaryChip items={attachmentRowItems} onRequestComposerFocus={requestComposerFocus} />
+                        <AgentInputAttachmentsSummaryChip items={attachmentRowItems} focus={attachmentFocus} />
                     ) : null}
                     <ComposerHistorySwipeArea
                         enabled={dictationEditable && submitEnabled && props.messageHistory !== 'none' && (!liveTextStatus.hasText || historyFlicksArmed)}

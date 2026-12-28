@@ -14,7 +14,7 @@ function neighborKeys(items: readonly AttachmentKey[], key: string): readonly st
     );
 }
 
-/** The row owns the same neighbor → Composer return for direct and picker removals. */
+/** Owns the neighbor → Composer return through the commit that removes an attachment. */
 export function useAttachmentRowFocus(items: readonly AttachmentKey[], onRequestComposerFocus?: () => void) {
     const [targetsMap] = React.useState(() => new Map<string, HappierFocusable>());
     const targets = React.useRef(targetsMap);
@@ -50,5 +50,10 @@ export function useAttachmentRowFocus(items: readonly AttachmentKey[], onRequest
         pending.current = null;
         restore(removal.neighborKeys);
     }, [items, restore]);
-    return { attachmentFocusRef, readAttachmentFocusTarget, requestAttachmentRemoval, createFocusReturnRef };
+    return React.useMemo(
+        () => ({ attachmentFocusRef, readAttachmentFocusTarget, requestAttachmentRemoval, createFocusReturnRef }),
+        [attachmentFocusRef, readAttachmentFocusTarget, requestAttachmentRemoval, createFocusReturnRef],
+    );
 }
+
+export type AttachmentRowFocus = ReturnType<typeof useAttachmentRowFocus>;
