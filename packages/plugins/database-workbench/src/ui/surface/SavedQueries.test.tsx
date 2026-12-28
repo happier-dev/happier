@@ -386,6 +386,7 @@ async function mountConsole(
     showRail?: boolean;
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
+    seedSavedQueries?: (remote: Awaited<ReturnType<typeof daemon>>) => Promise<void>;
     descriptor?: DatabaseDescriptorV1;
     holdSqliteConnection?: true;
     peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
@@ -397,6 +398,7 @@ async function mountConsole(
 ) {
   const { holdSqliteConnection } = options;
   const remote = await daemon(options.setupDatabase, holdSqliteConnection);
+  await options.seedSavedQueries?.(remote);
   const descriptor = options.descriptor ?? connectionDescriptor();
   const snapshot = JSON.stringify({
     descriptor,
@@ -739,6 +741,47 @@ describe('saved queries in the Console', () => {
     });
     expect(await remote.invoke('queries/read', { ownerAccountId: original.ownerAccountId, rowId: original.rowId, revision: original.revision })).toMatchObject({
       status: 'verified', parameters: original.parameters,
+    });
+  });
+
+  it('opens the newer draft before editing the defaults of an offered Verified revision', async () => {
+    const sql = 'SELECT ?1 AS period';
+    const newerSql = 'SELECT ?1 AS newer_period';
+    const readResult = SavedDatabaseQueryReadResultV1Schema;
+    const ref = ({ ownerAccountId, rowId, revision }: ReturnType<typeof readResult.parse>) => ({ ownerAccountId, rowId, revision });
+    const parameters = [{ name: 'period', defaultValue: { type: 'text', value: 'monthly' } }];
+    let draft: ReturnType<typeof readResult.parse> | undefined;
+    const { page, control, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true,
+      async seedSavedQueries(remote) {
+        const original = readResult.parse(await remote.invoke('queries/save', { label: 'Report range', connectionRef, sql, parameters }));
+        await remote.invoke('queries/verify', ref(original));
+        draft = readResult.parse(await remote.invoke('queries/save', {
+          label: 'Report range', connectionRef, sql: newerSql, parameters, previous: ref(original),
+        }));
+      },
+    });
+    if (!draft) throw new Error('Expected the saved draft');
+    const console = instance.console(targetKey);
+    await page.press(await page.getByRole('button', { name: 'Report rangeVerified · revision 1' }));
+    await settle();
+    expect(console.text.get().sql).toBe(sql);
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    expect(console.saved.get('saved')).toMatchObject({ ...ref(draft), status: 'draft' });
+    expect(console.text.get().sql).toBe(newerSql);
+    expect(await page.queryByText('Save this query')).toBeUndefined();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    await act(async () => typeInto('Value of ?1', 'quarterly'));
+    await act(async () => control.press('Save query'));
+    await settle();
+    expect(console.saved.get('saved')).toMatchObject({
+      queryId: draft.queryId, revision: 3, status: 'draft', sql: newerSql,
+      parameters: [{ name: 'period', defaultValue: { type: 'text', value: 'quarterly' } }],
     });
   });
 

@@ -32,6 +32,7 @@ import {
 import {
   SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
@@ -532,6 +533,7 @@ export function useSavedQueryMenu(
 ): SavedQueryMenu {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
+  const host = usePluginHostApi();
   const { saved, badge, adoptSaved } = props.savedQuery;
   const [open, setOpen] = React.useState(false);
   const [creatingView, setCreatingView] = React.useState(false);
@@ -611,9 +613,32 @@ export function useSavedQueryMenu(
         <Button variant="plain" title={saved.parameters.length > 0
           ? t('plugins.database.savedQuery.editDefaults', 'Edit parameter defaults')
           : t('plugins.database.savedQuery.save', 'Save query')}
-          onPress={() => {
-            setOpen(false);
-            props.onEditDefaults();
+          onPress={async () => {
+            if (saved.parameters.length === 0) {
+              setOpen(false);
+              props.onEditDefaults();
+              return;
+            }
+            const console = instance.console(props.targetKey);
+            const signal = console.beginOpening();
+            const text = console.text.get().sql;
+            try {
+              const latest = await host.executeAction(
+                SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
+                { preferLatestForEditing: savedQueryRef(saved) },
+                { signal },
+              ) as SavedQuery;
+              if (signal.aborted || console.saved.get('saved') !== saved || console.text.get().sql !== text) return;
+              if (latest.revision === saved.revision) {
+                props.onEditDefaults();
+              } else {
+                if (latest.sql === undefined) throw new TypeError('The saved query has no SQL for this reader.');
+                await console.openSaved({ ...latest, sql: latest.sql });
+              }
+              setOpen(false);
+            } catch (error) {
+              if (!signal.aborted) setExecution(projectPluginActionRejectionV1(error, t));
+            }
           }} />
       ) : null}
       {own ? (

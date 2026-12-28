@@ -194,11 +194,16 @@ const queryAction = {
 } as const;
 
 const chartRevisionReadInput = defineProtocolObject({ preferLatestVerifiedFor: SavedDatabaseQueryRefV1Schema }, closed);
-const readQueryInput = defineProtocolUnion([SavedDatabaseQueryRefV1Schema, chartRevisionReadInput]);
+const editRevisionReadInput = defineProtocolObject({ preferLatestForEditing: SavedDatabaseQueryRefV1Schema }, closed);
+const readQueryInput = defineProtocolUnion([SavedDatabaseQueryRefV1Schema, chartRevisionReadInput, editRevisionReadInput]);
 type ReadQueryInput = ReturnType<typeof readQueryInput.parse>;
 
 function isChartRevisionRead(input: ReadQueryInput): input is ReturnType<typeof chartRevisionReadInput.parse> {
     return 'preferLatestVerifiedFor' in input;
+}
+
+function isEditRevisionRead(input: ReadQueryInput): input is ReturnType<typeof editRevisionReadInput.parse> {
+    return 'preferLatestForEditing' in input;
 }
 
 function queryRevisionRange(queryId: string) {
@@ -206,9 +211,10 @@ function queryRevisionRange(queryId: string) {
     return { index: rowIndex, order: 'asc', range: { lower: `${queryId}:`, upper: `${queryId};` } } as const;
 }
 
-async function latestVerifiedRevisionForChart(
+async function latestQueryRevision(
     { collection, accountId, revision: pinned }: Awaited<ReturnType<typeof readRevisionForRequester>>,
     signal: AbortSignal,
+    status?: 'verified',
 ): Promise<AssembledRevision> {
     const { ownerAccountId, queryId } = pinned.value;
     const shared = ownerAccountId !== accountId;
@@ -225,7 +231,7 @@ async function latestVerifiedRevisionForChart(
             const candidate = 'ownerAccountId' in row
                 ? assembleRevision(row, row.ownerAccountId, sharedQueryAccess(row))
                 : assembleRevision(row, accountId, 'owner');
-            if (candidate?.value.ownerAccountId === ownerAccountId && candidate.status === 'verified') {
+            if (candidate?.value.ownerAccountId === ownerAccountId && (status === undefined || candidate.status === status)) {
                 selected = shared ? { ...candidate, value: { ...candidate.value, visibility: 'shared' } } : candidate;
             }
         }
@@ -247,15 +253,20 @@ export const readSavedDatabaseQueryAction = {
         const read = input as ReadQueryInput;
         if (isChartRevisionRead(read)) {
             const admitted = await readRevisionForRequester(read.preferLatestVerifiedFor, context);
-            return projectSavedDatabaseQuery(await latestVerifiedRevisionForChart(admitted, context.signal));
+            return projectSavedDatabaseQuery(await latestQueryRevision(admitted, context.signal, 'verified'));
+        }
+        if (isEditRevisionRead(read)) {
+            const { collection, accountId } = queryAccount(context);
+            const admitted = await ownedRevision(collection, accountId, read.preferLatestForEditing, context.signal);
+            return projectSavedDatabaseQuery(await latestQueryRevision({ collection, accountId, ...admitted }, context.signal), true);
         }
         const { revision } = await readRevisionForRequester(read, context);
         return projectSavedDatabaseQuery(revision, true);
     },
     async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: AccountDataContext) {
         const read = input as ReadQueryInput;
-        // Chart editing takes a snapshot when the person opens the editor.
-        if (isChartRevisionRead(read)) return { dispose() {} };
+        // Editors take a snapshot when opened. Only exact revision readers subscribe.
+        if (isChartRevisionRead(read) || isEditRevisionRead(read)) return { dispose() {} };
         const { collection, row } = await readRevisionForRequester(read, context);
         return collection.watch({ kind: 'row', rowId: row.rowId }, () => invalidate());
     },

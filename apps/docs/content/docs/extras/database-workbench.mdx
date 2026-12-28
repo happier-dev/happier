@@ -154,8 +154,9 @@ revisions go, people you shared it with lose it, and Data Views that use it stop
 working. The SQL stays in the Console until you clear it.
 
 To change the defaults for a query you own, open it in the Console and choose
-**More → Edit parameter defaults**. The saved defaults apply when a run leaves
-those parameters unset. To let a chart fill in its period, name two **integer**
+**More → Edit parameter defaults**. If a newer revision exists, the Console opens
+it first. If that revision has parameters, choose **Edit parameter defaults** again.
+The saved defaults apply when a run leaves those parameters unset. To let a chart fill in its period, name two **integer**
 parameters `from` and `to` there and give each a value; they receive Unix time in
 milliseconds.
 
