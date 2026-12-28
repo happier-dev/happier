@@ -46,6 +46,7 @@ import { sanitizeConnectedServiceDiagnosticString } from '../runtimeAuth/sanitiz
 import { isRetryableConnectedServiceCredentialApplyFailure, readConnectedServiceAuthGenerationApplyFailure } from '../runtimeAuth/connectedServiceAuthGenerationApplyFailure';
 import type { SessionConnectedServiceAuthSwitchServiceResult } from './sessionConnectedServiceAuthHotApply';
 import type { ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
+import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import type { ConnectedServiceTransitionLockMode } from './locking/connectedServiceTransitionLockMode';
 import { runSerializedConnectedServiceTransition } from './locking/runSerializedConnectedServiceTransition';
 import { buildConnectedServiceSwitchContinuationAttemptId } from './buildConnectedServiceSwitchContinuationAttemptId';
@@ -1775,6 +1776,7 @@ export type ApplyConnectedServiceAuthGenerationToTrackedSessionInput =
 
 export async function applyConnectedServiceAuthGenerationToTrackedSession(
   input: ApplyConnectedServiceAuthGenerationToTrackedSessionInput,
+  runtimeRegistry?: Pick<ConnectedServiceRuntimeRegistry, 'getBySessionId'>,
 ): Promise<SessionConnectedServiceAuthSwitchResult> {
   const switchReason = input.reason ?? 'manual';
   const diagnosticSource = resolveSwitchUxDiagnosticSource(switchReason);
@@ -2119,6 +2121,23 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     ...(runtimeAuthSelectionsByServiceId.size === 0 ? {} : { runtimeAuthSelectionsByServiceId }),
     groupMetadataByServiceId: normalized.groupMetadataByServiceId,
   });
+  const readAlreadyAppliedRestart = (replaced?: TrackedSession): SessionConnectedServiceAuthSwitchResult | null => {
+    const current = runtimeRegistry && findTrackedSession(input.getChildren(), input.request.sessionId);
+    if (!current || current === replaced || current.reportMarkerCustody?.retiring === true) return null;
+    const registered = runtimeRegistry?.getBySessionId(input.request.sessionId);
+    if (registered?.pid !== current.pid || registered.spawnTrackingKey !== current.trackingKey
+      || !registered.connectedServiceMaterializationIdentityV1) return null;
+    const requested = readMaterializedApplicationTargets(nextEnvironmentVariables, changedServiceIdSet);
+    if (Object.keys(requested.materializedTargetByServiceId ?? {}).length !== changedServiceIdSet.size
+      || !isDeepStrictEqual(requested, readMaterializedApplicationTargets(registered.connectedServiceSelectionsEnv, changedServiceIdSet))) return null;
+    return {
+      ok: true, action: 'unchanged', normalizedBindings: normalized.normalized, continuityByServiceId, warnings, ...requested,
+    };
+  };
+  if (action === 'restart_requested') {
+    const alreadyApplied = readAlreadyAppliedRestart();
+    if (alreadyApplied) return alreadyApplied;
+  }
   tracked.spawnOptions = {
     ...(tracked.spawnOptions ?? { directory: '' }),
     connectedServices: normalized.normalized,
@@ -2266,6 +2285,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     if (action === 'restart_requested') {
       try {
         const restart = await input.restartSession(tracked);
+        if (restart?.signaled === false && restart.notSignaledReason === 'stale_owner') {
+          const alreadyApplied = readAlreadyAppliedRestart(tracked);
+          if (alreadyApplied) return alreadyApplied;
+        }
         assertConnectedServiceRestartCompleted(restart);
       } catch (error) {
         // Pure restart-rematerialize: no credential was ever hot-applied, so this attempt really is

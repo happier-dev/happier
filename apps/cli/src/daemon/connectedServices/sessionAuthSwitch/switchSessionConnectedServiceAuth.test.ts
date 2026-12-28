@@ -793,7 +793,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     }
   });
 
-  it.each(['profile', 'group', 'group_activity', 'group_capture', 'group_overlap_failed', 'group_overlap_thrown', 'group_overlap_accepted'] as const)('admits one account-change restart only for a fresh credential revision (%s)', async scenario => {
+  it.each(['profile', 'group', 'group_activity', 'group_capture', 'group_overlap_failed', 'group_overlap_thrown', 'group_overlap_accepted', 'group_replacement_adoption'] as const)('admits one account-change restart only for a fresh credential revision (%s)', async scenario => {
     const selection = scenario === 'profile' ? 'profile' : 'group';
     const serviceId = selection === 'profile' ? 'happier.agent.codex/openai-codex' : 'happier.agent.claude/anthropic';
     const agentId = selection === 'profile' ? 'codex' : 'claude';
@@ -828,6 +828,7 @@ describe('switchSessionConnectedServiceAuth', () => {
           ? { accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh' } : { apiKey: 'synthetic-key' } } },
         metadata: { scopes: [] },
       }) }));
+    const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
     const restarts: number[] = [];
     const trackedByPid = new Map([[tracked.trackingKey, tracked]]);
     const restartRequestedSessions = new Set<SessionTrackingKey>();
@@ -849,6 +850,12 @@ describe('switchSessionConnectedServiceAuth', () => {
           processStartTimeMs: 2, processCommandHash: 'b'.repeat(64), spawnOptions: options };
         tracked = successor;
         trackedByPid.set(tracked.trackingKey, tracked);
+        runtimeRegistry.registerTarget({
+          pid: tracked.pid, sessionId: tracked.happySessionId, spawnTrackingKey: tracked.trackingKey, agentId,
+          connectedServicesBindingsRaw: options.connectedServices,
+          connectedServiceSelectionsEnv: options.environmentVariables,
+          connectedServiceMaterializationIdentityV1: options.connectedServiceMaterializationIdentityV1,
+        });
         return { type: 'success', sessionId: tracked.happySessionId };
       },
       onRespawnSuccess: ({ sessionId, previousPid, previousTrackingKey }) => {
@@ -875,10 +882,10 @@ describe('switchSessionConnectedServiceAuth', () => {
     const admissionEntered = new Promise<void>(resolve => { enterAdmission = resolve; });
     const admissionRelease = new Promise<void>(resolve => { releaseAdmission = resolve; });
     const { resolveSessionConnectedServiceSwitchContinuity } = await import('@/daemon/startup/startDaemonSessionControlRuntime');
-    const apply = (materialize = true) => applyConnectedServiceAuthGenerationToTrackedSession({
+    const apply = (materialize = true, beforeRestart?: (child: TrackedSession) => Promise<void>) => applyConnectedServiceAuthGenerationToTrackedSession({
       getChildren: () => [...trackedByPid.values()], api: accountApi,
       qualifiedConnectedAccountApi: qualifiedAuthGroupApiFromLegacyTestApi(accountApi),
-      runtimeAuthApplyReason: 'account_changed',
+      runtimeAuthApplyReason: beforeRestart ? 'usage_limit' : 'account_changed',
       materializeRuntimeAuthSelection: materialize ? input => materializeSessionConnectedServiceRuntimeAuthSelection({
         credentials: { token: 'synthetic-token', encryption: null }, api: accountApi as unknown as ApiClient, input,
       }) : undefined,
@@ -888,44 +895,47 @@ describe('switchSessionConnectedServiceAuth', () => {
         fromBindingsRaw: tracked.spawnOptions?.connectedServices, toBindings: input.normalizedBindings,
         accountSettings: null, runtimeAuthSelection: input.runtimeAuthSelection,
       }),
-      restartSession: async child => await requestPlannedRunnerRestart({
-        sessionId: 'sess_1', tracked: child, reason: 'account_changed', deferral: { kind: 'none' },
-        restartRequestedSessions, trackedSessionsByKey: trackedByPid,
-        completion: {
-          hasPending: () => handoff.has('sess_1', child.pid),
-          join: () => handoff.join({ sessionId: 'sess_1', previousPid: child.pid, tracked: child,
-            transientSpawnOptions: child.spawnOptions }),
-          create: () => handoff.create({ sessionId: 'sess_1', previousPid: child.pid, tracked: child,
-            transientSpawnOptions: child.spawnOptions }),
-        },
-        isProcessSafeToSignal: async witness => witness.pid === child.pid
-          && witness.expectedProcessStartTimeMs === child.processStartTimeMs
-          && witness.expectedProcessCommandHash === child.processCommandHash,
-        canSignal: async () => {
-          const allowed = signalAllowed || scenario === 'group_capture';
-          if (pauseAdmission) { pauseAdmission = false; enterAdmission(); await admissionRelease; }
-          if (!allowed && scenario === 'group_overlap_thrown') throw new Error('External restart refused before signal');
-          // `false` is the gate's activity refusal; a named reason is a restart-disabled refusal.
-          return allowed ? true : scenario === 'group_activity' ? false : 'approval_pending';
-        },
-        captureRunnerRemainder: scenario === 'group_capture' ? async () => signalAllowed
-          ? { scope: 'subtree', roots: [], ownership: [] } : undefined : undefined,
-        requestSignal: async request => {
-          const result = await requestConnectedServiceSessionRestartSignal({ pid: child.pid, delayMs: 0,
-            shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure });
-          if (result.status === 'requested') {
-            trackedByPid.delete(child.trackingKey);
-            respawn.handleUnexpectedExit(child, { reason: 'process-exit', code: 143, signal: 'SIGTERM' },
-              { forceRestart: true, restartReason: 'account_changed' });
-          }
-          return result;
-        },
-      }),
+      restartSession: async child => {
+        await beforeRestart?.(child);
+        return await requestPlannedRunnerRestart({
+          sessionId: 'sess_1', tracked: child, reason: 'account_changed', deferral: { kind: 'none' },
+          restartRequestedSessions, trackedSessionsByKey: trackedByPid,
+          completion: {
+            hasPending: () => handoff.has('sess_1', child.pid),
+            join: () => handoff.join({ sessionId: 'sess_1', previousPid: child.pid, tracked: child,
+              transientSpawnOptions: child.spawnOptions }),
+            create: () => handoff.create({ sessionId: 'sess_1', previousPid: child.pid, tracked: child,
+              transientSpawnOptions: child.spawnOptions }),
+          },
+          isProcessSafeToSignal: async witness => witness.pid === child.pid
+            && witness.expectedProcessStartTimeMs === child.processStartTimeMs
+            && witness.expectedProcessCommandHash === child.processCommandHash,
+          canSignal: async () => {
+            const allowed = signalAllowed || scenario === 'group_capture';
+            if (pauseAdmission) { pauseAdmission = false; enterAdmission(); await admissionRelease; }
+            if (!allowed && scenario === 'group_overlap_thrown') throw new Error('External restart refused before signal');
+            // `false` is the gate's activity refusal; a named reason is a restart-disabled refusal.
+            return allowed ? true : scenario === 'group_activity' ? false : 'approval_pending';
+          },
+          captureRunnerRemainder: scenario === 'group_capture' ? async () => signalAllowed
+            ? { scope: 'subtree', roots: [], ownership: [] } : undefined : undefined,
+          requestSignal: async request => {
+            const result = await requestConnectedServiceSessionRestartSignal({ pid: child.pid, delayMs: 0,
+              shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure });
+            if (result.status === 'requested') {
+              trackedByPid.delete(child.trackingKey);
+              respawn.handleUnexpectedExit(child, { reason: 'process-exit', code: 143, signal: 'SIGTERM' },
+                { forceRestart: true, restartReason: 'account_changed' });
+            }
+            return result;
+          },
+        });
+      },
       hotApply: async () => { throw new Error('Unexpected hot apply'); },
       registerHotApplyTargets: () => {}, emitSessionEvent: async () => {},
       request: { sessionId: 'sess_1', agentId, bindings: selectedBindings, rematerializeServiceId: serviceId,
         ...(selection === 'group' ? { expectedGroupGenerationByServiceId: { [serviceId]: 7 } } : {}) },
-    });
+    }, runtimeRegistry);
     const admittedRevisions: Array<string | undefined> = [];
     const pendingApplications: Promise<unknown>[] = [];
     const notify = () => {
@@ -955,6 +965,35 @@ describe('switchSessionConnectedServiceAuth', () => {
       revision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
       const original = tracked;
       const originalSpawnOptions = tracked.spawnOptions;
+      if (scenario === 'group_replacement_adoption') {
+        signalAllowed = true;
+        const secondCapturedPredecessor = Promise.withResolvers<TrackedSession>();
+        const releaseSecond = Promise.withResolvers<void>();
+        const first = apply(true, async () => { await secondCapturedPredecessor.promise; });
+        const second = apply(true, async child => {
+          secondCapturedPredecessor.resolve(child);
+          await releaseSecond.promise;
+        });
+        try {
+          expect(await secondCapturedPredecessor.promise).toBe(original);
+          await expect(first).resolves.toMatchObject({ ok: true, action: 'restart_requested' });
+          await successorReady;
+          expect(successor?.pid).not.toBe(original.pid);
+        } finally {
+          releaseSecond.resolve();
+        }
+        const adopted = {
+          ok: true, action: 'unchanged',
+          materializedTargetByServiceId: {
+            [serviceId]: { groupId: 'pool', profileId: 'selected', generation: 7, credentialRevision: revision },
+          },
+        };
+        await expect(second).resolves.toMatchObject(adopted);
+        await expect(apply(true, async () => { throw new Error('The target is already running'); }))
+          .resolves.toMatchObject(adopted);
+        expect(restarts).toEqual([original.pid]);
+        return;
+      }
       if (overlaps) {
         signalAllowed = scenario === 'group_overlap_accepted';
         const first = notify();

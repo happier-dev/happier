@@ -15,15 +15,17 @@ describe('resolveConnectedServiceRuntimeAuthFailureStatusMessage', () => {
       });
     },
   );
-  it('acknowledges the terminal switch notice without adding an anonymous transcript row', () => {
-    const report = { ok: true, result: { status: 'switch_attempted', result: {
-      status: 'generation_apply_failed', errorCode: 'restart_disallowed_by_execution_policy', generation: 3,
-    } } };
-    const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report);
-    expect(normalizeConnectedServiceRuntimeAuthRecoveryProjection({ report, statusNote })).toMatchObject({
-      handled: true, statusMessage: null,
-    });
-  });
+  it.each(['restart_disallowed_by_execution_policy', 'restart_failed'] as const)(
+    'acknowledges the terminal switch notice for %s without adding an anonymous transcript row', errorCode => {
+      const report = { ok: true, result: { status: 'switch_attempted', result: {
+        status: 'generation_apply_failed', errorCode, generation: 3,
+      } } };
+      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report);
+      expect(normalizeConnectedServiceRuntimeAuthRecoveryProjection({ report, statusNote })).toMatchObject({
+        handled: true, statusMessage: null,
+      });
+    },
+  );
   it.each(['switched', 'generation_apply_failed'] as const)('keeps routing ids out of the %s fallback', status => {
     const accountId = '705530f2-81e8-4ba2-bc7b-7929a4b95b5a';
     const note = resolveConnectedServiceRuntimeAuthFailureStatusMessage({ ok: true,

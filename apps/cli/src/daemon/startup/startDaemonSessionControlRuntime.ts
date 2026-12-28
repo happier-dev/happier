@@ -6911,7 +6911,7 @@ export async function startDaemonSessionControlRuntime(
                 serviceId: restartInput.serviceId,
                 failurePhase: 'hot_apply',
               });
-          const signalRestart = async () => {
+          const signalRestart = async (tracked: TrackedSession) => {
             await assertSessionAccountCurrent(
               builderInput.sessionId,
               accountContext,
@@ -6924,7 +6924,6 @@ export async function startDaemonSessionControlRuntime(
                 'same_provider_account_exhaustion_hot_apply_required',
               );
             }
-            if (!tracked) throw new Error('session_not_found');
             const restartSignalDelayMs = resolvePositiveIntEnv(
               params.processEnv
                 .HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS,
@@ -7128,9 +7127,7 @@ export async function startDaemonSessionControlRuntime(
                   },
                 );
               },
-              restartSession: async () => {
-                return await signalRestart();
-              },
+              restartSession: signalRestart,
               persistSessionBindings: async ({
                 sessionId,
                 normalizedBindings,
@@ -7216,7 +7213,7 @@ export async function startDaemonSessionControlRuntime(
                   : {}),
               },
               reason: 'automatic_runtime_failure',
-            });
+            }, accountContext ? accountContext.connectedServiceRuntimeRegistry : ownedConnectedServiceRuntimeRegistry);
           return result;
         });
       });
