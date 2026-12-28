@@ -1,8 +1,8 @@
 import { TriageSourceCredentialInputsV1, TriageTaskCreationPlacesResultV1Schema, type TriageTaskCreationPlacesResultV1 } from '@happier-dev/triage-protocol/v1';
 import { readGithubTriageScopeDirectory, openGithubTriageClient, resolveGithubTriageInstance } from './operations.js';
-import { githubSelectionIncludes } from './configuration.js';
+import { readIncludedGithubRepositoryKey } from './configuration.js';
 import { createGithubRepositoryReader } from './repositories.js';
-import { buildGithubRepositoryKey, parseGithubRoutingToken } from './locator.js';
+import { parseGithubRoutingToken } from './locator.js';
 import { toTriageFailure } from './mapping/protocol.js';
 import type { GithubTriageInvocationContext } from './invocation.js';
 import { projectGithubRepositoryWriteAvailability } from './capabilities.js';
@@ -12,9 +12,10 @@ export async function listGithubCreationPlaces(raw: unknown, context: GithubTria
   const resolved = resolveGithubTriageInstance(input.instance);
   if (!resolved.ok) return { kind: 'failed', failure: resolved.failure };
   const { selection } = resolved.configuration;
-  const route = parseGithubRoutingToken(input.scopeId ?? input.query);
-  const scopeId = input.scopeId ?? (route === null ? null : buildGithubRepositoryKey(route));
-  if (route === null || scopeId === null || !githubSelectionIncludes(resolved.configuration, scopeId)) {
+  const scope = input.scopeId ?? input.query ?? '';
+  const route = parseGithubRoutingToken(scope);
+  const scopeId = route === null ? null : readIncludedGithubRepositoryKey(resolved.configuration, scope);
+  if (route === null || scopeId === null) {
     if (input.scopeId !== undefined) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_repository_not_included' } };
     const draft = { v: 1, binding: input.instance.binding, configuration: input.instance.configuration, localInstanceKey: input.instance.localInstanceKey };
     if (selection.kind === 'selected' && input.cursor === undefined) {
@@ -34,7 +35,7 @@ export async function listGithubCreationPlaces(raw: unknown, context: GithubTria
     const facts = new Map(repositories?.map(repository => [repository.repositoryKey, repository]));
     return TriageTaskCreationPlacesResultV1Schema.parse({ ...page,
       places: units.map(unit => ({ id: unit.id, label: unit.label, kindId: 'issue', fields: { scopeId: unit.id },
-        ...(githubSelectionIncludes(resolved.configuration, unit.id) ? creationRefusal(facts.get(unit.id)) : { refusal: { reason: 'github_repository_not_included', message: 'Not part of this connection' } }),
+        ...(readIncludedGithubRepositoryKey(resolved.configuration, unit.id) !== null ? creationRefusal(facts.get(unit.id)) : { refusal: { reason: 'github_repository_not_included', message: 'Not part of this connection' } }),
       })) });
   }
   const opened = await openGithubTriageClient(input.instance, context);

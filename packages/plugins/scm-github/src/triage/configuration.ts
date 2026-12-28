@@ -43,8 +43,10 @@ export type GithubTriageConfigurationV1 = Readonly<{
   alerts?: GithubTriageAlertFamiliesV1;
 }>;
 
-export function githubSelectionIncludes(configuration: GithubTriageConfigurationV1, id: string): boolean {
-  return configuration.selection.kind === 'all' || configuration.selection.unitIds.includes(id);
+export function readIncludedGithubRepositoryKey(configuration: GithubTriageConfigurationV1, id: string): string | null {
+  const key = normalizeUnitId(id);
+  if (key === null) return null;
+  return configuration.selection.kind === 'all' || configuration.selection.unitIds.includes(key) ? key : null;
 }
 
 export type GithubTriageAlertFamiliesV1 = Readonly<{ dependabot: boolean; codeScanning: boolean }>;

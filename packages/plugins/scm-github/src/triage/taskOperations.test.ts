@@ -26,7 +26,8 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
   it('creates once, edits with native membership deltas, transitions and returns strict fresh observations', async () => {
     let issue: Record<string, unknown> = { ...GITHUB_ISSUE_RESPONSE, repository_url: `https://api.github.com/repos/${route}`, html_url: `https://github.com/${route}/issues/${issueNumber}`, title: 'Before', body: 'Before body', assignees: [{ login: 'old-owner' }], labels: [{ name: 'old-label' }] };
     const transport = createStubGithubTransport({ respond: (request) => {
-      const pathname = new URL(request.url).pathname;
+      const pathname = new URL(request.url).pathname.toLowerCase();
+      if (pathname === `/repos/${route}`) return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
       const body = readRecordedJsonBody(request) as Record<string, unknown> | undefined;
       if (request.method === 'POST' && pathname === `/repos/${route}/issues`) {
         issue = { ...issue, ...body, assignees: (body?.assignees as string[] ?? []).map((login) => ({ login })), labels: (body?.labels as string[] ?? []).map((name) => ({ name })) };
@@ -69,7 +70,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       const createdRaw = await plugin.invokeAction('github/issue/create', {
         v: 1, instance: { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
           selection: { kind: 'selected', unitIds: [route] } }) } },
-        kindId: 'issue', fields: { title: 'Created task', body: 'Details', assigneeIds: ['old-owner'], labelIds: ['old-label'] },
+        kindId: 'issue', fields: { title: 'Created task', body: 'Details', scopeId: 'Octo-Org/Example-App', assigneeIds: ['old-owner'], labelIds: ['old-label'] },
       });
       const created = TriageTaskWriteResultV1Schema.parse(createdRaw);
       expect(created).toMatchObject({ kind: 'applied', observation: { kind: 'present', snapshot: { title: 'Created task', scopeUnitId: route } } });
@@ -96,7 +97,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       }));
       expect(closed).toMatchObject({ kind: 'applied', observation: { snapshot: { state: { presentation: 'closed', completionReason: 'canceled' } } } });
       const writes = transport.requests.filter(({ method }) => method !== 'GET');
-      expect(writes.filter(({ method, url }) => method === 'POST' && new URL(url).pathname === `/repos/${route}/issues`)).toHaveLength(1);
+      expect(writes.filter(({ method, url }) => method === 'POST' && new URL(url).pathname.toLowerCase() === `/repos/${route}/issues`)).toHaveLength(1);
       expect(writes.filter(({ method }) => method === 'PATCH').map(readRecordedJsonBody)).toEqual([
         { title: 'Updated task', body: 'Changed' }, { state: 'closed', state_reason: 'not_planned' },
       ]);
@@ -135,7 +136,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
     const transport = createStubGithubTransport({ respond: (request) => {
       const path = new URL(request.url).pathname;
       if (path === '/search/repositories') return { status: 404, body: { message: 'Not Found' } };
-      if (path === `/repos/${route}`) return { status: 200, body: { ...GITHUB_REPOSITORY_RESPONSE, full_name: route, has_issues: true } };
+      if (path.toLowerCase() === `/repos/${route}`) return { status: 200, body: { ...GITHUB_REPOSITORY_RESPONSE, full_name: route, has_issues: true } };
       return undefined;
     } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
@@ -144,7 +145,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
     try {
       const place = { id: route, label: route, kindId: 'issue', fields: { scopeId: route } };
       const expected = { kind: 'page', status: 'complete', places: [place] };
-      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, scopeId: route })).toEqual(expected);
+      expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, scopeId: 'Octo-Org/Example-App' })).toEqual(expected);
       expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: route })).toEqual(expected);
       const name = route.split('/')[1]!;
       expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: name }))
