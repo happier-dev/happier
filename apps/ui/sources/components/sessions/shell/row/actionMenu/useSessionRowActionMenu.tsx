@@ -187,7 +187,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         [customColorPickerLoading, params.appearance],
     );
     const pluginActions = useSessionRowPluginActions({ serverId: target.serverId, sessionId: target.sessionId,
-        open: params.menuOpen === true });
+        open: params.menuOpen === true, closeMenus: params.closeMenus });
     const archiveOperationPending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
     const { presets: reminderPresets, select: selectReminder } = useSessionReminderMenu();
     const applyTagToggle = React.useCallback((tagId: string) => {
