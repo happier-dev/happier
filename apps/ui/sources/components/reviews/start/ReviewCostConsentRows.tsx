@@ -21,16 +21,21 @@ export type ReviewStartCostConsent = ReviewCostConsentText & Readonly<{
   accepted: boolean;
   onAcceptedChange: (accepted: boolean) => void;
 }>;
-export function ReviewCostConsentRows(props: Readonly<{ costs: readonly ReviewStartCostConsent[]; disabled?: boolean }>) {
+export function useReviewCostConsentText() {
   const localize = useProjectedPluginLocalizedTextResolver();
-  const costs = props.costs.map(cost => {
+  return <Cost extends ReviewCostConsentText>(cost: Cost): Cost => {
     const identity = cost.text && cost.profileId ? parseQualifiedPluginContributionKey(cost.profileId) : null;
     return identity && cost.text ? {
       ...cost,
       title: localize(identity.pluginId, cost.text.title),
       description: cost.text.description ? localize(identity.pluginId, cost.text.description) : cost.description,
     } : cost;
-  });
+  };
+}
+
+export function ReviewCostConsentRows(props: Readonly<{ costs: readonly ReviewStartCostConsent[]; disabled?: boolean }>) {
+  const localizeCost = useReviewCostConsentText();
+  const costs = props.costs.map(localizeCost);
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : costs.map(cost => ({
     key: `review.start.cost.${cost.id}`,
     title: cost.title,

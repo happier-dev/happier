@@ -75,6 +75,7 @@ import { sync } from '@/sync/sync';
 import { describePermissionChoice, getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { t } from '@/text';
+import { useReviewCostConsentText } from '@/components/reviews/start/ReviewCostConsentRows';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
@@ -565,13 +566,15 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     [actionInput, intent, reviewEngineInventory, reviewSessionRoute, roles]);
     const reviewFailure = reviewProfileRefusal?.failure ?? comparisonReview.fields.failure;
     const reviewError = reviewProfileRefusal?.error ?? comparisonReview.fields.error;
+    const localizeReviewCost = useReviewCostConsentText();
+    const unacceptedCost = reviewCostConsents.find(cost => !cost.accepted);
     const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
         : startsRun && reviewInventory.status !== 'ready' && reviewInventory.status !== 'error'
             ? t('runPage.launcher.checking')
             : (startsRun && reviewInventory.status === 'error') || reviewProfileRefusal?.noneCanRun
                 ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed')
-                : reviewCostConsents.find(cost => !cost.accepted)?.consent.title
-                    ?? (props.comparisonReview != null && !comparisonReview.plan.canStart ? t('agentStart.chips.reviewerNeeded') : null);
+                : unacceptedCost ? localizeReviewCost({ ...unacceptedCost.consent, profileId: unacceptedCost.profileId }).title
+                    : props.comparisonReview != null && !comparisonReview.plan.canStart ? t('agentStart.chips.reviewerNeeded') : null;
     const reviewStartBlocked = reviewStartBlock !== null;
     /**
      * A review, plan or delegated task: the first message is its instructions, started through the

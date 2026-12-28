@@ -87,6 +87,7 @@ import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAcco
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { invalidateRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { t } from '@/text';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { restoreConnectionToActiveServer, disconnectActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -162,7 +163,14 @@ vi.mock('@expo/vector-icons', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock();
+    const actual = await vi.importActual<typeof import('@/text')>('@/text');
+    const chargeTitleKey = 'bundledPlugins.reviewDeepsec.text.acceptCharges';
+    return {
+        ...createTextModuleMock(),
+        getTranslationValue: (key: string, language?: Parameters<typeof actual.getTranslationValue>[1]) =>
+            key === chargeTitleKey ? actual.getTranslationValue(key, language) : undefined,
+        preloadTranslations: actual.preloadTranslations,
+    };
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -1752,6 +1760,25 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
         expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' }));
         expect(relayedReviewStarts).toEqual([]);
+    });
+
+    it('shows the same localized charge title in the consent row and beside Start', async () => {
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewCostEngineId = 'deepsec';
+        reviewProfileIds.deepsec = 'happier.review.deepsec/review';
+        reviewCostConsent = {
+            optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges',
+            text: { title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: 'Accept DeepSec charges' } },
+        };
+        await (await import('@/text')).preloadTranslations('de');
+        commitPreferredLanguage('de');
+        try {
+            await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
+            await waitFor(() => expect(screen.getTextContent()).toContain('DeepSec-Kosten akzeptieren'));
+            expect(startFoot()).toBe('DeepSec-Kosten akzeptieren');
+        } finally {
+            commitPreferredLanguage(null);
+        }
     });
 
     it('returns a Review selection without an answer about charges that nobody ticked', async () => {
