@@ -221,6 +221,7 @@ function WorkflowSentenceBuilderBody(
       incomplete={{
         state: triggers.incomplete,
         onChange: triggers.updateIncomplete,
+        onChangeWithDraft: sentence.changeTriggerDraft,
       }}
     />
   );

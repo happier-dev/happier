@@ -1135,7 +1135,7 @@ describe('editor workflow composer', () => {
                 await screen.pressByTestIdAsync(prefix + '-step-analyze-customize');
                 await screen.pressByTestIdAsync(prefix + '-inspector-replies');
                 if (stagedSchema) {
-                    const schemaPrefix = prefix + '-inspector';
+                    const schemaPrefix = prefix + '-step-io-output';
                     await screen.pressByTestIdAsync(schemaPrefix + '-edit-schema');
                     const source = JSON.stringify({ type: 'object', additionalProperties: false, ...result.schema });
                     await act(async () => screen.changeTextByTestId(schemaPrefix + '-schema-source', source));
@@ -1144,8 +1144,8 @@ describe('editor workflow composer', () => {
                     expect(writes).toEqual([]);
                     await screen.pressByTestIdAsync(schemaPrefix + '-schema-apply');
                 } else {
-                    if (fieldName) await screen.pressByTestIdAsync(prefix + '-inspector-result-field-note-header');
-                    const field = fieldName ? '-inspector-result-field-note-name' : '-inspector-decision-choices-new';
+                    if (fieldName) await screen.pressByTestIdAsync(prefix + '-step-io-output-result-field-note-header');
+                    const field = fieldName ? '-step-io-output-result-field-note-name' : '-step-io-output-decision-choices-new';
                     await act(async () => screen.changeTextByTestId(prefix + field, fieldName ? 'summary' : replyChoice));
                 }
             }
@@ -2307,11 +2307,13 @@ describe('editor workflow composer', () => {
     });
 
     it.each(['debug replay', 'Last run inputs', 'Earlier run with Debug open', 'nested Earlier run with a Review edit',
-        'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields'] as const)(
+        'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields', 'Earlier run with failed history'] as const)(
         'uses the selected step occurrence for %s', async (scenario) => {
         const useDebug = scenario === 'debug replay' || scenario === 'Earlier run with Debug open';
         const nested = scenario === 'nested Earlier run with a Review edit';
         const cleared = scenario === 'Earlier run with a cleared Boolean';
+        const failedHistory = scenario === 'Earlier run with failed history';
+        let rejectEarlierHistory = failedHistory;
         const reopened = scenario === 'reopened private test';
         if (scenario === 'compact Result fields') viewport.width = 390;
         const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
@@ -2407,6 +2409,9 @@ describe('editor workflow composer', () => {
             if (operation === 'run-key.census') return { body: runKeyCensus(String(fields.runId)) };
             if (operation === 'invocations.list') {
                 const request = WorkflowInvocationListRequestV1Schema.parse(fields);
+                if (request.runId === earlierRunId && rejectEarlierHistory) {
+                    return { status: 503, body: { error: 'target_unavailable' } };
+                }
                 if (progressEnvelopes === true) bodyReads.push(request);
                 const isOriginal = request.runId === sourceRunId;
                 const invocationId = isOriginal ? seed.sourceAttemptId : `test-review-${request.runId}`;
@@ -2487,7 +2492,7 @@ describe('editor workflow composer', () => {
                 expect(bodyReads).toEqual([expect.objectContaining({ runId: latestRunId, invocationId: `test-review-${latestRunId}` })]);
                 return;
             }
-            if (scenario === 'Earlier run with Debug open' || nested || cleared) {
+            if (scenario === 'Earlier run with Debug open' || nested || cleared || failedHistory) {
                 const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
                 const overlay = screen.root.findByType(WorkflowStepIoOverlay);
                 const earlier = await vi.waitFor(() => {
@@ -2505,6 +2510,20 @@ describe('editor workflow composer', () => {
                     }
                 }
                 await vi.waitFor(() => expect(overlay.props.runDetail?.run.id).toBe(earlierRunId));
+                if (failedHistory) {
+                    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+                    const retry = await vi.waitFor(() => {
+                        expect(overlay.props.runHistory.failure).not.toBeNull();
+                        const card = overlay.findAllByType(SurfaceStateCard).find(card => card.props.kind === 'error');
+                        expect(card?.props.action?.onPress).toBeTypeOf('function');
+                        return card!.props.action!.onPress;
+                    });
+                    expect(screen.findByTestId('workflow-editor-step-io-test-step')?.props.disabled).toBe(true);
+                    expect(startRequests()).toHaveLength(0);
+                    rejectEarlierHistory = false;
+                    await act(async () => retry());
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${earlierRunId}`));
+                }
             }
             if (scenario === 'Last run inputs') {
                 const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
@@ -2770,6 +2789,8 @@ describe('editor workflow composer', () => {
         const phone = await open(390);
         expect(shown(phone)).toEqual({ list: true, canvas: false });
         if (host === 'seeded') {
+            const stepId = savedAgentDefinition().blocks[0]!.id;
+            await phone.pressByTestIdAsync(`${prefix}-step-${stepId}-open`);
             expect(phone.findByTestId(`${prefix}-step-io`)).not.toBeNull();
             await phone.pressByTestIdAsync(`${prefix}-step-io-close`);
             expect(shown(phone)).toEqual({ list: true, canvas: false });
@@ -2834,7 +2855,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('offers the Agent Reply only in Settings on a phone', async () => {
+    it('opens the Agent Result directly and from Settings on a phone', async () => {
         viewport.width = 390;
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
         await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({
@@ -2850,12 +2871,13 @@ describe('editor workflow composer', () => {
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
         await screen.pressByTestIdAsync('workflow-editor-step-prompt-open');
         const tabs = 'workflow-editor-step-io-tabs';
-        const result = 'workflow-editor-inspector-result-field-reportTitle';
+        const result = 'workflow-editor-step-io-output-result-field-reportTitle';
         await screen.pressByTestIdAsync(`${tabs}:step`);
         expect(screen.findHostByTestId('workflow-editor-step-io-step-replies')).toBeNull();
         await screen.pressByTestIdAsync(`${tabs}:output`);
         expect(screen.findByTestId('workflow-editor-step-io-output')).not.toBeNull();
-        expect(screen.findByTestId('workflow-editor-step-io-output-result-kind:fields')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-step-io-output-format:result');
+        expect(screen.findByTestId(result)).not.toBeNull();
 
         await screen.pressByTestIdAsync(`${tabs}:settings`);
         expect(screen.findByTestId(result)).toBeNull();

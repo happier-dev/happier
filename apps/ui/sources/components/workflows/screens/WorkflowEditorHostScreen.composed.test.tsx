@@ -4855,6 +4855,8 @@ describe('WorkflowEditorHostScreen composition', () => {
                 definition: createWorkflowDefinitionFixture({ defaults: {
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
                 } }) })); });
+            await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+            await pressConfirmation(true);
             expect(readBodyProps()!.draftStore.get().draftId).not.toBe(address.draftId);
         } else {
             await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', builtinId: 'builtin:plan-with-a-panel' }} />);
@@ -7317,6 +7319,10 @@ describe('WorkflowEditorHostScreen composition', () => {
             await serveMountedDraftActionHome();
             const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
             const original = readBodyProps()!.draftStore.get();
+            const owner = { kind: 'team', teamId: 'team-a' } as const;
+            const ownerField = readBodyProps()!.createOwnerField;
+            if (!React.isValidElement<{ onChange: (next: typeof owner) => void }>(ownerField)) throw new Error('Missing owner choice');
+            await act(async () => ownerField.props.onChange(owner));
             const { setStringAsync } = await import('expo-clipboard');
             await setStringAsync([
                 'kind: happier.workflow',
@@ -7331,13 +7337,12 @@ describe('WorkflowEditorHostScreen composition', () => {
                 '      document: { text: "Pasted from YAML", references: [], attachments: [] }',
             ].join('\n'));
             await act(async () => { await readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect(); });
-            await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
-            expect(readBodyProps()!.draftStore.get()).toBe(original);
-            await pressConfirmation(true);
             await vi.waitFor(async () => {
                 await act(async () => {});
                 expect(readBodyProps()!.draftStore.get().draftId).not.toBe(original.draftId);
             });
+            expect(readConfirmation()).toBeUndefined();
+            expect(readBodyProps()!.createOwnerField).toMatchObject({ props: { owner } });
             const pasted = readBodyProps()!.draftStore.get();
             expect(pasted.blocks).toEqual([expect.objectContaining({ kind: 'wait', id: 'pasted' })]);
             expect(readBodyProps()!.saveStatus?.kind).toBe('unsaved');
@@ -7440,9 +7445,8 @@ describe('WorkflowEditorHostScreen composition', () => {
             await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, definition }));
             try {
                 await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
-                await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
-                await pressConfirmation(true);
                 await waitForHomeGovernance(() => expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.settings.description).toBe(''));
+                expect(readConfirmation()).toBeUndefined();
             } finally {
                 await screen.unmount();
             }
@@ -7481,6 +7485,167 @@ describe('WorkflowEditorHostScreen composition', () => {
                 expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
                 expect(boundary.creates).toHaveLength(0);
                 expect(boundary.updates).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it('asks before opening a repair draft over edited work and keeps Undo on cancel', async () => {
+            await serveMountedDraftActionHome();
+            const definition = createWorkflowDefinitionFixture();
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+            const original = readBodyProps()!.draftStore.get();
+            await act(async () => readBodyProps()!.onChange({ ...original, name: 'Keep my work' }, 'Rename'));
+            const edited = readBodyProps()!.draftStore.get();
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, title: 'Repair',
+                definition: { ...definition, blocks: [definition.blocks[0], definition.blocks[0]] } }));
+            try {
+                await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                await waitForHomeGovernance(() => expect(readCustomModal('workflow-import-review-modal')).toBeDefined());
+                await screen.pressByTestIdAsync('workflow-import-open-repair');
+                await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+                await pressConfirmation(false);
+                expect(readBodyProps()!.draftStore.get()).toBe(edited);
+                await act(async () => readBodyProps()!.history!.undo());
+                expect(readBodyProps()!.draftStore.get()).toEqual(original);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it.each(['replace', 'cancel'] as const)('saves only the current draft’s schedule after import %s', async decision => {
+            const definition = createWorkflowDefinitionFixture({ defaults: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            } });
+            const boundary = await serveMountedDraftActionHome(definition);
+            setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+            const source = { kind: 'new' as const };
+            let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+            await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(),
+                name: 'Schedule owner', blocks: definition.blocks, defaults: definition.defaults }, 'Author Workflow'));
+            await act(async () => readBodyProps()!.onChangeProjectTarget?.({ machineId: 'machine-a', directory: '/repo' }));
+            await act(async () => readBodyProps()!.onChangeExecutionTarget?.('detached_run'));
+            const section = readBodyProps()!.triggersSection;
+            if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing personal triggers');
+            await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+                kind: 'add', clientId: 'personal', trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } },
+            })));
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, title: 'Imported',
+                definition }));
+            try {
+                await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+                await pressConfirmation(decision === 'replace');
+                const name = decision === 'replace' ? 'Imported' : 'Schedule owner';
+                await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get().name).toBe(name));
+                expect(readBodyProps()!.executionTarget).toBe(decision === 'replace' ? 'session' : 'detached_run');
+                await screen.unmount();
+                screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+                await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get().name).toBe(name));
+                await saveDirectlyFromUi();
+                expect(boundary.creates).toHaveLength(1);
+                expect(boundary.automationCreates).toHaveLength(decision === 'replace' ? 0 : 1);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it.each(['authored draft', 'previous import'] as const)('clears the schedule and Test Run from a %s when importing matching step ids', async origin => {
+            const serverIdentityId = 'srv_workflow-editor-import-test';
+            const definition = createWorkflowDefinitionFixture({
+                inputs: [{ name: 'topic', valueType: 'string', required: true }],
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            });
+            const boundary = await serveMountedDraftActionHome(definition, true, serverIdentityId);
+            runActionBoundary = await createExternalActionAccountHttpBoundary({
+                serverUrl: boundary.homes.home!.serverUrl, serverIdentityId, accountId: 'account-a',
+                machineId: 'machine-a', actionId: 'workflow.run.start', tokenEpoch: 0,
+                execute: async (raw, context) => runStartSpy(WorkflowRunStartRequestV1Schema.parse(raw), { externalActionTarget: context.target }),
+            });
+            setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+            const source = { kind: 'new' as const };
+            let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+            const { setStringAsync } = await import('expo-clipboard');
+            const paste = async (title: string, document: typeof definition, replace = false) => {
+                await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, title, definition: document }));
+                await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                if (replace) {
+                    await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+                    await pressConfirmation(true);
+                }
+                await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get().name).toBe(title));
+                expect(readConfirmation()).toBeUndefined();
+            };
+            try {
+                if (origin === 'previous import') {
+                    await paste('Before import', definition);
+                } else {
+                    await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(),
+                        name: 'Before import', blocks: definition.blocks, defaults: definition.defaults, inputs: definition.inputs }));
+                }
+                await act(async () => readBodyProps()!.onChangeProjectTarget?.({ machineId: 'machine-a', directory: '/repo' }));
+                const section = readBodyProps()!.triggersSection;
+                if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing personal triggers');
+                await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+                    kind: 'add', clientId: 'first-draft-schedule', trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } },
+                })));
+                await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
+                await settlePopoverLayout(screen);
+                await screen.pressByTestIdAsync('workflow-editor-test-run');
+                await vi.waitFor(() => expect(screen.findAllByType(WorkflowRunComposer)[0]?.props.inputs).toMatchObject([{ name: 'topic' }]));
+                await act(async () => invokeTestInstanceHandler(runComposerInput(screen), 'onChangeText', 'A’s input'));
+                await pressRunStart(screen);
+                await waitForHomeGovernance(() => expect(readBodyProps()?.testRunId).toBeTruthy());
+
+                const nextInput = { name: 'recipient', valueType: 'string', required: true } as const;
+                await paste('After import', { ...definition, inputs: [nextInput] }, true);
+                expect(readBodyProps()!.draftStore.get().inputs).toEqual([nextInput]);
+                expect(readBodyProps()?.testRunId).toBeNull();
+                expect(readBodyProps()?.testRunDefinition).toBeNull();
+
+                await screen.unmount();
+                screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+                await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get()).toMatchObject({
+                    name: 'After import', inputs: [nextInput],
+                }));
+                await saveDirectlyFromUi();
+                expect(boundary.creates).toHaveLength(1);
+                expect(boundary.automationCreates).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it('updates the definition created by the first Save after an import', async () => {
+            const boundary = await serveMountedDraftActionHome();
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+            const { setStringAsync } = await import('expo-clipboard');
+            const definition = createWorkflowDefinitionFixture({ defaults: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            } });
+            try {
+                await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, title: 'Imported to save', definition }));
+                await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get().name).toBe('Imported to save'));
+                expect(readConfirmation()).toBeUndefined();
+                await saveDirectlyFromUi();
+                expect(boundary.creates).toHaveLength(1);
+                expect(boundary.updates).toHaveLength(0);
+
+                const definitionId = boundary.creates[0]!.id;
+                await waitForHomeGovernance(() => expect(routerSpy.replace).toHaveBeenCalledWith(`/workflows/${encodeURIComponent(definitionId)}`));
+                await screen.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+                await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Edited after first Save' }));
+                await saveDirectlyFromUi();
+                expect(boundary.creates).toHaveLength(1);
+                expect(boundary.updates).toEqual([expect.objectContaining({ definitionId })]);
+                expect(readArtifactMutation(boundary.updates[0]).request.metadata.title).toBe('Edited after first Save');
+                expect(boundary.creates[0]!.bodyVersion).toBe(2);
+                expect(readBodyProps()!.saveStatus?.kind).toBe('saved');
             } finally {
                 await screen.unmount();
             }
@@ -7526,6 +7691,8 @@ describe('WorkflowEditorHostScreen composition', () => {
             workflowDocumentPicker.pick.mockResolvedValueOnce(JSON.stringify({ kind: 'happier.workflow', version: 1,
                 definition: createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }) }));
             await act(async () => readBodyProps()!.onImportJson?.());
+            await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+            await pressConfirmation(true);
             expect(readBodyProps()!.draftStore.get().draftId).not.toBe(original.draftId);
             expect(readBodyProps()!.saveStatus?.kind).toBe('unsaved');
             expect(screen.findByTestId('workflow-editor-save')).not.toBeNull();

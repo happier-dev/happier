@@ -60,6 +60,10 @@ function sameOutputBlock(left: Block | null, right: Block | null): boolean {
     readDeclaredResult(left) === readDeclaredResult(right);
 }
 
+function supportsAuthoredResult(block: Block | null | undefined): block is Extract<Block, { kind: 'step' | 'wait' | 'code' }> {
+  return block?.kind === 'step' || block?.kind === 'wait' || block?.kind === 'code';
+}
+
 function WorkflowStepIoResultEditor(props: Readonly<{
   draftStore: WorkflowEditorDraftStore;
   blockId: string;
@@ -69,7 +73,7 @@ function WorkflowStepIoResultEditor(props: Readonly<{
 }>): React.ReactElement | null {
   const draft = useWorkflowReferenceDraft(props.draftStore);
   const block = getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId);
-  if (block?.kind !== 'wait' && block?.kind !== 'code') return null;
+  if (!supportsAuthoredResult(block)) return null;
   return (
     <WorkflowResultFieldsEditor draft={draft} readDraft={props.draftStore.get} block={block}
       onChange={props.onChange} editable={props.editable} testIDPrefix={props.testIDPrefix} />
@@ -166,7 +170,7 @@ function renderOutputTable(value: JsonValue, testID: string): React.ReactElement
 
 /**
  * The Step I/O Output pane shows the workflow-report choice and the inspected occurrence's output.
- * The Wait and Code result editors also live here. A pin on this device
+ * The Agent, Wait and Code result editors also live here. A pin on this device
  * stands in for that occurrence and says so.
  */
 export function WorkflowStepIoOutputPane(
@@ -200,8 +204,7 @@ export function WorkflowStepIoOutputPane(
   const block = useWorkflowEditorSelector(props.draftStore,
     (draft) => getWorkflowDraftBlockIndex(draft).blocksById.get(props.blockId) ?? null,
     sameOutputBlock);
-  // An agent step's Reply is edited once, in Settings; Wait and Code keep their Result here.
-  const resultBlock = block?.kind === 'wait' || block?.kind === 'code' ? block : null;
+  const resultBlock = supportsAuthoredResult(block) ? block : null;
   const run = useWorkflowRunStepOutput({
     runId: props.format === 'result' && resultBlock !== null ? null : props.runId,
     definition: props.runDefinition,

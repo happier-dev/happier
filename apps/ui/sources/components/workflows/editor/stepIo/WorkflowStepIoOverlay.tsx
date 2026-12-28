@@ -251,7 +251,7 @@ export function WorkflowStepIoOverlay(
   );
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
   const sourceUnresolved = props.runId !== null && previousSource == null && !cut
-    && (selectedDetail === null || (!invocationId && props.runHistory.pending));
+    && (selectedDetail === null || (!invocationId && (props.runHistory.pending || props.runHistory.failure !== null)));
   const testStepBusy = props.testStepPending === true || (sourceUnresolved && props.runHistory.failure === null);
   const livePins = useWorkflowPinnedOutputs(
     props.pinScope?.scope ?? null,

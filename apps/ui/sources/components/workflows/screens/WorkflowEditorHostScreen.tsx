@@ -413,6 +413,8 @@ function WorkflowStarterRoute(props: React.ComponentProps<typeof WorkflowEditorH
     return <WorkflowEditorHostScreenReady source={props.source} accountLifetime={props.accountLifetime} starterExample={current.result.example} />;
 }
 
+const WORKFLOW_IMPORT_DRAFT_ID_PREFIX = 'workflow-import:';
+
 function WorkflowEditorHostScreenReady(props: Readonly<{
     source: WorkflowEditorSource;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -441,7 +443,18 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const accountScopeKey = activeAccountScope === null
         ? null
         : serverAccountScopeKeySuffix(activeAccountScope);
-    const unsavedSourceKey = JSON.stringify([workflowEditorSourceKey(props.source), destinationInstanceKey]);
+    const routeSourceKey = workflowEditorSourceKey(props.source);
+    const unsavedSourceKey = JSON.stringify([routeSourceKey, destinationInstanceKey]);
+    const sourceScopeKey = JSON.stringify([unsavedSourceKey, accountScopeKey]);
+    const [importedSource, setImportedSource] = React.useState<Readonly<{
+        key: string;
+        source: Extract<WorkflowEditorSource, { kind: 'new' }>;
+    }> | null>(null);
+    const activeImport = importedSource?.key === sourceScopeKey ? importedSource.source : null;
+    if (importedSource !== null && activeImport === null) setImportedSource(null);
+    const source = activeImport ?? props.source;
+    const newSource = source.kind === 'new' ? source : null;
+    const authoringRouteKey = workflowEditorSourceKey(source);
     // A new document that Save created is that saved definition from then on, before any route promotion.
     const [createdDefinition, setCreatedDefinition] = React.useState<Readonly<{ sourceKey: string; definitionId: string }> | null>(null);
     const createdDefinitionId = props.source.kind !== 'saved' && createdDefinition?.sourceKey === unsavedSourceKey
@@ -463,9 +476,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setTriggerRecoveryIssue(null);
         return persistDeviceDraft(null);
     });
-    const runNow = useWorkflowRunNowController(accountLifetime,
-        props.source.kind === 'saved' || destinationInstanceKey !== null
-            ? `editor:${destinationInstanceKey ?? ''}:${workflowEditorSourceKey(props.source)}` : undefined);
     const agentSeedId = props.source.kind === 'saved' ? props.source.agentRevisionSeedId ?? null : null;
     const [agentSeedState, setAgentSeedState] = React.useState(() => ({
         id: agentSeedId, seed: agentSeedId === null ? null : readWorkflowAgentRevision(agentSeedId),
@@ -487,9 +497,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [savedByAgent, setSavedByAgent] = React.useState(false);
     const observedAgentRevisionRef = React.useRef<string | null>(null);
 
-    const reviewedRunSeedId = props.source.kind === 'new'
-        ? props.source.reviewedRunSeedId ?? null
-        : null;
+    const reviewedRunSeedId = newSource?.reviewedRunSeedId ?? null;
     // Render can be replayed before commit. Read non-destructively and retain
     // only the seed for this logical source; the committed editor consumes it.
     const reviewedRunSeedState = useWorkflowEditorDraftSeed(reviewedRunSeedId, readWorkflowReviewedRunSeed, props.accountLifetime);
@@ -524,22 +532,26 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
      */
     // All unsaved handoffs are render-safe and retained only for their original
     // Account lifetime; the committed editor consumes their route handles.
-    const newSessionDraftSeedId = props.source.kind === 'new' ? props.source.newSessionDraftSeedId ?? null : null;
-    const newSessionSeedState = useWorkflowEditorDraftSeed(newSessionDraftSeedId, readNewSessionAutomationHandoffSeed, props.accountLifetime);
-    const newSessionSeed = newSessionSeedState.seed;
-    const triggerWorkflowSeedId = props.source.kind === 'new' ? props.source.triggerWorkflowSeedId ?? null : null;
-    const triggerSeedState = useWorkflowEditorDraftSeed(triggerWorkflowSeedId, readTriggerWorkflowSeed, props.accountLifetime);
-    const triggerSeed = triggerSeedState.seed;
-    const definitionDraftSeedId = props.source.kind === 'new' ? props.source.definitionDraftSeedId ?? null : null;
-    const definitionDraftSeedState = useWorkflowEditorDraftSeed(definitionDraftSeedId, readWorkflowDefinitionDraftSeed, props.accountLifetime);
-    const definitionDraftSeed = definitionDraftSeedState.seed;
+    const newSessionSeedState = useWorkflowEditorDraftSeed(newSource?.newSessionDraftSeedId ?? null, readNewSessionAutomationHandoffSeed, props.accountLifetime);
+    const triggerSeedState = useWorkflowEditorDraftSeed(newSource?.triggerWorkflowSeedId ?? null, readTriggerWorkflowSeed, props.accountLifetime);
+    const definitionDraftSeedState = useWorkflowEditorDraftSeed(newSource?.definitionDraftSeedId ?? null, readWorkflowDefinitionDraftSeed, props.accountLifetime);
+    const { seed: newSessionSeed } = newSessionSeedState;
+    const { seed: triggerSeed } = triggerSeedState;
+    const { seed: definitionDraftSeed } = definitionDraftSeedState;
     const onStoreCopySaved = definitionDraftSeed?.onStoreCopySaved;
-    const privateDraftSeedUnavailable = [reviewedRunSeedState, definitionDraftSeedState, newSessionSeedState, triggerSeedState]
-        .some(({ id, seed }) => id !== null && seed === null);
-    const newCatalogSource = props.source.kind === 'new' ? props.source : null;
-    const catalogExample = props.starterExample;
-    const catalogSeed = catalogExample ?? (newCatalogSource !== null
-        ? getBuiltinWorkflowCatalogV1().find((entry) => entry.id === newCatalogSource.builtinId) : undefined);
+    const privateSeeds = [reviewedRunSeedState, definitionDraftSeedState, newSessionSeedState, triggerSeedState];
+    const privateDraftSeedUnavailable = privateSeeds.some(({ id, seed }) => id !== null && seed === null);
+    const catalogExample = activeImport === null ? props.starterExample : undefined;
+    const catalogSeed = catalogExample ?? (newSource?.builtinId === undefined ? undefined
+        : getBuiltinWorkflowCatalogV1().find((entry) => entry.id === newSource.builtinId));
+
+    // The device snapshot preserves an import's document identity across reopen.
+    const recoveredDraftId = deviceDraft.recovered?.snapshot.draft.draftId;
+    const importedDraft = activeImport === null ? undefined : definitionDraftSeed?.draft;
+    const runSourceKey = importedDraft?.draftId
+        ?? (recoveredDraftId?.startsWith(WORKFLOW_IMPORT_DRAFT_ID_PREFIX) ? recoveredDraftId : undefined);
+    const runNow = useWorkflowRunNowController(accountLifetime, source.kind === 'saved' || destinationInstanceKey !== null
+        ? `editor:${destinationInstanceKey ?? ''}:${source.kind === 'saved' ? routeSourceKey : runSourceKey ?? routeSourceKey}` : runSourceKey);
     // The trigger still to point at this workflow once it is saved; cleared when that write lands.
     const pendingRetargetRef = React.useRef(triggerSeed?.retarget ?? null);
     const [retargetFailed, setRetargetFailed] = React.useState(false);
@@ -572,7 +584,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
      * whole screen. Readers here subscribe to the facts they decide on; handlers read it when called.
      */
     const [draftStore] = React.useState(() => createWorkflowEditorReadable<WorkflowEditorDraft | null>(
-        props.source.kind === 'saved' ? null : createDraftForSource(reviewedRunSeed),
+        source.kind === 'saved' ? null : createDraftForSource(reviewedRunSeed),
     ));
     /** The accepted snapshot every Save, Action and history entry reads; its draft follows the store. */
     const snapshotRef = React.useRef<WorkflowEditorSnapshot | null>(null);
@@ -605,7 +617,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [contentScopeKey, setContentScopeKey] = React.useState<string | null>(
         props.source.kind === 'saved' ? null : accountScopeKey,
     );
-    const teamCreation = props.source.kind === 'new' ? props.source.teamCreation : undefined;
+    const teamCreation = newSource?.teamCreation;
     const initialCreateOwner: ArtifactTeamOwner | undefined = teamCreation ? { kind: 'team', teamId: teamCreation.teamId } : undefined;
     const [createOwner, setCreateOwner] = React.useState(initialCreateOwner);
     const [saved, setSaved] = React.useState<SavedRevision | null>(null);
@@ -646,11 +658,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // this route's accepted draft or its pending personal-memory Save.
     const editableDefinitionId = saved?.definitionId ?? (props.source.kind === 'saved' ? props.source.definitionId : null);
     const routeAgentSourceIsCurrent = props.source.kind === 'saved' && props.source.definitionId === editableDefinitionId;
-    const sourceKind = props.source.kind;
+    const sourceKind = source.kind;
     const sourceDefinitionId = props.source.kind === 'saved' ? props.source.definitionId : null;
-    const privateSeedWithdrawn = reviewedRunSeedState.retired || definitionDraftSeedState.retired
-        || newSessionSeedState.retired || triggerSeedState.retired;
-    const requestedInitializationKey = `${workflowEditorSourceKey(props.source)}\u0000${accountScopeKey ?? ''}\u0000${privateSeedWithdrawn ? 'withdrawn' : ''}`;
+    const privateSeedWithdrawn = privateSeeds.some(({ retired }) => retired);
+    const requestedInitializationKey = `${authoringRouteKey}\u0000${accountScopeKey ?? ''}\u0000${privateSeedWithdrawn ? 'withdrawn' : ''}`;
     const [initializedKey, setInitializedKey] = React.useState(requestedInitializationKey);
     // The first Save assigns an Artifact identity to this exact accepted draft.
     // Its URL promotion is not a new document or Account initialization boundary.
@@ -863,11 +874,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         sourceGenerationRef.current += 1;
         setInitializedKey(initializationKey);
         setCreatedDefinition(null);
-        setCreateOwner(initialCreateOwner);
+        // An import replaces the document, not where the person chose to save it.
+        if (activeImport === null) setCreateOwner(initialCreateOwner);
         pendingRetargetRef.current = withdrawn ? null : triggerSeed?.retarget ?? null;
         setRetargetFailed(false);
         stageDraftDuringRender(next);
-        initialDraftBaselineRef.current = next;
+        initialDraftBaselineRef.current = activeImport === null ? next : null;
         savedDraftRef.current = null;
         setSaved(null);
         checkedStoreCopyOpenRef.current = null;
@@ -910,7 +922,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const nextExecutionTarget = withdrawn ? 'session' : definitionDraftSeed?.executionTarget ?? nextReviewedRunSeed?.executionTarget.kind ?? 'session';
         setExecutionTarget(nextExecutionTarget);
         savedExecutionTargetRef.current = nextExecutionTarget;
-        setHandledRecoveryKey(null);
+        setHandledRecoveryKey(activeImport === null ? null : deviceDraft.key);
         deviceDraftBasisRef.current = null;
         setWarnPrivateRecovery(false);
         setTriggerRecoveryIssue(null);
@@ -926,6 +938,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const seededProjectTarget = withdrawn ? null : definitionDraftSeed?.project ?? rememberedProject ?? nextReviewedRunSeed?.project ?? newSessionProject ?? starterProject;
         const nextProjectTarget = seededProjectTarget && nextReviewInputSeed.directory !== undefined
             ? withWorkflowRunDirectory(seededProjectTarget, nextReviewInputSeed.directory, projectDirectoryContext) : seededProjectTarget;
+        setRunPool(null);
         setProjectTargetState(nextProjectTarget);
         savedProjectTargetRef.current = nextProjectTarget;
         authoredProjectTargetRef.current = false;
@@ -1115,6 +1128,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             destinationInstance?.navigation?.persistDraftPreview?.();
         }
     });
+    React.useLayoutEffect(() => {
+        const snapshot = snapshotRef.current;
+        if (snapshot && importedDraft && snapshot.draft === importedDraft) persistSnapshot(snapshot);
+    }, [importedDraft, persistSnapshot]);
     // Each trigger a Save writes is this editor's own: a later one that fails leaves only the rest unsaved.
     React.useLayoutEffect(() => {
         if (triggers.acceptedRevision === undefined || snapshotRef.current === null) return;
@@ -1209,14 +1226,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
      * moves with it and the editor does not report itself dirty.
      */
     const contextualAgentTarget = authoringHost.authoringFacts.contextualDefaultAgentTarget ?? null;
-    const isBlankNewDraftSource = props.source.kind === 'new'
-        && props.source.reviewedRunSeedId === undefined
-        && props.source.definitionDraftSeedId === undefined
-        && props.source.newSessionDraftSeedId === undefined
-        && props.source.triggerWorkflowSeedId === undefined
-        && props.source.exampleKey === undefined
-        && props.source.builtinId === undefined
-        && props.source.requestImport !== true;
+    const isBlankNewDraftSource = newSource !== null
+        && newSource.reviewedRunSeedId === undefined
+        && newSource.definitionDraftSeedId === undefined
+        && newSource.newSessionDraftSeedId === undefined
+        && newSource.triggerWorkflowSeedId === undefined
+        && newSource.exampleKey === undefined
+        && newSource.builtinId === undefined
+        && newSource.requestImport !== true;
     const draftIsPristine = useWorkflowEditorSelector(draftStore, (value) => value !== null && value === initialDraftBaselineRef.current);
     React.useEffect(() => {
         if (seededContextualAgentRef.current) return;
@@ -2034,7 +2051,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const initialPromptFocusConsumedRef = React.useRef(false);
     React.useEffect(() => {
         if (Platform.OS === 'web' || isPhone || initialPromptFocusConsumedRef.current) return;
-        if (props.source.kind !== 'new' || reviewedRunSeed !== null || props.source.requestImport === true) return;
+        if (newSource === null || activeImport !== null || reviewedRunSeed !== null || newSource.requestImport === true) return;
         const draft = draftStore.get();
         if (draft === null) return;
         const first = draft.blocks[0];
@@ -2043,37 +2060,45 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (commands === null) return;
         initialPromptFocusConsumedRef.current = true;
         commands.focusPrompt(first.id);
-    }, [draftId, draftStore, isPhone, props.source, reviewedRunSeed]);
+    }, [activeImport, draftId, draftStore, isPhone, newSource, reviewedRunSeed]);
+
+    const triggersEdited = triggers.isEdited();
+    const readDraftDirty = useEventCallback((documentDraft: WorkflowEditorDraft | null, documentDescription: string) => documentDraft !== null
+        && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null
+            || saveFailure !== undefined || (canEditDefinition && (definitionHasChanges(documentDraft) || documentDescription !== savedDescriptionRef.current || retargetFailed))
+            || (canManagePersonalTriggers && (triggersEdited || triggerRecoveryIssue !== null))));
 
     // A picked file and a pasted document open through the one import flow (Plan D UD3): the same codec,
     // the same typed failures, and a repair draft only for canonical issues.
     const openImportedWorkflowSource = React.useCallback(async (source: string, draft: WorkflowEditorDraft,
-        sourceIsCurrent: () => boolean, options?: Readonly<{ confirmReplacement: boolean; pasted?: boolean }>) => {
+        sourceIsCurrent: () => boolean, options?: Readonly<{ pasted?: boolean }>) => {
         const failedTitle = t(options?.pasted ? 'workflows.interchange.importFailedPastedTitle' : 'workflows.interchange.importFailedTitle');
-        const openReviewDraft = (review: WorkflowEditorDraft, importedDescription?: string) => {
+        const openReviewDraft = async (review: WorkflowEditorDraft, importedDescription?: string) => {
             if (!sourceIsCurrent()) return;
+            if (sourceKind === 'new' && draftStore.get() !== draft) return;
+            if (sourceKind === 'new' && readDraftDirty(draft, snapshotRef.current?.description ?? '')) {
+                const replace = await Modal.confirm(t('workflows.interchange.replaceDraft'), t('workflows.interchange.replaceDraftBody'), {
+                    confirmText: t('workflows.interchange.replaceDraft'), cancelText: t('common.cancel'),
+                });
+                if (!replace || !sourceIsCurrent() || draftStore.get() !== draft) return;
+            }
+            if (!accountLifetime?.isCurrent()) return;
+            const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
+                name: review.name, draft: review, description: importedDescription ?? '',
+            }, accountLifetime);
             if (sourceKind === 'saved') {
-                if (!accountLifetime?.isCurrent()) return;
-                const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
-                    name: review.name, draft: review, description: importedDescription ?? '',
-                }, accountLifetime);
                 router.pushRetainingCurrent({ pathname: '/workflows/new', params: {
                     definitionDraftSeedId, serverId: accountLifetime.scope.serverId,
                 } } as never);
                 return;
             }
-            if (options?.confirmReplacement && draftStore.get() !== draft) return;
-            savedDraftRef.current = null;
-            setSaved(null);
-            setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
-            setDescription(importedDescription ?? '');
-            const current = snapshotRef.current;
-            if (current !== null) persistSnapshot({ ...current, draft: review, description: importedDescription ?? '' });
-            setDraft(review);
+            setImportedSource({ key: sourceScopeKey, source: {
+                kind: 'new', teamCreation, definitionDraftSeedId,
+            } });
         };
         let imported: WorkflowImportResult;
         try {
-            imported = await importWorkflowDocumentViaAction({ source, currentDraft: draft, draftId: randomUUID() });
+            imported = await importWorkflowDocumentViaAction({ source, currentDraft: draft, draftId: `${WORKFLOW_IMPORT_DRAFT_ID_PREFIX}${randomUUID()}` });
         } catch (error) {
             // The import Action's own refusal (a Machine or Home it could not reach) passes through as its typed cause,
             // never as "not a Happier workflow".
@@ -2096,7 +2121,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 props: {
                     issues: imported.issues,
                     ...(imported.repairDraft === undefined ? {} : { repairDraft: imported.repairDraft }),
-                    onOpenRepair: (review: WorkflowEditorDraft) => openReviewDraft(review, imported.description),
+                    onOpenRepair: (review: WorkflowEditorDraft) => { void openReviewDraft(review, imported.description); },
                 },
                 closeOnBackdrop: true,
                 chrome: {
@@ -2109,15 +2134,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             });
             return;
         }
-        if (options?.confirmReplacement && sourceKind !== 'saved') {
-            if (draftStore.get() !== draft) return;
-            const replace = await Modal.confirm(t('workflows.interchange.replaceDraft'), t('workflows.interchange.replaceDraftBody'), {
-                confirmText: t('workflows.interchange.replaceDraft'), cancelText: t('common.cancel'),
-            });
-            if (!replace) return;
-        }
-        openReviewDraft(imported.draft, imported.description);
-    }, [accountLifetime, draftStore, persistSnapshot, router, sourceKind]);
+        await openReviewDraft(imported.draft, imported.description);
+    }, [accountLifetime, draftStore, readDraftDirty, router, sourceKind, sourceScopeKey, teamCreation]);
 
     const handleImportJson = React.useCallback(() => {
         const draft = draftStore.get();
@@ -2143,7 +2161,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         })();
     }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
 
-    const openWorkflowText = React.useCallback((read: () => Promise<string | null>, options?: Readonly<{ confirmReplacement: boolean; pasted?: boolean }>) => {
+    const openWorkflowText = React.useCallback((read: () => Promise<string | null>, options?: Readonly<{ pasted?: boolean }>) => {
         const draft = draftStore.get();
         if (!canEditDefinition || draft === null) return;
         const sourceIsCurrent = captureSourceGeneration();
@@ -2153,7 +2171,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             await openImportedWorkflowSource(text, draft, sourceIsCurrent, options);
         })();
     }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
-    const handlePasteWorkflow = React.useCallback(() => openWorkflowText(getClipboardStringSafe, { confirmReplacement: true, pasted: true }), [openWorkflowText]);
+    const handlePasteWorkflow = React.useCallback(() => openWorkflowText(getClipboardStringSafe, { pasted: true }), [openWorkflowText]);
 
     const writeClipboard = useClipboardWrite();
     const handleCopyDocument = React.useCallback((format: 'yaml' | 'json') => {
@@ -2199,11 +2217,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         requests: actionFieldRequests.requests,
     });
 
-    const triggersEdited = triggers.isEdited();
-    const readDraftDirty = (documentDraft: WorkflowEditorDraft | null, documentDescription: string) => documentDraft !== null
-        && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null
-            || saveFailure !== undefined || (canEditDefinition && (definitionHasChanges(documentDraft) || documentDescription !== savedDescriptionRef.current || retargetFailed))
-            || (canManagePersonalTriggers && (triggersEdited || triggerRecoveryIssue !== null)));
     const hasDraft = useWorkflowEditorSelector(draftStore, readHasDraft);
     const routeDraftDirty = hasDraft
         && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null || saveFailure !== undefined
@@ -3072,11 +3085,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyRefusal, storeCopyUpdatePending]);
 
     React.useEffect(() => {
-        if (props.source.kind !== 'new' || props.source.requestImport !== true || importRequestedRef.current) return;
+        if (newSource?.requestImport !== true || importRequestedRef.current) return;
         importRequestedRef.current = true;
-        if (props.source.importFromLink === true) openWorkflowText(async () => takeWorkflowImportLink());
+        if (newSource.importFromLink === true) openWorkflowText(async () => takeWorkflowImportLink());
         else handleImportJson();
-    }, [handleImportJson, openWorkflowText, props.source]);
+    }, [handleImportJson, newSource, openWorkflowText]);
 
     const onTriggerEditSeedApplied = useEventCallback<Parameters<NonNullable<React.ComponentProps<typeof WorkflowTriggerSection>['onEditSeedApplied']>>, void>((trigger, seed) => {
         const current = snapshotRef.current;
@@ -3353,9 +3366,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // A reviewed copy is single-use. Returning here through history must say the
     // copy is gone rather than silently presenting an empty draft as if it were
     // the Run the person asked to review.
-    if (props.source.kind === 'new'
-        && props.source.reviewedRunSeedId !== undefined
-        && reviewedRunSeed === null && deviceDraft.recovered === null) {
+    if (reviewedRunSeedId !== null && reviewedRunSeed === null && deviceDraft.recovered === null) {
         return <WorkflowMissingDefinitionState testID="workflow-editor-reviewed-run-missing" />;
     }
     if (recoveryPending || draftId === null || !accessResolved || contentScopeKey !== accountScopeKey) {
@@ -3442,7 +3453,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 draftStore={bodyDraftStore}
                 onBack={draftNavigation.requestBack}
                 onBlockRemoved={onBlockRemoved}
-                focusNameOnMount={newCatalogSource !== null && (catalogSeed !== undefined || newCatalogSource.exampleKey !== undefined)}
+                focusNameOnMount={newSource !== null && (catalogSeed !== undefined || newSource.exampleKey !== undefined)}
                 documentPresentation={documentPresentation}
                 {...(!canEditDefinition || saved === null || !detailsPaneAvailable ? {} : { onEditWithAgent: editWithAgent })}
                 debugRun={debugRun}

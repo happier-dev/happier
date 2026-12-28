@@ -62,7 +62,6 @@ import { WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowGroupSentence, formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { WorkflowLoopOptions } from './WorkflowLoopEditor';
-import { WorkflowResultFieldsEditor } from './WorkflowResultFieldsEditor';
 import { formatWorkflowTimeLimit } from './WorkflowNumberField';
 import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
@@ -106,7 +105,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
  * copy of the draft.
  */
 
-type OptionsPage = 'main' | 'condition' | 'reply';
+type OptionsPage = 'main' | 'condition';
 
 const BOTTOM_EDGE = { bottom: true } as const;
 
@@ -212,7 +211,6 @@ function blockTitle(block: WorkflowBlock): string {
 
 function subPageTitle(page: OptionsPage): string | null {
     if (page === 'condition') return t('workflows.condition.whenTitle');
-    if (page === 'reply') return t('workflows.run.stepIo.reply');
     return null;
 }
 
@@ -342,13 +340,7 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
                         />
                     </SectionContentRow>
                 </ItemGroup>
-            ) : (
-                page === 'reply' && block.kind === 'step' ? (
-                    <WorkflowResultFieldsEditor draft={draft} block={block} onChange={onChange}
-                        {...(props.readDraft === undefined ? {} : { readDraft: props.readDraft })}
-                        editable={props.documentEditable !== false} testIDPrefix={testIDPrefix} />
-                ) : <MainPage {...props} onOpenPage={setPage} />
-            )}
+            ) : <MainPage {...props} onOpenPage={setPage} />}
         </WorkflowSettingsFrame>
     );
 }
@@ -889,7 +881,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         <View style={styles.fieldStackPane}>
                             <StepOptionRow trackKey="reply" label={t('workflows.run.stepIo.reply')}>
                                 <StepOptionPushValue label={t('workflows.run.stepIo.reply')} value={formatWorkflowStepReplySummary(step)}
-                                    onPress={() => props.onOpenPage('reply')} testID={`${testIDPrefix}-replies`} />
+                                    onPress={props.onShowResult} testID={`${testIDPrefix}-replies`} />
                             </StepOptionRow>
                         </View>
                     </BareSectionContent>

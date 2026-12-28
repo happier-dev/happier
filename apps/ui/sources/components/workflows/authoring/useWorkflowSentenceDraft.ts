@@ -28,6 +28,7 @@ import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflow
 import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
 import { enrollWorkflowNativeTriggers, isPendingWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
 import { formatTriggerSetSentence, type TriggerSummaryContext, type TriggerSummarySource } from '../triggers/formatTriggerSummary';
+import type { WorkflowEditorSnapshot } from '../screens/useWorkflowDeviceDraft';
 import { prepareWorkflowSentenceEditorEntry, type WorkflowSentenceEditorIntent } from './workflowSentenceAuthoring';
 
 export type WorkflowSentenceDraft = Readonly<{
@@ -42,6 +43,7 @@ export type WorkflowSentenceDraft = Readonly<{
     project: WorkflowTriggerProjectV1 | null;
     changeProject: (project: WorkflowTriggerProjectV1) => void;
     triggers: WorkflowTriggerEditing;
+    changeTriggerDraft: (next: WorkflowTriggerEditing['draft'], update?: Parameters<WorkflowTriggerEditing['updateIncomplete']>[0]) => void;
     history: WorkflowEditorHistoryControls;
     save: (caller?: WorkflowActionCallerContext) => Promise<WorkflowDraftMutationResultV1>;
     saveFromUi: () => Promise<void>;
@@ -55,9 +57,9 @@ export type WorkflowSentenceDraft = Readonly<{
 }>;
 
 type SentenceSettings = Readonly<{ description: string; executionTarget: 'session' | 'detached_run' }>;
-type SentenceSnapshot = SentenceSettings & Readonly<{
-    draft: WorkflowEditorDraft; projectTarget: WorkflowTriggerProjectV1 | null;
-    triggers: WorkflowTriggerSnapshot; nameEdited: boolean;
+type SentenceSnapshot = SentenceSettings & Pick<WorkflowEditorSnapshot, 'draft' | 'triggers' | 'incompleteTriggers'> & Readonly<{
+    projectTarget: WorkflowTriggerProjectV1 | null;
+    nameEdited: boolean;
 }>;
 
 function withSentenceName(draft: WorkflowEditorDraft, triggers: readonly TriggerSummarySource[], context?: TriggerSummaryContext): WorkflowEditorDraft {
@@ -122,12 +124,18 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         setSettings(settingsRef.current);
         source.store.set(snapshot.draft);
     };
+    const restoreIncomplete = (incomplete: WorkflowTriggerEditing['incomplete']) => {
+        incompleteRef.current = incomplete;
+        triggers.updateIncomplete(() => incomplete);
+    };
     const history = useWorkflowEditorHistory<SentenceSnapshot>(source.store.get().draftId, snapshot => {
         triggers.restoreSnapshot(snapshot.triggers);
+        restoreIncomplete(snapshot.incompleteTriggers);
         applySnapshot(snapshot);
     });
     const readSnapshot = (): SentenceSnapshot => ({ ...settingsRef.current, projectTarget: projectRef.current,
-        draft: source.store.get(), triggers: triggers.captureSnapshot(), nameEdited: nameEdited.current });
+        draft: source.store.get(), triggers: triggers.captureSnapshot(), incompleteTriggers: incompleteRef.current,
+        nameEdited: nameEdited.current });
     const nameForTriggers = React.useCallback((draft: WorkflowEditorDraft, snapshot: WorkflowTriggerSnapshot) => withSentenceName(draft,
         snapshot.rows.flatMap(row => row.trigger === null ? [] : [row.trigger]),
         { machineId: projectRef.current?.machineId, serverId: source.lifetime?.scope.serverId }), [source]);
@@ -154,7 +162,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         const isCurrent = () => mounted.current && lifetime?.isCurrent() === true;
         if (!isCurrent() || lifetime === null) return { status: 'unavailable' };
         if (savingRef.current) return { status: 'refused', reason: 'save_pending' };
-        const incomplete = triggers.incomplete;
+        const incomplete = incompleteRef.current;
         if (triggers.hasExpiredOnceTime() || Object.keys(incomplete.edits).length > 0 || incomplete.pending.some(row => !isPendingWorkflowNativeTrigger(row))) {
             setFailed(t('workflows.save.failedBody'));
             return { status: 'refused', reason: 'invalid_workflow' };
@@ -278,7 +286,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                 blockLabels: walkWorkflowBlocks(current.draft.blocks).map(block => ({ id: block.id, label: workflowBlockReferenceLabel(block) })),
                 settings: { description: current.description, projectTarget: current.projectTarget, executionTarget: current.executionTarget,
                     triggers: projectNativeJsonValueForTransport(current.triggers) },
-                incompleteTriggers: projectWorkflowDraftIncompleteTriggers(triggers.incomplete), validationIssues: validation.issues,
+                incompleteTriggers: projectWorkflowDraftIncompleteTriggers(current.incompleteTriggers), validationIssues: validation.issues,
                 dirty: !workflowEditorSnapshotsEqual(current.draft, baseline.current.draft)
                     || current.description !== baseline.current.description
                     || !pluginJsonValuesEqual(current.projectTarget, savedProjectRef.current)
@@ -350,12 +358,15 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
             return { status: history.getRevision() === revision ? 'unchanged' : 'applied', draftRevision: history.getRevision() };
         },
     };
-    const changeTriggerDraft = (next: WorkflowTriggerEditing['draft']) => {
+    const changeTriggerDraft: WorkflowSentenceDraft['changeTriggerDraft'] = (next, update) => {
         const before = readSnapshot();
         const snapshot = triggers.captureSnapshot(next);
-        const after = { ...before, triggers: snapshot, draft: before.nameEdited ? before.draft : nameForTriggers(before.draft, snapshot) };
+        const after = { ...before, triggers: snapshot,
+            incompleteTriggers: update?.(before.incompleteTriggers) ?? before.incompleteTriggers,
+            draft: before.nameEdited ? before.draft : nameForTriggers(before.draft, snapshot) };
         if (history.record(before, after, t('workflows.editor.history.edited'))) {
             triggers.setDraft(next);
+            if (update !== undefined) restoreIncomplete(after.incompleteTriggers);
             source.store.set(after.draft);
         }
     };
@@ -379,7 +390,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                 projectRef.current = next;
                 setProject(next);
             }
-        }, triggers: { ...triggers, setDraft: changeTriggerDraft }, history: history.controls, save, saveFromUi, discardFromUi, draftActions,
+        }, triggers: { ...triggers, setDraft: changeTriggerDraft,
+            updateIncomplete: update => changeTriggerDraft(triggers.readDraft(), update) }, changeTriggerDraft, history: history.controls, save, saveFromUi, discardFromUi, draftActions,
         saving, failed: typeof failed === 'string' ? failed : failed?.message ?? null, recovery, saved,
         openInEditor: () => {
             if (source.lifetime === null) return null;
@@ -388,6 +400,6 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
             return prepareWorkflowSentenceEditorEntry({ ...seed, ...(projectRef.current === null && source.intent.project !== null ? {} : { project: projectRef.current }),
                 ...(triggers.lifetimeSession === undefined ? {} : { lifetimeSession: triggers.lifetimeSession }),
                 ...settingsRef.current, name: source.store.get().name }, source.lifetime, { draft: source.store.get(),
-                triggers: triggers.captureSnapshot(), incompleteTriggers: triggers.incomplete });
+                triggers: triggers.captureSnapshot(), incompleteTriggers: incompleteRef.current });
         } };
 }

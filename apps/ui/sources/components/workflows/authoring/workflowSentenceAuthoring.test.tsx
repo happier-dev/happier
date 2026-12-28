@@ -281,6 +281,86 @@ it('authors the mounted sentence through Actions without upgrading a refused tri
     expect(hook.getCurrent().triggers.dirty).toBe(true);
 });
 
+it('undoes and redoes each Quick Sentence Decision filter as one authored row', async () => {
+    const home = await sourceHome();
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+    const { buildTriggerDefinition } = await import('../triggers/sessionTriggerForm');
+    const decision = buildTriggerDefinition({ when: { kind: 'needsYou' }, enabled: true, sessionId: null });
+    if (decision === null) throw new Error('Expected an attention trigger');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'Decision notice', trigger: decision, step: message, project: { machineId: 'machine-a', directory: '/repo' } }}
+            accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const section = () => screen.findAllByType(WorkflowTriggerSection)[0]!;
+            const key = `new:${section().props.draft.adds[0]!.clientId}`;
+            await screen.pressByTestIdAsync(`workflow-builder-sentence-trigger:${key}-detail`);
+            await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
+            await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+            await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
+            await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/launchProfileId');
+            async function changeValue(value: string) {
+                const input = screen.findByTestId('automation-event-filter-clause-draft-0-value')
+                    ?? screen.findByTestId('automation-event-filter-clause-persisted-1-value');
+                if (!input) throw new Error('Expected the Decision filter value');
+                await act(async () => input.props.onChangeText(value));
+            }
+            const expectIncomplete = () => {
+                expect(section().props.draft.adds).toHaveLength(0);
+                expect(section().props.incomplete?.state.pending).toEqual([
+                    expect.objectContaining({ when: expect.objectContaining({ kind: 'needsYou', filterInvalid: true }) }),
+                ]);
+            };
+            const expectConfigured = () => {
+                expect(section().props.incomplete?.state.pending).toHaveLength(0);
+                expect(section().props.draft.adds.map(row => row.trigger)).toEqual([
+                    expect.objectContaining({ filter: expect.objectContaining({ all: [
+                        expect.objectContaining({ field: '/attentionKind', value: 'decision' }),
+                        expect.objectContaining({ field: '/launchProfileId', value: 'review-profile' }),
+                    ] }) }),
+                ]);
+            };
+            const executor = createDefaultActionExecutor();
+            const ctx = { surface: 'ui', authority: 'present_user' } as const;
+            const scope = home.lifetime.scope;
+            const { WorkflowDraftGetResultV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
+            const mounted = await executor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftGet, { scope }, ctx);
+            if (!mounted.ok) throw new Error('Expected the mounted Sentence draft');
+            const result = WorkflowDraftGetResultV1Schema.parse(mounted.result);
+            if (result.status !== 'available' || result.drafts.length !== 1) throw new Error('Expected one mounted draft');
+            const address = { scope, draftId: result.drafts[0]!.draftId };
+            const history = async (id: typeof WORKFLOW_AUTHORING_ACTION_ID.draftUndo | typeof WORKFLOW_AUTHORING_ACTION_ID.draftRedo) => {
+                await act(async () => {
+                    const outcome = await executor.execute(id, address, ctx);
+                    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { status: 'applied' } });
+                });
+            };
+            await changeValue('review-profile');
+            expectConfigured();
+            await changeValue('');
+            expectIncomplete();
+            await changeValue('review-profile');
+            expectConfigured();
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftUndo);
+            expectIncomplete();
+            await screen.pressByTestIdAsync('workflow-builder-save');
+            expect(home.creates).toHaveLength(0);
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftUndo);
+            expectConfigured();
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftRedo);
+            expectIncomplete();
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftRedo);
+            expectConfigured();
+        } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
+});
+
 it('opens both conditional Sentence branches in their existing cards and retains their edits', async () => {
     const home = await sourceHome();
     const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
