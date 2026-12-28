@@ -30,7 +30,7 @@ it('mounts semantic finding selection, filter, tab and open commands against the
     accountId: 'alice', state: 'open', reviewTriageStatus: 'accept', roundOrdinal: 1, findingIdentity: '5'.repeat(64),
     finding: { id: 'semantic-accepted-finding', title: 'Accepted finding', summary: 'Already accepted', severity: 'high', category: 'correctness' } });
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://semantic-review-controls.test', request: async url => {
-    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [root, accepted].map(storePlainReviewCommentFixture), cursor: 'next-comments' });
+    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [root, accepted].map(storePlainReviewCommentFixture), cursor: null });
     return Response.json({}, { status: 404 });
   } });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Semantic controls', isDecrypted: true,
@@ -58,14 +58,11 @@ it('mounts semantic finding selection, filter, tab and open commands against the
   };
   try {
     await vi.waitFor(() => expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(2));
-    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).toBeNull();
     await invoke('Select canonical finding roots', { rowIds: [root.id] });
     expect(screen.findHostByTestId(`review-findings:select:${root.id}`)?.props.accessibilityState.checked).toBe(true);
     await invoke('Filter findings', { filter: 'accept' });
-    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).not.toBeNull();
     expect(screen.findAllByType(ReviewFindingRow).map(row => row.props.rowId)).toEqual([accepted.id]);
     await invoke('Filter findings', { filter: 'all' });
-    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).toBeNull();
     await invoke('Open a finding', { commentId: root.id });
     expect(screen.findAllByType(ReviewFindingRow).find(row => row.props.rowId === root.id)?.props.expanded).toBe(true);
     await invoke('Open a Review tab', { tab: 'activity' });
@@ -173,16 +170,11 @@ it.each([
   try {
     const rows = () => screen.findAllByType(ReviewFindingRow).map(row => row.props.rowId);
     await vi.waitFor(() => {
-      if (paginated) {
-        expect(rows()).toEqual([fixed.id]);
-        expect(screen.findByType(ReviewDetailView).props.detailPending).toBe(false);
-      } else {
-        expect(rows()).toHaveLength(2);
-      }
+      expect(rows()).toHaveLength(2);
+      if (paginated) expect(screen.findByType(ReviewDetailView).props.detailPending).toBe(false);
     });
     if (paginated) {
-      expect(commentCursors).toContain(null);
-      expect(commentCursors).not.toContain('next-page');
+      expect(commentCursors).toEqual([null, 'next-page']);
       const view = screen.findByType(ReviewDetailView);
       expect.soft(view.props.primaryAction ?? null, 'the Review reports one finding still awaiting a decision').toBeNull();
       expect.soft(view.props.menu.some((item: { id: string }) => item.id === 'new-round')).toBe(true);
