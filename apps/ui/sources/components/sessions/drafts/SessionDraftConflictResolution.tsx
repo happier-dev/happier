@@ -23,7 +23,7 @@ import { AgentInputInlineReferenceChip } from '@/components/sessions/agentInput/
 import { splitAgentInputDocumentPreviewText } from '@/components/sessions/agentInput/components/agentInputDocumentPreviewTypes';
 import {
     readSessionDraftConflictFieldName,
-    readSessionDraftConflictValue,
+    useSessionDraftConflictValue,
     showSessionDraftConflictDifference,
     type SessionDraftConflictReading,
 } from './sessionDraftConflictReading';
@@ -157,8 +157,8 @@ const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFi
 }>) {
     const [pendingAction, setPendingAction] = React.useState<'useSynced' | 'keepDevice' | null>(null);
     const [copied, setCopied] = React.useState(false);
-    const mine = readSessionDraftConflictValue(props.field.path, props.field.mine);
-    const synced = readSessionDraftConflictValue(props.field.path, props.field.synced);
+    const mine = useSessionDraftConflictValue(props.field.path, props.field.mine);
+    const synced = useSessionDraftConflictValue(props.field.path, props.field.synced);
     const [shownMine, shownSynced] = showSessionDraftConflictDifference(mine, synced);
     const fieldName = readSessionDraftConflictFieldName(props.field.path);
     const writeClipboard = useClipboardWrite(props.scope);
