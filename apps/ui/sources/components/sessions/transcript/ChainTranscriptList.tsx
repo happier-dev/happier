@@ -30,7 +30,8 @@ import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/Pe
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
-import { useSessionCatchingUpNewer } from '@/sync/store/hooks';
+import { useSessionCatchingUpNewer, useTranscriptApprovalArtifactsForSession } from '@/sync/store/hooks';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveActiveThinkingMessageId } from '@/components/sessions/transcript/thinking/resolveActiveThinkingMessageId';
 import { ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
 import { ToolCallsGroupUnitHeaderRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHeaderRow';
@@ -41,7 +42,7 @@ import { buildTranscriptTurnsCached, normalizeTranscriptTurnToolCallsGroupStrate
 import { buildTranscriptTurnUnits, type TranscriptPlanStepUnitItem, type TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { resolveTranscriptToolRouteMessageId, useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
+import { resolveTranscriptToolRouteMessageId, usePendingTranscriptToolApproval, useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { SessionTranscriptSourceProvider, useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from './source/readOnlySessionTranscriptSource';
 import type { SessionTranscriptSource } from './source/types';
@@ -127,6 +128,7 @@ type ChainTranscriptListProps = Readonly<{
     pendingRecipient?: PendingMessage['recipient'];
 }>;
 
+const OPEN_APPROVALS_ONLY = [] as const;
 const EMPTY_PENDING_MESSAGES: readonly PendingMessage[] = Object.freeze([]);
 const EMPTY_DISCARDED_PENDING_MESSAGES: readonly DiscardedPendingMessage[] = Object.freeze([]);
 
@@ -232,6 +234,21 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         groupToolCalls: transcriptGroupToolCalls === true && toolViewTimelineChromeMode === 'activity_feed',
         collapsedPreviewCount: transcriptSessionCommon.toolChrome.transcriptToolCallsCollapsedPreviewCount,
     });
+    const sourceInteraction = source.useInteraction();
+    const approvalAddress = toolVisibility.toolCalls === 'hidden'
+        && source.kind === 'app'
+        && source.sessionId === props.sessionId
+        && (sourceInteraction.canApproveActions ?? sourceInteraction.canApprovePermissions)
+        && (props.interaction.canApproveActions ?? props.interaction.canApprovePermissions)
+        ? normalizeSessionAddress(source.serverId, source.sessionId)
+        : null;
+    const approvalRequests = useTranscriptApprovalArtifactsForSession(approvalAddress, OPEN_APPROVALS_ONLY);
+    const hasPendingToolApproval = usePendingTranscriptToolApproval({
+        requests: approvalRequests,
+        sessionId: props.sessionId,
+        toolCalls: toolVisibility.toolCalls,
+        reducerState: transcriptSessionCommon.toolRoute.reducerState,
+    });
     const groupingMode = toolVisibility.groupingMode;
     const groupToolCalls = toolVisibility.groupToolCalls;
     const toolChromeCommon = React.useMemo(() => ({
@@ -335,6 +352,10 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                 }),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
                 toolCalls: toolVisibility.toolCalls,
+                hasPendingToolApproval: hasPendingToolApproval ? (messageId, getMessageById) => {
+                    const message = getMessageById(messageId);
+                    return message !== null && hasPendingToolApproval(message);
+                } : undefined,
                 shownToolStepsTurnIds,
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
                 collapsedPreviewCount: transcriptToolCallsCollapsedPreviewCountSetting,
@@ -348,7 +369,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             discardedMessages: targetDiscardedMessages,
             groupConsecutiveToolCalls: groupToolCalls,
         }));
-    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, shownToolStepsTurnIds, targetDiscardedMessages, targetPendingMessages, toolVisibility.toolCalls, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
+    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, hasPendingToolApproval, linearCache, messageIdsOldestFirst, messagesById, shownToolStepsTurnIds, targetDiscardedMessages, targetPendingMessages, toolVisibility.toolCalls, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (shellFrame.dataOrder === 'newest-first') {
             return [...items].reverse();
@@ -705,6 +726,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     sessionId={props.sessionId}
                     forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
                     interaction={props.interaction}
+                    approvalRequests={hasPendingToolApproval?.(message) ? approvalRequests : undefined}
                     activeThinkingMessageId={transcriptMessageRowOwnsId(item, activeThinkingMessageId) ? message.id : null}
                     thinkingGroupMessageIds={item.thinkingGroupMessageIds}
                     getThinkingGroupMessageById={getChainMessage}
@@ -720,8 +742,10 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         );
     }, [
         activeThinkingMessageId,
+        approvalRequests,
         expandedToolCallsAnchorMessageIds,
         getChainMessage,
+        hasPendingToolApproval,
         messagesById,
         props.forcePermissionPromptsInTranscript,
         props.interaction,

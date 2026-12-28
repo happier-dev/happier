@@ -1,7 +1,10 @@
 import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { makeToolCall, renderScreen } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storageStore';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import type { Message } from "@happier-dev/session-core/messages";
 import {
@@ -142,6 +145,7 @@ function createChainTestRoot(Content: typeof import('./ChainTranscriptList')['Ch
 // Collect the real Chain graph before any timed test or renderer/act lifetime.
 const { ChainTranscriptList } = await import('./ChainTranscriptList');
 const ChainTestRoot = createChainTestRoot(ChainTranscriptList);
+const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 
 describe('ChainTranscriptList presentation parity', () => {
     beforeEach(() => {
@@ -164,6 +168,52 @@ describe('ChainTranscriptList presentation parity', () => {
         messageViewSpy.mockReset();
         messageViewWithCommonSpy.mockReset();
         messageSourceSpy.mockReset();
+    });
+
+    it('keeps a waiting approval visible with Hidden tool calls in a side conversation', async () => {
+        settings.transcriptToolCalls = 'hidden';
+        const sessionId = 'approval-session';
+        const serverId = 'server-a';
+        const approval = ApprovalRequestV1Schema.parse({
+            v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent',
+            actionId: 'session.list', actionArgs: {}, summary: 'List Sessions',
+            origin: { kind: 'transcript_tool_call', sessionId, toolCallId: 'waiting-call', toolName: 'action_execute' },
+        });
+        const artifactId = '11111111-1111-4111-8111-111111111912';
+        const previous = storage.getState();
+        storage.setState({ isDataReady: true });
+        storage.getState().applyArtifacts([{
+            id: artifactId, title: approval.summary, isDecrypted: true,
+            header: buildApprovalRequestArtifactHeaderV1(approval, { legacyServerId: serverId }),
+            body: JSON.stringify(approval), headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1,
+        }]);
+        try {
+            const interaction = { canSendMessages: true, canApprovePermissions: true };
+            const messages: Message[] = [
+                { kind: 'user-text', id: 'question', localId: null, createdAt: 1, text: 'List my Sessions' },
+                { kind: 'tool-call', id: 'waiting', localId: null, createdAt: 2, children: [],
+                    tool: makeToolCall({ id: 'waiting-call', name: 'action_execute', input: { actionId: 'session.list', input: {} }, createdAt: 2 }) },
+                { kind: 'tool-call', id: 'ordinary', localId: null, createdAt: 3, children: [],
+                    tool: makeToolCall({ id: 'ordinary-call', name: 'Read', input: { file: 'a.ts' }, createdAt: 3 }) },
+            ];
+            const screen = await renderScreen(
+                <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId} interaction={interaction}>
+                    <ChainTranscriptList sessionId={sessionId} serverId={serverId} datasetKey="side-question"
+                        metadata={null} interaction={interaction} messages={messages} />
+                </AppSessionTranscriptSourceProvider>,
+            );
+            try {
+                expect(messageViewWithCommonSpy).toHaveBeenCalledWith(expect.objectContaining({
+                    message: expect.objectContaining({ id: 'waiting' }),
+                    approvalRequests: expect.arrayContaining([expect.objectContaining({ artifact: expect.objectContaining({ id: artifactId }) })]),
+                }));
+                expect(messageViewWithCommonSpy).not.toHaveBeenCalledWith(expect.objectContaining({
+                    message: expect.objectContaining({ id: 'ordinary' }),
+                }));
+            } finally { await screen.unmount(); }
+        } finally { storage.setState(previous); }
     });
 
     it('renders the Run chain transcript with tool calls shown', async () => {

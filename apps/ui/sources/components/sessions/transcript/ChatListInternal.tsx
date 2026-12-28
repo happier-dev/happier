@@ -1,6 +1,5 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { resolveTranscriptToolRouteMessageId } from '@/components/sessions/transcript/transcriptSessionCommon';
-import { toolCallHasOpenApproval } from '@/components/tools/shell/views/toolApprovalPromptMatching';
+import { usePendingTranscriptToolApproval } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import * as React from 'react';
 import {
@@ -1044,18 +1043,13 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         [props.toolChromeCommon],
     );
     const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
-    const approvalRequests = props.approvalRequests;
-    const reducerState = props.toolRouteCommon.reducerState;
-    const hasPendingToolApproval = React.useMemo(() => {
-        if (props.toolChromeCommon.toolCalls !== 'hidden'
-            || !approvalRequests?.some(({ approval }) => approval.status === 'open')) return undefined;
-        return (message: Message) => message.kind === 'tool-call' && toolCallHasOpenApproval({
-            requests: approvalRequests,
-            sessionId: props.forkMessageMetadataById?.[message.id]?.originSessionId ?? props.sessionId,
-            messageId: resolveTranscriptToolRouteMessageId(message, { reducerState }),
-            tool: message.tool,
-        });
-    }, [approvalRequests, props.forkMessageMetadataById, props.sessionId, props.toolChromeCommon.toolCalls, reducerState]);
+    const hasPendingToolApproval = usePendingTranscriptToolApproval({
+        requests: props.approvalRequests,
+        sessionId: props.sessionId,
+        toolCalls: props.toolChromeCommon.toolCalls,
+        reducerState: props.toolRouteCommon.reducerState,
+        forkMessages: props.forkMessageMetadataById,
+    });
     const rowFontScaleKey = resolveFontScaleKey(useLocalSetting('uiFontScale'));
     const findCorpusRef = React.useRef<TranscriptFindCorpus>({ messages: EMPTY_FIND_LOADED_MESSAGES,
         history: { isLoaded: props.isLoaded, hasOlder: true, isLoadingOlder: false } });
