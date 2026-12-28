@@ -200,6 +200,9 @@ export function useExternalSessionMaterialize(
                     Modal.alert(t('common.error'), t('externalSessions.operationActionErrorUnavailable'));
                     return null;
                 }
+                if (!attempt && idempotencyKeyRef.current === idempotencyKey) {
+                    idempotencyKeyRef.current = null;
+                }
                 return receipt.progress;
             } catch (error) {
                 if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error, nativeImport)) {

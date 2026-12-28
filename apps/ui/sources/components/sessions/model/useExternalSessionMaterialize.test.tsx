@@ -28,6 +28,7 @@ const requests = installSessionActionRpcBoundary((request, context) => answerRpc
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { useExternalSessionMaterialize } = await import('./useExternalSessionMaterialize');
+const { useExternalSessionContinueInNewSession } = await import('./useExternalSessionContinueInNewSession');
 const { t } = await import('@/text');
 
 const actionId = EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID;
@@ -324,18 +325,51 @@ describe('footer materialization through the Action front door', () => {
         }
     });
 
-    it('presents the typed Start refusal and retries the same intent', async () => {
+    it('keeps a refused Start intent and starts a fresh import after discarding accepted progress', async () => {
         const success = answerRpc;
         answerRpc = () => ({ ok: false, error: { code: 'operation_conflict', message: 'daemon-private-detail' } });
-        const hook = await mount();
+        vi.mocked(Modal.show).mockImplementation(({ props }) => {
+            (props as { onResolve: (result: { action: 'import' }) => void }).onResolve({ action: 'import' });
+            return 'import-sheet';
+        });
+        type Operation = Parameters<typeof useExternalSessionContinueInNewSession>[0]['operation'];
+        const runtime = { externalSessionLink: link, status: onlineStatus, refreshNow: async () => onlineStatus, sessionServerId: serverId };
+        const openReplayFork = vi.fn();
+        const hook = await renderHook(({ operation }: { operation: Operation }) => {
+            const { requestMaterialize } = useExternalSessionMaterialize({ sessionId, hasWriteAccess: true, externalSessionRuntime: runtime });
+            return useExternalSessionContinueInNewSession({
+                sessionId, replayEnabled: true, materializeNeeded: true, importPublished: false,
+                operation, openReplayFork, requestMaterialize,
+            });
+        }, { initialProps: { operation: null } });
+        const pressContinue = async () => act(async () => { await hook.getCurrent().requestContinue(); });
         try {
-            await act(async () => expect(await hook.getCurrent().requestMaterialize()).toBeNull());
+            await pressContinue();
             expect(modal.alert).toHaveBeenCalledWith(t('common.error'), t('externalSessions.operationActionErrorConflict'));
             answerRpc = success;
-            await act(async () => expect(await hook.getCurrent().requestMaterialize()).toEqual(progress));
+            await pressContinue();
+            expect(hook.getCurrent().inFlight).toBe(true);
             const first = ExternalSessionMaterializeStartInputV1Schema.parse(requests[0]?.params);
             expect(ExternalSessionMaterializeStartInputV1Schema.parse(requests[1]?.params)).toEqual(first);
+
+            await hook.rerender({ operation: { operationId: progress.operationId, status: 'discarded' } });
+            expect(hook.getCurrent().inFlight).toBe(false);
+            expect(openReplayFork).not.toHaveBeenCalled();
+            const discarded = ExternalSessionOperationProgressV1Schema.parse({
+                ...progress, revision: 2, status: 'discarded',
+            });
+            const nextProgress = { ...progress, operationId: 'next-materialize-operation' };
+            answerRpc = (request, context) => {
+                success(request, context);
+                const retried = ExternalSessionMaterializeStartInputV1Schema.parse(request.params)
+                    .request.idempotencyKey === first.request.idempotencyKey;
+                return { ok: true, progress: retried ? discarded : nextProgress };
+            };
+            await pressContinue();
+            expect(hook.getCurrent().inFlight).toBe(true);
+            expect(requests).toHaveLength(3);
         } finally {
+            vi.mocked(Modal.show).mockReset();
             await hook.unmount();
         }
     });
