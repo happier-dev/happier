@@ -17,7 +17,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -960,7 +960,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     const refusal = {
       ok: false as const, errorCode, error: 'The Agent is unavailable on the destination computer.',
       failureCause: { phase: 'session_handoff.target_start', errorClass: 'Error', errorCode, httpStatus: null },
-    };
+    } satisfies ActionExecuteFailure;
     daemonAnswer = request => {
       if (request.method === `machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`) {
         if (stopped) installSession({ active: false });
@@ -1002,7 +1002,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     }
     expect(result).toMatchObject({ recovery: { kind: 'session_handoff_source_stopped' } });
     if (!progress?.props) throw new Error('Expected the recovery progress dialog');
-    const update = vi.mocked(Modal.update).mock.calls.findLast(([, props]) => props && 'requestFailure' in props)?.[1];
+    const update = vi.mocked(Modal.update).mock.calls.slice().reverse().find(([, props]) => props && 'requestFailure' in props)?.[1];
     const props = { ...progress.props, ...update } as React.ComponentProps<typeof SessionHandoffProgressModal>;
     const screen = await renderScreen(React.createElement(SessionHandoffProgressModal, { ...props, onClose: vi.fn(), setChrome: vi.fn() }));
     expect(screen.findByTestId('session-handoff-progress-resume')).not.toBeNull();

@@ -5,6 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
 // Transform the real transport graph during collection, before per-request assertions.
@@ -215,7 +216,7 @@ describe('Temporary computer Session initial access recovery', () => {
             const firstTurnPath = `/v2/sessions/${sessionId}/messages/by-local-id/first-turn`;
             let firstTurnEnqueueRequests = 0;
             let firstTurnDelivered = false;
-            const firstPromptEnqueued = Promise.withResolvers<void>();
+            const firstPromptEnqueued = createDeferred<void>();
             const envelopeFailure = new Error('Test Home disconnected during envelope delivery');
             let failNextEnvelopeWrite = shouldFailEnvelope;
             let serveOwnerKey = !ownerKeyUnavailable;

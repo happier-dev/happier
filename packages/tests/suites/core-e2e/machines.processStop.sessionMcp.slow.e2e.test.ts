@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { MachineProcessesActionResultV1Schema, MachineProcessesListResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesActionResultV1Schema, MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
@@ -77,7 +77,7 @@ it.skipIf(process.platform === 'win32' || spawnSync('tmux', ['-V']).status !== 0
         ...machine.target, sessionId, scope: 'happier', view: 'tree',
       }, { signal });
       if (!response.ok) throw new Error(`Process read refused (${response.errorCode})`);
-      return MachineProcessesListResultV1Schema.parse(response.result).owners
+      return MachineProcessesAnswerV1Schema.parse(response.result).owners
         .find(row => row.owner.kind === 'session' && row.owner.sessionId === sessionId)?.root;
     }
     async function provenTarget(person: Person, sessionId: string) {

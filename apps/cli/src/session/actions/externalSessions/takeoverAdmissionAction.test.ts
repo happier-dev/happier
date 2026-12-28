@@ -1736,7 +1736,7 @@ describe('external-session persisted takeover admission action', () => {
           } },
         })),
       }),
-      currentStorageState: 'hosted' as const, acceptedThroughServerSeq: null, thinking: false,
+      currentStorageState: 'hosted' as const, acceptedThroughServerSeq: null, thinking: false, agentStateVersion: 0,
     };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(url).pathname;

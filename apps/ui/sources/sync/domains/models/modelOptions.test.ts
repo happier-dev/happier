@@ -44,7 +44,7 @@ describe('modelOptions', () => {
         expect(offered(modelId)).toMatchObject([{ option: { id: 'reasoning_effort' }, effectiveValue: 'high' }]);
 
         const metadata = withMetadata({
-            sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 1, currentModelId: null,
+            sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 1, currentModelId: 'default',
                 availableModels: [{ id: modelId, name: 'Probe', modelOptions: [effort] }] },
         });
         expect(computeSessionModelConfigOptionControls({ agentId: 'opencode', metadata, modelId: 'default' })).toBeNull();

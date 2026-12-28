@@ -1054,7 +1054,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         const sendId = detached ? 'new-session-composer-send' : 'session-composer-send';
         const sent = () => detached
             ? calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND).map(([, request]) => ExecutionRunSendRequestSchema.parse(request).message)
-            : sentMessages.map(({ message }) => message);
+            : sentMessages.map(entry => typeof entry === 'object' && entry !== null && 'message' in entry ? entry.message : undefined);
         const pressSend = async (text: string) => {
             const input = screen.findAllByTestId(inputId).find(node => typeof node.props.onChangeText === 'function')!;
             await act(async () => input.props.onChangeText(text));

@@ -19,7 +19,7 @@ import { readCurrentManagedSourceModelCatalogs } from '../modelManagement/catalo
 import { createProviderRuntimeStateStore } from '../runtimeState';
 import type { ProviderProbeAuthorizationPort } from './authorization';
 import { createProviderProbeHttpClient, type ProviderProbeTransport, type ProviderProbeManagedServiceRequest } from './client';
-import { createProviderLocalCatalogFallbackRunner } from './localCommand';
+import { createProviderLocalCatalogFallbackRunner, type ProviderLocalCatalogFallbackResult } from './localCommand';
 import {
   createProviderCatalogRefreshFingerprint,
   createProviderCatalogService,
@@ -897,9 +897,9 @@ describe('provider catalog service', () => {
     }));
     let fallbackAvailable = true;
     const fallbackError = createProviderErrorV1('provider_catalog_unavailable', { connectionId, machineId });
-    const fallback = vi.fn(async () => fallbackAvailable
-      ? { status: 'success' as const, models: [{ id: 'local-model', name: 'Local model' }] }
-      : { status: 'error' as const, error: fallbackError });
+    const fallback = vi.fn(async (): Promise<ProviderLocalCatalogFallbackResult> => fallbackAvailable
+      ? { status: 'success', models: [{ id: 'local-model', name: 'Local model' }] }
+      : { status: 'unavailable', error: fallbackError });
     const upstream = ProviderManagedSourceModelCatalogsV1Schema.parse([{
       purpose: { consumer: managedSource.implementationIdentity, purpose: 'upstream' },
       sourceRevision: 'revision-a', models: [{ id: 'upstream-model' }],
@@ -966,7 +966,8 @@ describe('provider catalog service', () => {
     }));
     expect(transport).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
-    const fresh = (await runtimeStore.read()).catalogs[0]!;
+    const fresh = (await runtimeStore.read()).catalogs[0];
+    if (!fresh || !('catalogObservationId' in fresh.state)) throw new Error('Expected the fresh catalog observation');
     expect(readCurrentManagedSourceModelCatalogs(fresh)).toEqual(upstream);
 
     fallbackAvailable = false;
@@ -1006,7 +1007,7 @@ describe('provider catalog service', () => {
       })).resolves.toMatchObject(status === 200
         ? { status: 'success', models: [{ id: 'local-model' }] }
         : { status: 'error', error: { code: 'provider_endpoint_unavailable' } });
-      expect((await runtimeStore.read()).catalogs.map(row => row.state.catalogObservationId))
+      expect((await runtimeStore.read()).catalogs.map(({ state }) => 'catalogObservationId' in state ? state.catalogObservationId : undefined))
         .toEqual(status === 200 ? ['managed-observation'] : []);
       expect(released).toHaveBeenCalledOnce();
       expect(diagnostic).toHaveBeenCalledWith('[Provider] Managed catalog cleanup failed',

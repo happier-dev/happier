@@ -1,4 +1,4 @@
-import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -60,7 +60,7 @@ import { snapshotActivatedPluginRuntimeAuthority } from '@/plugins/runtime/lifec
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createMutableApiSessionClientFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import { projectAgentCliSessionCommandCatalogEntry, projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
@@ -295,7 +295,7 @@ export function createRunParentSession(engine: SimulatedEngine, flush?: () => Pr
     persisted: true, delivered: true, committedSequence: transcript.push(row),
   });
   const rpc = new ServerBoundPermissionRpcHandlerManager(sessionId);
-  const session = createMutableApiSessionClientFixture({
+  const session: MutableApiSessionClientFixture = createMutableApiSessionClientFixture({
     sessionId,
     metadata: createTestMetadata({ path: engine.cwd, machineId: ENGINE_MACHINE_ID, permissionMode: 'default' }),
     overrides: { bindAgentStateRequestStore: value => { store = value; }, getAgentStateRequestStore: () => store,
@@ -840,7 +840,7 @@ export async function startRun(
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
     readAppRun: () => app.executionRunGet(appScope, { runId }, appOptions),
     takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
-    sendAppRun: (message: string, resume?: true, busy?: Pick<Parameters<ExecutionRunHostBridge['send']>[1], 'delivery' | 'structuredInput'>) =>
+    sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput'>) =>
       app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) }, appOptions),
     stopAppResponse: (input: { runId: string; occurrenceId: string; turnId: string }) =>
       app.executionRunCancelTurn!(appScope, input, appOptions),

@@ -66,7 +66,7 @@ import {
     type RunnerDaemonCurrentGlobalExternalSessionsOwner,
     type RunnerDaemonCurrentGlobalMcpOwner,
 } from './runnerDaemonPluginServicesHost';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
 import { createPluginExternalSessionsAdapter } from '@/session/external/pluginExternalSessionsAdapter';
@@ -1398,7 +1398,7 @@ describe('runner daemon PluginServices host', () => {
             const unavailable = createUnavailablePluginServices();
             const remoteSessionId = '11111111-1111-4111-8111-111111111111';
             const ref = { agentId, sourceId: 'native-history', remoteSessionId };
-            const source = agentId === 'codex' ? { kind: 'codexHome', home: 'user' } as const : { kind: 'grokHome' } as const;
+            const source: ExternalSessionsSource = agentId === 'codex' ? { kind: 'codexHome', home: 'user' } : { kind: 'grokHome' };
             const contribution = agentId === 'codex'
                 ? createCodexExternalSessionsContribution({ env: { CODEX_HOME: directory } })
                 : createGrokExternalSessionsContribution(() => ({ GROK_HOME: join(directory, '.grok') }));
@@ -1445,7 +1445,10 @@ describe('runner daemon PluginServices host', () => {
                         subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
                         dispose: () => {}, authorizeOperation: () => true,
                         executeCurrentGlobalAction: async () => null, currentGlobalMcp: unavailable.mcp,
-                        currentGlobalExternalSessions: adapter.authorService,
+                        currentGlobalExternalSessions: {
+                            ...unavailable.sessions.external,
+                            readTranscript: adapter.authorService.readTranscript,
+                        },
                     };
                 },
             });
@@ -1460,7 +1463,7 @@ describe('runner daemon PluginServices host', () => {
                         return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
                     },
                 });
-                const initial = await services.sessions.external.readTranscript(ref, { mode: 'page' });
+                const initial = await services.sessions.external.readTranscript(ref, { mode: 'page', direction: 'older' });
                 if (initial.mode !== 'page' || !initial.tailCursor) throw new Error('Expected an intact native tail');
                 const prefix = agentId === 'codex' ? '{"type":"response_item","payload":{"type":"message","role":"user","content":"' : '';
                 const suffix = agentId === 'codex' ? '"}}\n' : '\n';
@@ -1470,7 +1473,7 @@ describe('runner daemon PluginServices host', () => {
                 if (agentId === 'codex') {
                     const text = 'Readable message after the gap';
                     await appendFile(historyPath, message(text));
-                    const page = await services.sessions.external.readTranscript(ref, { mode: 'page' });
+                    const page = await services.sessions.external.readTranscript(ref, { mode: 'page', direction: 'older' });
                     if (page.mode !== 'page') throw new Error('Expected native history page');
                     expect(page).toMatchObject({ diagnostics });
                     expect(JSON.stringify(page.items)).toContain(text);

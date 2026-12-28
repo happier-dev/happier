@@ -5,6 +5,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { signExternalActionApprovalInputV1,
   verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import * as dnsPromises from 'node:dns/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -24,6 +25,7 @@ import { createCliProviderActionExecuteV1, prepareCliProviderActionInput } from 
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { CustomProviderTemplateV1Schema } from '@happier-dev/protocol/providers/connections/customTemplateV1';
+import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { createCliAccountProviderActionExecuteV1 } from '@/providers/connections/accountActions';
 import * as persistence from '@/persistence';
@@ -1475,7 +1477,7 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
   const readDefinitions = async () => [
     { contributionKey, definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' as const },
     { contributionKey: buildQualifiedPluginContributionKey(VERCEL_GATEWAY_PROVIDER_IDENTITY),
-      definition: VERCEL_GATEWAY_MANIFEST.contributes.providers[0]!, provenance: 'first_party' as const },
+      definition: ProviderContributionV1Schema.parse(VERCEL_GATEWAY_MANIFEST.contributes.providers?.[0]), provenance: 'first_party' as const },
   ];
   let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
   const seed = createAccountProviderActionExecuteV1({
@@ -1516,7 +1518,8 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
     if (!reply) throw new Error('Unexpected Home write');
     return reply;
   });
-  vi.mocked(dnsPromises.lookup).mockImplementationOnce(async () => [{ address: '93.184.216.34', family: 4 }]);
+  const lookupAll: (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]> = dnsPromises.lookup;
+  vi.mocked(lookupAll).mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
   const vendor = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
     expect(request.url).toBe(connected ? 'https://ai-gateway.vercel.sh/v1/credits?teamId=team_balance' : 'https://api.deepseek.com/user/balance');
     expect(request.method).toBe('GET');
