@@ -249,7 +249,7 @@ describe('candidate Collection migration Artifact loader', () => {
             hostPlatform: 'ios',
         });
 
-        const result = await loader.load({
+        const input: Parameters<typeof loader.load>[0] = {
             accountLifetime,
             isCurrent: () => true,
             target: {
@@ -265,7 +265,8 @@ describe('candidate Collection migration Artifact loader', () => {
             artifactGraph: graph,
             cacheIdentity,
             appExact: createAppExact(),
-        });
+        };
+        const result = await loader.load(input);
 
         expect(result).toMatchObject({
             kind: 'available',
@@ -284,6 +285,12 @@ describe('candidate Collection migration Artifact loader', () => {
             migrated: true,
         });
         result.candidate.dispose();
+
+        await expect(loader.load({
+            ...input,
+            cacheIdentity: { ...cacheIdentity, artifactId: 'other-artifact' },
+        })).resolves.toEqual({ kind: 'unavailable', code: 'candidate_artifact_invalid' });
+        expect(loadInstalledBundle).toHaveBeenCalledTimes(1);
     });
 
     it('prepares an external target through its exact Account release slot without borrowing an incumbent Artifact id', async () => {

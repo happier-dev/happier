@@ -146,6 +146,7 @@ function matchesTargetGraph(input: Readonly<{
         && input.graph.hostUiApiRange === input.target.artifact.hostUiApiRange
         && input.graph.executable.exports.includes('collectionMigrations')
         && input.cacheIdentity.pluginId === input.target.release.pluginId
+        && input.cacheIdentity.artifactId === input.target.artifact.artifactId
         && input.cacheIdentity.contributionId === input.target.artifact.contributionId
         && input.cacheIdentity.artifactDigest === input.target.artifact.digest
         && input.cacheIdentity.platform === input.target.artifact.platform;

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 
@@ -323,7 +324,9 @@ describe('active Plugin Collection candidate preparation', () => {
         ]);
     });
 
-    it('selects a release with a migrated row and skips populated exact-match Collections', async () => {
+    it('selects a hosted release after staging a migrated row with only the incumbent in the installed cache', async () => {
+        const { getInstalledPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
+        const { createCandidatePluginCollectionMigrationArtifactLoader } = await import('@/sync/domains/plugins/availability/candidateCollectionMigrationArtifact');
         const { createPluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/reader');
         const { createCandidateCollectionReleaseSelector } = await import('@/sync/domains/plugins/availability/candidateCollectionReleaseSelection');
         const contribution = (contract: NormalizedPluginAccountCollectionContractV1, id = contract.collectionId) => ({
@@ -331,13 +334,17 @@ describe('active Plugin Collection candidate preparation', () => {
             serverReadable: contract.serverReadable, readableSchemaVersions: contract.readableSchemaVersions,
             indexes: [], migrations: contract.migrations,
         });
+        const artifactId = 'tasks-ui';
         const notes = contribution(sourceContract, 'notes');
         const release = (version: string, contract: NormalizedPluginAccountCollectionContractV1) => {
             const ref = { pluginId, version };
             const manifest = PluginPortableReleaseManifestV1Schema.parse({
                 schemaVersion: 2, id: pluginId, version, displayName: 'Example tasks',
                 engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
-                contributes: { accountCollections: [contribution(contract), notes] },
+                contributes: { accountCollections: [{
+                    ...contribution(contract),
+                    ...(contract.schemaVersion === 2 ? { migrationArtifact: { artifactId, exportName: 'collectionMigrations' } } : {}),
+                }, notes] },
             });
             const contracts = normalizePluginAccountCollectionContractsV1({
                 pluginId,
@@ -369,45 +376,72 @@ describe('active Plugin Collection candidate preparation', () => {
             scope: harness.account.lifetime.scope,
             snapshot: { availabilityCursor: 4, intentReads: [{ pluginId, response }], materializations: [], snapshots: [] },
         });
-        const setIntent = vi.fn().mockResolvedValueOnce({ kind: 'preparationRequired' })
-            .mockResolvedValueOnce({ kind: 'updated', intent: nextIntent });
+        const entry = `react-native/${artifactId}/entry.cjs.bundle`;
+        const bytes = new TextEncoder().encode(`module.exports.collectionMigrations = () => ({
+            manifest: ${JSON.stringify(target.normalizedManifest)},
+            collectionMigrations: { notes: [], tasks: [{
+                id: 'upgrade-v1-to-v2', fromSchemaVersion: 1, toSchemaVersion: 2,
+                migrate: (row, context) => ({ ...row, migrated: context.currentRevision === ${sourceRow.revision} }),
+            }] },
+        });`);
+        const digest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]);
+        const artifact = { contributionId: 'tasks', artifactId, platform: 'ios' as const, digest, hostUiApiRange: '^1.0.0' };
+        const cacheIdentity = { pluginId, contributionId: artifact.contributionId, artifactId, platform: artifact.platform, artifactDigest: digest };
+        const incumbentBytes = new TextEncoder().encode('// incumbent bundle');
+        const incumbent = { ...cacheIdentity, artifactDigest: computePluginUiArtifactSha256DigestV1(incumbentBytes) };
+        const cache = getInstalledPluginReactNativeBundleCache();
+        expect(cache.putInstalledArtifact({ identity: incumbent, bytes: incumbentBytes, format: 'plainJs' }).ok).toBe(true);
+        cache.reconcileActiveProjectionIdentities([incumbent]);
+        onTestFinished(() => cache.reconcileActiveProjectionIdentities([]));
+        const requestBodies = (path: string) => harness.request.mock.calls.filter(([url]) => url === path)
+            .map(([, init]) => JSON.parse(String(init?.body)));
+        const setIntent = vi.fn()
+            .mockResolvedValueOnce({ kind: 'preparationRequired' })
+            .mockImplementationOnce(async () => {
+                expect(requestBodies(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1)).toMatchObject([{
+                    binding: { target: { collectionId: 'tasks' } },
+                    items: [{
+                        source: { rowId: sourceRow.rowId, revision: sourceRow.revision },
+                        target: { content: { t: 'plain', v: { migrated: true } }, projection: sourceRow.projection },
+                    }],
+                }]);
+                expect(cache.readInstalledArtifact(incumbent)?.bytes).toEqual(incumbentBytes);
+                expect(cache.readInstalledArtifact(cacheIdentity)).toBeNull();
+                return { kind: 'updated', intent: nextIntent };
+            });
         const selector = createCandidateCollectionReleaseSelector({
-            artifactLoader: { load: async () => ({ kind: 'available', candidate: {
-                release: { ref: target.ref, normalizedManifest: target.normalizedManifest },
-                collectionContracts: target.contracts, collectionMigrations: harness.collectionMigrations,
-                isCurrent: () => true, dispose: () => {},
-            } }) },
+            artifactLoader: createCandidatePluginCollectionMigrationArtifactLoader({
+                hostPlatform: 'ios',
+                createAccountHostedTargetSource: () => ({ kind: 'accountHosted', fetch: async () => new Map([[entry, bytes]]) }),
+            }),
             createPreparation: harness.createPreparation,
             setIntent,
         });
-        const artifact = {
-            contributionId: 'tasks', artifactId: 'tasks-ui', platform: 'web' as const,
-            digest: binding.candidate.artifactDigest, hostUiApiRange: '^1.0.0',
-        };
         await expect(selector.select({
             reader, accountLifetime: harness.account.lifetime,
             target: {
                 release: target.ref, collectionContracts: target.refs, intent: { ...intent, expectedRevision: currentIntent.revision },
                 preparation: {
                     kind: 'direct-ui', candidateTarget: { artifact },
-                    artifact: { artifactGraph: {}, cacheIdentity: {
-                        pluginId, contributionId: artifact.contributionId, artifactId: artifact.artifactId,
-                        platform: artifact.platform, artifactDigest: artifact.digest,
-                    } },
+                    artifact: {
+                        artifactGraph: {
+                            artifactId, tier: 'reactNative', entry, digest,
+                            files: [{ relativePath: entry, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
+                            builtWith: { bundler: 'esbuild', version: '0.27.2' },
+                            executable: { exports: ['collectionMigrations'] },
+                            hostUiApiRange: artifact.hostUiApiRange,
+                        },
+                        cacheIdentity,
+                        accountHosted: {},
+                    },
                 },
             },
         })).resolves.toEqual({ kind: 'selected', intent: nextIntent });
         expect(setIntent).toHaveBeenLastCalledWith(expect.objectContaining({ writableCollections: target.refs }));
 
-        const requestBodies = (path: string) => harness.request.mock.calls.filter(([url]) => url === path)
-            .map(([, init]) => JSON.parse(String(init?.body)));
         expect(requestBodies(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1)
             .map(body => PluginCollectionCandidatePreparationSourcePageRequestV1Schema.parse(body).binding.source.collectionId))
             .toEqual(['tasks']);
-        expect(requestBodies(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1)).toMatchObject([{
-            binding: { target: { collectionId: 'tasks' } },
-            items: [{ source: { rowId: sourceRow.rowId, revision: sourceRow.revision }, target: { projection: sourceRow.projection } }],
-        }]);
     });
 
     it('stages revision-dependent migration output from the validated physical source row', async () => {
