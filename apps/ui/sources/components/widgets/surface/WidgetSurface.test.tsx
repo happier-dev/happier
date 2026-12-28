@@ -68,6 +68,15 @@ import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifa
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { useWidgetDefinition } from '@/sync/domains/widgets/useWidgetDefinition';
 import { parseToken } from '@/utils/auth/parseToken';
+import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema, WidgetLayoutFragmentSummaryV1Schema } from '@happier-dev/protocol/widgets';
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from '@happier-dev/protocol/account/publicProfile';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { BoardWidgetCard } from '@/components/boards/cards/BoardWidgetCard';
+import { WidgetArea } from '@/components/widgets/area/WidgetArea';
+import { useProjectWidgetAreaBinding } from '@/components/widgets/area/useProjectWidgetAreaBinding';
+import { WidgetGroupFragmentPreview } from '@/components/widgets/group/widgetGroupFragmentSetup';
+import { WidgetSetupPreview } from './WidgetSetupPreview';
 
 // Statically imported surface consumers reach Sync; install its external Socket boundary before that graph loads.
 vi.mock('socket.io-client', async importOriginal =>
@@ -79,7 +88,7 @@ const frames = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock('@/components/browser/frame/BrowserViewFrame.web', () => ({
     BrowserViewFrame: (props: Readonly<{ engine?: Record<string, unknown> }>) => {
         if (props.engine) frames.push(props.engine);
-        return React.createElement('BrowserViewFrame', { testID: 'html-copy-frame' });
+        return React.createElement('BrowserViewFrame', { testID: 'html-copy-frame', engine: props.engine });
     },
 }));
 
@@ -1284,5 +1293,176 @@ it.each([
         expect(result).toMatchObject({ kind: 'result', payload: foreign ? { kind: 'error', error: { code: 'action_disabled' } }
             : { kind: 'result', result: { sessions: [{ id: listedSession.id }] } } });
         expect(listReads).toBe(foreign ? 0 : 1);
+    } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
+});
+
+
+it.each([
+    { host: 'Project', flow: 'edit', writer: 'other' },
+    { host: 'Work Board', flow: 'edit', writer: 'other' },
+    { host: 'Session Board', flow: 'edit', writer: 'other' },
+    { host: 'Session Board', flow: 'edit', writer: 'viewer' },
+    { host: 'Session Board', flow: 'copy', writer: 'other' },
+    { host: 'Session Board', flow: 'copy', writer: 'shared session' },
+    { host: 'Session Board', flow: 'copy', writer: 'viewer' },
+    { host: 'Session Board', flow: 'public copy', writer: 'viewer' },
+    { host: 'saved group', flow: 'add', writer: 'viewer' },
+] as const)('shows the $host $flow preview for $writer', async ({ host, flow, writer }) => {
+    const listedSession = createPlainSessionCurrentProjectionRecordFixture({ id: 'listed-session' });
+    let listReads = 0;
+    const http = createHomeHubArtifactHttpBoundary('viewer', undefined, { sessionList: query => {
+        if (query.get('limit') !== '1') return [];
+        listReads += 1;
+        return [listedSession];
+    } });
+    const features = createRootLayoutFeaturesResponse();
+    if (flow === 'public copy' && !tryWriteServerEnabledBitInPlace(features, 'account.publicProfiles', true)) {
+        throw new Error('Expected the Public profile feature');
+    }
+    const publicText = 'Public widget preview';
+    const definition = WidgetDefinitionV1Schema.parse({
+        v: 1, id: 'html-reader', name: 'Session reader', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+        inputs: { fields: [{ path: 'label', title: 'Label', widget: 'text' }] },
+        inputSchema: { type: 'object', properties: { label: { type: 'string' } }, additionalProperties: false },
+        provenance: { source: { kind: 'authored' } },
+        body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Sessions</main>'),
+            requestedCapabilities: { network: 'open', hostMethods: ['context', 'executeAction'], actions: ['session.list'] } },
+        ...(flow === 'public copy' ? { publicPresentation: {
+            kind: 'declarative', document: { version: 1, root: { kind: 'text', text: publicText } },
+        } } : {}),
+    });
+    const instance: WidgetInstanceV1 = { v: 1, id: 'reader', definition: { kind: 'inline', definition },
+        bindings: { label: { kind: 'value', value: 'Sessions' } }, networkOverride: { network: 'none' } };
+    let project: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | undefined;
+    const fixtureId = `preview-${host}-${flow}-${writer}`.toLowerCase().replaceAll(' ', '-');
+    const connection = await restoreServerAccountForTest({
+        serverUrl: `https://${fixtureId}.test`, serverIdentityId: `srv_${fixtureId}`,
+        accountId: 'viewer', request: (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Promise.resolve(Response.json(features));
+            if (project && path.startsWith('/v1/artifacts')) return project.request(url, init);
+            if (flow === 'public copy' && path === '/v1/account/public-profile') {
+                const snapshot = PublicProfileSnapshotV1Schema.parse({ v: 1, computedAtMs: 10,
+                    coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {},
+                    period: { startMs: 1, endMs: 9, timeZoneOffsetMinutes: 0 }, facts: {} });
+                return Promise.resolve(Response.json(PublicProfileOwnerReadV1Schema.parse({
+                    kind: 'ready', context: { handle: 'viewer', identity: {}, service: null, urls: null },
+                    record: { state: 'published', policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadata: {}, projectSelections: [],
+                        query: { period: { relative: '90days' } }, snapshot, layout: { v: 1, items: [] },
+                        appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, updatedAtMs: 1, publishedAtMs: 1, restriction: null },
+                })));
+            }
+            return http.request(url, init);
+        },
+    });
+    const viewer = getActiveServerAccountScope()!;
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    const runtime = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId: viewer.serverId, platform: 'web' as const,
+        accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' as const },
+        reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} };
+    const descriptor = describeAuthoredWidgetDefinitionV1(definition, instance.definition);
+    const projectScope: WidgetSurfaceRefV1 = { ...viewer, owner: { kind: 'project', projectId: 'dashboard' } };
+    const isForeign = writer !== 'viewer';
+
+    function Dashboard() {
+        const { port, context } = useProjectWidgetAreaBinding({
+            serverId: viewer.serverId, projectName: 'Dashboard',
+            activeCheckout: { id: 'checkout', serverId: viewer.serverId, machineId: 'machine', rootPath: '/repo',
+                projectKey: 'dashboard', createdAtMs: 1 },
+        });
+        return <WidgetArea port={port} context={context} geometry="column" title="Dashboard" surfaceName="Dashboard"
+            dashboard={{ addLabel: 'Add widget' }} testID="dashboard" />;
+    }
+
+    let content: React.ReactElement;
+    if (host === 'Project') {
+        const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface: projectScope, items: [{ kind: 'widget', instance, size: 'medium' }] });
+        project = createLayoutArtifactHttpBoundary('viewer', { artifactId: buildWidgetSurfaceArtifactIdV1(projectScope),
+            kind: 'widget-area-layout.v1', defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
+            buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
+        project.seed(layout);
+        project.setGrants([{ principal: { kind: 'team', teamId: 'studio' }, accessLevel: 'edit', createdByAccountId: 'viewer',
+            createdAt: 1, display: { name: 'Studio' } }]);
+        content = <Dashboard />;
+    } else if (host === 'Work Board') {
+        const scope: WidgetSurfaceRefV1 = { ...viewer, owner: { kind: 'workBoard', boardId: 'board' } };
+        const placement = { kind: 'widget', ref: { surface: scope, instanceId: instance.id }, instance, size: 'medium' } as const;
+        const board = WorkBoardV1Schema.parse({ ...createWorkBoardV1({ id: 'board', name: 'Work Board' }), widgets: [placement] });
+        const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: [board] });
+        persistence.rows.set('board', { ...persistence.rows.get('board')!, shared: true, othersCanWrite: true });
+        const store = createWorkBoardAccountStore(persistence.transport, () => runtime.accountLifetime?.isCurrent() === true);
+        const releaseBoard = store.retainView(() => () => {}, 'board:board');
+        await store.refresh();
+        const othersCanWrite = store.isBoardWritableByOthers('board');
+        releaseBoard();
+        expect(othersCanWrite).toBe(true);
+        content = <BoardWidgetCard boardId="board" placement={placement} scope={scope} admittedViewer={viewer}
+            descriptor={descriptor} othersCanWrite={othersCanWrite} audience="shared" dispatch={store.queue.dispatch}
+            size="medium" index={0} count={1} active testID="reader" />;
+    } else if (host === 'Session Board') {
+        const session = createSessionFixture({ id: 'board', serverId: viewer.serverId,
+            access: createSessionAccessFixture(writer === 'shared session' ? 'edit' : 'owner') });
+        storage.getState().applySessions([session]);
+        const item = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Session reader', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            ...(writer === 'other' ? { fromAnotherPerson: true } : {}), source: { kind: 'widget', instance } });
+        content = <SessionWidgetHost sessionId={session.id} serverId={viewer.serverId} session={session} host="details" density="full" canEdit
+            item={{ itemId: instance.id, revision: 'revision-1', state: { kind: 'ready', item } }}
+            resolveSourceAvailability={createSessionBoardSourceAvailabilityResolver({ hostedHtmlRendererAvailable: true })}
+            onSetInputs={async () => ({ ok: true })} testID="reader" />;
+    } else {
+        const { id: _placementId, ...child } = instance;
+        const fragment = WidgetLayoutFragmentSummaryV1Schema.parse({ artifactId: 'group', name: 'Session widgets', childCount: 1,
+            inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+            group: { width: 'full', children: [{ kind: 'widget', instance: child, size: 'medium' }] } });
+        content = <WidgetGroupFragmentPreview fragment={fragment} candidates={[descriptor]} draft={{ bindings: {} }}
+            scope={{ ...viewer, owner: { kind: 'home' } }} providedContext={{}} phone={false} testID="group-preview" />;
+    }
+
+    vi.stubGlobal('location', { origin: 'https://app.happier.dev' });
+    await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+        <AppShellPluginUiProjectionValueProvider value={runtime}>{content}</AppShellPluginUiProjectionValueProvider>
+    </InjectedAuthProvider>);
+    try {
+        await act(async () => { await loadPluginUiHostSupport(); });
+        if (host !== 'saved group') {
+            const trigger = host === 'Project' ? 'dashboard.widget.reader.menuTrigger' : host === 'Work Board' ? 'reader.menu' : 'reader-actions';
+            const entry = flow !== 'edit' ? 'addTo' : host === 'Session Board' ? 'edit-inputs' : 'editInputs';
+            const menuEntry = () => screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === trigger)
+                ?.props.actions.find((action: { id: string }) => action.id === entry);
+            await vi.waitFor(() => expect(menuEntry()?.onPress, screen.getTextContent()).toBeTypeOf('function'));
+            await act(async () => { menuEntry()!.onPress(); });
+            if (flow !== 'edit') await screen.pressByTestIdAsync(`reader.addTo.destination.${flow === 'public copy' ? 'public-profile' : 'home'}`);
+        }
+        const preview = () => screen.findAllByType(WidgetSetupPreview).at(-1);
+        await vi.waitFor(() => expect(preview(), screen.getTextContent()).toBeDefined());
+        if (flow === 'public copy') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(publicText));
+            expect(preview()!.findAllByType(SurfaceStateCard).some(node => node.props.kind === 'unavailable')).toBe(false);
+            return;
+        }
+        const previewFrame = () => preview()?.findAll(node => node.props.testID === 'html-copy-frame' && Boolean(node.props.engine))[0]
+            ?.props.engine as Record<string, unknown> | undefined;
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            const diagnostics = preview()?.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode).join(', ');
+            expect(previewFrame(), diagnostics || screen.getTextContent()).toBeDefined();
+        }, { timeout: 10_000 });
+        const frame = previewFrame()!;
+        expect.soft(String(frame.html).match(/connect-src ([^;]+);/)?.[1]).toBe('data:');
+        if (host === 'saved group') return;
+
+        const guest = readGuestFrame(frame);
+        let result: unknown;
+        await act(async () => {
+            await guest.send('ready', { ready: true });
+            await guest.send('hostApi', { wireVersion: 1, kind: 'negotiate', identity: guest.identity, apiRange: '^1.0.0' });
+            result = await guest.send('hostApi', { wireVersion: 1, kind: 'request', identity: guest.identity, requestId: 'list',
+                method: 'executeAction', payload: { action: 'session.list', input: { limit: 1 } } });
+        });
+        expect.soft(result).toMatchObject({ kind: 'result', payload: isForeign ? { kind: 'error', error: { code: 'action_disabled' } }
+            : { kind: 'result', result: { sessions: [{ id: listedSession.id }] } } });
+        expect(listReads).toBe(isForeign ? 0 : 1);
     } finally { await screen.unmount(); await connection.dispose(); disposeActionLoader(); vi.unstubAllGlobals(); }
 });

@@ -84,7 +84,9 @@ export type BoardWidgetCardProps = Readonly<{
  * through the Board's one WorkBoard intent owner.
  */
 export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardWidgetCardProps) {
-    const { placement, boardId, dispatch, admittedViewer, othersCanWrite, readOnly = false } = props;
+    const { placement, boardId, dispatch, admittedViewer, readOnly = false } = props;
+    // A Board whose writers are unknown counts as writable by others.
+    const othersCanWrite = props.othersCanWrite !== false;
     const { instance } = placement;
     const appRuntime = useAppShellPluginUiProjectionCurrentness();
     const scope = props.scope;
@@ -102,9 +104,9 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const surfaceContext = React.useMemo(() => widgetGroupSurfaceContext(NO_CONTEXT, props.boardContext, undefined, scope?.owner),
         [props.boardContext, scope?.owner]);
     const inputs = useWidgetInputsEditor({
-        instance, candidate, scope, context: surfaceContext, audience: props.audience ?? 'personal', setInputs, testID: props.testID,
+        instance, candidate, scope, context: surfaceContext, audience: props.audience ?? 'personal', othersCanWrite, setInputs, testID: props.testID,
     });
-    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs,
+    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs,
         snapshotSlot: props.snapshotSlot, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
     const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
@@ -184,7 +186,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
             <WidgetSnapshotCaptureContext.Provider value={definition.snapshotSlot}><View onLayout={onBodyLayout}><WidgetSurface
                 scope={scope}
                 admittedViewer={admittedViewer}
-                othersCanWrite={othersCanWrite !== false}
+                othersCanWrite={othersCanWrite}
                 instance={instance}
                 descriptor={candidate}
                 providedContext={NO_CONTEXT}

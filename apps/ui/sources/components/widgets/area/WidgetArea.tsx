@@ -922,6 +922,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     ), [instance.id, write]);
     const edit = useWidgetInputsEditor({
         instance, candidate, scope: surface, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
+        othersCanWrite: props.othersCanWrite,
         ...(props.canEdit ? { setInputs: saveInputs, patchInputs: true } : {}), testID,
     });
     // An HTML widget's guest frame reaches only what its network choice allows; editors change it through this area's write.
@@ -929,7 +930,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         ...(props.canEdit ? { setNetwork: (value: UiSurfaceNetworkRequestV1) => runAcknowledgedWidgetSetupCommand(
             () => write({ actionId: 'widgets.item.network.set', instanceId: instance.id, network: value }), t('sessionBoard.item.network.failed')) } : {}) });
     const definition = useWidgetDefinitionFlows({ instance, size: placement.size, scope: surface, title: resolveWidgetInstanceTitle(instance, candidate),
-        admittedViewer: props.admittedViewer ?? undefined, isCurrent: props.isCurrent,
+        admittedViewer: props.admittedViewer ?? undefined, isCurrent: props.isCurrent, othersCanWrite: props.othersCanWrite,
         providedContext: widgetProvidedContext(itemContext), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
     const disclosureKey = `${stableJsonStringify(surface)}:${instance.id}:disclosure`;

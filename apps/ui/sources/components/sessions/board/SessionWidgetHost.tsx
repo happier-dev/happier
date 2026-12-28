@@ -78,6 +78,7 @@ import { buildSessionBoardItemActions, type SessionBoardItemMenuInput } from './
 import { SessionVisualCopyPanel } from './SessionVisualCopyPanel';
 import { copySessionVisualToSession } from './sessionVisualSessionCopy';
 import { resolveSessionBoardFailurePresentation } from './sessionBoardFailurePresentation';
+import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
 import { storage } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -444,12 +445,15 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     });
     const beginRename = rename.begin;
 
+    const fromAnotherPerson = state.kind === 'ready' && state.item.fromAnotherPerson === true;
+    const sessionOwned = useSessionOwnedByViewer(props.sessionId, boardSurface.scope?.serverId);
     const inputs = useWidgetInputsEditor({
         instance: widgetInstance,
         candidate: widgetDescriptor,
         scope: boardSurface.scope,
         context: boardSurface.context,
         audience: 'shared',
+        othersCanWrite: fromAnotherPerson,
         ...(props.canEdit && props.onSetInputs ? { setInputs: props.onSetInputs } : {}),
         testID,
     });
@@ -546,6 +550,8 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         card,
         editInputs: inputs.editInputs,
         sessionItem,
+        // A copy's preview leaves this Session's Board, so the Session's own ownership goes with it.
+        othersCanWrite: fromAnotherPerson || !sessionOwned,
         providedContext: boardSurface.scope ? readSessionWidgetProvidedContext({ serverId: boardSurface.scope.serverId, sessionId: props.sessionId, session: props.session }) : {},
         testID,
     });
@@ -826,7 +832,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                         descriptor={widgetDescriptor}
                         // Presentation-only native height revisions do not change this configured executable.
                         recordRevision={widgetRecordRevision}
-                        othersCanWrite={state.item.fromAnotherPerson === true}
+                        othersCanWrite={fromAnotherPerson}
                         // The embedded plugin presentation describes the actual
                         // host composition, not persisted outer card chrome.
                         presentation={embeddedPresentation}

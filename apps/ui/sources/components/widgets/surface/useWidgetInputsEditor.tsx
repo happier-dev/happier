@@ -76,6 +76,8 @@ export function useWidgetInputsEditor(input: Readonly<{
     context: WidgetSurfaceContext;
     /** Shared surfaces bind connections per viewer; personal ones keep what the person chose. */
     audience: 'personal' | 'shared';
+    /** The value this copy's card gets: another person can write its content. */
+    othersCanWrite?: boolean;
     /** The surface's canonical inputs write for this copy; absent when it cannot be changed here. */
     setInputs?: (bindings: WidgetInputBindingsV1, paths?: string[]) => Promise<WidgetSetupSubmitResult>;
     /** This surface supports editing only the paths changed in its setup step. */
@@ -112,7 +114,7 @@ export function useWidgetInputsEditor(input: Readonly<{
     }, [commands]);
     const editInputs = React.useMemo(() => (editable ? { onPress: show, binding } : undefined), [binding, editable, show]);
 
-    const { instance, scope, context, audience, setInputs, testID, patchInputs } = input;
+    const { instance, scope, context, audience, setInputs, testID, patchInputs, othersCanWrite } = input;
     const groupRepair = React.useContext(WidgetGroupChildInputRepairContext);
     React.useEffect(() => {
         if (!editable || !groupRepair || groupRepair.childId !== instance?.id) return;
@@ -136,11 +138,13 @@ export function useWidgetInputsEditor(input: Readonly<{
                     projectContext={context.projectContext}
                     candidate={candidate!}
                     draft={draft}
+                    othersCanWrite={othersCanWrite}
+                    networkOverride={instance!.networkOverride}
                     testID={`${testID}.editInputs.preview`}
                 />
             ),
         } : {}),
-    }), includeChangedPaths: patchInputs }), [audience, candidate, context, instance, patchInputs, scope, setInputs, testID]);
+    }), includeChangedPaths: patchInputs }), [audience, candidate, context, instance, othersCanWrite, patchInputs, scope, setInputs, testID]);
 
     const sessionId = scope && (scope.owner.kind === 'sessionBoard' || scope.owner.kind === 'companion') ? scope.owner.sessionId : null;
     const popover = editable && open ? (

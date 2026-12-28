@@ -101,6 +101,8 @@ export function WidgetCopyPanel(props: Readonly<{
     current: WidgetSurfaceRefV1;
     destinationKey: string;
     callerContext?: ActionExecutorContext;
+    /** The value the source card gets: another person can write its content. */
+    othersCanWrite?: boolean;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
     /** A library copy Save as your widget already created: placement only, never a second promotion. */
     saved?: WidgetDefinitionV1;
@@ -146,7 +148,7 @@ function WidgetCopySetupPanel(props: React.ComponentProps<typeof WidgetCopyPanel
             else if (outcome?.kind !== 'unconfirmed') setUnconfirmed(null);
         }} />;
     const setup = buildWidgetCopySetup({ candidate, destination, instance, current: props.current,
-        providedContext: props.providedContext, size: props.size, promoted, attempt, onUnconfirmed: setUnconfirmed, testID: props.testID });
+        providedContext: props.providedContext, size: props.size, othersCanWrite: props.othersCanWrite, promoted, attempt, onUnconfirmed: setUnconfirmed, testID: props.testID });
     return <WidgetSetupStep setup={setup} callerContext={props.callerContext} phone={phone} {...(props.onBack ? { onBack: props.onBack } : {})}
         onCancel={props.onClose} onDone={done} serverId={props.current.serverId} testID={`${props.testID}.setup`} />;
 }
@@ -208,6 +210,7 @@ export function buildWidgetCopySetup(input: Readonly<{
     instance: WidgetInstanceV1;
     size?: WidgetSizeV1;
     current: WidgetSurfaceRefV1;
+    othersCanWrite?: boolean;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
     /** The library copy this flow made (or Save as your widget made); filled by the first placement otherwise. */
     promoted: { current: WidgetDefinitionV1 | null };
@@ -270,7 +273,7 @@ export function buildWidgetCopySetup(input: Readonly<{
             return { ok: true, ...(outcome.kind === 'approvalPending' ? { approvalPending: true } : {}) };
         },
         renderPreview: ({ draft }) => <WidgetSetupPreview scope={destination.surface} providedContext={providedContext}
-            candidate={candidate} draft={draft} testID={`${input.testID}.preview`} />,
+            candidate={candidate} draft={draft} othersCanWrite={input.othersCanWrite} networkOverride={instance.networkOverride} testID={`${input.testID}.preview`} />,
     });
 }
 
