@@ -77,8 +77,8 @@ async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetMo
 
 /**
  * The one share sheet. Sessions, workflows, roles and launch profiles all mount it with their own
- * adapter; there is no second sheet. It owns the list, which grant is open, the browsed directory,
- * removal focus and Copy link.
+ * adapter; there is no second sheet. It owns the list, which grant is open, the browsed directory
+ * and Copy link.
  */
 export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetProps<TRow>): React.ReactElement {
     const { model, actions, adapter, presentation, onRequestClose, testID } = props;
@@ -99,9 +99,8 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     // add flow itself, so it always lists them.
     const [addingStarted, setAddingStarted] = React.useState(false);
     const revealSuggestions = presentation === 'compact' || addingStarted || model.directory.query.trim().length > 0;
-    // Removing a row deletes the selection anchor. Selection moves to the
-    // next remaining grant, then the previous one, then the search field. A republished or failed
-    // row is still present, so it is left alone.
+    // An open row belongs to its person. When they are gone nothing is open, so a second press on Remove access
+    // never lands on somebody else. A republished or failed row is still present, so it is left alone.
     const previousGrants = React.useRef(model.grants);
     // Once the person added from the search has access, the search is done: who has access leads again, and Enter
     // never lands on whatever else matched. Until then the row stays, because a refusal is said on it.
@@ -115,14 +114,10 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         const previous = previousGrants.current;
         previousGrants.current = model.grants;
         if (previous === model.grants || expanded === null) return;
-        const removedIndex = previous.findIndex((row) => row.principal.key === expanded);
-        if (removedIndex < 0) return;
-        const retained = new Set(model.grants.map((row) => row.principal.key));
-        if (retained.has(expanded)) return;
-        const next = previous.slice(removedIndex + 1).find((row) => retained.has(row.principal.key));
-        const before = previous.slice(0, removedIndex).reverse().find((row) => retained.has(row.principal.key));
-        setExpanded(next?.principal.key ?? before?.principal.key ?? null);
-        if (!model.draft) host.announceRemoval(previous[removedIndex]!.principal);
+        const removed = previous.find((row) => row.principal.key === expanded);
+        if (!removed || model.grants.some((row) => row.principal.key === expanded)) return;
+        setExpanded(null);
+        if (!model.draft) host.announceRemoval(removed.principal);
     }, [expanded, model.draft, model.grants]);
 
     const linkPath = adapter.linkPath;

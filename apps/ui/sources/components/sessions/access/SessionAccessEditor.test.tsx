@@ -776,25 +776,31 @@ describe('SessionAccessEditor', () => {
         expect(screen.findByTestId('session-access-principal-visual:group:acme:dev')?.props.accessibilityElementsHidden).toBe(true);
     });
 
-    it('moves selection off an acknowledged removal and announces it, never on an ordinary row mutation', async () => {
+    it('keeps an open row with its person and opens nobody else once they are removed', async () => {
         const intent = actions();
-        const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="full" />);
+        const bob: SessionAccessGrantRowModel = { ...alice, grant: { kind: 'account', accountId: 'bob' },
+            principal: { ...alice.principal, ref: { kind: 'account', accountId: 'bob' }, key: 'account:bob',
+                displayName: 'Bob', accessibilityLabel: 'Bob, Account' } };
+        const render = (revision: number, grants: readonly SessionAccessGrantRowModel[]) =>
+            <SessionAccessEditor model={model({ revision, grants })} actions={intent} presentation="full" />;
+        const screen = await renderScreen(render(1, [alice, bob, team]));
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
         expect(screen.findByTestId('session-access-remove:account:alice')).not.toBeNull();
 
-        // An acknowledged level change republishes the same row: the open body and
-        // the selection anchor must survive it untouched.
-        await screen.update(<SessionAccessEditor actions={intent} presentation="full" model={model({
-            revision: 2,
-            grants: [{ ...alice, level: { kind: 'editable', value: 'view', options: alice.level.kind === 'editable' ? alice.level.options : [] } }, team],
-        })} />);
+        // A new level and a new place in the list are still the same person: their row stays the open one.
+        const viewer: SessionAccessGrantRowModel = { ...alice,
+            level: { kind: 'editable', value: 'view', options: alice.level.kind === 'editable' ? alice.level.options : [] } };
+        await screen.update(render(2, [team, viewer, bob]));
         expect(announceAccessibilityMessage).not.toHaveBeenCalled();
         expect(screen.findByTestId('session-access-remove:account:alice')).not.toBeNull();
+        expect(screen.findByTestId('session-access-remove:account:bob')).toBeNull();
 
-        await screen.update(<SessionAccessEditor model={model({ revision: 3, grants: [team] })} actions={intent} presentation="full" />);
+        // Once they are gone, a second press where Remove access stood must not reach the next person.
+        await screen.update(render(3, [team, bob]));
         expect(announceAccessibilityMessage).toHaveBeenCalledWith(expect.stringContaining('Alice'));
-        // Selection moved to the next remaining grant, so that row's body is the open one.
-        expect(screen.findByTestId('session-access-remove-reason:team:acme')).not.toBeNull();
         expect(screen.findByTestId('session-access-remove:account:alice')).toBeNull();
+        expect(screen.findByTestId('session-access-remove:account:bob')).toBeNull();
+        expect(screen.findByTestId('session-access-remove-reason:team:acme')).toBeNull();
+        expect(screen.findByTestId('session-access-grant-account:bob')).not.toBeNull();
     });
 });
