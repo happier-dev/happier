@@ -42,7 +42,7 @@ import { projectTriageSessionLinkedEntrySummary } from './linkedEntrySummary.js'
 import { useTriageSessionLinkCandidates } from './useSessionLinkCandidates.js';
 import type { TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, type SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
-import { testkitEntryRef, testkitObservation, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
+import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
 import { acquireTriageListWindow, refreshTriageListWindow, setTriageListWindowLens } from '../../ui/window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../../ui/window/ephemeralSharedScope.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
@@ -1488,13 +1488,15 @@ describe('the mounted Session cockpit', () => {
         expect(document.body.textContent).not.toContain('source-request');
     });
 
-    it('offers complete-lane candidates when an unrelated configured source is unavailable', async () => {
+    it('keeps unreadable candidates hidden during a refresh of retained Session links', async () => {
         const scope = createTriageEphemeralSharedScopeFixture();
         const observation = testkitObservation({ entryRef: testkitEntryRef() });
         const instanceId = observation.sourceInstanceId;
         const lane = { sourceInstanceId: instanceId, source: observation.entryRef.source,
             health: { kind: 'walkFinished' as const }, exhausted: true };
-        const window = foldTriageListWindow({ observations: [observation], lanes: [lane],
+        const issue = testkitObservation({ entryRef: { ...observation.entryRef, kindId: 'issue', entryId: '77' },
+            outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({ title: 'Cached issue' }) }) });
+        const window = foldTriageListWindow({ observations: [observation, issue], lanes: [lane],
             activeSourceInstanceIds: [instanceId], configuredSourcesStatus: 'complete',
             lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: Date.now() });
         const listEntries = async () => ({ v: 1,
@@ -1505,34 +1507,41 @@ describe('the mounted Session cockpit', () => {
         const lease = acquireTriageListWindow(seedHost, scope);
         const probe = defineUiSurface(() => {
             const result = useTriageSessionLinkCandidates(SESSION_ID, '');
-            return <Text value={JSON.stringify({ status: result.status,
-                candidates: result.candidates.map(candidate => candidate.entry.title),
-                unavailableSources: result.sourceHealth?.filter(lane => lane.health.kind !== 'complete').map(lane => lane.displayLabel),
-            })} />;
+            return <>
+                {result.candidates.map(candidate => <Text key={candidate.entry.title} value={candidate.entry.title} />)}
+                <Button title="Refresh links" onPress={() => { void result.refresh(); }} />
+            </>;
         });
-        let partial = false;
-        const relation = () => ({ kind: partial ? 'partial' : 'complete', links: [], lanes: [
-            { source: observation.entryRef.source, sourceInstanceId: instanceId, displayLabel: 'Example forge',
-                kindIds: ['pull-request'], health: { kind: 'complete' } },
-            ...(partial ? [{ source: { pluginId: 'acme.ledger', localId: 'acme-ledger' },
-                sourceInstanceId: '22222222-2222-4222-8222-222222222222', displayLabel: 'acme/ledger',
-                health: { kind: 'unavailable' } }] : []),
-        ] });
+        let readable = false;
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let reads = 0;
+        const relation = async () => {
+            if (++reads > 1) await held;
+            return { kind: readable ? 'complete' : 'partial', links: [
+                { entryRef: { ...observation.entryRef, entryId: '88' }, sessionId: SESSION_ID, linkedAtMs: 10, displayPath: 'Existing link' },
+            ], lanes: [
+                { source: observation.entryRef.source, sourceInstanceId: instanceId, displayLabel: 'Example forge',
+                    kindIds: ['pull-request'], health: { kind: 'complete' } },
+                { source: observation.entryRef.source, sourceInstanceId: instanceId, displayLabel: 'Example forge',
+                    kindIds: ['issue'], health: { kind: readable ? 'complete' : 'unavailable' } },
+            ] };
+        };
         try {
             await refreshTriageListWindow('manual', seedHost, scope);
             const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
             const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
                 undefined, true, listEntries, async () => relation(), () => scope, false, true, probe);
-            await expect(fixture.getByText(JSON.stringify({ status: 'ready',
-                candidates: ['Replace the duplicated normalizer'], unavailableSources: [] }))).resolves.toBeDefined();
-            partial = true;
-            const bytes = new TextEncoder().encode(JSON.stringify(TriageReadSourceSessionLinksResultV1Schema.parse(relation())));
-            await act(async () => { fixture.invalidateResource('session-links-v1', `sha256:${createHash('sha256').update(bytes).digest('hex')}`); });
-            await expect(fixture.getByText(JSON.stringify({ status: 'partial',
-                candidates: ['Replace the duplicated normalizer'], unavailableSources: ['acme/ledger'] }))).resolves.toBeDefined();
-            expect(actionCalls.filter(call => call.action === 'sessions/read-source-links-v1')).toHaveLength(2);
-            expect(actionCalls.filter(call => call.action === 'sessions/link-entry-v1')).toHaveLength(0);
-        } finally { await act(async () => { lease.release(); }); }
+            await expect(fixture.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            await expect(fixture.queryByText('Cached issue')).resolves.toBeUndefined();
+            await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh links' })); });
+            expect(reads).toBe(2);
+            await expect(fixture.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            await expect(fixture.queryByText('Cached issue')).resolves.toBeUndefined();
+            readable = true;
+            await act(async () => { release(); });
+            await expect(fixture.getByText('Cached issue')).resolves.toBeDefined();
+        } finally { release(); await act(async () => { lease.release(); }); }
     });
     it('shares one live relation snapshot with the picker and reacquires once on qualified invalidation', async () => {
         const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
