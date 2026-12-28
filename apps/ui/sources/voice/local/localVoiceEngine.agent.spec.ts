@@ -2054,7 +2054,7 @@ describe('local voice engine agent behavior', () => {
         const describe = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId, machineId,
             tokenEpoch: 0, actionId: 'action.spec.get',
             execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
-                surface: 'voice', includeOutputSchema: false,
+                surface: 'ui', includeOutputSchema: false,
             }) }),
         });
         const destination = createSessionFixture({ id: destinationId, serverId: serverIdentityId, active: true,

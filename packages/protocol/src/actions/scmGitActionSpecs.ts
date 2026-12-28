@@ -176,13 +176,14 @@ function defineScmActionSpec<
       : spec.outputSchema,
     // A call without a Session of its own names the one that is meant. The host then runs Git in that Session's folder.
     ...(spec.surfaces.voice && !spec.sessionTarget && (spec.bindings?.voiceActionById || !spec.bindings?.voiceClientToolName) ? { surfaceBindings: { ...spec.surfaceBindings, voice: {
+      ...spec.surfaceBindings?.voice,
       inputSchema: lazyZodSchema(() => z.safeExtend(spec.inputSchema as unknown as z.ZodMiniObject, { sessionId: VoiceGitSessionIdSchema })),
     } } } : {}),
   };
 }
 
 const VoiceGitSessionIdSchema = lazyZodSchema(() => z.optional(z.string().check(z.trim(), z.minLength(1),
-  z.describe('The Session whose folder is meant. Give it when the answer was session_not_selected: for "this", the openSession it names. Leave it out otherwise.'))));
+  z.describe('Omit for the active Session. On session_not_selected, use the Session named by openSession.'))));
 
 const ScmCommitCreateActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmCommitCreateRequestSchema, {
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
@@ -495,6 +496,9 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'danger', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary, scmRepository: 'named', technicalInputPaths: ['unchangedSince'] },
+    surfaceBindings: { voice: { inputSchema: ScmChangeDiscardActionInputSchema,
+      toolDescription: 'Discard Git changes. Use scope {"kind":"all-pending"}, new files included, or entries with paths from Git status. For part of a file use comparison and changeKeys from scm.diff.file, or changeRefs with its comparisonId; without them the whole file is restored. “Ask it to discard” sends a message.',
+    } },
     inputSchema: ScmChangeDiscardActionInputSchema,
     outputSchema: scm.ScmChangeDiscardResponseSchema,
     inputHints: {
@@ -521,6 +525,9 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     bindings: { rpcMethod: 'scm.commit.create', voiceClientToolName: 'commitChanges', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
+    surfaceBindings: { voice: { inputSchema: ScmCommitCreateActionInputSchema,
+      toolDescription: 'Commit Git changes. Omit workspace and cwd for the Session’s repo. Use scope {"kind":"all-pending"} unless files are named. Write a short message if needed. “Ask it to commit” sends a message.',
+    } },
     inputSchema: ScmCommitCreateActionInputSchema,
     outputSchema: scm.ScmCommitCreateResponseSchema,
     inputHints: {
@@ -1106,6 +1113,9 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     bindings: { rpcMethod: 'scm.remote.push', voiceClientToolName: 'pushCommits', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'external', changesAccount: false, hostingCredentials: true, localRepository: 'write',
+    surfaceBindings: { voice: { inputSchema: ScmRemotePushActionInputSchema,
+      toolDescription: 'Push existing Git commits. For “push my commits” use {}. Pass remote and branch only when named. Omit workspace, cwd and identity for the Session’s repo. “Ask it to push” sends a message.',
+    } },
     inputSchema: ScmRemotePushActionInputSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {

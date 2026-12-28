@@ -262,7 +262,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     const sessionSendSchemaHttp = await createExternalActionAccountHttpBoundary({ ...voiceHome,
       machineId: 'machine-1', actionId: 'action.spec.get', tokenEpoch: 0,
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
-        surface: 'voice', includeOutputSchema: false,
+        surface: 'ui', includeOutputSchema: false,
       }) }),
     });
     actionHttp.push(sessionSendHttp, sessionSendSchemaHttp);

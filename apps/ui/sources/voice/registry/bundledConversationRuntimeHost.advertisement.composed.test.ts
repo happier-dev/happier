@@ -126,15 +126,26 @@ describe('realtime Voice tool advertisement cost', () => {
     }
   });
 
-  it('tells Voice at call start how to attach the recording or picture it holds', () => {
+  it('declares object parameters for the Voice tools and conversational fields for sending and spawning', () => {
     const lease = createBundledConversationRuntimeHostLease();
     try {
-      const send = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
-        .find(tool => tool.name === 'sendSessionMessage');
-      const [message] = send!.parameters.anyOf as { properties: Record<string, unknown> }[];
-      const heldItem = JSON.stringify(message!.properties.heldItem);
+      const tools = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' });
+      for (const tool of tools) {
+        expect(tool.parameters, tool.name).toMatchObject({ type: 'object', properties: expect.any(Object) });
+      }
+      const send = tools.find(tool => tool.name === 'sendSessionMessage');
+      const properties = send!.parameters.properties;
+      expect(properties).toHaveProperty('message');
+      const heldItem = JSON.stringify(properties?.heldItem);
       for (const part of ['recording', 'recordingId', 'picture']) expect(heldItem).toContain(part);
-      expect(message!.properties).not.toHaveProperty('attachments');
+      for (const field of ['attachments', 'localId', 'returnToSessionId', 'permissionModeOverride', 'modelOverride',
+        'modelSelection', 'providerConnectionId', 'requestedAction', 'recipient']) {
+        expect(properties).not.toHaveProperty(field);
+      }
+      const spawn = tools.find(tool => tool.name === 'spawnSession');
+      expect(spawn!.parameters.properties).toHaveProperty('executionTarget');
+      expect(spawn!.parameters.properties).toHaveProperty('spokenAgentName');
+      expect(spawn!.parameters.properties).not.toHaveProperty('agentTarget');
     } finally {
       lease.revoke();
     }

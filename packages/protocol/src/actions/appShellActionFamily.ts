@@ -230,6 +230,10 @@ const SideChatOpenResultSchema = lazyZodSchema(() => z.discriminatedUnion('statu
   z.strictObject({ status: z.literal('unavailable'), reason: z.optional(z.string()) }),
 ]));
 
+const InboxAutomationAttentionInputSchema = lazyZodSchema(() => z.strictObject({
+  projection: z.literal('automation_attention'), cursor: z.optional(z.string().check(z.minLength(1))),
+}));
+
 export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.open]: SideChatOpenInputSchema,
   [SIDE_CHAT_ACTION_IDS.close]: SideChatTargetInputSchema,
@@ -237,9 +241,7 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.switch]: SideChatSwitchInputSchema,
   [SIDE_CHAT_ACTION_IDS.list]: SideChatListInputSchema,
   'session.work.get': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
-  'inbox.get': z.union([z.strictObject({}), z.strictObject({
-    projection: z.literal('automation_attention'), cursor: z.optional(z.string().check(z.minLength(1))),
-  })]),
+  'inbox.get': z.union([z.strictObject({}), InboxAutomationAttentionInputSchema]),
   'inbox.mark_all_read': z.strictObject({ targets: z.array(InboxTargetSchema) }),
   'inbox.notice.dismiss': AccountNoticeDismissInputV1Schema,
   [INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1]: AccountNoticeReminderSetInputV1Schema,
@@ -413,6 +415,13 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'get'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.get'], outputSchema: AppShellActionOutputSchemas['inbox.get'],
+    surfaceBindings: {
+      voice: {
+        inputSchema: AppShellActionInputSchemas['inbox.get'],
+        toolInputSchema: lazyZodSchema(() => z.partial(InboxAutomationAttentionInputSchema)),
+        toolDescription: 'Read the Inbox. Use projection automation_attention for Automation notices. Pass a cursor only for the next page of that projection.',
+      },
+    },
     inputHints: { description: 'Read your Inbox and see which notices, approvals or Automation occurrences need attention.', fields: [
       { path: 'projection', title: 'Source projection (automation_attention)', widget: 'text' },
       { path: 'cursor', title: 'Next Automation attention page cursor', widget: 'text' },

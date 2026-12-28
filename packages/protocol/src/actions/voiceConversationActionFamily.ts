@@ -322,7 +322,14 @@ function createVoiceConversationActionSpecs() {
   },
   // The App knows which call Voice speaks in; the model would have to make it up.
   ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { surfaceBindings: { voice: { inputSchema: z.object({}) } } } : {}),
-  ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' ? { prompting: { voiceHotPath: true } } : {}),
+  ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { prompting: { voiceHotPath: true } } : {}),
+  ...(id === 'ui.voice_global.watch.start' ? {
+    prompting: { voiceHotPath: true },
+    surfaceBindings: { voice: {
+      inputSchema: VoiceConversationActionInputSchemas[id],
+      toolDescription: 'Call before promising to watch or hang up. Put all fields in target. “When it changes” uses once; “keep telling me” uses continuous. {"target":{"kind":"marked_region","mode":"continuous"}} or {"target":{"kind":"browser","locator":"<selector>","mode":"once"}}. {"target":{"kind":"session","sessionId":"…","afterCall":"needs_you","hangUp":true}} watches a Session. Never locate by the changing text. For a Run use kind run and runId. Set afterCall (finished or needs_you) and hangUp only when asked.',
+    } },
+  } : {}),
   surfaces: { ui: true, voice: id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
     || id.startsWith('ui.voice_global.conversations.'), agent: true, mcp: true, cli: false, rpc: false },
   inputSchema: VoiceConversationActionInputSchemas[id], outputSchema: VoiceConversationActionOutputSchemas[id],

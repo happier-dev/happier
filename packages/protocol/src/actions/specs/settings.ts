@@ -65,7 +65,9 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
         && readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'account' } : {}),
     // Keep preference discovery and reads directly available. Writes use the
     // existing Action discovery and invocation path with the same approval.
-    prompting: { voiceHotPath: id === SETTINGS_LIST_ACTION_ID_V1 || id === SETTINGS_GET_ACTION_ID_V1 },
+    prompting: {
+      voiceHotPath: id === SETTINGS_LIST_ACTION_ID_V1 || id === SETTINGS_GET_ACTION_ID_V1,
+    },
     // Personal preferences carry their safety at the declaration; security and unknown anchors retain danger.
     ...(id === 'settings.set' || id === 'settings.reset' ? {
       approvalPolicy: BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, safetyForInput: readBuiltInSettingsWriteSafetyV1,
@@ -90,6 +92,10 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     executionPlacementForInput: (input: unknown) => settingsExecutionPlacementForInput(id, input),
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: true },
+    ...(id === SETTINGS_GET_ACTION_ID_V1 ? { surfaceBindings: { voice: {
+      inputSchema: SettingsDeclarationActionInputSchemasV1[id],
+      toolDescription: 'Read a setting by its discovered anchor. Local preferences belong to the answering client.',
+    } } } : {}),
     inputSchema: SettingsDeclarationActionInputSchemasV1[id], outputSchema: SettingsDeclarationActionOutputSchemasV1[id],
     approvalPresentation: { summary: (input, context) => describeSettingsDeclarationApprovalSummaryV1(id, input, context?.readSettingDeclaration, context),
       projectInput: (input, context) => projectSettingsDeclarationApprovalInputV1(id, input, context?.readSettingDeclaration, context),

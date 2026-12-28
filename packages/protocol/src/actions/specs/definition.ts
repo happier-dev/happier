@@ -156,7 +156,11 @@ const ActionToolSurfaceBindingSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export const ActionSpecSurfaceBindingsSchema = lazyZodSchema(() => z.strictObject({
-  voice: z.optional(ActionToolSurfaceBindingSchema),
+  voice: z.optional(z.safeExtend(ActionToolSurfaceBindingSchema, {
+    toolDescription: z.optional(z.string()),
+    // The short form the named tool declares. getActionSpec and the caller binding keep the complete input.
+    toolInputSchema: z.optional(ZodSchemaLike),
+  })),
   agent: z.optional(ActionToolSurfaceBindingSchema),
   mcp: z.optional(ActionToolSurfaceBindingSchema),
   api: z.optional(z.strictObject({

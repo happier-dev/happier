@@ -193,6 +193,13 @@ describe('actionCatalog action-definition adapter', () => {
       .toMatchObject([{ path: 'modelSelection', optionsSourceId: 'agents.models.available' }]);
   });
 
+  it('lets Voice look up the fields its short tool declarations leave out', () => {
+    const lookUp = (id: 'session.spawn_new' | 'session.message.send') => JSON.stringify(
+      getActionDefinitionForCatalogSurface({ surface: 'voice', id })?.inputSchema);
+    for (const field of ['checkoutCreationDraft', 'agentTarget']) expect(lookUp('session.spawn_new')).toContain(`"${field}"`);
+    expect(lookUp('session.message.send')).toContain('"recipient"');
+  });
+
   it('describes the managed repository, branch, and credential selectors to MCP callers creating a Session', () => {
     const spawn = getActionDefinitionForCatalogSurface({ id: 'session.spawn_new', surface: 'mcp' });
     const placement = spawn?.inputHints?.fields.find(field => field.path === 'managedTargetPlacement');

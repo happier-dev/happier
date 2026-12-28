@@ -5,6 +5,7 @@ import { ACTION_IDS } from './actionIds.js';
 const ACTION_ID_SET = new Set<string>(ACTION_IDS);
 const LOCAL_DEF_REF_RE = /^#\/(?:definitions|\$defs)\//;
 const SECTIONED_SCHEMA_GUIDANCE = 'Full schema and sections: action_spec_get (Voice: getActionSpec).';
+const VOICE_VALIDATION_KEYWORDS = ['$schema', 'minLength', 'maxLength', 'pattern', 'minItems', 'maxItems'] as const;
 const ADVERTISEMENT_MAP_KEYWORDS = ['properties', 'patternProperties', 'dependentSchemas'] as const;
 const ADVERTISEMENT_ARRAY_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
 const ADVERTISEMENT_SINGLE_KEYWORDS = [
@@ -32,7 +33,10 @@ function clonePlainJsonValue<T>(value: T): T {
  * Keep inline fields and scalar choices; references to named sections advertise
  * their value type and description. The executable parser and section reader remain unchanged.
  */
-export function projectActionSchemaForToolAdvertisement(schema: JsonSchemaObject): JsonSchemaObject {
+export function projectActionSchemaForToolAdvertisement(
+  schema: JsonSchemaObject,
+  options?: Readonly<{ conciseVoice?: boolean }>,
+): JsonSchemaObject {
   let sectioned = false;
 
   const transform = (value: unknown): unknown => {
@@ -85,6 +89,18 @@ export function projectActionSchemaForToolAdvertisement(schema: JsonSchemaObject
       const copy = ensureCopy();
       delete copy.definitions;
       delete copy.$defs;
+    }
+
+    if (options?.conciseVoice) {
+      // The named tool exposes the inputs and choices. Exact validation and
+      // the full constraints remain available through getActionSpec.
+      for (const keyword of VOICE_VALIDATION_KEYWORDS) {
+        if (Object.hasOwn(current, keyword)) delete ensureCopy()[keyword];
+      }
+      const extra = current.additionalProperties;
+      if (extra && typeof extra === 'object' && !Array.isArray(extra) && Object.keys(extra).length === 0) {
+        delete ensureCopy().additionalProperties;
+      }
     }
 
     const active = node ?? orig;
@@ -155,7 +171,7 @@ export function projectActionSchemaForToolAdvertisement(schema: JsonSchemaObject
   };
 
   const document = transform(schema) as JsonSchemaObject;
-  return sectioned
+  return sectioned && !options?.conciseVoice
     ? { ...document, description: [document.description, SECTIONED_SCHEMA_GUIDANCE].filter(Boolean).join(' ') }
     : document;
 }

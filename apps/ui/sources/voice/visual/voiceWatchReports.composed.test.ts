@@ -796,7 +796,7 @@ describe('a Session watched by speaking', () => {
             createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: 'srv_watch', accountId, machineId: 'm1', tokenEpoch: 0, actionId,
                 execute: async () => {
                     if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
-                        { surface: 'voice', includeOutputSchema: true }) };
+                        { surface: 'ui', includeOutputSchema: true }) };
                     await answer.promise;
                     if (ends === 'before') await turnEnds();
                     return { status: 'replied', localId: 'told', outcome: { kind: 'answer', text: 'All green',
@@ -905,7 +905,7 @@ describe('a Session watched by speaking', () => {
             machineId: 'm1', tokenEpoch: 0 };
         const describe = await createExternalActionAccountHttpBoundary({ ...boundaryOptions, actionId: 'action.spec.get',
             execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
-                { surface: 'voice', includeOutputSchema: true }) }) });
+                { surface: 'ui', includeOutputSchema: true }) }) });
         const send = await createExternalActionAccountHttpBoundary({ ...boundaryOptions, actionId: 'session.message.send',
             execute(input, { requestId }) {
                 const message = SessionSendMessageInputSchema.parse(input);

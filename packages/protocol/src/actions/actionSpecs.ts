@@ -2549,13 +2549,17 @@ const readNamedOnlyVoiceActionSpecs = memoizeActionSpecValue(() => Object.freeze
 ));
 
 export function projectVoiceToolParameters(inputSchema: z.core.$ZodType) {
-  return projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, { reused: 'ref' }));
+  return projectActionSchemaForToolAdvertisement(
+    zodSchemaToJsonSchemaObject(inputSchema, { reused: 'ref' }),
+    { conciseVoice: true },
+  );
 }
 
 const inlineVoiceToolParameters = new WeakMap<ActionSpec, ReturnType<typeof zodSchemaToJsonSchemaObject>>();
 
 export function projectVoiceActionToolParameters(spec: ActionSpec) {
-  const inputSchema = spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema;
+  const binding = spec.surfaceBindings?.voice;
+  const inputSchema = binding?.toolInputSchema ?? binding?.inputSchema ?? spec.inputSchema;
   if (spec.prompting?.voiceToolSchema !== 'inline') return projectVoiceToolParameters(inputSchema);
   const cached = inlineVoiceToolParameters.get(spec);
   if (cached) return cached;

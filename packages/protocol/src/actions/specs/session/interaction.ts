@@ -190,6 +190,10 @@ export const SessionModeSetInputSchema = lazyZodSchema(() => z.looseObject({
   modeId: z.string(),
 }));
 
+const SessionModeSetActionInputSchema = lazyZodSchema(() => z.extend(
+  SessionModeSetInputSchema, { sessionId: z.optional(SessionTargetV1Schema) },
+));
+
 export const SessionControlSwitchInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   to: z.enum(['remote', 'local']),
@@ -644,6 +648,10 @@ function createSessionInteractionActionSpecs() {
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },
+    surfaceBindings: { voice: {
+      inputSchema: SessionModeSetActionInputSchema,
+      toolDescription: 'Switch the Session’s mode. Pass modeId and the exact sessionId as a string for a named Session; omit sessionId for the bound one.',
+    } },
     bindings: { voiceClientToolName: 'setSessionMode', mcpToolName: 'session_mode_set' },
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}","modeId":"plan"}' },
@@ -672,7 +680,7 @@ function createSessionInteractionActionSpecs() {
       ],
     },
     outputSchema: StrictJsonValueSchema,
-    inputSchema: lazyZodSchema(() => z.extend(SessionModeSetInputSchema, { sessionId: z.optional(SessionTargetV1Schema) })),
+    inputSchema: SessionModeSetActionInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, approval: {result: 'optional',flow: 'deferred'},
@@ -752,6 +760,16 @@ function createSessionInteractionActionSpecs() {
     },
     outputSchema: StrictJsonValueSchema,
     inputSchema: SessionPrimaryTargetInputSchema,
+    surfaceBindings: {
+      voice: {
+        inputSchema: SessionPrimaryTargetInputSchema,
+        toolInputSchema: lazyZodSchema(() => z.strictObject({
+          sessionId: z.nullable(VoiceTrackedSessionAddressV1Schema.shape.sessionId),
+          serverId: z.optional(VoiceTrackedSessionAddressV1Schema.shape.serverId),
+        })),
+        toolDescription: 'Set the default Session with sessionId and serverId. Clear it with {"sessionId":null} alone.',
+      },
+    },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.target.tracked.set', executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},

@@ -12,8 +12,9 @@ function normalizeText(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-export function describeActionForVoiceTool(spec: Pick<ActionSpec, 'title' | 'description' | 'inputHints'>): string {
+export function describeActionForVoiceTool(spec: Pick<ActionSpec, 'title' | 'description' | 'inputHints' | 'surfaceBindings'>): string {
   return (
+    normalizeText(spec.surfaceBindings?.voice?.toolDescription) ??
     normalizeText(spec.description) ??
     normalizeText(spec.inputHints?.description) ??
     normalizeText(spec.inputHints?.title) ??

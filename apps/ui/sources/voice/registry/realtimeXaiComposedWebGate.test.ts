@@ -667,7 +667,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: 'srv_xai_composed', accountId: 'xai-composed-account',
         machineId: 'm1', tokenEpoch: 0, actionId, execute: input => {
           if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
-            { surface: 'voice', includeOutputSchema: true }) };
+            { surface: 'ui', includeOutputSchema: true }) };
           received.push(input);
           return settled.promise;
         } })));

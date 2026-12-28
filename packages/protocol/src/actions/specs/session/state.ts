@@ -669,6 +669,7 @@ function createSessionStateActionSpecs() {
     inputSchema: SessionStatusGetInputSchema,
     surfaceBindings: { voice: {
       inputSchema: lazyZodSchema(() => z.partial(SessionStatusGetInputSchema, { sessionId: true })),
+      toolDescription: 'Read Session status (what it is doing). Pass its exact sessionId or omit it for the bound Session. "self" gives Voice’s selection. Set live to refresh and readiness for prerequisites. Set includeAcceptedWorkspace:true for the exact accepted checkout address.',
     } },
     cli: SESSION_STATUS_GET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,

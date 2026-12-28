@@ -5730,6 +5730,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
     const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
     const { t } = await import('@/text');
+    const personalInstructions = 'Say 1+2. '.repeat(900).trim();
+    const providerId = openAiEntry().providerId;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const provider = voice.providers[providerId]!;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+      ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, instructions: personalInstructions },
+    } } });
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser);
     const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
@@ -5752,6 +5759,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const update = browser.peer.channel.sent.map(frame => JSON.parse(frame) as Readonly<Record<string, unknown>>)
         .find(frame => frame.type === 'session.update');
       expect(update?.event_id).toEqual(expect.any(String));
+      const { parameters: { body: { session: { instructions } } } } = z.object({
+        parameters: z.object({ body: z.object({ session: z.object({ instructions: z.string() }) }) }),
+      }).parse(composed.requestAccountOperation.mock.calls[0]?.[0]);
+      const { session: { tools } } = z.object({ session: z.object({ tools: z.array(z.unknown()) }) }).parse(update);
+      expect(instructions).toContain(personalInstructions);
+      const encoding = getEncoding('o200k_base');
+      expect(encoding.encode(instructions).length + encoding.encode(JSON.stringify(tools)).length).toBeGreaterThan(16_384);
 
       // A rejection of another client event keeps the call connected.
       await act(async () => {
@@ -5774,6 +5788,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(dock.findByType(VoiceGlance).props.model).toMatchObject({
         subtitle: t('settingsVoice.local.machineErrors.session_config_rejected'),
       });
+      expect(dock.getTextContent()).toContain(t('settingsVoice.local.machineErrors.session_config_rejected'));
       expect(dock.getTextContent()).not.toContain('private instructions');
     } finally {
       await dock.unmount();
@@ -5829,11 +5844,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const { session: { tools } } = z.object({ session: z.object({ tools: z.array(z.looseObject({ name: z.string() })) }) }).parse(JSON.parse(update));
       // OpenAI's published ceiling: "The session instructions plus tools can have a maximum length of 16,384 tokens."
       // https://developers.openai.com/blog/realtime-api#long-conversations-and-context-handling
-      // This bounds Happier's fixed cost (no custom instructions or prompt Docs). User additions have
-      // no admitted maximum; OpenAI's rejection of the session.update ends the call visibly instead.
-      // These two real encodings are regression measurements, not a claim
-      // that OpenAI exposes gpt-realtime's internal schema tokenization.
+      // These encodings estimate Happier's fixed cost. Keep room for personal instructions
+      // and the combined Account, Project, Profile and Session prompt Docs. The fixture
+      // enforces a catalog budget; OpenAI decides whether the person's full setup fits.
       const openAiInstructionsPlusToolsCeiling = 16_384;
+      const personalInstructionHeadroom = 3_000;
       const measurements = (['o200k_base', 'cl100k_base'] as const).map((encoding) => {
         const tokenizer = getEncoding(encoding);
         const instructionTokens = tokenizer.encode(instructions).length;
@@ -5845,7 +5860,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         frameBytes: new TextEncoder().encode(update).byteLength, openAiInstructionsPlusToolsCeiling, measurements,
       }));
       for (const measurement of measurements) {
-        expect(measurement.combined, measurement.encoding).toBeLessThanOrEqual(openAiInstructionsPlusToolsCeiling);
+        expect(measurement.combined, measurement.encoding).toBeLessThanOrEqual(openAiInstructionsPlusToolsCeiling - personalInstructionHeadroom);
       }
       expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
     } finally {

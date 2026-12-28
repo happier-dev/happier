@@ -198,30 +198,32 @@ export const VoiceHeldItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('k
 ]));
 export type VoiceHeldItemV1 = z.infer<typeof VoiceHeldItemV1Schema>;
 // Voice's tool list keeps a field's description but not its named shape, so the description states the shape.
-const VOICE_HELD_ITEM_DESCRIPTION = 'Attaches what this call holds of the shared window, which text or an id in the message does not: {"kind":"picture"} for the picture the person marked, {"kind":"recording","recordingId":"..."} for the last finished recording, by the recordingId its start returned. The reason held_item_unavailable means this call no longer holds it; the Session itself was not contacted.';
+const VOICE_HELD_ITEM_DESCRIPTION = 'Attach the marked picture {"kind":"picture"} or finished recording {"kind":"recording","recordingId":"…"}. held_item_unavailable means no message was sent.';
 /** What the App's Composer attaches. The Voice model has none: a held item put there would be dropped, and the words alone sent. */
 const composerSendFields = { structuredInput: true, messageMeta: true, forgeEvidence: true } as const;
-const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => z.union([
-  z.extend(z.omit(SessionSendUserTextInputFieldsSchema, { ...pluginOnlySendFields, ...composerSendFields }), {
-    heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
-    sessionTitle: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
-      'The Session name the person said. Include it even when you have its sessionId, or send only the name. If the name does not match, use listSessions to check how it is written.',
-    )),
-    serverId: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
-      'With sessionTitle, the ID of the Home the person named.',
-    )),
-  }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection),
-    z.superRefine((value, ctx) => {
-      if (value.serverId && !value.sessionTitle) {
-        ctx.addIssue({ code: 'custom', input: value.serverId, path: ['serverId'], message: 'A Home qualifier requires a Session title.' });
-      }
-      if (value.sessionTitle && value.sessionId !== undefined && typeof value.sessionId !== 'string') {
-        ctx.addIssue({ code: 'custom', input: value.sessionId, path: ['sessionId'], message: 'A Session title names one Session.' });
-      }
-    })),
-  SessionSendSubagentLaunchPluginInputV1Schema,
-  SessionSendSubagentCommandInputSchema,
-]));
+const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.omit(SessionSendUserTextInputFieldsSchema, { ...pluginOnlySendFields, ...composerSendFields }), {
+  heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
+  sessionTitle: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
+    'The Session name as spoken. Keep it even with sessionId. Check spelling with listSessions.',
+  )),
+  serverId: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
+    'With sessionTitle, the ID of the Home the person named.',
+  )),
+}));
+const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => sessionSendMessageVoiceInputFieldsSchema.check(
+  z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection),
+  z.superRefine((value, ctx) => {
+    if (value.serverId && !value.sessionTitle) {
+      ctx.addIssue({ code: 'custom', input: value.serverId, path: ['serverId'], message: 'A Home qualifier requires a Session title.' });
+    }
+    if (value.sessionTitle && value.sessionId !== undefined && typeof value.sessionId !== 'string') {
+      ctx.addIssue({ code: 'custom', input: value.sessionId, path: ['sessionId'], message: 'A Session title names one Session.' });
+    }
+  }),
+));
+const sessionSendMessageVoiceToolInputSchema = lazyZodSchema(() => z.pick(sessionSendMessageVoiceInputFieldsSchema, {
+  message: true, sessionId: true, sessionTitle: true, serverId: true, heldItem: true, reply: true, timeoutSeconds: true,
+}));
 export type SessionMessageSendAuthoredInput = z.infer<typeof SessionSendMessageInputSchema>;
 
 /** A note kept in the conversation for people. It is no input: the Agent isn't started, interrupted or told. */
@@ -351,7 +353,9 @@ function createSessionMessageActionSpecs(): readonly [
     surfaceBindings: {
       agent: { inputSchema: sessionSendMessageToolInputSchema },
       mcp: { inputSchema: sessionSendMessageToolInputSchema },
-      voice: { inputSchema: sessionSendMessageVoiceInputSchema, inputHints: { fields: [...sessionSendInputHintFields,
+      voice: { inputSchema: sessionSendMessageVoiceInputSchema, toolInputSchema: sessionSendMessageVoiceToolInputSchema,
+        toolDescription: 'Send or ask with {"message":"…","sessionTitle":"…","reply":"none"}. The name goes in sessionTitle. Omit the target for unnamed follow-ups. Use reply wait to listen or return for a later answer. Open the Session to show it.',
+        inputHints: { fields: [...sessionSendInputHintFields,
         { path: 'heldItem', title: 'Shared recording or picture (optional)', description: VOICE_HELD_ITEM_DESCRIPTION, widget: 'json' },
       ] } },
       api: {

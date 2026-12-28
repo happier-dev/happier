@@ -864,6 +864,12 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     surfaceBindings: {
       voice: {
         inputSchema: SessionSpawnNewActionVoiceInputV2Schema,
+        toolInputSchema: lazyZodSchema(() => z.pick(SessionSpawnNewActionInputV2BaseSchema, {
+          executionTarget: true, directory: true, spokenAgentName: true, spokenModelName: true,
+          title: true, initialInput: true, permissionMode: true, modelSelection: true,
+          connectedServicesAuthIntent: true, teamCredentialBindings: true,
+        })),
+        toolDescription: 'Start a separate coding Session. Put the computer IDs in executionTarget {serverId,machineId}, the Agent name in spokenAgentName, and the model name in spokenModelName. Use directory {kind:"path",path} or {kind:"managed"}; ask which folder if needed. Give the first request as initialInput {text}. Read Session status for the outcome.',
         inputHints: { ...SessionSpawnNewInputHints, fields: [...SessionSpawnNewInputHints.fields.map(field => field.path === 'agentTarget'
           ? { ...field, required: false, description: `${field.description} For an Agent the person named, use spokenAgentName. Omit both to use the configured default Agent; the host resolves its exact catalog target.` }
           : field.path === 'modelSelection'

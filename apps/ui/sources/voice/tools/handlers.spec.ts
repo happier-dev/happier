@@ -880,7 +880,7 @@ describe('voice tool handlers', () => {
     }));
     const describe = await createExternalActionAccountHttpBoundary({ ...target, actionId: 'action.spec.get',
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
-        surface: 'voice', includeOutputSchema: false,
+        surface: 'ui', includeOutputSchema: false,
       }) }),
     });
     account.request.mockImplementation(async (input, init) => {
@@ -1217,7 +1217,7 @@ describe('voice tool handlers', () => {
       actionId: 'action.spec.get', tokenEpoch: 0,
       ...(account.encryption ? { encryption: account.encryption } : {}),
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
-        surface: 'voice', includeOutputSchema: false,
+        surface: 'ui', includeOutputSchema: false,
       }) }),
     });
     account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
@@ -2438,7 +2438,7 @@ describe('voice tool handlers', () => {
         accountId: 'account-a', machineId: 'm1', tokenEpoch: 0, actionId,
         execute: (input, context) => {
           if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
-            surface: 'voice', includeOutputSchema: true,
+            surface: 'ui', includeOutputSchema: true,
           }) };
           if (!inputAllowed) return { status: 'rejected', code: 'session_input_unauthorized' };
           delivered.push({ input, invocation: context.invocation, saidByApp: [...saidByApp] });
