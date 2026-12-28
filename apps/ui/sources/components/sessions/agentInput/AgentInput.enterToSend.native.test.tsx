@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
+import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import { renderScreen as renderTestScreen } from '@/dev/testkit';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT } from '@/components/ui/forms/largeTextInputPolicy';
@@ -57,6 +58,10 @@ const hardwareShiftEnterState = vi.hoisted(() => ({
     listener: null as null | (() => void),
     remove: vi.fn(),
 }));
+
+let physicalKeyboardConnected = false;
+const keyboardPresenceListeners = new Set<() => void>();
+let uninstallHardwareKeyboardModule: () => void;
 
 type CommandMenuMockProps = {
     open?: boolean;
@@ -259,15 +264,6 @@ vi.mock('@/components/sessions/sourceControl/status', () => ({
     useHasMeaningfulScmStatus: () => false,
 }));
 
-vi.mock('./subscribeToIosHardwareShiftEnter', () => ({
-    subscribeToIosHardwareShiftEnter: (listener: () => void) => {
-        hardwareShiftEnterState.listener = listener;
-        return {
-            remove: hardwareShiftEnterState.remove,
-        };
-    },
-}));
-
 const { AgentInput } = await import('./AgentInput');
 
 function renderScreen(element: React.ReactElement) {
@@ -306,7 +302,25 @@ describe('AgentInput (enter to send on native)', () => {
         await screen.unmount();
     });
 
+    beforeEach(() => {
+        uninstallHardwareKeyboardModule = installOptionalNativeModuleForTests('HappierHardwareKeyboardShortcuts', {
+            setShiftEnterEnabled() {},
+            hasPhysicalKeyboard: () => physicalKeyboardConnected,
+            addListener(event: 'shiftEnter' | 'hardwareKeyboardPresenceChanged', listener: () => void) {
+                if (event === 'shiftEnter') {
+                    hardwareShiftEnterState.listener = listener;
+                    return { remove: hardwareShiftEnterState.remove };
+                }
+                keyboardPresenceListeners.add(listener);
+                return { remove: () => keyboardPresenceListeners.delete(listener) };
+            },
+        });
+    });
+
     afterEach(() => {
+        uninstallHardwareKeyboardModule();
+        keyboardPresenceListeners.clear();
+        physicalKeyboardConnected = false;
         settingState.webEnterToSend = true;
         settingState.nativeEnterToSend = false;
         hardwareShiftEnterState.listener = null;
@@ -316,6 +330,59 @@ describe('AgentInput (enter to send on native)', () => {
         mocks.lastSuggestionQuery = undefined;
         commandMenuState.lastProps = null;
         vi.clearAllMocks();
+    });
+
+    it('follows Android keyboard connections after Send until the person pins a focus preference', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const previousPreference = storage.getState().localSettings.composerKeepFocusAfterSend;
+        nativeDisplay.os = 'android';
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1" value="draft" placeholder="p"
+            onChangeText={mocks.onChangeText} onSend={mocks.onSend}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+        />);
+        try {
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(1);
+            expect(mocks.inputFocus).not.toHaveBeenCalled();
+
+            await act(async () => {
+                physicalKeyboardConnected = true;
+                for (const listener of keyboardPresenceListeners) listener();
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(1);
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                physicalKeyboardConnected = false;
+                for (const listener of keyboardPresenceListeners) listener();
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(2);
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                storage.getState().applyLocalSettings({ composerKeepFocusAfterSend: true }, { persist: false });
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(2);
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(2);
+
+            await act(async () => {
+                physicalKeyboardConnected = true;
+                for (const listener of keyboardPresenceListeners) listener();
+                storage.getState().applyLocalSettings({ composerKeepFocusAfterSend: false }, { persist: false });
+            });
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(mocks.inputBlur).toHaveBeenCalledTimes(3);
+            expect(mocks.inputFocus).toHaveBeenCalledTimes(2);
+            expect(mocks.onSend).toHaveBeenCalledTimes(5);
+        } finally {
+            await screen.unmount();
+            storage.getState().applyLocalSettings({ composerKeepFocusAfterSend: previousPreference }, { persist: false });
+            nativeDisplay.os = 'ios';
+        }
     });
 
     describe('full-screen Android phone in landscape', () => {
