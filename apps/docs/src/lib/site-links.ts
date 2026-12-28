@@ -50,19 +50,18 @@ export const DOWNLOAD_URL = `${WEBSITE_URL}#get-started`;
 /**
  * Where the MDX for a page lives on GitHub, for the "Open in GitHub" link.
  *
- * `main` rather than the repo's default branch (`dev`) on purpose: production
- * docs are promoted from `main` (see `.github/workflows/promote-docs.yml`), so
- * `main` is the branch whose content a reader is actually looking at.
+ * The promotion build supplies the checked-out revision. Local builds link to
+ * the production source branch by default.
  */
 export const CONTENT_REPO = {
   owner: 'happier-dev',
   repo: 'happier',
-  branch: 'main',
+  revision: process.env.HAPPIER_DOCS_SOURCE_REVISION || 'main',
   /** Path of the docs collection root, relative to the repository root. */
   contentRoot: 'apps/docs/content/docs',
 } as const;
 
 export function githubEditUrl(pagePath: string): string {
-  const { owner, repo, branch, contentRoot } = CONTENT_REPO;
-  return `https://github.com/${owner}/${repo}/blob/${branch}/${contentRoot}/${pagePath}`;
+  const { owner, repo, revision, contentRoot } = CONTENT_REPO;
+  return `https://github.com/${owner}/${repo}/blob/${revision}/${contentRoot}/${pagePath}`;
 }
