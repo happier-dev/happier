@@ -417,7 +417,8 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id,
         } });
         await getOrCreateServerIdentityId();
-        const results = [];
+        type Counts = { orm: number; sql: number | undefined; descendantReads: number };
+        const results: { preview: Counts; move: Counts }[] = [];
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             for (const size of [2, 40]) {
                 const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Move me' } });
