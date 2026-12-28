@@ -12,7 +12,6 @@ import {
   type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import {
-  SESSION_METADATA_LAYOUT_VERSION_V1,
   SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
   SessionOwnerMetadataEnvelopeV1Schema,
   SessionOwnerMetadataV1Schema,
@@ -39,7 +38,7 @@ export function nameSessionInOwnerMetadataV1(
   return { sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, sessionDataKey) };
 }
 
-/** An Account-authored key for layout 1 must match the binding sealed in its owner metadata. */
+/** An Account-authored key must match the binding sealed in its owner metadata. */
 export function sessionKeyAgreesWithOwnerMetadataV1(
   ownerMetadata: Pick<SessionOwnerMetadataV1, 'sessionKeyDigest'> | null | undefined,
   sessionId: string,
@@ -48,7 +47,7 @@ export function sessionKeyAgreesWithOwnerMetadataV1(
 ): boolean {
   const digest = ownerMetadata?.sessionKeyDigest;
   if (digest === undefined) {
-    return servedKey?.authoredBy !== 'account' || servedKey.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1;
+    return servedKey?.authoredBy !== 'account';
   }
   return digest === computeSessionKeyDigestV1(sessionId, sessionDataKey);
 }
