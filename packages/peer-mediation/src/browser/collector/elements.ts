@@ -602,11 +602,10 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         return;
       }
       node.focus();
-      // Deliberately NOT fail-closed on this one, unlike click/hover/drag/type/upload above:
-      // 'node.focus()' is the whole effect and the engine fires its own focus event as a result,
-      // so the synthetic one is a belt-and-braces duplicate. Failing the verb because a redundant
-      // event was refused would report a false negative for a focus that did happen.
-      dispatchAutomationEvent(node, 'focus');
+      // An unfocused document can update activeElement without emitting focus.
+      if (typeof document.hasFocus === 'function' && document.hasFocus() === false) {
+        dispatchAutomationEvent(node, 'focus');
+      }
       postAutomationResult(command, startedAt, true, {
         matched: true,
         element: summarizeAutomationElement(node)

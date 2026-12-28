@@ -79,8 +79,23 @@ function magicMimeType(head: Uint8Array): string | null {
     if (matches([255, 216, 255])) return 'image/jpeg';
     if (matches([71, 73, 70, 56]) && (head[4] === 55 || head[4] === 57) && head[5] === 97) return 'image/gif';
     if (matches([82, 73, 70, 70]) && matches([87, 69, 66, 80], 8)) return 'image/webp';
-    for (let offset = 0; offset + 5 <= Math.min(head.length, 1024); offset++) {
-        if (matches([37, 80, 68, 70, 45], offset)) return 'application/pdf';
+    const pdfProbeEnd = Math.min(head.length, 1024);
+    const skipJsonWhitespace = (start: number) => {
+        let offset = start;
+        while (offset < pdfProbeEnd) {
+            const byte = head[offset];
+            if (byte !== 32 && byte !== 9 && byte !== 10 && byte !== 13) break;
+            offset += 1;
+        }
+        return offset;
+    };
+    const firstContentByte = skipJsonWhitespace(matches([239, 187, 191]) ? 3 : 0);
+    // A JSON object with a quoted key can contain a PDF header as text.
+    const startsJsonObject = head[firstContentByte] === 123 && head[skipJsonWhitespace(firstContentByte + 1)] === 34;
+    if (!startsJsonObject) {
+        for (let offset = firstContentByte; offset + 5 <= pdfProbeEnd; offset++) {
+            if (matches([37, 80, 68, 70, 45], offset)) return 'application/pdf';
+        }
     }
     if (matches([80, 75]) && (matches([3, 4], 2) || matches([5, 6], 2) || matches([7, 8], 2))) return 'application/zip';
     if (matches([83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0])) return 'application/vnd.sqlite3';

@@ -185,6 +185,26 @@ describe('plugin surface openable content', () => {
         expect(await binding.stat()).toMatchObject({ status: 'ready', contentClass: 'binary', mimeType: 'application/zip' });
     });
 
+    it.each([
+        ['with a UTF-8 BOM', '\xEF\xBB\xBF'],
+        ['without a UTF-8 BOM', ''],
+    ])('reads a terminal recording that prints a PDF header as UTF-8 %s', async (_description, prefix) => {
+        const text = '{"version":2,"width":80,"height":24}\n[0.1,"o","%PDF-1.7"]\n';
+        const bytes = Uint8Array.from(prefix + text, character => character.charCodeAt(0));
+        workspaceStatFileMock.mockResolvedValue({
+            success: true, exists: true, kind: 'file', sizeBytes: bytes.length,
+            contentHash: bytesToHex(sha256(bytes)), modifiedMs: 100,
+        });
+        workspaceReadFileMock.mockResolvedValue({ success: true, content: btoa(prefix + text) });
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'session.cast' });
+
+        const stat = await binding.stat();
+        if (stat.status !== 'ready') throw new Error('Expected a recording revision');
+        await expect(binding.read({
+            ref: binding.ref, expectedRevision: stat.revision, maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+        })).resolves.toMatchObject({ status: 'ready', content: { kind: 'utf8', text } });
+    });
+
     it('changes the revision for an equal-size edit that preserved the modification time', async () => {
         // The failure this pins: a tool that rewrites a file in place and restores
         // its mtime — and any filesystem whose mtime granularity is coarser than

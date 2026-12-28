@@ -102,6 +102,21 @@ describe('resolveFileViewerKind', () => {
         }
     });
 
+    it.each([
+        ['a UTF-8 BOM', '\uFEFF'],
+        ['same-line junk', 'padding '],
+        ['a bracketed label', '[job export] '],
+        ['a braced label', '{job export} '],
+    ])('recognizes a PDF with %s before the header', (_description, prefix) => {
+        const head = new TextEncoder().encode(prefix + '%PDF-1.7');
+        expect(resolveFileViewerKind({ path: 'report.pdf', mimeType: 'application/pdf', head }).kind).toBe('pdf');
+    });
+
+    it('keeps a JSON object containing PDF magic readable as text', () => {
+        const head = new TextEncoder().encode(' \t{\r\n "message":"%PDF-1.7"}');
+        expect(resolveFileViewerKind({ path: 'upload', head })).toMatchObject({ kind: 'code', mimeType: 'text/plain' });
+    });
+
     it('refines supplied generic bytes without reading anything itself', () => {
         const bytes = (text: string) => new TextEncoder().encode(text);
         expect(resolveFileViewerKind({ path: 'upload', head: bytes('%PDF-1.7') }).kind).toBe('pdf');

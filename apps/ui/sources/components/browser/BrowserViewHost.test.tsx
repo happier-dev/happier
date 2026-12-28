@@ -282,7 +282,9 @@ function createReachableCollectorFrame(origin: string) {
     const host = new EventTarget();
     vi.stubGlobal('window', host);
     const events: Array<{ target: string; type: string; key?: string }> = [];
-    const focus = vi.fn();
+    const focus = vi.fn(function (this: EventTarget): void {
+        this.dispatchEvent(new Event('focus'));
+    });
     const input = Object.assign(new EventTarget(), {
         tagName: 'INPUT', type: 'file', files: [] as File[], focus,
         getAttribute: (name: string) => name === 'id' ? 'source' : name === 'type' ? 'file' : null,
@@ -317,6 +319,7 @@ function createReachableCollectorFrame(origin: string) {
     }
     const documentBoundary = Object.assign(new EventTarget(), {
         title: 'Same-origin preview', readyState: 'complete', documentElement: { nodeType: 1 },
+        hasFocus: () => true,
         querySelectorAll: (selector: string) => selector === '#source' ? [input] : selector === '#destination' ? [destination] : [],
         createElement: () => ({ textContent: '', remove() {} }),
         head: { appendChild: (script: { textContent: string }) => {
@@ -758,9 +761,9 @@ describe('BrowserViewHost', () => {
                     files: [{ name: 'hello.txt', mimeType: 'text/plain', text: 'hello' }],
                 },
             })).resolves.toMatchObject({ status: 'succeeded' });
-            const expectedEvents = { press: ['keydown', 'keyup'], hover: ['mouseover', 'mousemove'], focus: ['focus'], upload: ['input', 'change'], drag: ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend'] };
+            const expectedEvents = { press: ['focus', 'keydown', 'keyup'], hover: ['mouseover', 'mousemove'], focus: ['focus'], upload: ['input', 'change'], drag: ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend'] };
             expect(events.map((event) => event.type)).toEqual(expectedEvents[actionKind as keyof typeof expectedEvents]);
-            if (actionKind === 'press') expect(events[0]?.key).toBe('Enter');
+            if (actionKind === 'press') expect(events.find((event) => event.type === 'keydown')?.key).toBe('Enter');
             if (actionKind === 'focus') expect(focus).toHaveBeenCalled();
             if (actionKind === 'upload') expect(input.files[0]?.name).toBe('hello.txt');
             await screen.unmount();

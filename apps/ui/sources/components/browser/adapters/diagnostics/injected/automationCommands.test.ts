@@ -254,6 +254,8 @@ describe('injected automation command router', () => {
 
         const hovered: string[] = [];
         button.addEventListener('mouseover', () => hovered.push('mouseover'));
+        const focused = vi.fn();
+        field.addEventListener('focus', focused);
         const keys: string[] = [];
         field.addEventListener('keydown', (event) => keys.push((event as KeyboardEvent).key));
 
@@ -266,10 +268,36 @@ describe('injected automation command router', () => {
         expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } }))
             .toMatchObject({ ok: true });
         expect(document.activeElement).toBe(field);
+        expect(focused).toHaveBeenCalledOnce();
+        expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } })).toMatchObject({ ok: true });
+        expect(focused).toHaveBeenCalledOnce();
 
         expect(harness.run('press', { locator: { kind: 'css', value: '#field' }, key: 'Enter' }))
             .toMatchObject({ ok: true });
         expect(keys).toEqual(['Enter']);
+    });
+
+    it('delivers focus to the page when the document is unfocused and native focus is silent', () => {
+        document.body.innerHTML = '<input id="field" />';
+        const harness = createHarness();
+        const field = document.querySelector<HTMLInputElement>('#field')!;
+        // jsdom emits focus on the first call even in a background document.
+        // Pre-focusing models the browser boundary where focus changes without an event.
+        field.focus();
+        const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+        const focused = vi.fn();
+        const bubbled = vi.fn();
+        field.addEventListener('focus', focused);
+        document.addEventListener('focus', bubbled);
+        try {
+            expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } })).toMatchObject({ ok: true });
+            expect(document.activeElement).toBe(field);
+            expect(focused).toHaveBeenCalledOnce();
+            expect(bubbled).toHaveBeenCalledOnce();
+        } finally {
+            hasFocus.mockRestore();
+            document.removeEventListener('focus', bubbled);
+        }
     });
 
     it('dispatches both key events with the Action modifiers and clears them for a plain key', () => {

@@ -147,7 +147,7 @@ export const INJECTED_NETWORK_INTERCEPTORS = `
       var url = '';
       var requestEventId = '';
       var requestStarted = false;
-	      var settled = false;
+	      var settlement = '';
 	      var originalOpen = xhr.open;
 	      var originalSend = xhr.send;
 	      var originalSetRequestHeader = xhr.setRequestHeader;
@@ -169,8 +169,8 @@ export const INJECTED_NETWORK_INTERCEPTORS = `
 	      function postFinished() {
 	        if (!presentationActive) return;
 	        postRequestStarted();
-	        if (settled) return;
-	        settled = true;
+	        if (settlement === 'finished') return;
+	        settlement = 'finished';
 	        if (ownerValueCaptureEnabled()) {
 	          var responseBody;
 	          try {
@@ -202,8 +202,8 @@ export const INJECTED_NETWORK_INTERCEPTORS = `
 
       function postFailed() {
         if (!presentationActive) return;
-        if (settled) return;
-        settled = true;
+        if (settlement) return;
+        settlement = 'failed';
         var failedEvent = baseEvent('network', 'network.failed', {
           requestAvailable: requestStarted,
           errorAvailable: true
@@ -214,9 +214,17 @@ export const INJECTED_NETWORK_INTERCEPTORS = `
 
       if (typeof originalOpen === 'function') {
         xhr.open = function (methodArg, urlArg) {
+          // A load or abort callback can reopen before the previous request's loadend.
+          if (requestStarted && settlement !== 'finished') postFinished();
+          // Native open can synchronously notify OPENED listeners that call send.
           method = String(methodArg || 'GET');
           url = typeof urlArg === 'string' ? urlArg : String(urlArg || '');
-	          return originalOpen.apply(xhr, arguments);
+          requestEventId = '';
+          requestStarted = false;
+          settlement = '';
+          requestHeaders = {};
+          requestBody = undefined;
+          return originalOpen.apply(xhr, arguments);
 	        };
 	      }
 	      if (typeof originalSetRequestHeader === 'function') {
@@ -242,7 +250,10 @@ export const INJECTED_NETWORK_INTERCEPTORS = `
         };
       }
       if (typeof xhr.addEventListener === 'function') {
-        xhr.addEventListener('loadend', postFinished);
+        xhr.addEventListener('loadend', function () {
+          // A reopened XHR can receive the previous request's loadend while OPENED.
+          if (xhr.readyState === 4 && !settlement) postFinished();
+        });
         xhr.addEventListener('error', postFailed);
         xhr.addEventListener('abort', postFailed);
         xhr.addEventListener('timeout', postFailed);
