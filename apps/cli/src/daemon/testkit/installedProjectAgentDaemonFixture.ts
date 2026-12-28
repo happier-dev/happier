@@ -63,6 +63,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'beforeEnvironmentProduction'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
       freshRequesterCustody?: true;
+      unassociatedDirectoryName?: string;
       /** The sign-in this installation itself holds, when that isn't the person's own. */
       installedSignIn?: (installationId: string) => StoredCredentials;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
@@ -110,7 +111,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   const { f, machine } = fixture;
   const signal: AbortSignal = fixture.signal;
   const runtimeController = controller ?? pluginReloadController;
-  const cwd = unassociated ? join(f.directory, 'fresh-unassociated') : fixture.cwd;
+  const cwd = unassociated ? join(f.directory, requesterOptions?.unassociatedDirectoryName ?? 'fresh-unassociated') : fixture.cwd;
   if (unassociated) await mkdir(cwd);
   await writeCredentialsTokenOnly(accountActionCredentials);
   await writeStoredCredentialsForServerId(serverId, accountActionCredentials);

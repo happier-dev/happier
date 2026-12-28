@@ -1,3 +1,5 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
+
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import type { OpenCodeToolPart } from './foregroundToolTracker.js';
 
@@ -78,7 +80,7 @@ export function readProviderEvent(event: unknown): Readonly<{
   const payload = asRecord(eventRecord?.payload) ?? eventRecord;
   const type = normalizeString(payload?.type);
   const properties = asRecord(payload?.properties) ?? {};
-  return { type, properties, directory: normalizeString(eventRecord?.directory), sessionId: readEventSessionId(properties, type) };
+  return { type, properties, directory: readWorkspacePathSpellingV1(eventRecord?.directory) ?? '', sessionId: readEventSessionId(properties, type) };
 }
 
 /**

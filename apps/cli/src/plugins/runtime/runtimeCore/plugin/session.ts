@@ -1093,7 +1093,7 @@ function createNativeAgentDeferredStartupConfig(params: Readonly<{
                 return await createPreparedDeferredStartupBootstrap({
                     credentials: opts.credentials,
                     flavor: params.backend.id,
-                    workingDirectory: normalizeOptionalString(opts.directory) ?? process.cwd(),
+                    workingDirectory: opts.directory ?? process.cwd(),
                     startedBy: opts.startedBy === 'daemon' ? 'daemon' : 'terminal',
                     initialMachineId,
                     admittedMachineId: opts.admittedMachineId,

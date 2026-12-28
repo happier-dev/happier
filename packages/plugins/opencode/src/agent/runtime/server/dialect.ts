@@ -1,7 +1,10 @@
 import type { ManagedServiceHttpHealthAlternative, ManagedServiceHttpHealthResponse } from '@happier-dev/plugin-sdk/managed-services';
 
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
+
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
+import type { OpenCodeV2FormProjection } from './openCodeV2Forms.js';
 import { OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../auth/services/requestAuth/env.js';
 import type { OpenCodeGlobalEvent, OpenCodeRuntimeFetch, OpenCodeRuntimeFetchResponse } from './openCodeServerClient.js';
 
@@ -422,6 +425,7 @@ export async function detectOpenCodeServerDialect(params: Readonly<{
 export function normalizeOpenCodeV2InstanceEvent(
   rawEvent: unknown,
   directory: string | null,
+  onFormProjection?: (projection: OpenCodeV2FormProjection) => void,
 ): OpenCodeGlobalEvent | null {
   const record = asRecord(rawEvent);
   const type = normalizeString(record?.type);
@@ -432,9 +436,10 @@ export function normalizeOpenCodeV2InstanceEvent(
   // An event without a location (the `server.connected` boundary, and any
   // instance-wide notice) stays addressed to every subscriber, exactly as the
   // V1 directory-scoped stream delivered it.
-  const eventDirectory = normalizeString(asRecord(record?.location)?.directory);
+  const eventDirectory = readWorkspacePathSpellingV1(asRecord(record?.location)?.directory);
   if (directory && eventDirectory && eventDirectory !== directory) return null;
 
   const normalized = normalizeOpenCodeV2Event(type, record?.data);
+  if (normalized.formProjection) onFormProjection?.(normalized.formProjection);
   return { type: normalized.type, properties: normalized.properties };
 }

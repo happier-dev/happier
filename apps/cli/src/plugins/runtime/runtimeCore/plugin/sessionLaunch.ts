@@ -18,6 +18,7 @@ import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creat
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { BackendTargetRefV2Input, AcpConfigOptionOverridesV1, AgentSessionStartupInstructionsV1, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionInitialAccessDraftV1 } from '@happier-dev/protocol';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
@@ -375,6 +376,7 @@ export function buildPluginSessionBindingInput(raw: unknown): PluginSessionBindi
     const agentCliLaunch = readBoundAgentCliLaunchSpec(raw.agentCliLaunch);
     const nativeForkSource = readNativeForkSource(raw.nativeForkSource);
     const initialTitle = readOptionalString(raw.initialTitle);
+    const workingDirectory = readWorkspacePathSpellingV1(raw.directory);
     const placementOrigin = raw.placementOrigin === undefined
         ? undefined
         : MachinePoolSelectionOriginV1Schema.parse(raw.placementOrigin);
@@ -449,7 +451,7 @@ export function buildPluginSessionBindingInput(raw: unknown): PluginSessionBindi
         ...(primaryTeamId !== undefined ? { primaryTeamId } : {}),
         ...(teamCredentialBindings !== undefined ? { teamCredentialBindings } : {}),
         bootstrap: Object.freeze({
-            ...(readOptionalString(raw.directory) ? { workingDirectory: readOptionalString(raw.directory) } : {}),
+            ...(workingDirectory ? { workingDirectory } : {}),
             ...(isRecord(raw.backendTarget) ? { target: raw.backendTarget as BackendTargetRefV2Input } : {}),
             ...(raw.startedBy === 'daemon' || raw.startedBy === 'terminal'
                 ? { source: raw.startedBy }

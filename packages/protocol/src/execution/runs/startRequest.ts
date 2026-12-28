@@ -1,5 +1,6 @@
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import {
   NonBlankOpaqueIdentifierSchema,
@@ -512,7 +513,7 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   /** Exact result requested for the initial native turn only. */
   resultContract: zMini.optional(ExecutionRunResultContractV1Schema),
   /** Authored execution cwd; the daemon validates and binds it before start. */
-  cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  cwd: z.optional(WorkspacePathSpellingV1Schema),
   /** Canonical capability selection bound to this Run's working location. */
   capabilitySelection: zMini.optional(SessionCapabilitySelectionAuthoringV1Schema),
   /**

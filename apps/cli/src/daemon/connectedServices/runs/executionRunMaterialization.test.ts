@@ -1061,11 +1061,14 @@ describe('createExecutionRunConnectedServicesBridge', () => {
 
     it('opens the guest Run home while its Session host publishes retained checkpoints', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-guest-run-checkpoint-'));
+        const workspace = join(directory, process.platform === 'win32' ? 'notes' : 'notes ');
+        let requesterWorkspace: string | undefined;
         const originalKey = Object.getOwnPropertyDescriptor(configuration, 'deviceLocalSecretKeyFile')!;
         const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
         Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: directory });
         Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', { ...originalKey, value: join(directory, 'key.json') });
         try {
+            await mkdir(workspace);
             const runnerPid = MATERIALIZE_INPUT.runnerPid;
             const requesterWorkAttributionV1 = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
             const guest: TrackedSession = {
@@ -1102,8 +1105,12 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                     machineId: 'machine', serverId: 'home', externalActionAccountId: 'owner',
                     trackedSessionsByKey: new Map([[guest.trackingKey, guest]]), getApiMachineForSessions: () => null, isCurrent: () => true,
                 }),
-                prepareRequesterHome: async () => ({ env: { CLAUDE_CONFIG_DIR: '/guest-home' },
-                    cleanupOnFailure: null, cleanupOnExit: null, targetMaterializedRoot: '/guest-home' }),
+                prepareRequesterHome: async ({ sessionDirectory }) => {
+                    requesterWorkspace = sessionDirectory;
+                    await stat(sessionDirectory);
+                    return { env: { CLAUDE_CONFIG_DIR: '/guest-home' },
+                        cleanupOnFailure: null, cleanupOnExit: null, targetMaterializedRoot: '/guest-home' };
+                },
             });
             const app = createDaemonControlApp({
                 getChildren: () => [], machineId: 'machine', stopSession: async () => ({ status: 'not_found' }),
@@ -1115,9 +1122,10 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             try {
                 const response = await app.inject({ method: 'POST', url: '/connected-service-run/materialize',
                     headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
-                    payload: { ...MATERIALIZE_INPUT, agentId: 'claude', cwd: directory, activationId: randomUUID(),
+                    payload: { ...MATERIALIZE_INPUT, agentId: 'claude', cwd: workspace, activationId: randomUUID(),
                         requesterHome: true, connectedServices: { v: 2, bindingsByServiceId: {} } } });
                 expect(published).toEqual([nextCheckpoint, laterCheckpoint]);
+                expect(requesterWorkspace).toBe(workspace);
                 expect(response.json(), response.body).toMatchObject({ ok: true, result: { env: { CLAUDE_CONFIG_DIR: '/guest-home' } } });
             } finally { await app.close(); }
         } finally {

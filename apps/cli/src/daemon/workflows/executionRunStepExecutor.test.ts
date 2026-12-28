@@ -7,7 +7,11 @@ import tweetnacl from 'tweetnacl';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ExecutionRunStartCliInputSchema, bindExecutionRunStartCliInput } from '@happier-dev/protocol/actions/specs/executionRunCli';
 import { ActionsSettingsV1Schema, AutomationRunCauseSchema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
@@ -1797,6 +1801,50 @@ describe('workflow detached Execution Run step executor', () => {
     await operation.replaceAccountSettings(createWithheldRequesterAccountSettings(credentials, 2));
     expect(await step(baseParams())).toMatchObject({ kind: 'failed', code: 'action_disabled' });
     expect(executionRunStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['background Run', 'Workflow step'] as const)('opens the trailing-space workspace for a %s', async entry => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-run-workspace-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const directory = join(root, 'notes ');
+    const marker = 'Contents of the trailing-space workspace';
+    await mkdir(directory);
+    await writeFile(join(directory, 'workspace.txt'), marker);
+
+    let localInputId = '';
+    let admittedDirectory: unknown;
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async (_sessionId, value) => {
+        const input = requireActionInput(value);
+        admittedDirectory = input.cwd;
+        localInputId = String(input.localInputId);
+        return { runId: 'run-workspace', callId: 'call-workspace', sidechainId: 'sidechain-workspace' };
+      },
+      executionRunGet: async () => completedRun('run-workspace', localInputId, 'done'),
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+    });
+
+    if (entry === 'Workflow step') {
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor, buildActionContext, workDepth: 2,
+        resolveRoleInstructions: () => 'Read the workspace file',
+        resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+      });
+      const result = await execute(baseParams({ workspace: { machineId: 'machine-1', directory, checkoutRootPath: directory } }));
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
+    } else {
+      const input = bindExecutionRunStartCliInput(ExecutionRunStartCliInputSchema.parse({
+        sessionId: null, cwd: directory, intent: 'agent', agent: 'claude', instructions: 'Read the workspace file',
+        permissionMode: 'read-only', retention: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      }));
+      const result = await actionExecutor.execute('execution.run.start', input, {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, targetMachineId: 'machine-1',
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+    expect(admittedDirectory).toBe(directory);
+    await expect(readFile(join(String(admittedDirectory), 'workspace.txt'), 'utf8')).resolves.toBe(marker);
   });
 
   it.each([

@@ -9,6 +9,7 @@ import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Sche
 import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { ExecutionRunConnectedServicesLaunchV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import type { ExecutionRunConnectedServicesLaunchV1 } from '@happier-dev/protocol';
+import { WorkspacePathSpellingV1Schema } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema, ConnectedServiceRuntimeAuthRefreshServiceIdSchema } from '../runtimeAuthRefreshAuthorization';
@@ -67,7 +68,7 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
     connectedServices: ConnectedServiceBindingsV2IngressSchema,
     /** Existing host controller occurrence; required to admit a terminal retained Run during resume. */
     controllerOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    cwd: z.string().check(z.trim(), z.minLength(1)),
+    cwd: WorkspacePathSpellingV1Schema,
     modelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     /** Prepare only the requester's own native home. It selects no account and grants no custody. */
     requesterHome: z.optional(z.literal(true)),

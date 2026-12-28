@@ -3692,8 +3692,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return await completion.promise;
     },
     async listSkills(input = {}) {
-      const directory = normalizeString(input.directory) || params.directory;
-      return await client.appSkills({ directory });
+      return await client.appSkills({ directory: input.directory ?? params.directory });
     },
     readSessionIdentity() {
       return { sessionId: state.providerSessionId };

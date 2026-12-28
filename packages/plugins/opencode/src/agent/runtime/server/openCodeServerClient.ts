@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
 import { projectAgentSessionRollbackReceipt, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -30,7 +31,6 @@ import {
   readOpenCodeV2SessionListPage,
   readOpenCodeV2SessionStatus,
 } from './openCodeV2Wire.js';
-import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import {
   buildOpenCodeV2FormAnswer,
   projectOpenCodeV2Form,
@@ -562,7 +562,7 @@ export async function subscribeOpenCodeGlobalEvents(params: Readonly<{
       const payload = asRecord(eventRecord?.payload);
       const eventType = normalizeString(payload?.type ?? eventRecord?.type);
       if (!eventType) return null;
-      const directory = normalizeString(eventRecord?.directory);
+      const directory = readWorkspacePathSpellingV1(eventRecord?.directory);
       return {
         ...(directory ? { directory } : {}),
         ...(payload
@@ -617,22 +617,13 @@ export async function subscribeOpenCodeV2InstanceEvents(params: Readonly<{
   liveProvenance?: 'untrusted-observation' | 'accepted-live';
   onFormProjection?: (projection: OpenCodeV2FormProjection) => void;
 }>): Promise<void> {
-  const directory = normalizeString(params.directory) || null;
+  const directory = readWorkspacePathSpellingV1(params.directory);
   await subscribeOpenCodeEvents({
     ...params,
     eventPath: OPEN_CODE_V2_EVENT_PATH,
     liveProvenance: params.liveProvenance ?? 'accepted-live',
     streamEndedMessage: 'OpenCode V2 instance event stream ended',
-    decodeEvent: (rawEvent) => {
-      const record = asRecord(rawEvent);
-      const eventDirectory = normalizeString(asRecord(record?.location)?.directory);
-      if (directory && eventDirectory && eventDirectory !== directory) return null;
-      const type = normalizeString(record?.type);
-      if (!type) return null;
-      const normalized = normalizeOpenCodeV2Event(type, record?.data);
-      if (normalized.formProjection) params.onFormProjection?.(normalized.formProjection);
-      return { type: normalized.type, properties: normalized.properties };
-    },
+    decodeEvent: rawEvent => normalizeOpenCodeV2InstanceEvent(rawEvent, directory, params.onFormProjection),
   });
 }
 
@@ -944,7 +935,7 @@ export function createOpenCodeServerClient(input: Readonly<{
   };
   const formProjections = new Map<string, OpenCodeV2FormProjection>();
   const resolveDirectory = (value?: string | null): string | null => (
-    normalizeString(value) || normalizeString(params.directory) || null
+    readWorkspacePathSpellingV1(value) ?? readWorkspacePathSpellingV1(params.directory)
   );
   const directoryQuery = (value?: string | null): Readonly<{ directory?: string }> => {
     const directory = resolveDirectory(value);
