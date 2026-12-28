@@ -1070,6 +1070,36 @@ describe('saved queries in the Console', () => {
     expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId, label: second.label, sql: otherSql });
   });
 
+  it('keeps the query opened last, and what was typed in it, when an earlier one answers late', async () => {
+    const { page, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true });
+    const save = async (label: string, sql: string) => SavedDatabaseQueryReadResultV1Schema.parse(
+      await remote.invoke('queries/save', { label, connectionRef, sql, parameters: [] }));
+    const first = await save('First report', 'SELECT 1');
+    const second = await save('Second report', 'SELECT 2');
+    const console = instance.console(targetKey);
+    await act(async () => console.adoptSaved(second, 'SELECT 2'));
+    await settle();
+    const { invoke } = remote;
+    const firstAnswer = createDeferred<void>();
+    vi.spyOn(remote, 'invoke').mockImplementation(async (action, input, shared) => {
+      const result = await invoke(action, input, shared);
+      if (action === 'queries/read' && (input as { rowId: string }).rowId === first.rowId) await firstAnswer.promise;
+      return result;
+    });
+    await page.press(await page.getByRole('button', { name: 'First reportDraft · revision 1' }));
+    await page.press(await page.getByRole('button', { name: 'Second reportDraft · revision 1' }));
+    await settle();
+    expect(console.text.get().sql).toBe('SELECT 2');
+    await act(async () => { await console.setText('SELECT 2 + 40'); });
+
+    await act(async () => firstAnswer.resolve());
+    await settle();
+
+    expect(remote.invoked.filter(call => call.action === 'queries/read')).toHaveLength(2);
+    expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId });
+    expect(console.text.get().sql).toBe('SELECT 2 + 40');
+  });
+
   it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql: 'SELECT 42 AS value;',

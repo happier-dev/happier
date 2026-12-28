@@ -81,6 +81,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     // The saved query the Console holds, with its SQL; a page-local leaf, never a setting.
     const { saved, savedListRevision } = instance.consoleSavedState(targetKey);
     let cancellation = new AbortController();
+    let opening = new AbortController();
     let closed = false;
     function flushDraft() {
         return text.flushDraft().catch(instance.client.presentDeviceStorageError);
@@ -286,6 +287,12 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const analyze = binding('analyze');
     return {
         text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements,
+        /** The Console holds one saved query: reading the next one to open ends an earlier read still under way. */
+        beginOpening() {
+            opening.abort();
+            opening = new AbortController();
+            return opening.signal;
+        },
         /** Open a saved revision: its SQL becomes the Console text. */
         openSaved(query: SavedQuery & { sql: string }) {
             if (closed) return;

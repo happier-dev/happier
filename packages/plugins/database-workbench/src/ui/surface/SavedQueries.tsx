@@ -768,14 +768,17 @@ export function useOpenSavedQuery(targetKey: string, onOpened: () => void) {
   const open = React.useCallback(
     async (ref: SavedDatabaseQueryRefV1) => {
       setFailure(undefined);
+      const console = instance.console(targetKey);
+      const signal = console.beginOpening();
       try {
-        const read = await readSavedQuery(host, ref, new AbortController().signal);
+        const read = await readSavedQuery(host, ref, signal);
+        if (signal.aborted) return;
         if (read.sql === undefined)
           throw new TypeError('The saved query has no SQL for this reader.');
-        await instance.console(targetKey).openSaved({ ...read, sql: read.sql });
-        onOpened();
+        await console.openSaved({ ...read, sql: read.sql });
+        if (!signal.aborted) onOpened();
       } catch (error) {
-        setFailure(error);
+        if (!signal.aborted) setFailure(error);
       }
     },
     [host, instance, targetKey, onOpened],
