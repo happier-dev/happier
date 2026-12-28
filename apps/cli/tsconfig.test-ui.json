@@ -36,7 +36,8 @@
     "src/daemon/browser/sidecar/productSource.slow.test.ts",
     "src/daemon/workflows/createReportBoardDigestAction.test.ts",
     "src/plugins/runtime/invocation/actions/executeContributedAction.approvalProfile.test.ts",
-    "src/plugins/runtime/lifecycle/manager.bundledActivation.test.ts"
+    "src/plugins/runtime/lifecycle/manager.bundledActivation.test.ts",
+    "src/daemon/spawn/resolveSpawnChildEnvironment.appProfile.composed.test.ts"
   ],
   "include": [],
   "exclude": [],
