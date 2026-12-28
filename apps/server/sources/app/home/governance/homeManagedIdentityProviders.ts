@@ -561,11 +561,19 @@ export async function preflightDeleteHomeManagedIdentityProvider(input: Readonly
     return await inTx(async (tx) => {
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
-        return await preflightDeleteIdentityProviderInstanceInTx(tx, {
+        const owner = providerOwner(input);
+        const result = await preflightDeleteIdentityProviderInstanceInTx(tx, {
             id: input.id,
-            owner: providerOwner(input),
+            owner,
             expectedRevision: input.expectedRevision,
         });
+        if (result.status !== "ready") return result;
+        const canRemove = result.identityCount === 0 && result.connectionCount === 0
+            && (owner.kind !== "home" || await readHomeIdentityMethodWithdrawalBlockerInTx(tx, {
+                env: input.env ?? process.env,
+                providerInstanceId: input.id,
+            }) !== "team_authentication_policy_in_use");
+        return { ...result, canRemove };
     });
 }
 

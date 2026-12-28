@@ -1,3 +1,4 @@
+import { ManagedIdentityProviderRemovePreflightResultV1Schema } from "@happier-dev/protocol/identity/providers";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -727,6 +728,41 @@ describe("Home managed identity-provider routes", () => {
 
         expect(enabled.statusCode, enabled.body).toBe(200);
         expect(enabled.json().connection).toMatchObject({ enabled: true, state: "connected" });
+    });
+
+    it("previews a Home provider referenced by Team sign-in as in use with zero links", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const created = await post(app, "/v1/identity/providers/create", owner.token, {
+            displayName: "Company login", config, clientSecret: "secret",
+        });
+        expect(created.statusCode, created.body).toBe(200);
+        const input = { id: created.json().id as string, expectedRevision: 1 };
+
+        const preview = async () => {
+            const response = await post(app, "/v1/identity/providers/remove/preflight", owner.token, input);
+            expect(response.statusCode, response.body).toBe(200);
+            return ManagedIdentityProviderRemovePreflightResultV1Schema.parse(response.json());
+        };
+        expect((await preview()).canRemove).toBe(true);
+        await db.team.create({
+            data: {
+                name: "Team using Home sign-in",
+                authenticationPolicy: {
+                    v: 1,
+                    mode: "restricted",
+                    accepted: [{ kind: "home_method", methodId: input.id }],
+                },
+            },
+        });
+
+        const removal = await post(app, "/v1/identity/providers/remove", owner.token, input);
+        expect(removal.statusCode, removal.body).toBe(409);
+        expect(removal.json()).toMatchObject({ error: "identity_provider_in_use" });
+        expect(await preview()).toMatchObject({
+            canRemove: false,
+            blockers: { identityCount: 0, connectionCount: 0, affectedAccountIds: [] },
+        });
     });
 
     it("preflights identity blockers and rechecks them before removal", async () => {

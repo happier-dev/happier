@@ -518,7 +518,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             }
             return await reply.send({
                 provider: await projectOneProvider(result.instance),
-                canRemove: result.identityCount === 0 && result.connectionCount === 0,
+                canRemove: result.canRemove,
                 blockers: {
                     identityCount: result.identityCount,
                     connectionCount: result.connectionCount,
