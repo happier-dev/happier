@@ -722,6 +722,18 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     }
 }
 
+async function readRetentionAfterManagedWakeInTx(
+    tx: Tx,
+    row: StoredManagedMachine,
+    observation: ManagedMachineV1['observation'],
+) {
+    if (observation?.availability !== 'present' || observation.power !== 'running' || observation.storage === 'lost') return;
+    // A Suspend at deadline that passed while the computer was parked belongs to the previous start.
+    const policy = RetentionV1Schema.parse(row.retention);
+    if (policy.kind !== 'deadline' || policy.effect !== 'stop' || policy.at >= observation.observedAt) return;
+    return readHomeMadePresetRetentionInTx(tx, row);
+}
+
 /** Persists a hosted Cloud sandbox lifecycle transition (stopped/running) and notifies subscribers. */
 export async function updateManagedHostedLifecycleInTx(
     tx: Tx,
@@ -734,11 +746,7 @@ export async function updateManagedHostedLifecycleInTx(
     }> = {},
 ): Promise<StoredManagedMachine> {
     const admitted = readManagedAdmissionState(row.admittedInput);
-    // A deadline that passed while the computer was parked belongs to the previous start.
-    const wake = options.observation?.power === 'running' ? options.observation : undefined;
-    const policy = wake && RetentionV1Schema.parse(row.retention);
-    const ordinaryRetention = wake && policy?.kind === 'deadline' && policy.effect === 'stop' && policy.at < wake.observedAt
-        ? await readHomeMadePresetRetentionInTx(tx, row) : undefined;
+    const ordinaryRetention = await readRetentionAfterManagedWakeInTx(tx, row, options.observation);
     const current = await tx.managedMachine.update({
         where: { id: row.id },
         data: {
@@ -930,6 +938,13 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             }
             return retained;
         };
+        const recordWakeRetention = async (data: Prisma.ManagedMachineUncheckedUpdateManyInput, observedSettlement: boolean) => {
+            if (!observedSettlement || canonical.result.kind === 'refused'
+                || (pending.intent !== 'start' && pending.intent !== 'resume')
+                || row.intentRevision !== pending.expectedIntentRevision) return;
+            const ordinaryRetention = await readRetentionAfterManagedWakeInTx(tx, row, currentObservation);
+            if (ordinaryRetention) data.retention = ordinaryRetention;
+        };
         const publishManagedTerminalPresence = async (): Promise<void> => {
             if (!scope) return;
             const publishers = fencedPublishers?.tx === tx && samePublisherScope(fencedPublishers.scope, scope)
@@ -1059,6 +1074,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                     ? { disposition: 'pending', reason: 'native_effect_unknown' }
                     : getActivePrismaRuntime().DbNull;
             } else {
+                await recordWakeRetention(data, observedSettlement);
                 const settledAdmission = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
                 data.admittedInput = confirmedAbsent
                     ? withoutHostedTeardownCopyDataKey(settledAdmission)
@@ -1197,6 +1213,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 ? { disposition: "pending", reason: ('code' in canonical.result ? canonical.result.code : undefined) ?? "native_effect_unknown" }
                 : getActivePrismaRuntime().DbNull;
         } else {
+            await recordWakeRetention(data, observedSettlement);
             data.admittedInput = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
             // A terminal native Delete refusal leaves the bound resource as the retry target.
             if (pending.intent === 'delete' && row.allocation === 'bound'
