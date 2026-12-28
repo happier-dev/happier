@@ -529,7 +529,7 @@ function SecretFieldEditor(props: Readonly<{
                 autoCapitalize="none" autoFocus editable={!pending && !props.disabled} />} />
         <SectionContentRow><SectionButtonRow>
             <RoundButton testID={`${props.testID}:edit-save`} title={t('common.save')} size="small"
-                loading={pending} disabled={pending || props.disabled || (props.mode === 'rename' ? !value.trim() : value.length === 0)}
+                loading={pending} disabled={pending || props.disabled || !value.trim()}
                 onPress={() => { void (async () => {
                     setPending(true);
                     try { if (await props.onSave(value)) { setValue(''); props.onCancel(); } }
