@@ -397,7 +397,7 @@ describe("resolvePluginCollectionHostReferencesForAuthenticationInTx real SQLite
         const unavailableStorage = vi.spyOn(privateFiles, "deletePrivateFile").mockRejectedValueOnce(new Error("Storage unavailable"));
         try {
             expect(await deleteArtifact({ actorUserId: ownerId, artifactId: retiringArtifactId, authentication }))
-                .toEqual({ ok: false, error: "internal" });
+                .toEqual({ ok: false, error: "internal", retired: true });
         } finally {
             unavailableStorage.mockRestore();
         }
