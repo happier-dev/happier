@@ -377,8 +377,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? presentSessionStartupFailureCause(params.progress.reason.failureCause?.errorCode)
             ?? presentSessionStartupFailureCause(params.progress.reason.code, undefined, undefined,
                 params.progress.reason.code === 'machine_target_not_current' ? params.progress.reason.message : undefined)
-            // A step can also post to a Discussion; that refusal reads the same there.
+            // A step can also post to a Discussion; that refusal reads the same there. A step that only reads one posted nothing.
             ?? (params.progress.blockKind === 'root' || params.progress.reason.code === 'discussion_post_denied'
+                || execution?.kind === 'action' && (execution.actionId === 'discussion.post' || execution.actionId === 'discussion.reply')
                 ? describeRunPublicationFailure(params.progress.reason.code) : null)
             ?? describeDeploymentMoveStorageFailure(params.progress.reason.code, params.progress.result)
             ?? describeMachineRestartBlockedFailure(params.progress.reason.code, params.progress.result)
@@ -523,6 +524,7 @@ const RUN_PUBLICATION_FAILURE_KEYS = {
     approval_rejected: 'workflows.recovery.publicationDeclined',
     approval_canceled: 'workflows.recovery.publicationWithdrawn',
     discussion_post_denied: 'workflows.recovery.publicationRefused',
+    discussion_not_found: 'workflows.recovery.publicationRefused',
     workflow_discussion_publication_unavailable: 'workflows.recovery.publicationUnavailable',
 } as const satisfies Readonly<Record<string, TranslationKeyNoParams>>;
 

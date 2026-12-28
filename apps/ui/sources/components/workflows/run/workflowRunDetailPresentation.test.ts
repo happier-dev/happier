@@ -663,6 +663,7 @@ describe('managed workflow Run presentation', () => {
         ['approval_rejected', 'workflows.recovery.publicationDeclined'],
         ['approval_canceled', 'workflows.recovery.publicationWithdrawn'],
         ['discussion_post_denied', 'workflows.recovery.publicationRefused'],
+        ['discussion_not_found', 'workflows.recovery.publicationRefused'],
         ['workflow_discussion_publication_unavailable', 'workflows.recovery.publicationUnavailable'],
     ] as const)('says a Run-level %s publication failure in words, never the producer\'s prose', (code, key) => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed' });
@@ -675,9 +676,11 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: producer, headline: t(key) });
         // A step whose post was refused says the same; raw prose remains technical detail.
         const step = projectWorkflowInvocationRecovery({ run, invocation, machineHomeDirectory: null,
-            progress: { ...progress, blockKind: 'step', invocationPath: { blockId: 'a', scope: [] } } });
+            progress: { ...progress, blockKind: 'step', invocationPath: { blockId: 'a', scope: [] },
+                ...(code === 'discussion_not_found' ? { execution: { kind: 'action' as const, actionId: 'discussion.post',
+                    actionRequestId: 'request', localInputId: 'input', input: {} } } : {}) } });
         expect(step.failureCause).toMatchObject({ code, message: producer,
-            headline: code === 'discussion_post_denied' ? t(key)
+            headline: code.startsWith('discussion_') ? t(key)
                 : code === 'approval_canceled' ? t('voiceSurface.actionCanceled')
                     : code === 'approval_rejected' ? t('approvals.status.rejected') : producer });
     });
