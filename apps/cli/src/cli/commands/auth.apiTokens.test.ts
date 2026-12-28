@@ -478,7 +478,7 @@ describe('trusted auth api-tokens commands', () => {
     } finally { output.restore(); restore(); await app.close(); }
   });
 
-  it.each(['legacy', 'dataKey', 'reissueBeforeWriteUpgrade', 'reissue', 'reissueWrongHome', 'reissueRequiresPresentAccount', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
+  it.each(['legacy', 'dataKey', 'reissueBeforeWriteUpgrade', 'reissue', 'reissueWrongHome', 'reissueRequiresPresentAccount', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'unreadableIssuedLabel', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
     const app = fastify();
     const secret = new Uint8Array(32).fill(7);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
@@ -599,7 +599,8 @@ describe('trusted auth api-tokens commands', () => {
           tokenId,
           label: {
             content: body.label.content,
-            recipientEnvelope: body.label.content.t === 'plain' ? null : body.label.recipients[0]!.envelope,
+            recipientEnvelope: body.label.content.t === 'plain' || kind === 'unreadableIssuedLabel'
+              ? null : body.label.recipients[0]!.envelope,
           },
           displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`,
           createdAt: '2026-09-05T00:00:00Z',

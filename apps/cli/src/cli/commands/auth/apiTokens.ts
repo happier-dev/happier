@@ -65,16 +65,11 @@ type OpenedAccountApiTokenSummaryV1 = Omit<AccountApiTokenSummaryV1, 'label'> & 
   label: string | null;
 }>;
 
-async function accountContentPrivateKey(credentials: StoredCredentials): Promise<Uint8Array | null> {
-  const { deriveCliPrivateLabelAccountKey } = await import('@/api/privateLabels');
-  return deriveCliPrivateLabelAccountKey(credentials.encryption);
-}
-
 async function openTokenLabel(
   token: AccountApiTokenSummaryV1,
   credentials: StoredCredentials,
   accountContentEncryptionMode: AccountEncryptionCurrentnessResponse['mode'],
-  options?: Readonly<{ recoveredAccountKey?: Uint8Array; history?: ResourceDataKeyHistory }>,
+  history?: ResourceDataKeyHistory,
 ): Promise<string | null> {
   const { openCliPrivateLabelForAccount } = await import('@/api/privateLabels');
   return openCliPrivateLabelForAccount({
@@ -82,8 +77,7 @@ async function openTokenLabel(
     label: token.label,
     readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
     encryption: credentials.encryption,
-    ...(options?.recoveredAccountKey ? { accountKey: options.recoveredAccountKey } : {}),
-    ...(options?.history ? { history: options.history } : {}),
+    ...(history ? { history } : {}),
   });
 }
 
@@ -202,7 +196,6 @@ async function prepareEncryption(
     : undefined;
   let contentPrivateKey: Uint8Array | undefined;
   let recoveredRecipient: string | undefined;
-  let recoveredAccountKey: Uint8Array | undefined;
   let wrappingSecret: Uint8Array | undefined;
   let wrappingSecretTransferred = false;
   try {
@@ -264,9 +257,8 @@ async function prepareEncryption(
         opened.contentPrivateKey.fill(0);
         opened.contentRoot.fill(0);
       }
-      if (recoveredRecipient) recoveredAccountKey = contentPrivateKey;
       wrappingSecretTransferred = true;
-      return { context, accountXWingPublicKey, wrappingSecret, encryptionAccess, recoveredAccountKey };
+      return { context, accountXWingPublicKey, wrappingSecret, encryptionAccess };
     }
 
     const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey, randomBytes });
@@ -279,7 +271,7 @@ async function prepareEncryption(
     return { context, wrappingSecret, encryptionAccess };
   } finally {
     if (!wrappingSecretTransferred) wrappingSecret?.fill(0);
-    if (!recoveredAccountKey) contentPrivateKey?.fill(0);
+    contentPrivateKey?.fill(0);
     contentRoot?.fill(0);
   }
 }
@@ -487,11 +479,8 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         ) {
           throw new ApiTokenCommandError('api_token_response_mismatch');
         }
-        const label = await openTokenLabel(created.apiToken, credentials, author.currentness.mode, {
-          recoveredAccountKey: prepared?.recoveredAccountKey,
-        });
-        if (!label) throw new ApiTokenCommandError('private_label_unavailable');
-        const openedCreated = { ...created, apiToken: { ...created.apiToken, label } };
+        // The matched acknowledgement carries the only copy of the bearer.
+        const openedCreated = { ...created, apiToken: { ...created.apiToken, label: requestedLabel.data } };
         if (prepared) {
           const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
           data = { ...openedCreated, token: formatAccountApiTokenCredentialV1({
@@ -512,7 +501,6 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         throw error;
       } finally {
         prepared?.wrappingSecret.fill(0);
-        prepared?.recoveredAccountKey?.fill(0);
       }
     } else if (command === 'list') {
       const [listed, currentness] = await Promise.all([
@@ -525,7 +513,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         credentials, serverBaseUrl: serverUrl, admittedCurrentness: currentness, allowUnavailableHistory: true, signal,
       }, history => Promise.all(listed.tokens.map(async (token) => ({
         ...token,
-        label: await openTokenLabel(token, credentials, currentness.mode, { history }),
+        label: await openTokenLabel(token, credentials, currentness.mode, history),
       }))));
       data = { ...listed, tokens: openedListedTokens };
     } else if (command === 'revoke') {
