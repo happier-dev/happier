@@ -333,15 +333,16 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     const sourceConfig = { ...retained?.source, ...draft, alerts };
                     signal.throwIfAborted();
                     const usesControllerProbe = sourceConfig.checks === undefined || sourceConfig.checks.some(builtin);
-                    const machineId = environment && usesControllerProbe ? environment.environment.controllerMachineId
+                    const selectionMachineId = environment && usesControllerProbe ? environment.environment.controllerMachineId
                         : retained?.observer?.machineId ?? caller.machineId;
-                    const testContext = retained && machineId && retained.source.alerts !== undefined
+                    const testMachineId = environment ? environment.environment.controllerMachineId : selectionMachineId;
+                    const testContext = retained && testMachineId && retained.source.alerts !== undefined
                         && createCanonicalJsonSigningInput(sourceConfig.alerts) === createCanonicalJsonSigningInput(retained.source.alerts)
-                        ? { serverId: input.serverId, machineId, sourceInstanceId: retained.sourceInstanceId,
+                        ? { serverId: input.serverId, machineId: testMachineId, sourceInstanceId: retained.sourceInstanceId,
                             expectedSourceRevision: retained.revision,
                             ...(retained.templateVersion === undefined ? {} : { templateVersion: retained.templateVersion }) } : undefined;
                     return HealthCheckSetupPreviewResultV1Schema.parse({ mode, sourceConfig,
-                        ...(machineId ? { destinationSelectionContext: { serverId: input.homeServerIdentityId ?? input.serverId, machineId } } : {}),
+                        ...(selectionMachineId ? { destinationSelectionContext: { serverId: input.homeServerIdentityId ?? input.serverId, machineId: selectionMachineId } } : {}),
                         ...(testContext ? { testContext } : {}) });
                 }
                 return saveSetup(request, options);

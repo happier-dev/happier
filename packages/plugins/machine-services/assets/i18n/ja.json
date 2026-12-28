@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "フォルダーにファイルが届きました",
   "machineServices.events.folderFileArrived.description": "監視中のフォルダーが、書き込みの完了したファイルを受け取りました。",
   "plugins.machineServices.text.certificate": "証明書",
+  "machineServices.healthSetup.contributed.valueType": "{label}の種類",
+  "machineServices.healthSetup.contributed.type.text": "テキスト",
+  "machineServices.healthSetup.contributed.type.number": "数値",
+  "machineServices.healthSetup.contributed.type.boolean": "真偽値",
+  "machineServices.healthSetup.contributed.boolean.true": "真",
+  "machineServices.healthSetup.contributed.boolean.false": "偽",
   "plugins.machineServices.text.heartbeat": "ハートビート",
   "plugins.machineServices.text.machineServices": "マシンサービス",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "このマシンに保存されたヘルスチェックとサービスイベント。"

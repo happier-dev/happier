@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "В папке появился файл",
   "machineServices.events.folderFileArrived.description": "В отслеживаемую папку поступил файл, запись которого завершена.",
   "plugins.machineServices.text.certificate": "Сертификат",
+  "machineServices.healthSetup.contributed.valueType": "Тип: {label}",
+  "machineServices.healthSetup.contributed.type.text": "Текст",
+  "machineServices.healthSetup.contributed.type.number": "Число",
+  "machineServices.healthSetup.contributed.type.boolean": "Логическое значение",
+  "machineServices.healthSetup.contributed.boolean.true": "Истина",
+  "machineServices.healthSetup.contributed.boolean.false": "Ложь",
   "plugins.machineServices.text.heartbeat": "Сигнал активности",
   "plugins.machineServices.text.machineServices": "Службы машины",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Сохранённые проверки состояния и события служб на этой машине."

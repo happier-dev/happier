@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "Plik pojawił się w folderze",
   "machineServices.events.folderFileArrived.description": "Obserwowany folder otrzymał plik, którego zapis się zakończył.",
   "plugins.machineServices.text.certificate": "Certyfikat",
+  "machineServices.healthSetup.contributed.valueType": "Typ: {label}",
+  "machineServices.healthSetup.contributed.type.text": "Tekst",
+  "machineServices.healthSetup.contributed.type.number": "Liczba",
+  "machineServices.healthSetup.contributed.type.boolean": "Wartość logiczna",
+  "machineServices.healthSetup.contributed.boolean.true": "Prawda",
+  "machineServices.healthSetup.contributed.boolean.false": "Fałsz",
   "plugins.machineServices.text.heartbeat": "Sygnał aktywności",
   "plugins.machineServices.text.machineServices": "Usługi maszyny",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Zapisane kontrole stanu i zdarzenia usług na tej maszynie."

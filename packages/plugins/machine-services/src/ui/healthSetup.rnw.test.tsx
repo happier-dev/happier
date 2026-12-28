@@ -73,8 +73,9 @@ async function mount(launchInput: JsonValue, handlers: Parameters<typeof createP
   return { page: mounted!, settled };
 }
 
-async function type(label: string, value: string) {
-  const field = document.querySelector(`input[aria-label="${label}"]`);
+async function type(label: string, value: string, testId?: string) {
+  const byTestId = testId ? `[data-testid="${testId}"]` : "";
+  const field = document.querySelector(`input[aria-label="${label}"]${byTestId}`);
   if (!(field instanceof HTMLInputElement))
     throw new Error(`${label} input was not mounted`);
   const setValue = Object.getOwnPropertyDescriptor(
@@ -647,6 +648,38 @@ it.each(['new', 'saved', 'from-route', 'from-route-to-spend', 'from-trace-error-
         windowMs: 600_000, threshold: { operator: 'above', value } } })] }) })]);
 });
 
+it('saves and reopens a Key flow threshold edit with string, number, and boolean dimensions intact', async () => {
+  const dimensions = [{ name: 'text', value: '0' }, { name: 'number', value: 0 }, { name: 'boolean', value: false }];
+  const config = { environmentId: 'env-prod', serviceName: 'billing-api',
+    measure: { kind: 'runtime', metricName: 'queue.depth', statistic: 'sum', dimensions },
+    windowMs: 600_000, threshold: { operator: 'above', value: 450 } };
+  const check = { checkId: 'queue-depth', kind: { pluginId: 'happier.telemetry', localId: 'key-flow' },
+    binding: { kind: 'healthCheck' }, config, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+  const launch = { v: 1, subject: { kind: 'environment', environmentId: 'env-prod' }, checks: [check] };
+  const handlers = { executeAction: async () => [{ pluginId: check.kind.pluginId, id: check.kind.localId,
+    title: 'Key flow', action: 'health/key-flow', configSchema: keyFlowSchema }] };
+  const { page, settled } = await mount({ initialInput: { ...launch, selectedCheckId: check.checkId } }, handlers);
+  const thresholdId = 'health-setup-contributed-threshold-value';
+  const threshold = () => document.querySelector<HTMLInputElement>(`input[data-testid="${thresholdId}"]`);
+  await vi.waitFor(() => expect(threshold()?.value).toBe('450'));
+  await type('Value', '800', thresholdId);
+  const save = await page.getByRole('button', { name: 'Save changes' });
+  expect(save.state?.disabled).toBeFalsy();
+  await act(async () => { await page.press(save); });
+  expect(settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({
+    checks: [{ ...check, config: { ...config, threshold: { operator: 'above', value: 800 } } }],
+  }) })]);
+  const [{ input: saved }] = settled as [{ input: Record<string, JsonValue> }];
+  await page.dispose();
+  const reopened = await mount({ initialInput: { ...saved, selectedCheckId: check.checkId } }, handlers);
+  await vi.waitFor(() => expect(threshold()?.value).toBe('800'));
+  expect((await reopened.page.getAllByRole('button')).map(button => button.name)).toEqual(expect.arrayContaining([
+    'Value type: Text', 'Value type: Number', 'Value type: Boolean', 'Value: False',
+  ]));
+  expect(Array.from(document.querySelectorAll<HTMLInputElement>('input[aria-label="Value"]'), input => input.value))
+    .toEqual(['0', '0', '800']);
+});
+
 it('binds Environment id to the subject Environment name when choosing a contributed check on an Environment', async () => {
   const { page, settled } = await mount({
     initialInput: {
@@ -705,6 +738,29 @@ it('enables the default Domain checks only after accepting cadence and preserves
       expect.objectContaining({ kind: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: 'certificate' }, config: {},
         binding: { kind: 'domain', ...domain, condition: 'certificate_renewal_failed' }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 })],
   }) })]);
+});
+
+it.each([
+  { kind: 'domain', domainId: 'public-domain', targetLinkId: 'serving-target', condition: 'domain_probe_failed' },
+  { kind: 'environmentHealth', domainId: 'public-domain', targetLinkId: 'serving-target' },
+])('saves and reopens cadence for the saved Domain binding $kind', async binding => {
+  const check = { checkId: 'route', kind: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: 'http' },
+    binding, config: { keyword: 'healthy' }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+  const launch = { v: 1, subject: { kind: 'environment', environmentId: 'production' }, checks: [check] };
+  const { page, settled } = await mount({ initialInput: { ...launch, selectedCheckId: check.checkId } });
+  expect(await page.queryByRole('button', { name: 'Enable checks' })).toBeUndefined();
+  expect(document.querySelector('input[aria-label="Endpoint"]')).toBeNull();
+  expect(document.querySelector('input[aria-label="Expect status"]')).toBeNull();
+  await act(async () => { await page.press(await page.getByRole('button', { name: 'Every: 1 minute' })); });
+  await act(async () => { await page.press(await page.getByRole('menuitemradio', { name: '5 minutes' })); });
+  await act(async () => { await page.press(await page.getByRole('button', { name: 'Save changes' })); });
+  expect(settled).toEqual([expect.objectContaining({ kind: 'completed', input: expect.objectContaining({
+    checks: [{ ...check, periodMs: 300_000 }],
+  }) })]);
+  const [{ input: saved }] = settled as [{ input: Record<string, JsonValue> }];
+  await page.dispose();
+  const reopened = await mount({ initialInput: { ...saved, selectedCheckId: check.checkId } });
+  await expect(reopened.page.getByRole('button', { name: 'Every: 5 minutes' })).resolves.toBeDefined();
 });
 
 it('replaces a Domain condition producer with a monitor while retaining its check identity and certificate sibling', async () => {
@@ -1050,6 +1106,8 @@ it('edits a saved check in its own sheet with one Save and a Cancel that writes 
   expect(await names()).not.toContain('Add check');
   expect(await names()).not.toContain('More checks');
   expect(await page.queryByRole('radio', { name: 'TCP' })).toBeUndefined();
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="Endpoint"]')?.value).toBe(saved.config.endpoint);
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="Expect status"]')?.value).toBe('200');
   await act(async () => { await page.press(await page.getByRole('button', { name: 'Cancel' })); });
   expect(settled).toEqual([{ kind: 'cancelled' }]);
 });

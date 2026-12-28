@@ -1016,12 +1016,12 @@ that same `health/setup` Action with `mode: 'preview'` before saving. Its readon
 branch returns a draft with effective P40 Account/Project alert defaults only when
 the alert leaf is absent; explicit empty channels remain Off. It enrolls no
 endpoints, writes no source and sends no notification. Its optional
-`destinationSelectionContext` is the existing Machine target of the admitted
-Environment controller or saved service-check observer; first Configure uses
-the admitted observer. Destination selection waits for this address.
-An optional `testContext`
-contains only a real saved source revision and its saved service-check observer or
-current Environment controller, addressed through the invoking Home profile; changed
+`destinationSelectionContext` targets the Environment controller for native
+Environment checks. For contributed-only checks and Machine-service sources it uses
+the saved observer when available and the invoking Machine otherwise. Destination
+selection waits for this address. An optional `testContext` contains a real saved
+source revision and targets the current Environment controller or saved Machine-service
+observer through the invoking Home profile; changed
 alert choices do not borrow that saved selector. Reopening setup adopts the saved
 checks and investigation choice from that preview. Save changes updates alert or
 investigation choices through the same Save branch without adding a check. An

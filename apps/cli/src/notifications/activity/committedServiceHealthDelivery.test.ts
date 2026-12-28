@@ -9,6 +9,10 @@ import { x25519 } from '@noble/curves/ed25519';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import type { HealthCheckSourceConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -20,6 +24,9 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createSavedHealthChecksHost } from '@/deployments/healthChecks/savedHealthChecks';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createCliHealthCheckSourceReader } from '@/session/actions/workflowTriggers';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { registerDaemonCommittedServiceHealthDeliveryRpcHandler } from './committedServiceHealthDelivery';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -349,17 +356,20 @@ describe('committed service health receiver admission', () => {
       const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
       const binding = { v: 1 as const, automationId: 'saved-health', triggerId, triggerRevision: 0,
         triggerKind: 'pluginEvent' as const, eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05') };
-      const save = (alerts: NonNullable<HealthCheckSourceConfigV1['alerts']>) => {
+      const save = (alerts: NonNullable<HealthCheckSourceConfigV1['alerts']>, contributed?: {
+        sourceInstanceId: string; sourceConfig: HealthCheckSourceConfigV1; observerMachineId: string;
+      }) => {
         savedSource = AutomationDefinitionDetailSchema.parse({ id: binding.automationId, name: 'Saved health',
           description: null, enabled: true, targetType: null, existingSessionId: null, templateVersion: 1,
           lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
           observationOnly: { kind: 'observationOnly', templateVersion: 1 }, triggers: [{ id: triggerId, revision: 0,
             enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent', eventRef,
             sourceSelectorId: binding.sourceSelectorId, sourceContractVersion: 1,
-            observation: { kind: 'checkpointedPull', watcher: { machineId: 'controller', machineInstallationId: 'installation',
+            observation: { kind: 'checkpointedPull', watcher: { machineId: contributed?.observerMachineId ?? 'controller', machineInstallationId: 'installation',
               pluginId: eventRef.pluginId, materializationId: 'services' } }, sourceStatus: null, sourceCatalogStatus: null,
             triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, mode: 'plain',
-              definition: { v: 1, sourceInstanceId: 'saved-source', sourceConfig: { v: 1,
+              definition: { v: 1, sourceInstanceId: contributed?.sourceInstanceId ?? 'saved-source',
+                sourceConfig: contributed?.sourceConfig ?? { v: 1,
                 subject: { kind: 'machineService', machineId: 'watched-service', serviceId: 'db' }, checks: [{ checkId: 'tcp',
                   kind: { pluginId: eventRef.pluginId, localId: 'tcp' }, binding: { kind: 'healthCheck' },
                   config: { host: 'localhost', port: 5432 }, periodMs: 60000, consecutiveFailuresBeforeAlerting: 1 }], alerts },
@@ -437,6 +447,55 @@ describe('committed service health receiver admission', () => {
         request: { channelId: pluginChannelId, channelIndex: 1 } });
       expect(sourceReads).toBe(1);
       expect(push).toHaveBeenCalledTimes(pushes + 2);
+      const environment = createDeploymentEnvironmentHeaderV1({ id: 'key-flow-environment', serverId: homeId,
+        controllerMachineId: 'controller', telemetryMachineId: 'collector' });
+      const environmentSubject = { kind: 'environment', environmentId: environment.id } as const;
+      const sourceInstanceId = createHealthCheckSourceInstanceIdV1(environmentSubject);
+      const alerts = { channels: [{ channelId: 'health-push' }], phases: ['open' as const] };
+      save(alerts, { sourceInstanceId, observerMachineId: 'collector', sourceConfig: {
+        v: 1, subject: environmentSubject, alerts, checks: [{ checkId: 'key-flow',
+          kind: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, binding: { kind: 'healthCheck' },
+          config: { environmentId: environment.id, serviceName: 'billing-api', windowMs: 600_000,
+            measure: { kind: 'spend', costMode: 'api_equivalent' }, threshold: { operator: 'above', value: 100 } },
+          periodMs: 60000, consecutiveFailuresBeforeAlerting: 1 }],
+      } });
+      const environmentResult = { ok: true, environment, targetLinks: [] };
+      vi.spyOn(axios, 'request').mockImplementation(async request => {
+        expect(request.method).toBe('GET');
+        expect(new URL(request.url!).pathname).toBe(`/v1/deployments/environments/${environment.id}`);
+        return { status: 200, data: environmentResult };
+      });
+      const caller = { pluginId: eventRef.pluginId, machineId: 'collector', materializationId: 'services' };
+      const host = createSavedHealthChecksHost({ serverId: homeId, homeServerIdentityId: homeId,
+        resolveAdoptedDefinitionSet() { throw new Error('Preview must use the saved source'); },
+        readObserver: () => null, openDomainArtifact: async () => null,
+        async readSavedSource(id, signal) {
+          const retained = await createCliHealthCheckSourceReader({ credentials, serverHttpBaseUrl: baseUrl, signal })(id);
+          return retained ? { ...retained, kind: 'available' } : { kind: 'unconfigured' };
+        },
+      });
+      const actions = { async execute(action: string) {
+        expect(action).toBe('deployments.environments.get');
+        return environmentResult;
+      } } as unknown as ActionsService;
+      const signal = new AbortController().signal;
+      const setup = host.bind({ plugin: { id: caller.pluginId, version: '0.0.0' }, occurrenceId: 'active',
+        contribution: { id: 'health/setup', qualifiedId: `${caller.pluginId}/actions/health/setup` }, surface: 'agent',
+        correlationId: 'environment-alert-test', signal, isOccurrenceCurrent: () => true,
+        resolveCurrentPluginMaterializationRef: () => caller }, { actions, http: createUnavailablePluginServices().http });
+      if (!setup) throw new Error('Expected the setup service');
+      const configured = await setup.setup({ sourceInstanceId, sourceConfig: { v: 1, mode: 'preview', subject: environmentSubject } });
+      expect(configured.destinationSelectionContext?.machineId).toBe('collector');
+      if (!configured.testContext) throw new Error('Expected a saved alert Test selector');
+      const { serverId, machineId, sourceInstanceId: savedId, expectedSourceRevision } = configured.testContext;
+      expect(await receiver.handleRequest({
+        method: `${machineId}:${RPC_METHODS.DAEMON_SERVICE_HEALTH_DELIVER}`, callerAuthority: 'account_automation',
+        params: { kind: 'test', serverId, machineId, sourceInstanceId: savedId, expectedSourceRevision,
+          channelId: alerts.channels[0]!.channelId, channelIndex: 0 },
+        machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ machineId, installationId: 'installation',
+          actorAccountId: accountId, custodianAccountId: accountId, role: 'manage', encryptionMode: mode }),
+      })).toEqual({ status: 'sent', controllerMachineId: 'controller', channelId: 'health-push' });
+      expect(push).toHaveBeenCalledTimes(pushes + 3);
     } else if (provider === 'Slack') {
       const kit = await createPluginTestkit({ manifest: slackManifest, module: { activate: activateSlack } });
       try {
@@ -545,6 +604,6 @@ describe('committed service health receiver admission', () => {
     }
     admitted = false;
     expect(await invoke()).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
-    expect(push).toHaveBeenCalledTimes(pushes + (mode === 'plain' ? 2 : 1));
+    expect(push).toHaveBeenCalledTimes(pushes + (mode === 'plain' ? 3 : 1));
   });
 });

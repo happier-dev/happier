@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "Archivo llegado a la carpeta",
   "machineServices.events.folderFileArrived.description": "Una carpeta vigilada recibió un archivo cuya escritura terminó.",
   "plugins.machineServices.text.certificate": "Certificado",
+  "machineServices.healthSetup.contributed.valueType": "Tipo de {label}",
+  "machineServices.healthSetup.contributed.type.text": "Texto",
+  "machineServices.healthSetup.contributed.type.number": "Número",
+  "machineServices.healthSetup.contributed.type.boolean": "Booleano",
+  "machineServices.healthSetup.contributed.boolean.true": "Verdadero",
+  "machineServices.healthSetup.contributed.boolean.false": "Falso",
   "plugins.machineServices.text.heartbeat": "Latido",
   "plugins.machineServices.text.machineServices": "Servicios de la máquina",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Comprobaciones de estado guardadas y eventos de los servicios en esta máquina."

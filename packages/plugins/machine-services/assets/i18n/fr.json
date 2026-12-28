@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "Fichier arrivé dans le dossier",
   "machineServices.events.folderFileArrived.description": "Un dossier surveillé a reçu un fichier entièrement écrit.",
   "plugins.machineServices.text.certificate": "Certificat",
+  "machineServices.healthSetup.contributed.valueType": "Type de {label}",
+  "machineServices.healthSetup.contributed.type.text": "Texte",
+  "machineServices.healthSetup.contributed.type.number": "Nombre",
+  "machineServices.healthSetup.contributed.type.boolean": "Booléen",
+  "machineServices.healthSetup.contributed.boolean.true": "Vrai",
+  "machineServices.healthSetup.contributed.boolean.false": "Faux",
   "plugins.machineServices.text.heartbeat": "Signal de vie",
   "plugins.machineServices.text.machineServices": "Services de la machine",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Contrôles de santé enregistrés et événements des services sur cette machine."

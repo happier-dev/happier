@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "檔案已到達資料夾",
   "machineServices.events.folderFileArrived.description": "受監看的資料夾收到了一個已寫入完成的檔案。",
   "plugins.machineServices.text.certificate": "憑證",
+  "machineServices.healthSetup.contributed.valueType": "{label}類型",
+  "machineServices.healthSetup.contributed.type.text": "文字",
+  "machineServices.healthSetup.contributed.type.number": "數字",
+  "machineServices.healthSetup.contributed.type.boolean": "布林值",
+  "machineServices.healthSetup.contributed.boolean.true": "真",
+  "machineServices.healthSetup.contributed.boolean.false": "假",
   "plugins.machineServices.text.heartbeat": "心跳",
   "plugins.machineServices.text.machineServices": "機器服務",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "這台機器上已儲存的健康檢查和服務事件。"

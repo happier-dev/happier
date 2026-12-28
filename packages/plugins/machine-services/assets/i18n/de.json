@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "Datei im Ordner eingetroffen",
   "machineServices.events.folderFileArrived.description": "In einem überwachten Ordner ist eine vollständig geschriebene Datei eingetroffen.",
   "plugins.machineServices.text.certificate": "Zertifikat",
+  "machineServices.healthSetup.contributed.valueType": "Typ von {label}",
+  "machineServices.healthSetup.contributed.type.text": "Text",
+  "machineServices.healthSetup.contributed.type.number": "Zahl",
+  "machineServices.healthSetup.contributed.type.boolean": "Ja/Nein-Wert",
+  "machineServices.healthSetup.contributed.boolean.true": "Wahr",
+  "machineServices.healthSetup.contributed.boolean.false": "Falsch",
   "plugins.machineServices.text.heartbeat": "Heartbeat",
   "plugins.machineServices.text.machineServices": "Rechnerdienste",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Gespeicherte Zustandsprüfungen und Dienstereignisse auf diesem Rechner."

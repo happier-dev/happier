@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "文件已到达文件夹",
   "machineServices.events.folderFileArrived.description": "被监视的文件夹收到了一个已写入完成的文件。",
   "plugins.machineServices.text.certificate": "证书",
+  "machineServices.healthSetup.contributed.valueType": "{label}类型",
+  "machineServices.healthSetup.contributed.type.text": "文本",
+  "machineServices.healthSetup.contributed.type.number": "数字",
+  "machineServices.healthSetup.contributed.type.boolean": "布尔值",
+  "machineServices.healthSetup.contributed.boolean.true": "真",
+  "machineServices.healthSetup.contributed.boolean.false": "假",
   "plugins.machineServices.text.heartbeat": "心跳",
   "plugins.machineServices.text.machineServices": "机器服务",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "这台机器上已保存的健康检查和服务事件。"

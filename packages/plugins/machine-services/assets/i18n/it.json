@@ -184,6 +184,12 @@
   "machineServices.events.folderFileArrived.title": "File arrivato nella cartella",
   "machineServices.events.folderFileArrived.description": "Una cartella monitorata ha ricevuto un file scritto per intero.",
   "plugins.machineServices.text.certificate": "Certificato",
+  "machineServices.healthSetup.contributed.valueType": "Tipo di {label}",
+  "machineServices.healthSetup.contributed.type.text": "Testo",
+  "machineServices.healthSetup.contributed.type.number": "Numero",
+  "machineServices.healthSetup.contributed.type.boolean": "Booleano",
+  "machineServices.healthSetup.contributed.boolean.true": "Vero",
+  "machineServices.healthSetup.contributed.boolean.false": "Falso",
   "plugins.machineServices.text.heartbeat": "Heartbeat",
   "plugins.machineServices.text.machineServices": "Servizi della macchina",
   "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Controlli di integrità salvati ed eventi dei servizi su questa macchina."

@@ -86,7 +86,7 @@ export function readSavedCheckDraft(check: Check | undefined, kind: HealthCheckK
     };
     if (kind) return { ...EMPTY, ...cadence, ...contributedCheckDraft(kind, check.config) };
     if (check.kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1) {
-        if (check.binding.kind === 'domain' && (check.kind.localId === 'http' || check.kind.localId === 'certificate')) {
+        if (check.binding.kind !== 'healthCheck' && (check.kind.localId === 'http' || check.kind.localId === 'certificate')) {
             return { ...EMPTY, ...cadence, kind: check.kind.localId };
         }
         if (check.kind.localId === 'heartbeat') {
