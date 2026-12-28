@@ -680,12 +680,91 @@ describe('the Releases Project page', () => {
     expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset);
   });
 
+  it.each(['page', 'pane', 'draft'] as const)('retries the first and later asset reads in the %s', async entry => {
+    const original = entry === 'draft' ? DRAFT : STABLE;
+    const exact: ForgeReleaseV1 = { ...original, assets: { ...original.assets, incomplete: 'pagination' } };
+    const firstAsset = { ...original.assets.rows[0]!, assetId: '987', name: 'first-page.zip' };
+    const lastAsset = { ...firstAsset, assetId: '988', name: 'last-page.zip' };
+    const cursors: (string | null)[] = [];
+    let answerLastPage = () => {};
+    const lastPage = new Promise<void>(resolve => { answerLastPage = resolve; });
+    const failure = { kind: 'unavailable', failure: { class: 'transient', code: 'github_server_error' } } as const;
+    const page = await mountReleases({ rows: [RC4], calls: [],
+      subPath: entry === 'page' ? `${exact.releaseId}/page` : exact.releaseId,
+      ...(entry === 'pane' ? { detailsPane: { available: true } } : {}),
+      executeAction: async ({ action, input }): Promise<JsonValue> => {
+        const id = (action as { localId: string }).localId;
+        if (id === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) return { kind: 'value', value: emptyPage };
+        if (id === GITHUB_RELEASE_ACTION_IDS_V1.readRelease) return { kind: 'value', value: exact };
+        if (id === GITHUB_RELEASE_ACTION_IDS_V1.listAssets) {
+          const { cursor } = ForgeReleaseActionInputSchemasV1.listAssets.parse(input);
+          cursors.push(cursor ?? null);
+          const attempts = cursors.filter(value => value === (cursor ?? null)).length;
+          if (attempts <= (!cursor && entry === 'pane' ? 2 : 1)) return failure;
+          if (cursor) await lastPage;
+          return { kind: 'value', value: cursor
+            ? { ...emptyPage, rows: [lastAsset] }
+            : { ...emptyPage, rows: [firstAsset], continuation: 'next', incomplete: 'pagination' } };
+        }
+        return failure;
+      },
+    });
+    await page.findByRole('button', { name: `Download ${original.assets.rows[0]!.name}` });
+    const retry = await page.findByRole('button', { name: 'Retry' });
+    expect(await page.queryByRole('button', { name: 'Show all assets' })).toBeUndefined();
+    await act(async () => { await page.press(retry); });
+    if (entry === 'pane') {
+      await page.findByRole('button', { name: 'Retry' });
+      await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
+    }
+    await page.findByRole('button', { name: 'Download first-page.zip' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Show all assets' })); });
+    await page.getByRole('button', { name: 'Download first-page.zip' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    // The control keeps its place while the page is read.
+    expect(await page.queryByRole('button', { name: 'Show all assets' })).toBeDefined();
+    await act(async () => { answerLastPage(); });
+    await page.findByRole('button', { name: 'Download last-page.zip' });
+    expect(cursors).toEqual(entry === 'pane' ? [null, null, null, 'next', 'next'] : [null, null, 'next', 'next']);
+  });
+
   it('names each release option once', async () => {
     const page = await mountReleases({ rows: [RC4], calls: [], subPath: 'compose' });
     await page.getByText('New release');
     const texts = [...document.querySelectorAll('*')].filter(node => node.children.length === 0).map(node => node.textContent);
     expect(texts.filter(text => text === 'Set as latest')).toHaveLength(1);
     await page.getByRole('switch', { name: 'Set as latest' });
+  });
+
+  it('opens a freshly seeded draft after discarding unsaved notes', async () => {
+    const nextRelease = { ...RC4, tagName: 'v0.3.0-rc.7' };
+    let newest = RC4;
+    const page = await mountReleases({ rows: [RC4], calls: [], executeAction: async ({ action }): Promise<JsonValue> => {
+      const id = (action as { localId: string }).localId;
+      return id === GITHUB_RELEASE_ACTION_IDS_V1.listReleases
+        ? { kind: 'value', value: { ...emptyPage, rows: [newest] } }
+        : { kind: 'value', value: newest };
+    } });
+    const openDraft = async () => { await act(async () => { await page.press(await page.getByRole('button', { name: 'Draft release' })); }); };
+    await openDraft();
+    await page.findByRole('textbox', { label: 'Tag', value: 'v0.3.0-rc.5' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Write my own' })); });
+    const textarea = document.querySelector('textarea');
+    if (!textarea) throw new Error('Expected the release notes field');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(textarea, 'Discard these notes');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.getByRole('textbox', { label: 'Release notes', value: 'Discard these notes' });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Cancel' })); });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Discard' })); });
+    newest = nextRelease;
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
+    await openDraft();
+    await page.findByRole('textbox', { label: 'Tag', value: 'v0.3.0-rc.8' });
+    await page.getByRole('textbox', { label: 'Created from', value: 'v0.3' });
+    expect(await page.queryByRole('textbox', { label: 'Release notes', value: 'Discard these notes' })).toBeUndefined();
   });
 
   it('keeps unsaved notes across external Back and return to compose', async () => {

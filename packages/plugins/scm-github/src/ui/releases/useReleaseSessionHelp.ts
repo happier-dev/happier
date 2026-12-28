@@ -3,6 +3,7 @@ import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { presentActionFailure } from '@happier-dev/plugin-sdk/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { readSessionComposerMessageAdmission } from '@happier-dev/plugin-sdk/sessions';
 import { usePluginTranslation } from '@happier-dev/plugin-ui';
 import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { readTriageSessionHandoffChoicesV1 } from '@happier-dev/triage-sources/runtime';
@@ -17,7 +18,7 @@ function record(value: unknown): Readonly<Record<string, unknown>> | null {
 }
 
 /** Presentation only: the Action retains selection, delivery and refusal authority. */
-function refusal(result: unknown): Readonly<{ code: string; requestId?: string }> | null {
+function refusal(result: unknown): Readonly<{ code: string; requestId?: string; uncertain?: boolean }> | null {
     const outer = record(result);
     if (outer?.ok === false) return {
         code: typeof outer.errorCode === 'string' ? outer.errorCode : 'plugin_action_refused',
@@ -26,9 +27,17 @@ function refusal(result: unknown): Readonly<{ code: string; requestId?: string }
     const value = record(outer?.ok === true ? outer.result : result);
     if (isPluginActionApprovalRequestCreated(value)) return null;
     const handoff = record(value?.handoff) ?? value;
-    if (handoff?.kind === 'composed' || handoff?.kind === 'sendResult' || handoff?.kind === 'cancelled') return null;
+    if (handoff?.kind === 'sendResult') {
+        const admission = readSessionComposerMessageAdmission(handoff.result);
+        if (admission.kind === 'accepted') return null;
+        const { code, receipt } = admission;
+        if (receipt?.status === 'outcomeUnknown') return { code, uncertain: true };
+        const cause = receipt?.failureCause;
+        return { code, requestId: cause && 'requestId' in cause ? cause.requestId : undefined };
+    }
+    if (handoff?.kind === 'composed' || handoff?.kind === 'cancelled') return null;
     if (readReleaseSessionChoicesV1(result) !== null) return null; // The person is choosing; nothing was sent.
-    if (handoff?.kind === 'uncertain') return { code: 'uncertain' };
+    if (handoff?.kind === 'uncertain') return { code: 'uncertain', uncertain: true };
     if (handoff?.kind === 'selectionRequired') return { code: 'selection_required' };
     if (handoff?.kind === 'unavailable') {
         if (typeof handoff.reason === 'string') return { code: handoff.reason };
@@ -103,8 +112,8 @@ export function useReleaseSessionHelpV1(context: RenderContext): ReleaseSessionH
         }
         const failure = refusal(result);
         if (failure !== null) {
-            const { code, requestId } = failure;
-            await notify(code === 'uncertain'
+            const { code, requestId, uncertain } = failure;
+            await notify(uncertain
             ? t('plugins.github.releases.session.uncertain', 'Session help may still finish. Check its outcome before trying again. ({code})', { code })
             : code === 'selection_required'
                 ? t('plugins.github.releases.session.selectionRequired', 'Session help needs a selection before it can continue. ({code})', { code })

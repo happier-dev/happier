@@ -98,7 +98,7 @@ export function ReleaseComposer(
     onOpenGithub(url: string): void;
     /** Opens the account choice for a refused sign-in; null when the failure is not the sign-in's. */
     signInAction(failureClass: TriageSourceFailureV1['class']): Readonly<{ label: string; onPress: () => void }> | null;
-    loadMoreAssets: ReturnType<typeof useReleaseDetailV1>['loadMoreAssets'];
+    assetsControl: ReturnType<typeof useReleaseDetailV1>['assetsControl'];
   }>,
 ): React.ReactElement {
   const editor = props.editor;
@@ -123,7 +123,7 @@ function ComposerSheet(
     onOpenGithub(url: string): void;
     /** Opens the account choice for a refused sign-in; null when the failure is not the sign-in's. */
     signInAction(failureClass: TriageSourceFailureV1['class']): Readonly<{ label: string; onPress: () => void }> | null;
-    loadMoreAssets: ReturnType<typeof useReleaseDetailV1>['loadMoreAssets'];
+    assetsControl: ReturnType<typeof useReleaseDetailV1>['assetsControl'];
   }>,
 ): React.ReactElement {
   const t = usePluginTranslation();
@@ -800,13 +800,13 @@ function ComposerSheet(
   ) : null;
 
   const assets =
-    saved && saved.assets.rows.length > 0 ? (
+    saved && (saved.assets.rows.length > 0 || props.assetsControl) ? (
       <ReleaseAssets
         release={saved}
         locale={props.locale}
         compact={props.phone}
         downloads={downloads}
-        onShowAll={() => { void props.loadMoreAssets(); }}
+        control={props.assetsControl}
         onDownload={(asset) => {
           void props.assetDownloads.download(saved, asset);
         }}

@@ -8,6 +8,7 @@ import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import type { TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
 import { useReleaseSessionHelpV1 } from './useReleaseSessionHelp.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,11 +16,21 @@ const repository = { kind: 'github', deployment: 'https://github.com', repositor
 const selection = { configuredActionId: 'release-review', sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'compose' } as const;
 const evidence = { selector: { kind: 'proposed', tagName: 'v7', targetCommitish: 'main' }, proposedNotes: 'Keep my unsaved notes' } as const;
 const composed = { v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } } as const;
-const refusedHandoffs: readonly { outcome: JsonValue; code: string }[] = [
+const session = { serverId: 'home', sessionId: 'session' } as const;
+const existing = { ...selection, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } }, delivery: 'send' } satisfies TriageSessionHandoffSelectionV1;
+const sendReceipt = (result: JsonValue) => ({ ok: true, result: { v: 1, handoff: {
+  kind: 'sendResult', session, result,
+} } }) satisfies JsonValue;
+const refusedHandoffs: readonly { outcome: JsonValue; code: string; selected?: typeof existing; requestId?: string }[] = [
   { outcome: { v: 1, handoff: { kind: 'unavailable', reason: 'composerUnavailable' } }, code: 'composerUnavailable' },
   { outcome: { ok: true, result: { v: 1, handoff: { kind: 'selectionRequired', fields: ['agentChoice'] } } }, code: 'selection_required' },
   { outcome: { ok: false, errorCode: 'plugin_action_generation_retired', error: 'Refused' }, code: 'plugin_action_generation_retired' },
   { outcome: { v: 1, handoff: { kind: 'uncertain', phase: 'create', session: null } }, code: 'uncertain' },
+  { outcome: sendReceipt({ status: 'rejected', code: 'session_input_cancelled', effectAttempted: false,
+    failureCause: { phase: 'session.message.send', errorClass: 'AbortError', errorCode: 'session_input_cancelled',
+      httpStatus: null, requestId: 'session-help-23' } }),
+  code: 'session_input_cancelled', selected: existing, requestId: 'session-help-23' },
+  { outcome: sendReceipt({ status: 'outcomeUnknown', localId: 'notes-input', code: 'session_input_outcome_unknown' }), code: 'session_input_outcome_unknown', selected: existing },
 ];
 const refusedChoices: JsonValue[] = [
   { v: 1, kind: 'choices', actions: [{ label: 'Not a default', selection }], defaultActionId: null },
@@ -44,7 +55,7 @@ async function mount(executeAction: PluginUiTestkitHostHandlers['executeAction']
 }
 
 describe('release session-help consumer', () => {
-  it.each(refusedHandoffs)('presents an unsuccessful handoff once without replaying it ($code)', async ({ outcome, code }) => {
+  it.each(refusedHandoffs)('presents an unsuccessful handoff once without replaying it ($code)', async ({ outcome, code, selected, requestId }) => {
     const calls: string[] = [];
     const notices: Array<{ message: string; severity?: string }> = [];
     const fixture = await mount(async request => {
@@ -56,11 +67,24 @@ describe('release session-help consumer', () => {
     }, async notice => { notices.push(notice); });
     try {
       expect(calls).toEqual([]); expect(notices).toEqual([]);
-      expect(await fixture.help({ kind: 'notes', releaseId: null }, evidence, selection)).toEqual(outcome);
+      expect(await fixture.help({ kind: 'notes', releaseId: null }, evidence, selected ?? selection)).toEqual(outcome);
       expect(notices).toHaveLength(1);
       expect(notices[0]?.severity).toBe('warning');
       expect(notices[0]?.message).toContain(code);
+      if (requestId) expect(notices[0]?.message).toContain(`Request ID: ${requestId}`);
       expect(calls).toEqual(['github/releases/notes-context-read', 'sessions/run-configured-v1']);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('preserves accepted send custody without a warning', async () => {
+    const outcome = sendReceipt({ status: 'accepted', localId: 'notes-input' });
+    const notices: string[] = [];
+    const fixture = await mount(async request => (request.action as { localId: string }).localId === 'github/releases/notes-context-read'
+      ? { kind: 'value', value: { kind: 'releaseNotes', repository, selector: evidence.selector, contextText: 'Selected facts' } }
+      : outcome, async notice => { notices.push(notice.message); });
+    try {
+      expect(await fixture.help({ kind: 'notes', releaseId: null }, evidence, existing)).toEqual(outcome);
+      expect(notices).toEqual([]);
     } finally { await fixture.dispose(); }
   });
 

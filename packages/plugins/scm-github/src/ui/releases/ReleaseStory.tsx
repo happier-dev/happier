@@ -26,6 +26,7 @@ import type {
   ForgeReleaseV1,
 } from '@happier-dev/triage-protocol/releases/v1';
 import type { ReleaseAssetDownloadV1 } from './downloads.js';
+import type { useReleaseDetailV1 } from './detail.js';
 import type { ForgeReleaseActionInputByOperationV1 } from '@happier-dev/triage-protocol/releases/v1';
 import type { TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
 import { projectGithubReleaseAssetFactsV1, projectGithubReleaseIdentityV1 } from '../../releases/mapping.js';
@@ -431,7 +432,7 @@ function AssetDownloadNotice(
  * Assets as the shared Collection list in its rounded sheet (owner: every table sits in a rounded sheet with an outer
  * edge, F-AUDIT row 40): a group titled Assets with what GitHub adds, then one row per asset (its name, why its last
  * download did not finish, its size and downloads, its Download control). A page of assets reads the rest from the
- * list's own "Show all assets".
+ * list's own continuation control.
  */
 export function ReleaseAssets(
   props: Readonly<{
@@ -440,7 +441,7 @@ export function ReleaseAssets(
     compact?: boolean;
     downloads: ReadonlyMap<string, ReleaseAssetDownloadV1>;
     onDownload(asset: ForgeReleaseAssetV1): void | Promise<void>;
-    onShowAll?: () => void;
+    control?: ReturnType<typeof useReleaseDetailV1>['assetsControl'];
   }>,
 ): React.ReactElement {
   const t = usePluginTranslation();
@@ -448,8 +449,7 @@ export function ReleaseAssets(
   const selection = useListMultiSelectionController({ scopeKey: JSON.stringify([props.release.repository, props.release.releaseId]), rows: 'collection' });
   const [bulkBusy, setBulkBusy] = React.useState(false);
   const { assetCount, downloadCount: total } = projectGithubReleaseAssetFactsV1(props.release.assets);
-  const partial = assetCount === null;
-  const { compact, downloads, locale, onDownload, onShowAll } = props;
+  const { compact, control, downloads, locale, onDownload } = props;
   const groups = React.useMemo(() => ({
     axis: [{
       key: 'assets',
@@ -463,10 +463,17 @@ export function ReleaseAssets(
     }],
     groupOf: () => 'assets',
   }), [compact, locale, t, total]);
-  const window = React.useMemo(() => partial && onShowAll ? {
+  const window = React.useMemo(() => control ? {
     kind: 'partial' as const,
-    continuations: [{ key: 'all', label: t('plugins.github.releases.assets.showAll', 'Show all assets'), load: onShowAll }],
-  } : { kind: 'complete' as const }, [onShowAll, partial, t]);
+    continuations: [{
+      key: 'all',
+      label: control.kind === 'retry'
+        ? t('plugins.github.releases.retry', 'Retry')
+        : t('plugins.github.releases.assets.showAll', 'Show all assets'),
+      busy: control.busy,
+      load: () => { void control.load(); },
+    }],
+  } : { kind: 'complete' as const }, [control, t]);
   const model = useHappierCollection<ForgeReleaseAssetV1>({
     items: rows,
     keyOf: (asset) => asset.assetId,
@@ -502,7 +509,7 @@ export function ReleaseAssets(
     testID: (asset) => `github-release-asset:${asset.assetId}`,
     columnTitles: { title: t('plugins.github.releases.assets.title', 'Assets') },
   }), [compact, downloads, locale, onDownload, t]);
-  if (assetCount === 0) {
+  if (assetCount === 0 && !control) {
     return (
       <Row gap="small" align="center">
         <Text

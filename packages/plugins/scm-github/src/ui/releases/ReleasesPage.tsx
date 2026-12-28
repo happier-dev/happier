@@ -363,7 +363,7 @@ function ReleasesBody(
   const published = rows.filter((row) => !row.draft);
   const newest = published[0] ?? null;
   const earlier = published.slice(1);
-  const editor = useReleaseEditorLifetimeV1({ authorityKey, signal: context.signal, target: { repository },
+  const { editor, retireCompose } = useReleaseEditorLifetimeV1({ authorityKey, signal: context.signal, target: { repository },
     selected: route.kind === 'compose' ? (firstPage ? 'compose' : null) : detail.release?.draft ? detail.release : null,
     seed: { tagName: suggestNextReleaseTagV1(newest?.tagName ?? null), targetCommitish: target.branch ?? '', previousTagName: newest?.tagName ?? '' },
     onSaved: (release, effect) => {
@@ -420,10 +420,16 @@ function ReleasesBody(
         if (editing && editor && !editor.requestClose()) return { status: 'applied' };
         if (route.kind === 'list') return { status: 'unavailable' };
         return settled(await navigate(''));
-      case 'discard':
+      case 'discard': {
         if (!editor || !snapshot?.closing) return { status: 'rejected' };
-        editor.discard();
-        return settled(await navigate(''));
+        if (snapshot.saved) {
+          editor.discard();
+          return settled(await navigate(''));
+        }
+        const left = await navigate('');
+        if (left) retireCompose();
+        return settled(left);
+      }
       case 'checkStatus': {
         const outcome = snapshot?.outcome;
         if (!editor || !reads || outcome?.kind !== 'outcome_unknown' || !outcome.releaseId) return { status: 'unavailable' };
@@ -457,8 +463,7 @@ function ReleasesBody(
     command: (command, signal) => runCommand(command, signal),
     loadMore: async (resource, signal) => {
       if (resource === 'list') return loadMore(signal);
-      if (resource !== 'assets' || !detail.release?.assets.continuation || detail.assetsStatus.pending) return false;
-      return detail.loadMoreAssets(signal);
+      return resource === 'assets' && detail.loadMoreAssets(signal);
     },
   });
   React.useEffect(() => scope && mountId ? bindReleaseMountedActionsV1(scope, mountId,
@@ -621,7 +626,7 @@ function ReleasesBody(
         }}
         onOpenGithub={openOnGithub}
         signInAction={signInAction}
-        loadMoreAssets={detail.loadMoreAssets}
+        assetsControl={detail.assetsControl}
       />
     ) : null;
 
@@ -682,7 +687,7 @@ function ReleasesBody(
             locale={locale}
             compact={phone}
             downloads={downloads}
-            onShowAll={() => { void detail.loadMoreAssets(); }}
+            control={detail.assetsControl}
             onDownload={(asset) => {
               return download(release, asset);
             }}
@@ -835,7 +840,7 @@ function ReleasesBody(
                 locale={locale}
                 compact
                 downloads={downloads}
-                onShowAll={() => { void detail.loadMoreAssets(); }}
+                control={detail.assetsControl}
                 onDownload={(asset) => {
                   return download(paneRelease, asset);
                 }}

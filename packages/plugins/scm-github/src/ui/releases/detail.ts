@@ -43,9 +43,10 @@ export function useReleaseDetailV1(reads: GithubReleaseReadsV1 | null,
         });
     }, [reads, key, first]);
     const walk = held?.reads === reads && held.key === key ? held.walk : null;
+    const assetsPending = assets.status.pending || (walk?.pending ?? false);
     const loadMoreAssets = useCallback(async (signal?: AbortSignal) => {
         const controller = lifetime.current;
-        if (!reads || !assetInput || !walk?.continuation || walk.pending || !controller || controller.signal.aborted || signal?.aborted) return false;
+        if (!reads || !assetInput || !walk?.continuation || assetsPending || !controller || controller.signal.aborted || signal?.aborted) return false;
         const next = ++token.current;
         setHeld(current => current?.reads === reads && current.key === key
             ? { ...current, walk: triagePagedPanelReducer(current.walk, { kind: 'requestStarted', token: next }, rowPolicy) } : current);
@@ -73,12 +74,18 @@ export function useReleaseDetailV1(reads: GithubReleaseReadsV1 | null,
             controller.signal.removeEventListener('abort', cancel);
             signal?.removeEventListener('abort', cancel);
         }
-    }, [reads, key, walk?.continuation, walk?.pending]);
+    }, [reads, key, walk?.continuation, assetsPending]);
     const selected = useMemo<ForgeReleaseV1 | null>(() => release && walk ? { ...release, assets: {
         rows: walk.rows, omittedRowCount: walk.omittedRowCount, projectionTruncated: walk.projectionTruncated,
         continuation: walk.continuation, incomplete: walk.incomplete,
     } } : release, [release, walk?.rows, walk?.omittedRowCount, walk?.projectionTruncated, walk?.continuation, walk?.incomplete]);
-    return { release: selected, status: exact.status, refresh: exact.refresh,
-        assetsStatus: { pending: assets.status.pending || (walk?.pending ?? false), failure: walk?.failure ?? assets.status.failure },
-        loadMoreAssets };
+    const firstPageFailed = assets.status.failure !== null;
+    const refresh = useCallback(async () => {
+        await Promise.all([exact.refresh(), ...(firstPageFailed ? [assets.refresh()] : [])]);
+    }, [exact.refresh, assets.refresh, firstPageFailed]);
+    // The control keeps its place, busy, while a page is read.
+    const assetsControl = firstPageFailed ? { kind: 'retry' as const, busy: assetsPending, load: assets.refresh }
+        : walk?.continuation || assetsPending ? { kind: walk?.failure ? 'retry' as const : 'more' as const, busy: assetsPending, load: loadMoreAssets }
+        : undefined;
+    return { release: selected, status: exact.status, refresh, assetsControl, loadMoreAssets };
 }
