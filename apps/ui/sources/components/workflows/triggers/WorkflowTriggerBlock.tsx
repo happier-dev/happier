@@ -659,6 +659,7 @@ export function ActionTriggerPolicyRows(
             ]}
             activeTabId={waits ? 'wait' : 'notify'}
             onSelectTab={(mode) => {
+              if (mode === (waits ? 'wait' : 'notify')) return;
               // Only a wait check has a failure decision (P02 schema).
               const { onFailure: _dropped, ...rest } = when;
               props.onChange({ ...rest, mode });

@@ -29,6 +29,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
 
 const { ResourceLinkWorkflowSheet } =
   await import('./ResourceLinkWorkflowSheet');
+const { ActionTriggerPolicyRows } = await import('./WorkflowTriggerBlock');
 const { TriggerPluginEventRows } = await import('./TriggerPluginEventRows');
 const { SelectionList } = await import('@/components/ui/selectionList');
 
@@ -95,6 +96,27 @@ function linkFor(missingAudience: readonly PrincipalRefV1[]) {
 
 // 05 S5 Link + D8: Workflow, When from the resource's starts, the before wait policy, and the same-step share question.
 describe('Link a workflow to a resource', () => {
+  it.each([undefined, 'wait'] as const)('keeps approval when reselecting Wait (%s)', async mode => {
+    const initial: Extract<TriggerWhenValue, { kind: 'action' }> = {
+      ...before, ...(mode === undefined ? {} : { mode }), onFailure: 'ask',
+    };
+    let latest = initial;
+    function Fixture() {
+      const [when, setWhen] = React.useState(initial);
+      return <ActionTriggerPolicyRows testID="wait-policy" when={when} onChange={(next) => {
+        latest = next;
+        setWhen(next);
+      }} />;
+    }
+    const screen = await renderScreen(<Fixture />);
+    await screen.pressByTestIdAsync('wait-policy-mode:wait');
+    expect(latest).toEqual(initial);
+    await screen.pressByTestIdAsync('wait-policy-mode:notify');
+    expect(latest).toEqual({ ...before, mode: 'notify' });
+    expect(screen.findByTestId('wait-policy-on-failure:ask')).toBeNull();
+    await screen.unmount();
+  });
+
   it('recovers the When choices through the visible unavailable-state Retry', async () => {
     function Fixture() {
       const [recovered, setRecovered] = React.useState(false);
