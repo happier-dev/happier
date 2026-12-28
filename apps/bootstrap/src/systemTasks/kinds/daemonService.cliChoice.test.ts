@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { writeHappierCliChoice } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { SystemTaskExecutionRunner } from '@happier-dev/cli-common/systemTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -70,6 +71,22 @@ function createComputer(): string {
         },
       },
     });
+  });
+
+  it('names the CLI the person keeps and its update command in a stable App, and neither in an alpha App', async () => {
+    const rootDir = createComputer();
+    const command = installNpmCli(rootDir, '');
+    await writeHappierCliChoice({ choice: { mode: 'own', command }, processEnv: process.env });
+    const appCli = join(rootDir, 'app-cli');
+    writeFileSync(appCli, `#!/bin/sh\necho '{"daemon":{"running":true},"auth":{"machineId":"m-1","needsAuth":false}}'\n`, { mode: 0o755 });
+    vi.stubEnv('HAPPIER_BOOTSTRAP_CLI_PATH', appCli);
+    const read = async (channel: string) => await collectResult(createDaemonServiceStatusHandler(), { target: { kind: 'local' }, surface: 'desktop.ui', channel });
+
+    await expect(read('stable')).resolves.toMatchObject({
+      machineId: 'm-1',
+      cliChoice: { mode: 'own', otherCli: { command, updateCommand: expect.stringMatching(/@happier-dev\/cli@latest$/u) } },
+    });
+    await expect(read('alpha')).resolves.toMatchObject({ machineId: 'm-1', cliChoice: { mode: null, otherCli: null } });
   });
 
   it('runs the discovered npm CLI for status and explicit Home setup with a Dock-style PATH', async () => {
