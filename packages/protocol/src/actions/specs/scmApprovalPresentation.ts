@@ -131,7 +131,7 @@ export function describeScmRemotePublishApprovalSummary(input: unknown, context?
 
 function readNonEmptyString(input: unknown, key: string): string | null {
   const value = input && typeof input === 'object' ? (input as Record<string, unknown>)[key] : null;
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
+  return typeof value === 'string' && value.trim() ? value : null;
 }
 
 const OPERATION_LABELS: Readonly<Record<string, string>> = {

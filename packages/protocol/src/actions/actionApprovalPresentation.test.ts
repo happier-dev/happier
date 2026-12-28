@@ -29,6 +29,7 @@ import { readBuiltinWidgetDescriptorV1 } from '../widgets/builtinWidgetDescripto
 import { buildApprovalDecisionResult } from './executor/approvalResults.js';
 import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { computeActionReviewDigestV1 } from './decisionAuthority.js';
+import { describeScmWorktreeRemoveApprovalSummary } from './specs/scmApprovalPresentation.js';
 
 describe('approval field presentation', () => {
   it('describes a transport-projected Workflow definition, whose block records carry no prototype', () => {
@@ -375,6 +376,14 @@ describe('approval field presentation', () => {
     ]));
     expect(rows.map(row => row.path)).not.toContain('confirmed');
     expect(rows.map(row => row.path)).not.toContain('authorizationToken');
+  });
+
+  it('names a worktree folder whose name ends with a space exactly', () => {
+    const spec = getActionSpec('scm.worktree.remove');
+    const actionArgs = spec.inputSchema.parse({
+      cwd: '/repo', worktreePath: '/work/tree ', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
+    });
+    expect(describeScmWorktreeRemoveApprovalSummary(actionArgs)).toContain('Remove the worktree at /work/tree .');
   });
 
   it('keeps a structured value\'s commit hashes and Git refs under Technical details, its address and branch in view', () => {
