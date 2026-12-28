@@ -1,6 +1,6 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
-  admitDurablePushPluginEventObservationV1,
+  admitDurablePushPluginEventObservationForSourcesV1,
   PluginEventAutomationHistoryGapResetActionInputV1Schema,
   PluginEventAutomationSetupResultV1Schema,
 } from '@happier-dev/plugin-sdk/events';
@@ -10,7 +10,7 @@ import {
   type PluginWebhookActionResult,
 } from '@happier-dev/plugin-sdk/webhooks';
 
-import { AZURE_DEVOPS_PLUGIN_ID } from './azureDevopsContracts.js';
+import { AZURE_DEVOPS_PLUGIN_ID, AZURE_DEVOPS_PULL_REQUEST_EVENT_ID } from './azureDevopsContracts.js';
 import {
   AZURE_DEVOPS_EVENT_SOURCE_CONTRACT_VERSION,
   AZURE_DEVOPS_WEBHOOK_CONTRIBUTION_ID,
@@ -122,20 +122,31 @@ export async function receiveAzureDevOpsWebhook(
     || endpoint.webhookContribution.localId !== AZURE_DEVOPS_WEBHOOK_CONTRIBUTION_ID) {
     return { kind: 'deadLetter', code: 'azure-devops.webhook-endpoint-invalid' };
   }
-  let event: ReturnType<typeof normalizeAzureDevOpsWebhookDelivery>;
-  try {
-    event = normalizeAzureDevOpsWebhookDelivery(decodePluginWebhookActionRawBody(parsed.data), endpoint.sourceInstanceId);
-  } catch {
-    return { kind: 'deadLetter', code: 'azure-devops.webhook-payload-invalid' };
-  }
-  if (!event) return { kind: 'settled', disposition: 'ignored' };
-  const admitted = await admitDurablePushPluginEventObservationV1({
-    ...event,
-    sourceInstanceId: endpoint.sourceInstanceId,
-    sourceContractVersion: AZURE_DEVOPS_EVENT_SOURCE_CONTRACT_VERSION,
-    observationReceivedAt: delivery.receivedAtMs,
-    observedDelta: delivery.attempt === 1 && delivery.replay === 0 ? 1 : 0,
+  const eventRef = { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_PULL_REQUEST_EVENT_ID };
+  let invalidPayload = false;
+  const admitted = await admitDurablePushPluginEventObservationForSourcesV1(definitions => {
+    const definition = definitions.find(candidate => candidate.eventRef.pluginId === eventRef.pluginId
+      && candidate.eventRef.localId === eventRef.localId && candidate.sourceInstanceId === endpoint.sourceInstanceId
+      && candidate.sourceContractVersion === AZURE_DEVOPS_EVENT_SOURCE_CONTRACT_VERSION);
+    if (!definition) return null;
+    const source = AzureDevOpsEventSourceConfigSchema.safeParse(definition.sourceConfig);
+    if (!source.success) return null;
+    try {
+      const event = normalizeAzureDevOpsWebhookDelivery(decodePluginWebhookActionRawBody(parsed.data), source.data);
+      if (event === null) return null;
+      return {
+        eventRef,
+        sourceInstanceIds: [endpoint.sourceInstanceId],
+        sourceContractVersion: AZURE_DEVOPS_EVENT_SOURCE_CONTRACT_VERSION,
+        buildObservation: () => ({ ...event, observationReceivedAt: delivery.receivedAtMs,
+          observedDelta: delivery.attempt === 1 && delivery.replay === 0 ? 1 : 0 }),
+      };
+    } catch {
+      invalidPayload = true;
+      return null;
+    }
   }, context, endpoint.webhookEndpointId);
+  if (invalidPayload) return { kind: 'deadLetter', code: 'azure-devops.webhook-payload-invalid' };
   if (admitted.kind === 'unsettled') return { kind: 'retry', code: 'azure-devops.automation-unavailable' };
   const accepted = admitted.admissions?.some(({ result }) => result.kind === 'admitted' || result.kind === 'rejoined');
   return { kind: 'settled', disposition: accepted ? 'accepted' : 'ignored' };

@@ -372,6 +372,7 @@ export function createAzureDevopsOperationsAdapter(): AzureDevopsOperationsAdapt
 
   return Object.freeze({
     ...azureDevopsHostingProviderAdapter,
+    supportsDraftCreate: true,
     getPullRequestAuthProfileKey() {
       return null;
     },

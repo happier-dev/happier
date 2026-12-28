@@ -1,7 +1,7 @@
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   ScmHostingPullRequestLifecycleV1ProtocolSchema,
-  decodeBase64,
+  computeCanonicalDomainSeparatedDigest,
   defineProtocolLiteral,
   defineProtocolObject,
   defineProtocolString,
@@ -86,17 +86,19 @@ export function buildAzureDevOpsEventSourceInstanceId(
   changes: AzureDevOpsPullRequestChanges,
 ): string | null {
   const repositoryScope = buildAzureCollisionScope({ origin, repositoryId });
-  return repositoryScope === null ? null : `${repositoryScope}:${changes}`;
+  if (repositoryScope === null) return null;
+  const sourceInstanceId = `${repositoryScope}:${changes}`;
+  // The host's PluginWebhookEndpointEnsureInputV1Schema allows at most 128 transport-safe characters.
+  return sourceInstanceId.length <= 128 ? sourceInstanceId
+    : `azure-devops:sha256:${computeCanonicalDomainSeparatedDigest('happier.azure-devops.event-source.v1', [sourceInstanceId])}`;
 }
 
 /** Azure filters update subtypes at the Service Hook subscription, before sending JSON. */
-export function normalizeAzureDevOpsWebhookDelivery(rawBody: Uint8Array, sourceInstanceId: string) {
-  const [provider, encodedBase, repositoryId, changes, extra] = sourceInstanceId.split(':');
-  const filter = AzureDevOpsPullRequestChangesSchema.safeParse(changes);
-  if (provider !== 'azure-devops' || !encodedBase || !isAzureGuid(repositoryId) || !filter.success || extra !== undefined) {
-    throw new TypeError('azure-devops/webhook-source-invalid');
-  }
-  const origin = normalizeAzureDevOpsBaseUrl(new TextDecoder().decode(decodeBase64(encodedBase, 'base64url')));
+export function normalizeAzureDevOpsWebhookDelivery(rawBody: Uint8Array, source: Readonly<{
+  repository: Pick<AzureDevOpsEventRepository, 'id' | 'baseUrl'>;
+  changes: AzureDevOpsPullRequestChanges;
+}>) {
+  const origin = normalizeAzureDevOpsBaseUrl(source.repository.baseUrl);
   if (!origin.ok) throw new TypeError('azure-devops/webhook-source-invalid');
 
   const body = readRecord(JSON.parse(new TextDecoder().decode(rawBody)));
@@ -104,13 +106,14 @@ export function normalizeAzureDevOpsWebhookDelivery(rawBody: Uint8Array, sourceI
   if (body.publisherId !== 'tfs') return null;
   const eventType = body.eventType;
   if (eventType !== 'git.pullrequest.created' && eventType !== 'git.pullrequest.updated') return null;
-  if (eventType === 'git.pullrequest.created' && filter.data === 'status') return null;
+  if (eventType === 'git.pullrequest.created' && source.changes === 'status') return null;
 
   const resource = readRecord(body.resource);
   const repository = readAzureDevOpsEventRepository(resource?.repository, origin.origin);
   if (!repository) throw new TypeError('azure-devops/webhook-repository-invalid');
+  if (repository.id !== source.repository.id) return null;
   const collisionScope = buildAzureCollisionScope({ origin: origin.origin, repositoryId: repository.id });
-  if (collisionScope === null || `${collisionScope}:${filter.data}` !== sourceInstanceId) return null;
+  if (collisionScope === null) return null;
   const routingToken = projectAzureTriageRoutingToken(repository.nameWithOwner);
   if (routingToken === null) throw new TypeError('azure-devops/webhook-repository-invalid');
 
@@ -133,9 +136,8 @@ export function normalizeAzureDevOpsWebhookDelivery(rawBody: Uint8Array, sourceI
   const headSha = row.lastMergeSourceCommitId?.toLowerCase();
   const baseOid = row.lastMergeTargetCommitId?.toLowerCase();
   const action = eventType === 'git.pullrequest.created' ? 'opened'
-    : filter.data === 'sourceBranch' ? 'synchronize' : 'reopened';
+    : source.changes === 'sourceBranch' ? 'synchronize' : 'reopened';
   return {
-    eventRef: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_PULL_REQUEST_EVENT_ID },
     occurrenceId: body.id.trim().toLowerCase(),
     occurredAt,
     payload: AzureDevOpsPullRequestEventPayloadSchema.parse({

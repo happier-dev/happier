@@ -21,7 +21,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildAzureDevOpsEventSourceInstanceId, normalizeAzureDevOpsWebhookDelivery } from '../events.js';
+import { normalizeAzureDevOpsWebhookDelivery } from '../events.js';
 import { encodeAzureSourceConfiguration } from './configuration.js';
 import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from './detailActions.js';
 import {
@@ -410,15 +410,14 @@ describe('Azure DevOps Triage listInstances', () => {
     expect(failed.kind).toBe('failed');
   });
 
-  it('mints one candidate per configured base for both Services and Server deployments', async () => {
-    // The two deployment kinds differ only in the base the user configured: Services lives beneath
-    // `https://dev.azure.com/{organization}` and Server beneath `https://{host}/{collection path}`.
-    // Nothing here classifies them — a candidate is built from the configured base alone.
+  it('names configured modern, legacy and Server deployments', async () => {
+    const legacyBase = 'https://acme.visualstudio.com';
     const result = await runAzureTriageListInstances({
       connectedAccounts: lister({
         status: 'complete',
         accounts: [
           listedAccount({ accountId: 'services-account' }),
+          listedAccount({ accountId: 'legacy-account', origins: [legacyBase], bases: [legacyBase] }),
           listedAccount({
             accountId: 'server-account',
             displayName: 'Contoso TFS',
@@ -434,13 +433,13 @@ describe('Azure DevOps Triage listInstances', () => {
     if (result.kind !== 'complete') throw new Error('expected a complete result');
     expect(result.failures).toEqual([]);
     expect(result.candidates.map((candidate) => candidate.localInstanceKey))
-      .toEqual([BASE_URL, SERVER_BASE_URL]);
+      .toEqual([BASE_URL, legacyBase, SERVER_BASE_URL]);
     // The display label is the deployment's own organization or collection segment, and the
     // configured base — never the bare origin — is what the candidate routes and links by.
     expect(result.candidates.map((candidate) => candidate.locator.displayLabel))
-      .toEqual(['acme', 'DefaultCollection']);
+      .toEqual(['acme', 'acme', 'DefaultCollection']);
     expect(result.candidates.map((candidate) => candidate.locator.displayPath))
-      .toEqual([BASE_URL, SERVER_BASE_URL]);
+      .toEqual([BASE_URL, legacyBase, SERVER_BASE_URL]);
     for (const candidate of result.candidates) {
       expect(candidate.configuration.token).toContain(candidate.localInstanceKey);
     }
@@ -1687,8 +1686,7 @@ describe('Azure DevOps review-workspace preparation', () => {
     const queuedHead = 'b'.repeat(40);
     const liveHead = 'c'.repeat(40);
     const commonCommit = 'd'.repeat(40);
-    const sourceInstance = buildAzureDevOpsEventSourceInstanceId(configuredOrigin(), REPOSITORY_ID, 'sourceBranch');
-    if (!sourceInstance) throw new Error('Invalid Azure event source fixture');
+    const source = { repository: { baseUrl: BASE_URL, id: REPOSITORY_ID }, changes: 'sourceBranch' } as const;
     const resource = (head: string) => pullRequest(17, {
       sourceRepository: { ...repository(), remoteUrl: `${BASE_URL}/Payments/_git/checkout` },
       lastMergeSourceCommit: { commitId: head },
@@ -1698,7 +1696,7 @@ describe('Azure DevOps review-workspace preparation', () => {
       const delivery = normalizeAzureDevOpsWebhookDelivery(new TextEncoder().encode(JSON.stringify({
         id, publisherId: 'tfs', eventType: 'git.pullrequest.updated', createdDate: '2026-11-17T15:36:00Z',
         resource: resource(head),
-      })), sourceInstance);
+      })), source);
       if (!delivery || delivery.payload.reviewTarget.comparisonSource.kind !== 'pullRequest') {
         throw new Error('Expected Azure source-branch delivery with a pull request target');
       }
@@ -2374,6 +2372,52 @@ it('scans through Account registration and selected credentials over HTTP withou
     expect(recorder.urls.filter(url => url.includes('searchCriteria.creatorId'))).toHaveLength(1);
     expect(recorder.urls.filter(url => url.includes('searchCriteria.reviewerId'))).toHaveLength(0);
   } finally { await kit.dispose(); }
+});
+
+describe('Azure pull request resource links', () => {
+  it.each([BASE_URL, 'https://acme.visualstudio.com'])('resolves a same-name repository short link at %s', async (base) => {
+    const webUrl = `${base}/Payments/_git/Payments`;
+    const recorder = createRecorder(() => ({ body: pullRequest(22, {
+      repository: { ...repository(REPOSITORY_ID, 'Payments'), webUrl },
+    }) }), { accountListing: { status: 'complete', accounts: [{ account: accountRef('account-1'),
+      displayName: 'Acme', state: 'connected', connectedAccountOrigins: [new URL(base).origin], connectedAccountBases: [base],
+    }] } });
+    const kit = await createAzureSourceActionTestkit(recorder);
+    const resolve = (url: string) => kit.invokeAction(AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource, {
+      v: 1, instance: configuredInstance({ localInstanceKey: base, configuration: encodeAzureSourceConfiguration(configuredOrigin(base)) }),
+      resource: { kind: 'pullRequest', url },
+    });
+    try {
+      const canonical = await resolve(`${webUrl}/pullrequest/22`);
+      expect(canonical).toMatchObject({ kind: 'resolved', localRef: { entryId: '22' } });
+      await expect(resolve(`${base}/_git/Payments/pullrequest/22`)).resolves.toEqual(canonical);
+    } finally { await kit.dispose(); }
+  });
+
+  it('resolves the Azure Files tab within the exact Server collection', async () => {
+    const webUrl = `${SERVER_BASE_URL}/Payments/_git/checkout`;
+    const recorder = createRecorder(() => ({ body: pullRequest(22, { repository: { ...repository(), webUrl } }) }));
+    const kit = await createAzureSourceActionTestkit(recorder);
+    const resolve = (url: string) => kit.invokeAction(AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource, {
+      v: 1, instance: configuredInstance({ localInstanceKey: SERVER_BASE_URL,
+        configuration: encodeAzureSourceConfiguration(configuredOrigin(SERVER_BASE_URL)) }),
+      resource: { kind: 'pullRequest', url },
+    });
+    try {
+      const url = `${webUrl}/pullrequest/22`;
+      const canonical = await resolve(url);
+      expect(canonical).toMatchObject({ kind: 'resolved', locator: { webUrl: url } });
+      await expect(resolve(`${url}?_a=files#discussion`)).resolves.toEqual(canonical);
+      for (const invalid of [url.replace('DefaultCollection', 'DefaultCollectionExtra'), `${url}/extra`,
+        url.replace('/Payments/', '/Pay%2Fments/'), url.replace('https://', 'https://user:secret@')]) {
+        await expect(resolve(`${invalid}?_a=files`)).resolves.toMatchObject({ kind: 'unavailable',
+          failure: { code: 'azure-devops/resource-url-unsupported' } });
+      }
+      expect(recorder.urls.map(url => new URL(url).pathname)).toEqual(Array(2).fill(
+        '/tfs/DefaultCollection/Payments/_apis/git/repositories/checkout/pullrequests/22',
+      ));
+    } finally { await kit.dispose(); }
+  });
 });
 
 describe('Azure pull request opened from an identity-only link', () => {

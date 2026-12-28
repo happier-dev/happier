@@ -46,7 +46,8 @@ export async function resolveScmHostingRepositoryAddress(input: Readonly<{
     signal?: AbortSignal;
 }>): Promise<ScmHostingRepositoryResolveAddressResponseV1> {
     input.signal?.throwIfAborted();
-    const remote = parseScmHostingRepositoryAddressV1(input.address, parseScmRemoteUrl);
+    const { withoutAzureOrganizationPrefix } = await import('@happier-dev/plugins-scm-azure-devops');
+    const remote = parseScmHostingRepositoryAddressV1(withoutAzureOrganizationPrefix(input.address), parseScmRemoteUrl);
     if (remote.kind !== 'remote') return remote;
     const resolve = async (registry: Pick<HostingProviderResolvedRegistry, 'detectRemote' | 'getRepositoryClone'>): Promise<ScmHostingRepositoryResolveAddressResponseV1> => {
         input.signal?.throwIfAborted();

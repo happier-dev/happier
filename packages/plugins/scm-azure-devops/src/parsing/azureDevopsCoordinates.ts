@@ -1,6 +1,6 @@
 import type { ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 
-import { AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID, readAzureDevopsProviderBaseContext } from '../detection/adapter.js';
+import { AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID, readAzureDevopsProviderBaseContext, withProjectSegment } from '../detection/adapter.js';
 import { createAzureInvalidRequestError } from '../operations/errors.js';
 
 export type AzureDevopsRepositoryCoordinates = Readonly<{
@@ -80,14 +80,18 @@ export function readAzureDevopsRepositoryPublicationCoordinates(input: Readonly<
 export function readAzurePullRequestUrl(baseUrl: string, value: string) {
   let parsed: URL;
   try { parsed = new URL(value); } catch { return null; }
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  if (parsed.username || parsed.password) return null;
   const prefix = `${baseUrl}/`;
-  if (!parsed.href.startsWith(prefix)) return null;
-  const segments = parsed.href.slice(prefix.length).split('/');
-  if (segments.length !== 5) return null;
-  const [projectSegment, git, repositorySegment, kind, id] = segments;
-  if (!projectSegment || git !== '_git' || !repositorySegment || kind !== 'pullrequest'
-    || !id || !/^[1-9][0-9]*$/u.test(id)) return null;
+  const path = `${parsed.origin}${parsed.pathname}`;
+  if (!path.startsWith(prefix)) return null;
+  const relative = path.slice(prefix.length).split('/');
+  const [kind, id] = relative.slice(-2);
+  if (kind !== 'pullrequest' || !id || !/^[1-9][0-9]*$/u.test(id)) return null;
+  const full = parsed.pathname.slice(1).split('/');
+  const repositoryPath = full.slice(0, -2);
+  const named = parsed.port ? repositoryPath : withProjectSegment(parsed.hostname, repositoryPath);
+  const [projectSegment, git, repositorySegment, ...extra] = named.slice(full.length - relative.length);
+  if (!projectSegment || git !== '_git' || !repositorySegment || extra.length > 0) return null;
   let project: string;
   let repository: string;
   try {

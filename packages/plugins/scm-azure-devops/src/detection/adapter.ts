@@ -56,7 +56,7 @@ function isAzureServicesHost(host: string): boolean {
 }
 
 /** Azure drops the project from the address of a repository that carries its project's name. */
-function withProjectSegment(host: string, segments: readonly string[]): readonly string[] {
+export function withProjectSegment(host: string, segments: readonly string[]): readonly string[] {
   const at = host === 'dev.azure.com' ? 1 : readVisualStudioOrganization(host) ? 0 : -1;
   const repository = segments[at + 1];
   return at < 0 || segments[at] !== '_git' || segments.length !== at + 2 || !repository
@@ -276,8 +276,13 @@ export const azureDevopsHostingProviderAdapter: AzureDevopsScmHostingProviderAda
     if (!parsed) return null;
     const scheme = parsed.syntax === 'scp' ? ('scp:' as const) : parsed.protocol;
     const port = parsed.syntax === 'scp' ? null : parsed.port;
-    const project = readAzureRemoteProject(scheme, parsed.host, parsed.path, port)
-      ?? (scheme === 'https:' ? readHappierProject(parsed.host, port, parsed.path, input.connectedAccountBases ?? []) : null);
+    let path = parsed.path;
+    if (scheme === 'scp:') {
+      try { path = decodeURIComponent(path); } catch { return null; }
+      if (path.includes('?') || path.includes('#')) return null;
+    }
+    const project = readAzureRemoteProject(scheme, parsed.host, path, port)
+      ?? (scheme === 'https:' ? readHappierProject(parsed.host, port, path, input.connectedAccountBases ?? []) : null);
     if (!project) return null;
     return {
       id: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID,

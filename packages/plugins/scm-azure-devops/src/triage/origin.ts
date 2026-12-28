@@ -1,3 +1,4 @@
+import { readVisualStudioOrganization } from '../parsing/visualStudioOrganization.js';
 import type { AzureDevOpsOrigin, AzureDevOpsOriginResult } from './types.js';
 
 /**
@@ -9,8 +10,8 @@ import type { AzureDevOpsOrigin, AzureDevOpsOriginResult } from './types.js';
  * collection path is case-significant and lowercasing it would collapse distinct deployments
  * into one identity.
  *
- * Nothing here classifies the deployment. Services-versus-Server is an observed fact read
- * from the provider, never a guess made from a hostname.
+ * Legacy Services addresses can name the organization in the hostname. Service capabilities
+ * still come from the provider response.
  */
 export function normalizeAzureDevOpsBaseUrl(raw: string): AzureDevOpsOriginResult {
   const trimmed = raw.trim();
@@ -49,7 +50,8 @@ export function normalizeAzureDevOpsBaseUrl(raw: string): AzureDevOpsOriginResul
       baseUrl: `${requestOrigin}${path}`,
       requestOrigin,
       forgeHostId,
-      organizationOrCollection: lastSegment === null ? null : decodePathSegment(lastSegment),
+      organizationOrCollection: lastSegment !== null ? decodePathSegment(lastSegment)
+        : port === '' ? readVisualStudioOrganization(hostname) : null,
     },
   };
 }

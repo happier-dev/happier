@@ -4,12 +4,12 @@ import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PluginWebhookEndpointEnsureInputV1Schema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from './azureDevopsContracts.js';
-import { buildAzureDevOpsEventSourceInstanceId, normalizeAzureDevOpsWebhookDelivery } from './events.js';
+import { normalizeAzureDevOpsWebhookDelivery } from './events.js';
 import { AZURE_DEVOPS_PLUGIN } from './manifest.js';
-import { normalizeAzureDevOpsBaseUrl } from './triage/origin.js';
 import {
   AZURE_DEVOPS_CONNECTED_ACCOUNT_ID,
   AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID,
@@ -18,6 +18,7 @@ import {
 } from './triage/descriptor.js';
 
 const baseUrl = 'https://dev.azure.com/Fabrikam';
+const serverCollection = 'https://azure.example.test/company/engineering/tfs/Fabrikam';
 const account = {
   service: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_CONNECTED_ACCOUNT_ID },
   accountId: 'azure-personal',
@@ -150,36 +151,26 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
     }
   });
 
-  it('returns the exact source config for a long Azure Server collection address', async () => {
-    const collection = 'https://azure.example.test/company/engineering/tfs/Fabrikam';
-    const { kit, setup } = await createHarness(collection);
-    try {
-      await expect(kit.invokeAction(setup.setupActionRef.localId, { ...sourceInput, baseUrl: collection }))
-        .resolves.toMatchObject({
-          webhookDelivery: 'required',
-          sourceConfig: { credentialRef: account, repository: { id: repository.id, baseUrl: collection } },
-        });
-    } finally {
-      await kit.dispose();
-    }
-  });
-
   it('leaves the source repository open when the delivery does not name it, because it can be a fork', () => {
-    const origin = normalizeAzureDevOpsBaseUrl(baseUrl);
-    if (!origin.ok) throw new Error('Expected the Azure DevOps address');
-    const sourceInstanceId = buildAzureDevOpsEventSourceInstanceId(origin.origin, repository.id, 'sourceBranch');
-    if (sourceInstanceId === null) throw new Error('Expected the event source');
+    const source = { repository: { id: repository.id, baseUrl }, changes: 'sourceBranch' } as const;
     const { forkSource: _forkSource, ...resource } = webhookBody().resource;
-    const read = (body: unknown) => normalizeAzureDevOpsWebhookDelivery(new TextEncoder().encode(JSON.stringify(body)), sourceInstanceId);
+    const read = (body: unknown) => normalizeAzureDevOpsWebhookDelivery(new TextEncoder().encode(JSON.stringify(body)), source);
     expect(read(webhookBody({ resource }))?.payload.pullRequest.headRepository).toBeNull();
     expect(read(webhookBody({ resource: { ...resource, sourceRepository: repository } }))?.payload.pullRequest.headRepository)
       .toEqual({ kind: 'azure-devops', deployment: baseUrl, repository: 'Fabrikam/Engineering/Widget' });
   });
 
-  it('adopts the vendor occurrence, original author and exact review target through durable admission', async () => {
-    const { kit, setup } = await createHarness();
+  it.each([baseUrl, serverCollection])('admits Azure deliveries through the configured source at %s', async (deployment) => {
+    const { kit, setup } = await createHarness(deployment);
+    const setupInput = { ...sourceInput, baseUrl: deployment };
+    const endpointId = PluginWebhookEndpointEnsureInputV1Schema.shape.sourceInstanceId;
     try {
-      const source = PluginEventAutomationSetupResultV1Schema.parse(await kit.invokeAction(setup.setupActionRef.localId, sourceInput));
+      const source = PluginEventAutomationSetupResultV1Schema.parse(await kit.invokeAction(setup.setupActionRef.localId, setupInput));
+      expect(source).toMatchObject({ webhookDelivery: 'required',
+        sourceConfig: { credentialRef: account, repository: { id: repository.id, baseUrl: deployment } } });
+      expect(endpointId.safeParse(source.sourceInstanceId).success).toBe(true);
+      const scope = `azure-devops:${encodeBase64(new TextEncoder().encode(deployment), 'base64url')}:${repository.id}`;
+      if (deployment === baseUrl) expect(source.sourceInstanceId).toBe(`${scope}:sourceBranch`);
       const webhook = AZURE_DEVOPS_PLUGIN.manifest.contributes.webhooks?.find(({ id }) => id === setup.webhookContributionRef?.localId);
       expect(webhook?.verifier).toEqual({ kind: 'capabilityUrl_v1', routing: 'accountEndpoint' });
       if (!webhook || !('handlerAction' in webhook)) throw new Error('Azure DevOps webhook handler is missing');
@@ -228,7 +219,7 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
           repository: expect.objectContaining({ id: repository.id }),
           pullRequest: expect.objectContaining({
             id: '17', number: 17, action: 'opened', headSha: head,
-            baseRepository: { kind: 'azure-devops', deployment: baseUrl, repository: 'Fabrikam/Engineering/Widget' },
+            baseRepository: { kind: 'azure-devops', deployment, repository: 'Fabrikam/Engineering/Widget' },
             headRepository: { kind: 'azure-devops', deployment: baseUrl, repository: 'Fabrikam/Forks/ContributorWidget' },
             author: expect.objectContaining({ id: providerAuthorId, login: null }),
             authorAssociation: 'unknown',
@@ -237,7 +228,7 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
             entryRef: {
               source: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID },
               kindId: AZURE_DEVOPS_TRIAGE_KIND_ID,
-              collisionScope: `azure-devops:${encodeBase64(new TextEncoder().encode(baseUrl), 'base64url')}:${repository.id}`,
+              collisionScope: scope,
               entryId: '17',
             },
             lastKnownLocator: { v: 1, routingToken: 'Fabrikam/Engineering/Widget' },
@@ -250,8 +241,9 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
       })));
 
       const statusSource = PluginEventAutomationSetupResultV1Schema.parse(await kit.invokeAction(
-        setup.setupActionRef.localId, { ...sourceInput, changes: 'status' },
+        setup.setupActionRef.localId, { ...setupInput, changes: 'status' },
       ));
+      expect(endpointId.safeParse(statusSource.sourceInstanceId).success).toBe(true);
       expect(statusSource.sourceInstanceId).not.toBe(source.sourceInstanceId);
       const anotherHead = 'c'.repeat(40);
       const original = webhookBody();
@@ -282,12 +274,14 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
       await expect(handler(webhookInput(webhook.id, statusSource.sourceInstanceId, {
         ...update, resource: { ...update.resource, status: 'completed' },
       }), context)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+      definition.sourceInstanceId = source.sourceInstanceId;
+      definition.sourceConfig = source.sourceConfig;
       const otherSource = webhookBody();
       const badInput = webhookInput(webhook.id, source.sourceInstanceId, {
         ...otherSource, resource: { ...otherSource.resource, repository: { ...repository, id: 'b1b1b1b1-cccc-dddd-eeee-f2f2f2f2f2f3' } },
       });
       await expect(handler(badInput, context)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
-      expect(execute).not.toHaveBeenCalled();
+      expect(execute.mock.calls.filter(([id]) => id === 'automation.event.admit')).toEqual([]);
     } finally {
       await kit.dispose();
     }

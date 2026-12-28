@@ -24,10 +24,6 @@ const resolveCloneAuthentication: CloneAuthentication = async input => {
     : { kind: 'missing' };
 };
 
-function decodePath(value: string): string {
-  try { return decodeURIComponent(value); } catch { return value; }
-}
-
 export const azureDevopsRepositoryClone: HostingProviderRepositoryCloneCapability = Object.freeze({
   resolveCloneAuthentication,
   async describeCloneTargets(input) {
@@ -77,7 +73,7 @@ export const azureDevopsRepositoryClone: HostingProviderRepositoryCloneCapabilit
     const targets: ScmRepositoryCloneTarget[] = [
       { protocol: 'https', url: cloneUrl, isDefault: true },
       ...(repository.sshUrl && ssh?.baseUrl === coordinates.organizationUrl
-        && decodePath(ssh.nameWithOwner ?? '') === repository.nameWithOwner ? [{ protocol: 'ssh' as const, url: repository.sshUrl }] : []),
+        && ssh.nameWithOwner === repository.nameWithOwner ? [{ protocol: 'ssh' as const, url: repository.sshUrl }] : []),
     ];
     return { auth: { state: 'authenticated', profileKind: withoutSignIn ? 'no_auth' : 'connected_account' }, repository: { ...repository, cloneUrl }, targets };
   },
