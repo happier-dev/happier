@@ -727,7 +727,7 @@ export function useProviderConnectionEditor(
                 if (!accountStillCurrent() || signal.aborted || result?.status !== 'success' || result.action !== 'update') return false;
                 return await turnOnWhereLocalAddressCounts({
                     run: mutation.run,
-                    machineId,
+                    machineId: candidateMachineId,
                     saved: result.connection,
                     previousAddresses: draftAddresses(props.edit.initialDraft),
                     key: SAVE_ENABLE_KEY,
@@ -778,7 +778,7 @@ export function useProviderConnectionEditor(
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, canValidateDraft, connectionId, connectionName, contributionEndpointOverrides, draft.manualReasoningEffortLevels, draftRequiresApiKey, enableAfterSaving, machineId, managedChoice, managedDeployment, mountedRef, mutation, openSavedConnection, props.contributionKey, props.edit, validateDraft]);
+    }, [accountStillCurrent, authoringPreview, canValidateDraft, candidateMachineId, connectionId, connectionName, contributionEndpointOverrides, draft.manualReasoningEffortLevels, draftRequiresApiKey, enableAfterSaving, machineId, managedChoice, managedDeployment, mountedRef, mutation, openSavedConnection, props.contributionKey, props.edit, validateDraft]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
