@@ -391,6 +391,7 @@ async function mountConsole(
     peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
     openSurface?: PluginUiTestkitHostHandlers['openSurface'];
+    onSavedQueryOpened?: () => void;
     invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
   }>,
 ) {
@@ -486,9 +487,9 @@ async function mountConsole(
       mounted && (
         <WorkbenchProvider instance={mounted}>
           {options.readRailPage ? <WorkbenchRail targetKey={targetKey} /> : options.showRail
-            ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} />
+            ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={options.onSavedQueryOpened ?? (() => {})} />
             : null}
-          {options.readRailPage ? null : options.showRail
+          {options.readRailPage || options.onSavedQueryOpened ? null : options.showRail
             ? <div data-testid="saved-query-console"><DatabaseConsole targetKey={targetKey} /></div>
             : <DatabaseConsole targetKey={targetKey} />}
           {options.headerBar ? <Profiler id="saved-query-header" onRender={options.onHeaderCommit ?? (() => {})}>
@@ -1100,6 +1101,37 @@ describe('saved queries in the Console', () => {
     expect(remote.invoked.filter(call => call.action === 'queries/read')).toHaveLength(2);
     expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId });
     expect(console.text.get().sql).toBe('SELECT 2 + 40');
+  });
+
+  it('does not open the Console when a saved query answers after the Workbench closes', async () => {
+    const onOpened = vi.fn();
+    const { page, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true, onSavedQueryOpened: onOpened });
+    const sql = 'SELECT 1';
+    const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Weekly report', connectionRef, sql, parameters: [],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => console.adoptSaved(query, sql));
+    await settle();
+    await act(async () => console.closeSaved());
+    const answer = createDeferred<void>();
+    const reading = createDeferred<void>();
+    const { invoke } = remote;
+    vi.spyOn(remote, 'invoke').mockImplementation(async (action, input, shared) => {
+      const result = await invoke(action, input, shared);
+      if (action === SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1) {
+        reading.resolve();
+        await answer.promise;
+      }
+      return result;
+    });
+    await page.press(await page.getByRole('button', { name: 'Weekly reportDraft · revision 1' }));
+    await reading.promise;
+    await act(async () => instance.close());
+    await act(async () => answer.resolve());
+    await settle();
+
+    expect(onOpened).not.toHaveBeenCalled();
   });
 
   it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {

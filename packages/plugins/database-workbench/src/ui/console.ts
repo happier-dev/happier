@@ -342,7 +342,14 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             cancellation = new AbortController();
             running.abort();
         },
-        close() { closed = true; void flushDraft(); saved.set('saved', null); parameterInputs.set('parameters', []); execution.set('run', { mode: 'read', running: false }); },
+        close() {
+            closed = true;
+            opening.abort();
+            void flushDraft();
+            saved.set('saved', null);
+            parameterInputs.set('parameters', []);
+            execution.set('run', { mode: 'read', running: false });
+        },
     };
 }
 export type WorkbenchConsole = ReturnType<typeof createConsole>;
