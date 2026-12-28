@@ -681,7 +681,8 @@ async function resolveNativeRestore(factory: OwnServerNativeRestoreInputFactory,
         ...(admitted.copy ? { copy: admitted.copy } : {}) });
     if (resolved.kind === 'refused') throw new PluginError({ code: resolved.code, message: 'The restore backup capture is unavailable' });
     const capture: OwnServerNativeRestorePrepareCapture = { operationId: admitted.operationId, source: resolved.capture.source,
-        sourceFormat: resolved.capture.sourceFormat, destination: resolved.capture.destination, safetyBackup: admitted.safetyBackup };
+        sourceFormat: resolved.capture.sourceFormat, destination: resolved.capture.destination,
+        configuration: resolved.capture.configuration, safetyBackup: admitted.safetyBackup };
     return { capture, input: atRecordedRepository(await factory(resolved.capture), resolved.capture.repository) };
 }
 

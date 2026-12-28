@@ -179,13 +179,14 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     let output;
     let repositoryPasswordIncorrect = false;
     if (argv.includes('config')) {
-        if (state.repositoryPasswordDigest) {
+        const passwordDigest = state.repositoryPasswordDigests?.[repository] ?? state.repositoryPasswordDigest;
+        if (passwordDigest) {
             const passwordTarget = request.find(value => value.startsWith('RESTIC_PASSWORD_FILE='))?.split('=')[1];
             const passwordMount = request.find(value => value.startsWith('type=bind,source=')
                 && value.split(',').includes('target=' + passwordTarget));
             const passwordSource = passwordMount?.split(',').find(value => value.startsWith('source='))?.slice('source='.length);
             repositoryPasswordIncorrect = !passwordSource
-                || crypto.createHash('sha256').update(fs.readFileSync(passwordSource)).digest('hex') !== state.repositoryPasswordDigest;
+                || crypto.createHash('sha256').update(fs.readFileSync(passwordSource)).digest('hex') !== passwordDigest;
         }
         output = JSON.stringify({version:2,id:'c'.repeat(64)});
     }

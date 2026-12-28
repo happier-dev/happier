@@ -5,7 +5,7 @@ import type { DeploymentMysqlBackupMetadataV1 } from '@happier-dev/protocol/depl
 import { postgresqlBoundedLoginAuthoritySql } from '@happier-dev/deployment-protocol';
 import { postgresqlAccessNotReturned, postgresqlAccessRightChanges, postgresqlAccessRightsSql, readPostgresqlAccessRights,
     type PostgresqlAccessRightRow } from '@happier-dev/databases/access';
-import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupNativeFailureV1, type DeploymentRestoreStepV1, type DeploymentBackupManifest, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupNativeFailureV1, type DeploymentRestoreStepV1, type DeploymentBackupManifest, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
 export { deploymentRestoreStepProgressV1, readDeploymentRestoreStepProgressV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { runDeploymentBackupV1, type DeploymentBackupNativeResultV1, type DeploymentBackupRunInputV1,
@@ -100,6 +100,7 @@ type RestoreCapture = Readonly<{
 }>;
 export type DeploymentRestorePrepareInputV1 = RestoreCapture & Readonly<{
     operationId: string; safetyBackup?: DeploymentBackupRunInputV1;
+    configuration?: Pick<DeploymentBackupConfigurationV1, 'destinationRef'>;
     /** A person's restore ends the copies its predecessors left. An automatic rollback doesn't, and neither does going
      * back to an earlier restore's safety backup: that restore's copy holds what was written after the backup. */
     removeEarlierCopies?: true;
@@ -421,12 +422,13 @@ function sameDestination(left: DeploymentRestoreDestinationV1, right: Deployment
 /** Read exact native evidence from the selected repository, never "latest".
  * The host already admitted the source manifest; native repository bytes remain
  * an external boundary and must agree with that owned receipt. */
-async function verifySource(input: RestoreCapture) {
+async function verifySource(input: RestoreCapture & Pick<DeploymentRestorePrepareInputV1, 'configuration'>) {
     const source = input.source;
     if (source.kind === 'upload') return undefined;
     if (!input.access) return refuse('backup_required');
     await verifyDeploymentBackupV1({ environmentId: source.environmentId, configRevision: source.configRevision,
-        manifest: source, access: input.access, signal: input.signal, level: 'manifestReadBack', execute: async request => {
+        manifest: source, access: input.access, signal: input.signal, level: 'manifestReadBack',
+        ...(input.configuration ? { destinationRef: input.configuration.destinationRef } : {}), execute: async request => {
             const result = await input.execute({ kind: 'restic', request });
             if (result.kind !== 'completed') return refuse('outcome_unknown');
             return result;

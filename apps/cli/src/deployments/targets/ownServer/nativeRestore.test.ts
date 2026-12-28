@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { createDeferred } from '@/testkit/async/deferred';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { describe, expect, it, onTestFailed } from 'vitest';
@@ -30,7 +32,8 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createOwnServerExpectedDownPublisher } from './expectedDown';
-import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { createDeploymentBackupActionForHost } from '@/deployments/actions/backups';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -209,7 +212,7 @@ describe('native restore adapter', () => {
             { signal: new AbortController().signal }, async () => { throw failure; })).rejects.toBe(failure);
     });
 
-    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'publicRestoreCleanupFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreNoHealthCheck', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore', 'backupNotRunning', 'backupNoneRunning', 'backupRestarting', 'backupVolumeRestarting', 'backupUnbound'] as const)(
+    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'vaultFolder', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'publicRestoreCleanupFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreNoHealthCheck', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore', 'backupNotRunning', 'backupNoneRunning', 'backupRestarting', 'backupVolumeRestarting', 'backupUnbound'] as const)(
         'settles the real restore and releases its one backup preparation: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -633,6 +636,69 @@ describe('native restore adapter', () => {
                             credentialBindings: roles.map(role => ({ purpose: 'backupDestination', configKey: 'destination', role })),
                             sources: [{ kind: 'dump', sourceId: 'safety', service: 'worker', consistency: 'logical' }],
                             ownership: { environmentId: source.environmentId, prefix: source.environmentId }, retention: { kind: 'keepEverything' } };
+                        if (mode === 'vaultFolder') {
+                            const phrase = 'repository-private';
+                            const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+                            const sampled = 's3:https://fixture.invalid/vault/sample';
+                            const chosen = 's3:https://fixture.invalid/vault/chosen';
+                            const state = JSON.parse(await readFile(boundary.stateFile, 'utf8'));
+                            const cases = [
+                                { repository: sampled, passwordDigest: digest(phrase), outcome: 'prepared' },
+                                { repository: chosen, passwordDigest: digest('different-fixture-phrase'), outcome: 'backup_vault_recovery_required' },
+                                { repository: chosen, passwordDigest: undefined, outcome: 'backup_repository_missing' },
+                                { repository: chosen, passwordDigest: digest(phrase), outcome: 'prepared' },
+                            ];
+                            const outcomes: string[] = [];
+                            for (const { repository, passwordDigest, outcome } of cases) {
+                                await writeFile(boundary.stateFile, JSON.stringify({ ...state,
+                                    repositoryPasswordDigests: { [sampled]: digest(phrase), [chosen]: passwordDigest },
+                                    missingRepositoryPrefix: passwordDigest === undefined ? chosen : undefined }));
+                                await writeFile(boundary.eventsFile, '');
+                                const vault = backupEnvironment.createDeploymentBackupEnvironmentForHost({
+                                    repository, signal: context.operation.signal!, isCurrent: () => true,
+                                    backupVaultCredentials: { repositoryPassword: phrase, accessKeyId: 'fixture-access',
+                                        secretAccessKey: 'fixture-secret', readOnly: true },
+                                    preparation: { environmentId: source.environmentId, machineId: source.machineId,
+                                        installationId: source.installationId, installationXWingSeed: restoreKeys.xWingSeed,
+                                        bindings: [], grants: [], backupDestinationUses: [],
+                                        backupConfigBaseDir: root, assertCurrent: source.assertCurrent },
+                                });
+                                const prepared = await adapter.prepareOwnServerNativeRestore({ ...input, ...vault, readAccess() {
+                                    const selected = vault.readAccess();
+                                    passwordPath = selected.credentialFiles[0]?.hostPath;
+                                    return selected;
+                                } }, {
+                                    ...capture, operationId: 'restore-vault-folder',
+                                    configuration: { ...configuration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1, credentialBindings: [] },
+                                }).catch((error: unknown) => error);
+                                const log = await readFile(boundary.eventsFile, 'utf8');
+                                expect(log.includes(phrase)).toBe(false);
+                                expect(JSON.stringify(prepared).includes(phrase)).toBe(false);
+                                const events = log.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+                                const commands = events.filter(row => row.kind === 'restic').map(row => row.argv);
+                                expect(commands[0], JSON.stringify({ outcome, code: prepared instanceof Error && 'code' in prepared ? prepared.code : undefined }))
+                                    .toContain(repository);
+                                expect(commands[0]).toContain('config');
+                                if (outcome === 'prepared') {
+                                    expect(prepared).toMatchObject({ kind: 'prepared', repository: { repository } });
+                                    expect(commands.some(argv => argv.includes('dump'))).toBe(true);
+                                    outcomes.push('prepared');
+                                } else {
+                                    expect(commands).toHaveLength(1);
+                                    expect(events.some(row => row.kind === 'imported' || row.kind === 'rename')).toBe(false);
+                                    expect(prepared).toBeInstanceOf(Error);
+                                    expect(prepared instanceof Error && prepared.message.includes(phrase)).toBe(false);
+                                    const projected = projectDeploymentException(prepared);
+                                    expect(JSON.stringify(projected).includes(phrase)).toBe(false);
+                                    outcomes.push(projected.errorCode);
+                                    const recovery = readDeploymentFailureRecoveryV1(projected.errorCode, projected.details);
+                                    expect(recovery.nextAction.destination).toBe(outcome === 'backup_repository_missing' ? 'backupSetup' : 'settings');
+                                }
+                            }
+                            expect(outcomes).toEqual(cases.map(testCase => testCase.outcome));
+                            expect(JSON.stringify(await docker.readInvocations()).includes(phrase)).toBe(false);
+                            return;
+                        }
                         if (copying) {
                             const observed = await adapter.observeOwnServerNativeRestoreDestination(input, {
                                 operationId: `restore-${mode}`, environmentId: destination.environmentId, revision: 1, target: destination });
@@ -967,6 +1033,10 @@ describe('native restore adapter', () => {
                         keys: render.keys, settleNative: project.settleNative }, async () => {});
                 }
                 await expect(access(passwordPath)).rejects.toMatchObject({ code: 'ENOENT' });
+                if (mode === 'vaultFolder') {
+                    expect(await docker.readOperationContainerIds()).toEqual([]);
+                    return;
+                }
                 if (copying) {
                     if (!destinationPasswordPath) throw new Error('Expected destination-owned backup credentials');
                     await expect(access(destinationPasswordPath)).rejects.toMatchObject({ code: 'ENOENT' });

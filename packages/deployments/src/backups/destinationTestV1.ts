@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupTestResultV1 } from '@happier-dev/deployments/contracts/v1';
-import { readResticBackupSummaryV1, readResticRepositoryConfigV1, readResticRepositoryInitializationV1 } from './manifestV1.js';
+import { RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1, readResticBackupSummaryV1, readResticRepositoryConfigV1, readResticRepositoryInitializationV1 } from './manifestV1.js';
 import { buildResticRequestV1, type ResticAccessV1, type ResticCommandV1 } from './resticExecutor.js';
 import type { DeploymentBackupNativeResultV1 } from '../actions/backups.js';
 import { backupOperationFailureV1, executeBackupOperationStepV1, type DeploymentBackupReadInputV1 } from './verificationV1.js';
@@ -38,7 +38,7 @@ function repositoryUncertainV1(signal: AbortSignal): RepositoryFailureV1 {
 function repositoryNativeFailureV1(exitCode: number): RepositoryFailureV1 {
     if (exitCode === 11) return { kind: 'failed', reason: 'repository_locked', step: 'repository',
         nativeExitCode: exitCode, remedy: 'retry_after_operation' };
-    if (exitCode === 12) return { kind: 'failed', reason: 'repository_password_incorrect', step: 'repository',
+    if (exitCode === RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1) return { kind: 'failed', reason: 'repository_password_incorrect', step: 'repository',
         nativeExitCode: exitCode, remedy: 'review_credentials' };
     return { kind: 'failed', reason: exitCode === 10 ? 'repository_missing' : 'native_failed',
         step: 'repository', nativeExitCode: exitCode, remedy: 'review_destination' };
