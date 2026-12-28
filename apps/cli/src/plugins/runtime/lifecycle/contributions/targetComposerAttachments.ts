@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type {
     ComposerAttachmentRuntime,
     PluginScopedInvocationContextV1,
@@ -598,21 +598,30 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 withRequesterAccount: input.withRequesterAccount,
                 signal: input.signal,
                 operation: async (runtime, context) => {
-                    if (requestV2.success) {
-                        const callback = runtime.resolveForDispatchV2;
-                        if (!callback) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
-                        return await callback.call(runtime, requestV2.data, context);
+                    try {
+                        if (requestV2.success) {
+                            const callback = runtime.resolveForDispatchV2;
+                            if (!callback) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
+                            return await callback.call(runtime, requestV2.data, context);
+                        }
+                        if (!requestV1Data || context.scope.kind !== 'session') {
+                            throw invalidRequestError(input.attachment);
+                        }
+                        const callback = runtime.resolveForDispatch;
+                        if (callback) return await callback.call(runtime, requestV1Data, context);
+                        const callbackV2 = runtime.resolveForDispatchV2;
+                        if (!callbackV2) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
+                        return await callbackV2.call(runtime, {
+                            scope: context.scope, localId: requestV1Data.localId, attachments: requestV1Data.attachments,
+                        }, context);
+                    } catch (error) {
+                        if (isPluginError(error)) throw error;
+                        throw new PluginError({
+                            code: 'composer_attachment_callback_failed',
+                            message: 'Composer attachment dispatch callback failed',
+                            retryable: false,
+                        });
                     }
-                    if (!requestV1Data || context.scope.kind !== 'session') {
-                        throw invalidRequestError(input.attachment);
-                    }
-                    const callback = runtime.resolveForDispatch;
-                    if (callback) return await callback.call(runtime, requestV1Data, context);
-                    const callbackV2 = runtime.resolveForDispatchV2;
-                    if (!callbackV2) throw callbackUnavailableError(input.attachment, 'resolveForDispatch');
-                    return await callbackV2.call(runtime, {
-                        scope: context.scope, localId: requestV1Data.localId, attachments: requestV1Data.attachments,
-                    }, context);
                 },
             });
             const parsed = ComposerAttachmentResolveResultV1Schema.safeParse(result);

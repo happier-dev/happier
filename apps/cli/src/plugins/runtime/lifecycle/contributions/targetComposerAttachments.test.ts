@@ -330,6 +330,25 @@ describe('target composer attachment registry', () => {
     });
   });
 
+  it('classifies a throwing Session attachment callback as a non-retryable plugin failure', async () => {
+    const subject = fixture({
+      resolveForDispatch: undefined,
+      resolveForDispatchV2: async () => {
+        throw new Error('plugin-internal fixture detail');
+      },
+    });
+
+    await expect(subject.registry.resolveForDispatch({
+      attachment: ATTACHMENT,
+      request: resolveRequest,
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: 'composer_attachment_callback_failed',
+      retryable: false,
+      message: 'Composer attachment dispatch callback failed',
+    });
+  });
+
   it('uses only the V2 callback for detached execution and exposes no fabricated Session', async () => {
     const resolveForDispatchV2 = vi.fn(async (
       request: ComposerAttachmentResolveRequestV2,
