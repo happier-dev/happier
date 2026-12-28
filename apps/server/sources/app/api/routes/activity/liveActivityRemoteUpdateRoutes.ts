@@ -14,7 +14,6 @@ import { parseIntEnv } from "@/config/env";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import type { AccountLiveActivityTarget } from "@prisma/client";
 import type { Fastify } from "../../types";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 const DEFAULT_REMOTE_UPDATE_DEDUPE_WINDOW_MS = 30_000;
 const MAX_REMOTE_UPDATE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -207,8 +206,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
             return reply.code(400).send({ code: "live_activity_remote_update_invalid" });
         }
 
-        const requestHomeEnv = await readRequestHomeEnv(request);
-        const config = resolveLiveActivityRemoteTransportConfig(requestHomeEnv);
+        const config = resolveLiveActivityRemoteTransportConfig(process.env);
         const { mode } = config.modeResolution;
         if (mode === "disabled" || mode === "local_only"
             || (parsed.data.transportMode === "background_wake_best_effort" && mode !== "background_wake_best_effort")) {
@@ -231,8 +229,8 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
             },
         });
         const deliveriesByIndex: Array<LiveActivityRemoteUpdateResponseV1["deliveries"][number] | undefined> = new Array(targets.length);
-        const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(requestHomeEnv);
-        const backgroundWakeMinIntervalMs = resolveBackgroundWakeMinIntervalMs(requestHomeEnv);
+        const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(process.env);
+        const backgroundWakeMinIntervalMs = resolveBackgroundWakeMinIntervalMs(process.env);
         const updatesByCeiling = new Map<string, typeof sourceRequest>();
         const pendingBackgroundWakes: Array<Readonly<{
             index: number;

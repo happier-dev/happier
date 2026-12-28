@@ -1,7 +1,5 @@
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { QUIET_SESSION_PERSONAL_ATTENTION_V1, resolveSessionPersonalAttentionV1, type SessionPersonalAttentionProjectionV1 } from '@happier-dev/protocol/sessions/personal/attention';
-import { projectViewerReadStateV1, type ViewerReadStateV1 } from '@happier-dev/protocol/sessions';
 
 import {
     resolveEffectiveSessionAccessWhere,
@@ -42,24 +40,6 @@ export type SessionActivityBadgeInputs = SessionTranscriptPublicationFields & Re
     archivedAt?: Date | null;
 }>;
 
-/** One viewer's badge inputs for one Session. */
-export type SessionViewerBadgeInputs = SessionActivityBadgeInputs & Readonly<{
-    viewerReadState: ViewerReadStateV1;
-    /** Owner-or-active-Follow. Without it the Session is quiet for this viewer. */
-    tracked: boolean;
-    accessible?: boolean;
-    responsible?: boolean;
-    capabilities?: Readonly<{ canSubmitAgentInput: boolean; canApprovePermissions: boolean }>;
-    /**
-     * Lane 05's baseline-derived conversation facts for this viewer. Absent for
-     * a caller that carries only Session-level facts; the canonical count query
-     * composes them through the personal owner's projection.
-     */
-    discussion?: Readonly<{ hasUnread: boolean; hasMention: boolean }>;
-    attentionStanding?: "none" | "positive" | "negative";
-    reminderDue?: boolean;
-}>;
-
 function normalizeCount(value: number | null | undefined): number {
     return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
@@ -68,56 +48,6 @@ function hasCanonicalPrimarySessionFailure(session: SessionActivityBadgeInputs):
     if (session.latestTurnStatus !== "failed") return false;
     const issue = parseStoredSessionRuntimeIssue(session.lastRuntimeIssue);
     return issue !== null && issue.scope === "primary_session" && issue.status === "failed";
-}
-
-/**
- * Projects one Session row plus one viewer relation into the canonical personal
- * attention decision. Badge counting, list confirmation and Activity therefore
- * share one derivation instead of three that disagreed about blocked pending
- * delivery, ready-after-read and what counts as a runtime failure.
- */
-export function resolveSessionViewerActivityAttention(
-    session: SessionViewerBadgeInputs,
-): SessionPersonalAttentionProjectionV1 {
-    // Activity and app badges are active-corpus surfaces. Keep that storage
-    // policy at this adapter rather than suppressing archived rows requested
-    // by the archive list inside the canonical attention resolver.
-    if (session.archivedAt !== null && session.archivedAt !== undefined) {
-        return QUIET_SESSION_PERSONAL_ATTENTION_V1;
-    }
-    const hasLiveFacts = hasSessionTranscriptPublicationLiveFacts(session);
-    const nativeRequests = readLiveNativeRequestCounts(session, hasLiveFacts);
-    const projection = applySessionTranscriptPublicationCeilingToProjection({
-        seq: typeof session.seq === "number" ? session.seq : 0,
-        latestReadyEventSeq: typeof session.latestReadyEventSeq === "number" ? session.latestReadyEventSeq : null,
-    }, session);
-    const capabilities = session.capabilities ?? { canSubmitAgentInput: true, canApprovePermissions: true };
-
-    return resolveSessionPersonalAttentionV1({
-        tracked: session.tracked,
-        accessible: session.accessible ?? true,
-        accountSuspended: false,
-        contentAvailable: true,
-        visibleSessionSeq: Math.max(0, Math.trunc(projection.seq)),
-        readState: session.viewerReadState,
-        latestReadyEventSeq: typeof projection.latestReadyEventSeq === "number"
-            ? projection.latestReadyEventSeq
-            : null,
-        hasPrimarySessionFailure: hasLiveFacts && hasCanonicalPrimarySessionFailure(session),
-        latestFailureSeq: hasLiveFacts ? session.latestFailureSeq ?? null : null,
-        pendingBlockedCount: hasLiveFacts ? normalizeCount(session.pendingBlockedCount) : 0,
-        pendingPermissionRequestCount: normalizeCount(nativeRequests.permission),
-        pendingUserActionRequestCount: normalizeCount(nativeRequests.userAction),
-        capabilities,
-        responsible: session.responsible ?? false,
-        discussion: session.discussion ?? { hasUnread: false, hasMention: false },
-        attentionStanding: session.attentionStanding ?? "none",
-        reminderDue: session.reminderDue === true,
-    });
-}
-
-export function computeSessionContributesToActivityBadge(session: SessionViewerBadgeInputs): boolean {
-    return resolveSessionViewerActivityAttention(session).needsAttention;
 }
 
 /**
@@ -147,35 +77,6 @@ export function didSessionActivityBadgeSignalChange(
         ].join(":");
     };
     return signal(before) !== signal(after);
-}
-
-/**
- * Whether one viewer's badge contribution changes as its own frontier moves.
- * Read state is viewer-private, so this comparison is always scoped to the one
- * Account whose cursor moved.
- */
-export function didViewerActivityBadgeContributionChange(
-    session: SessionActivityBadgeInputs,
-    beforeLastViewedSessionSeq: number | null | undefined,
-    afterLastViewedSessionSeq: number | null | undefined,
-): boolean {
-    const visibleSessionSeq = Math.max(0, Math.trunc(
-        applySessionTranscriptPublicationCeilingToProjection(
-            { seq: typeof session.seq === "number" ? session.seq : 0 },
-            session,
-        ).seq,
-    ));
-    const contributes = (cursor: number | null | undefined): boolean =>
-        computeSessionContributesToActivityBadge({
-            ...session,
-            tracked: true,
-            viewerReadState: projectViewerReadStateV1({
-                tracked: true,
-                row: typeof cursor === "number" ? { lastViewedSessionSeq: cursor, unreadSince: null } : null,
-                visibleSessionSeq,
-            }),
-        });
-    return contributes(beforeLastViewedSessionSeq) !== contributes(afterLastViewedSessionSeq);
 }
 
 /**
