@@ -122,7 +122,7 @@ export function describeCapabilityEnableSettled(
     default:
       break;
   }
-  // Decided on another device or by an earlier view of this request: the durable answer, without local Undo.
+  // Decided on another device or before a reload here: the durable answer, without local Undo.
   if (input.approvalStatus === 'open') return null;
   if (input.approvalStatus === 'canceled') {
     // Only the request's own outcome: whether the item is on now is not this historical card's to say.
@@ -137,7 +137,7 @@ export function describeCapabilityEnableSettled(
     return {
       tone: 'declined',
       text: t('capabilities.session.ask.notNow'),
-      meta: t('capabilities.session.ask.answeredElsewhere'),
+      meta: t('pendingNavigation.answeredElsewhere'),
       action: null,
     };
   }
@@ -154,7 +154,7 @@ export function describeCapabilityEnableSettled(
   return {
     tone: 'allowed',
     text: allowed,
-    meta: t('capabilities.session.ask.answeredElsewhere'),
+    meta: t('pendingNavigation.answeredElsewhere'),
     action: null,
   };
 }
