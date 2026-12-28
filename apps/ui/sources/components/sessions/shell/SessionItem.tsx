@@ -173,6 +173,7 @@ import { useWorkspaceFavicon } from './useWorkspaceFavicon';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
+import { useSessionForksByRecap } from '@/components/sessions/fork/useSessionForksByRecap';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -906,8 +907,10 @@ const SessionItemContent = React.memo(
         const currentAgentCapabilities = forkMenuProjection && forkMenuProjection.target === forkMenuTarget
             ? forkMenuProjection.capabilities
             : null;
+        const forkByRecap = useSessionForksByRecap(forkMenuTarget?.session, forkMenuTarget?.serverId, forkMenuTarget?.machineId);
         const showForkAction = forkActionContext != null && canForkConversation({
             session: forkMenuTarget?.session ?? resolvedSession,
+            byRecap: forkByRecap,
             replayEnabled: forkActionContext.replayEnabled,
             agentSwitchingEnabled,
             currentAgentCapabilities,

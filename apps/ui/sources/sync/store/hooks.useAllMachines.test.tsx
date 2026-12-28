@@ -283,11 +283,13 @@ describe('useAllMachines', () => {
             const directHomeSession = createSessionFixture({
                 id: 's-duplicate-fork',
                 serverId: 'home-a',
+                encryptionMode: 'e2ee',
                 metadata: { path: '/repo-a', host: 'home-a', flavor: 'claude' },
             });
             const requestedHomeSession = createSessionFixture({
                 id: 's-duplicate-fork',
                 serverId: 'home-b',
+                encryptionMode: 'plain',
                 metadata: { path: '/repo-b', host: 'home-b', flavor: 'codex' },
             });
             storage.setState((state) => ({
@@ -310,6 +312,7 @@ describe('useAllMachines', () => {
 
             expect(hook.getCurrent()).toMatchObject({
                 serverId: 'home-b',
+                encryptionMode: 'plain',
                 metadata: { path: '/repo-b', flavor: 'codex' },
             });
             await hook.unmount();

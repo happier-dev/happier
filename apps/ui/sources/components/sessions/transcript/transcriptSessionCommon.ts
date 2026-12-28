@@ -15,6 +15,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
+import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionForksByRecap } from '@/components/sessions/fork/useSessionForksByRecap';
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -102,6 +104,7 @@ export type TranscriptForkCommon = Pick<TranscriptSessionCommonSettings,
      */
     agentSwitchingEnabled: boolean;
     sessionForkSupportSource: SessionForkSupportSource | null;
+    byRecap?: boolean;
     firstUserSequence?: number;
     /** Exact current declaration used by all transcript fork affordances. */
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
@@ -224,7 +227,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     // owner they already use, so the decision below is scoped to that exact
     // server rather than to whatever the sidebar happens to have selected.
     const forkSpawnServerId = usePreferredServerIdForSession({
-        serverId: sessionForkSupportSource?.serverId ?? sessionServerId,
+        serverId: sessionServerId ?? sessionForkSupportSource?.serverId,
         sessionId,
     }, source.kind === 'app');
     const executionRunsEnabled = useFeatureEnabled('execution.runs', forkSpawnServerId
@@ -234,6 +237,12 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         () => sessionForkSupportSource ? readSessionOwnerMetadataView(sessionForkSupportSource) : null,
         [sessionForkSupportSource],
     );
+    const reachableForkTarget = useSessionReachableMachineTarget(
+        source.kind === 'app' && sessionForkSupportSource ? sessionId : '',
+        forkSpawnServerId,
+    );
+    const forkMachineId = reachableForkTarget?.machineId ?? forkOwnerMetadata?.machineId ?? null;
+    const byRecap = useSessionForksByRecap(sessionForkSupportSource, forkSpawnServerId, forkMachineId);
     const forkAgentId = resolveAgentIdFromSessionMetadata(forkOwnerMetadata);
     const currentAgentCapabilities = useCurrentProjectedAgentCapabilities({
         agentId: forkAgentId,
@@ -276,6 +285,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
 
     const fork = React.useMemo<TranscriptForkCommon>(() => ({
         agentSwitchingEnabled,
+        byRecap,
         executionRunsEnabled,
         currentAgentCapabilities,
         sessionForkSupportSource,
@@ -286,6 +296,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         sessionReplaySummaryRunnerV1,
     }), [
         agentSwitchingEnabled,
+        byRecap,
         executionRunsEnabled,
         currentAgentCapabilities,
         sessionForkSupportSource,

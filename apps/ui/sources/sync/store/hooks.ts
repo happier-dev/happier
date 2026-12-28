@@ -799,6 +799,7 @@ export function useSessionForkSupportSource(
       const resolvedServerId = normalizedServerId || directSession?.serverId || null;
       const signature = [
         resolvedServerId ?? '',
+        session.encryptionMode ?? '',
         'metadataLayoutVersion' in session
           ? readSessionMetadataLayoutVersion(session.metadataLayoutVersion)
           : 0,
@@ -808,6 +809,7 @@ export function useSessionForkSupportSource(
       if (cached?.signature === signature) return cached.value;
 
       const value: SessionForkSupportSource = {
+        encryptionMode: session.encryptionMode,
         metadata: session.metadata,
         ...('ownerMetadataView' in session
           ? {

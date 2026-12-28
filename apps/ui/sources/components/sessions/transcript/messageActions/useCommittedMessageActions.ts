@@ -217,6 +217,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             session: input.forkCommon.sessionForkSupportSource, messageSeq: seq, sourceMessageRole,
             firstUserSequence, sourceMessageLocalId: message.localId,
             replayEnabled: input.forkCommon.sessionReplayEnabled, agentSwitchingEnabled: input.forkCommon.agentSwitchingEnabled,
+            byRecap: input.forkCommon.byRecap,
             currentAgentCapabilities: input.forkCommon.currentAgentCapabilities,
         }), icon: 'git-branch', title: t('session.forking.forkFromMessageA11y'), onPress: fork },
         { id: 'pin', placement: pinned ? 'row' : 'overflow', available: input.onToggleMessagePin != null && pinAvailability.status === 'available',

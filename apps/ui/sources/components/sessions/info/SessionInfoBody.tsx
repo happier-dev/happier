@@ -62,6 +62,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
 import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
+import { useSessionForksByRecap } from '@/components/sessions/fork/useSessionForksByRecap';
 import { openSessionForkStrategyFlow } from '@/components/sessions/fork/openSessionForkStrategyFlow';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionHandoffAction } from '@/sync/domains/sessionHandoff/useSessionHandoffAction';
@@ -460,6 +461,14 @@ function SessionInfoContent({
     [router, sessionServerId],
   );
 
+  const reachableMachineTarget = useSessionReachableMachineTarget(
+    session.id,
+    sessionServerId,
+  );
+  const reachableMachineId = reachableMachineTarget?.machineId ?? null;
+  const forkMachineId = reachableMachineId ?? readSessionOwnerMetadataView(session)?.machineId ?? null;
+  const forkByRecap = useSessionForksByRecap(session, sessionServerId, forkMachineId);
+
   const forkActionEnabled = React.useMemo(() => {
     return isActionEnabledInState(
       storage.getState() as any,
@@ -472,6 +481,7 @@ function SessionInfoContent({
     return (
       canForkConversation({
         session,
+        byRecap: forkByRecap,
         replayEnabled: sessionReplayEnabled,
         agentSwitchingEnabled,
         currentAgentCapabilities,
@@ -480,6 +490,7 @@ function SessionInfoContent({
   }, [
     agentSwitchingEnabled,
     currentAgentCapabilities,
+    forkByRecap,
     session,
     sessionReplayEnabled,
   ]);
@@ -490,11 +501,6 @@ function SessionInfoContent({
       { surface: 'ui', placement: 'session_info' } as any,
     );
   }, [actionsSettingsV1]);
-  const reachableMachineTarget = useSessionReachableMachineTarget(
-    session.id,
-    sessionServerId,
-  );
-  const reachableMachineId = reachableMachineTarget?.machineId ?? null;
   const { availability: handoffAvailability, run: runHandoff } = useSessionHandoffAction({
     sessionId: session.id,
     session,
@@ -885,10 +891,7 @@ function SessionInfoContent({
       sessionId: session.id,
       forkSupportSource: session,
       serverId: sessionServerId,
-      machineId:
-        reachableMachineId ??
-        readSessionOwnerMetadataView(session)?.machineId ??
-        null,
+      machineId: forkMachineId,
       forkPoint: { type: 'latest' },
       settings: storage.getState().settings,
       replayEnabled: sessionReplayEnabled,
@@ -912,7 +915,7 @@ function SessionInfoContent({
     commandBridge,
     currentAgentCapabilities,
     executionRunsEnabled,
-    reachableMachineId,
+    forkMachineId,
     router,
     session,
     sessionReplayEnabled,

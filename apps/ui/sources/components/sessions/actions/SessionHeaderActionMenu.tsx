@@ -67,6 +67,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
+import { useSessionForksByRecap } from '@/components/sessions/fork/useSessionForksByRecap';
 import { openSessionForkStrategyFlow } from '@/components/sessions/fork/openSessionForkStrategyFlow';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionHandoffAction } from '@/sync/domains/sessionHandoff/useSessionHandoffAction';
@@ -540,6 +541,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const currentUserId = typeof profileId === 'string' ? profileId : null;
   const reachableMachineId = useSessionReachableMachineTarget(props.sessionId, sessionServerId)?.machineId ?? null;
   const ownerMetadata = readSessionOwnerMetadataView(session);
+  const forkMachineId = reachableMachineId ?? ownerMetadata?.machineId ?? null;
+  const forkByRecap = useSessionForksByRecap(actionsPresented ? session : null, sessionServerId, forkMachineId);
   const declaredAgentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
   const resumeAgentId = declaredAgentId
     ?? resolveAgentIdFromFlavor(ownerMetadata?.flavor ?? null);
@@ -796,6 +799,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       .filter((spec) => isActionEnabledInState({ settings } as any, spec.id, { surface: 'ui', placement: 'session_action_menu' } as any))
       .filter((spec) => spec.id !== 'session.fork' || canForkConversation({
         session,
+        byRecap: forkByRecap,
         replayEnabled: sessionReplayEnabled,
         agentSwitchingEnabled,
         currentAgentCapabilities,
@@ -1043,6 +1047,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     giveBotCopy,
     giveBotCopyPending,
     deleteBotTemplate,
+    forkByRecap,
     sessionReplayEnabled,
     settings,
     showTeleportAction,
@@ -1320,7 +1325,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         sessionId: props.sessionId,
         forkSupportSource: session,
         serverId: sessionServerId ?? null,
-        machineId: reachableMachineId ?? ownerMetadata?.machineId ?? null,
+        machineId: forkMachineId,
         forkPoint: { type: 'latest' },
         settings: storage.getState().settings,
         replayEnabled: sessionReplayEnabled,

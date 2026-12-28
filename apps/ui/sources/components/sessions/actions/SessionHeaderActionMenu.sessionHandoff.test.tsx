@@ -327,7 +327,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdFo
   },
 }));
 
-vi.mock('@/sync/domains/sessionFork/forkUiSupport', () => ({
+vi.mock('@/sync/domains/sessionFork/forkUiSupport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/domains/sessionFork/forkUiSupport')>(),
   canForkConversation: () => canForkConversationState.current,
 }));
 

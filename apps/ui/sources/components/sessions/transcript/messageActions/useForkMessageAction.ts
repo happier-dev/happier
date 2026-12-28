@@ -27,10 +27,10 @@ export function useForkMessageAction(props: Readonly<{
         if (!props.isForkAllowed() || source.navigate === null) return;
         const forkSource = props.forkCommon.sessionForkSupportSource;
         const ownerMetadata = forkSource ? readSessionOwnerMetadataView(forkSource) : null;
-        const reachableTarget = readMachineTargetForSession(props.serverId
-            ? { serverId: props.serverId, sessionId: props.sessionId }
-            : props.sessionId);
         const serverId = resolveTranscriptMessageServerId(props.sessionId, props.serverId, forkSource?.serverId);
+        const reachableTarget = readMachineTargetForSession(serverId
+            ? { serverId, sessionId: props.sessionId }
+            : props.sessionId);
         openSessionForkStrategyFlow({
             commandBridge,
             navigation: { push: (href) => source.navigate?.(String(href)) },
