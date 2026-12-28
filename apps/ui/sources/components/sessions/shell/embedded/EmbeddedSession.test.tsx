@@ -1,6 +1,6 @@
 import * as React from 'react';
 import Color from 'color';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createSessionMessagesFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -15,6 +15,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
+import { SessionCockpitChromeRegistryProvider, useSessionCockpitComposerChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { ChatList } from '@/components/sessions/transcript/ChatList';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { PermissionFooter } from '@/components/tools/shell/permissions/PermissionFooter';
@@ -151,6 +152,24 @@ afterEach(async () => {
 });
 
 describe('EmbeddedSessionProvider', () => {
+    it.each([true, false])('only includes the embedded composer in page chrome when enabled (%s)', async (reportPageComposerChrome) => {
+        function PageChrome() {
+            return <View testID="page-composer-chrome" accessibilityValue={{ now: useSessionCockpitComposerChromeHeight() }} />;
+        }
+        const screen = await renderScreen(host(<SessionCockpitChromeRegistryProvider>
+            {embedded({ ...CHAT, composerKeyboardLayout: {
+                keyboardLiftSuppressed: !reportPageComposerChrome, reportPageComposerChrome,
+            } })}
+            <PageChrome />
+        </SessionCockpitChromeRegistryProvider>));
+        await act(async () => {
+            screen.findByTestId('agent-content-input-footer')!.props.onLayout({
+                nativeEvent: { layout: { x: 0, y: 0, width: 280, height: 64 } },
+            });
+        });
+        expect(screen.findByTestId('page-composer-chrome')?.props.accessibilityValue.now)
+            .toBe(reportPageComposerChrome ? 64 : 0);
+    });
     it.each([true, false])('honors the read-only plugin presentation for inactive Action approvals (%s)', async readOnly => {
         const session = storage.getState().sessions.s1!;
         const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,

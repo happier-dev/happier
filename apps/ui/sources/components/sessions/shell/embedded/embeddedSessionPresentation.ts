@@ -8,7 +8,7 @@ import type { PermissionMode } from '@/constants/PermissionModes';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { ComposerKeyboardScaffoldProps } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScaffoldTypes';
 
-type EmbeddedComposerKeyboardLayout = Pick<ComposerKeyboardScaffoldProps, 'keyboardLiftSuppressed' | 'reportPageComposerChrome'>;
+export type EmbeddedComposerKeyboardLayout = Pick<ComposerKeyboardScaffoldProps, 'keyboardLiftSuppressed' | 'reportPageComposerChrome'>;
 
 /**
  * The embedded presentation of the one Session renderer (`SessionView`).
