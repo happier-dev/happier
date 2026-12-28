@@ -278,7 +278,7 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
     ? await readUnfinishedReviewFindings(listRecordIds, readRecord, recoveryErrors, runs, skipped, countOnly)
     : new Map<string, UnfinishedFinding>();
   if (defaultHunt || input.reviewAll && featureIds === undefined) {
-    let dirtyPaths: Promise<readonly string[] | null> | undefined;
+    let untrackedPaths: Promise<readonly string[] | null> | undefined;
     const changesByCommit = new Map<string, Promise<ReadonlySet<string> | null>>();
     const activeFeatures = (await readMappedFeatures()).map(native => ({ native, ...readSliceSelection(native) }))
       .filter(feature => feature.status !== 'skipped');
@@ -290,9 +290,8 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
       if (!commit) return featureId;
       let changes = changesByCommit.get(commit);
       if (!changes) {
-        dirtyPaths ??= readGitPaths(input, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])
-          .then(entries => entries?.map(entry => entry.slice(3)) ?? null);
-        changes = readChangedPaths(input, commit, dirtyPaths);
+        untrackedPaths ??= readGitPaths(input, ['ls-files', '-z', '--others', '--exclude-standard']);
+        changes = readChangedPaths(input, commit, untrackedPaths);
         changesByCommit.set(commit, changes);
       }
       const paths = await changes;
@@ -381,14 +380,14 @@ function readDryRunFeatureIds(response: unknown): readonly string[] {
   throw new Error('Invalid native clawpatch dry-run selection');
 }
 
-/** One repository comparison per distinct retained review commit. A missing
- * object or incomplete Git response cannot establish that a slice is current. */
-async function readChangedPaths(input: RunClawpatchReviewInput, commit: string, dirtyPaths: Promise<readonly string[] | null>) {
-  const [committed, dirty] = await Promise.all([
-    readGitPaths(input, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '--relative', '-z', commit, 'HEAD', '--']),
-    dirtyPaths,
+/** One comparison of the files as they are now per distinct retained review commit,
+ * named from the review folder like the slices. A missing object or incomplete Git response cannot establish that a slice is current. */
+async function readChangedPaths(input: RunClawpatchReviewInput, commit: string, untrackedPaths: Promise<readonly string[] | null>) {
+  const [changed, untracked] = await Promise.all([
+    readGitPaths(input, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '--relative', '-z', commit, '--']),
+    untrackedPaths,
   ]);
-  return committed && dirty ? new Set([...committed, ...dirty]) : null;
+  return changed && untracked ? new Set([...changed, ...untracked]) : null;
 }
 
 async function readGitPaths(input: RunClawpatchReviewInput, args: readonly string[]): Promise<readonly string[] | null> {

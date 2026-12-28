@@ -29,10 +29,12 @@ function finding(id: string, featureId: string) {
     createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T00:00:00Z' };
 }
 
-export async function createClawpatchProcessFixture(mode: 'success' | 'counts-only' | 'failed' | 'all-failed' = 'success', reviewCompletion?: Promise<void>, cleanupFailure = false, slices: readonly string[] = ['slice-a', 'slice-b'], paths: Record<string, string> = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'happier-clawpatch-')); directories.push(directory);
+export async function createClawpatchProcessFixture(mode: 'success' | 'counts-only' | 'failed' | 'all-failed' = 'success', reviewCompletion?: Promise<void>, cleanupFailure = false, slices: readonly string[] = ['slice-a', 'slice-b'], paths: Record<string, string> = {}, folder = '') {
+  const repository = await mkdtemp(join(tmpdir(), 'happier-clawpatch-')); directories.push(repository);
+  const directory = join(repository, folder);
+  await mkdir(directory, { recursive: true });
   const git = async (...args: string[]) => (await runGit('git', args, { cwd: directory })).stdout.trim();
-  await git('init', '-q');
+  await runGit('git', ['init', '-q'], { cwd: repository });
   const pathFor = (id: string) => paths[id] ?? `${id}.ts`;
   for (const id of slices) {
     await mkdir(dirname(join(directory, pathFor(id))), { recursive: true });
@@ -41,7 +43,7 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
   await git('add', '--', ...slices.map(pathFor));
   await git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Initial files');
   const controller = new AbortController();
-  const stateRoot = join(directory, '.git', 'clawpatch-state');
+  const stateRoot = join(repository, '.git', 'clawpatch-state');
   let stateDirectory = join(stateRoot, 'repository-a');
   const nativeStatePath = (relativePath: string) => join(stateRoot, relativePath);
   // OS boundary fixture: native process writes and rooted host reads share real files.

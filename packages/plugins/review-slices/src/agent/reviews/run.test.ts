@@ -124,9 +124,9 @@ describe('native clawpatch review', () => {
     await run();
     expect(f.selected()).toEqual(['slice-b']);
   });
-  it('joins changed, pending and failed slices in one native review', async () => {
+  it.each(['', 'packages/app'])('joins changed, pending and failed slices in one native review (review folder %j)', async folder => {
     const slices = ['slice-a', 'slice-b', 'open', 'unchanged', 'deleted', 'unknown', 'missing', 'pending', 'failed', 'untracked'];
-    const f = await fixture('success', undefined, false, slices);
+    const f = await fixture('success', undefined, false, slices, {}, folder);
     await f.git('rm', '--cached', '--', 'untracked.ts');
     await f.git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Untrack local file');
     await f.run();
