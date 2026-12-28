@@ -68,16 +68,79 @@ async function settleLateCompletion(): Promise<void> {
 }
 
 describe('CLI Account Service session owner', () => {
-  it('locked policy admits its endpoint, rejects alternate selection, and retains the prior selection after policy removal', async () => {
+  it('keeps the saved choice on cancellation and commits a completed sign-in at the locked service', async () => {
     const happyHomeDir = await createHome();
+    const saved = service();
+    const policyService = service({
+      endpoint: 'https://company.example.test',
+      canonicalServerUrl: 'https://company.example.test',
+      serverIdentityId: 'srv_company',
+    });
+    const savedCredential = { token: 'saved-service-credential' };
     const unlocked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
-    await unlocked.selectService(service());
+    await unlocked.selectService(saved);
+    await unlocked.replaceCredential({ service: saved, credential: savedCredential });
+
     const organizationPolicy = parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","accountService":{"url":"https://company.example.test","locked":true}}');
     const locked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
     await expect(locked.readSelection()).resolves.toBeNull();
-    await expect(locked.selectService(service())).rejects.toThrow('organization_policy_locked');
-    await expect(unlocked.readSelection()).resolves.toMatchObject({ endpoint: 'https://accounts.example.test' });
-    await expect(locked.selectService(service({ endpoint: 'https://company.example.test', canonicalServerUrl: 'https://company.example.test', serverIdentityId: 'srv_company' }))).resolves.toMatchObject({ endpoint: 'https://company.example.test' });
+    await expect(locked.selectService(saved)).rejects.toThrow('organization_policy_locked');
+    await locked.selectService(policyService);
+    await expect(locked.readCredential(policyService)).resolves.toBeNull();
+
+    const controller = new AbortController();
+    await expect(locked.authenticate({
+      service: policyService,
+      signal: controller.signal,
+      timeoutMs: 1000,
+      acquireCredential: async () => {
+        controller.abort();
+        return { token: 'late-policy-service-credential' };
+      },
+    })).resolves.toEqual({ kind: 'cancelled' });
+    const reopened = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
+    await expect(reopened.readSelection()).resolves.toMatchObject({ endpoint: saved.endpoint });
+    await expect(reopened.readCredential(saved)).resolves.toEqual(savedCredential);
+
+    await expect(locked.authenticate({
+      service: policyService,
+      timeoutMs: 1000,
+      acquireCredential: async () => ({ token: 'policy-service-credential' }),
+    })).resolves.toMatchObject({ kind: 'authenticated' });
+    const afterSignIn = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+    await expect(afterSignIn.readSelection()).resolves.toEqual(selectionAuthority(policyService));
+    await expect(afterSignIn.readCredential(policyService)).resolves.toEqual({ token: 'policy-service-credential' });
+    await expect(reopened.readCredential(saved)).resolves.toBeNull();
+  });
+
+  it('refreshes the identity and canonical address of the saved policy endpoint', async () => {
+    const happyHomeDir = await createHome();
+    const saved = service();
+    const refreshed = service({ serverIdentityId: 'srv_renewed', canonicalServerUrl: 'https://canonical.accounts.example.test' });
+    const organizationPolicy = parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","accountService":{"url":"https://accounts.example.test","locked":true}}');
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+    await owner.selectService(saved);
+    await owner.replaceCredential({ service: saved, credential: { token: 'old-sign-in' } });
+
+    await owner.selectService(refreshed);
+    await expect(owner.readSelection()).resolves.toEqual(selectionAuthority(refreshed));
+    await expect(owner.readCredential(refreshed)).resolves.toBeNull();
+  });
+
+  it('leaves the hidden sign-in intact when signing out under the lock', async () => {
+    const happyHomeDir = await createHome();
+    const unlocked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
+    const saved = service();
+    const credential = { token: 'saved-sign-in' };
+    await unlocked.selectService(saved);
+    await unlocked.replaceCredential({ service: saved, credential });
+    const organizationPolicy = parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","accountService":{"url":"https://company.example.test","locked":true}}');
+    const locked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+
+    await expect(locked.readSelection()).resolves.toBeNull();
+    await locked.logout();
+    const reopened = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
+    await expect(reopened.readCredential(saved)).resolves.toEqual(credential);
   });
 
   it('invalid policy refuses Account-service selection without writing state', async () => {

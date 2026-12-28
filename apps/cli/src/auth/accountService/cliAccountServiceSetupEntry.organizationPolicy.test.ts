@@ -5,6 +5,7 @@ import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPol
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createCliAccountServiceSessionOwner } from './cliAccountServiceSession';
 import { runCliAccountServiceSetupEntry } from './cliAccountServiceSetupEntry';
 
 describe('organization Account Service setup admission', () => {
@@ -39,7 +40,7 @@ describe('organization Account Service setup admission', () => {
     });
   });
 
-  it('suggests an advertised policy preference only at the configured Account Service', async () => {
+  it('uses the policy sign-in preference and preserves the saved service after locked discovery is cancelled', async () => {
     await withTempDir('org-policy-account-method-', async (homeDir) => {
       scope.patch({ HAPPIER_HOME_DIR: homeDir });
       reloadConfiguration();
@@ -104,6 +105,29 @@ describe('organization Account Service setup admission', () => {
       expect(await runCliAccountServiceSetupEntry({ endpoint, promptInputFn })).toEqual({ kind: 'cancelled' });
       expect(prompts.at(-1)).not.toMatch(/organization|certificate/i);
       expect(requests.every(path => path.includes('/features') || path.includes('/entry'))).toBe(true);
+
+      const saved = {
+        endpoint: 'https://saved-service.example.test',
+        canonicalServerUrl: 'https://saved-service.example.test',
+        serverIdentityId: 'srv_saved',
+        advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
+      };
+      const savedCredential = { token: 'saved-service-credential' };
+      const unlocked = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir, organizationPolicy: { status: 'absent' } });
+      await unlocked.selectService(saved);
+      await unlocked.replaceCredential({ service: saved, credential: savedCredential });
+      Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 1, organization: 'Example', accountService: { url: endpoint, locked: true },
+      })) });
+      requests.length = 0;
+      expect(await runCliAccountServiceSetupEntry({ promptInputFn })).toEqual({ kind: 'cancelled' });
+      expect(requests).toContain('/v1/features');
+      expect(requests.every(path => path.includes('/features') || path.includes('/entry'))).toBe(true);
+
+      Object.defineProperty(configuration, 'organizationPolicy', { value: { status: 'absent' } });
+      const reopened = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+      await expect(reopened.readSelection()).resolves.toMatchObject({ endpoint: saved.endpoint });
+      await expect(reopened.readCredential(saved)).resolves.toEqual(savedCredential);
     });
   });
 

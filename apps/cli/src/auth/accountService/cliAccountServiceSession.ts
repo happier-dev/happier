@@ -6,7 +6,7 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { AccountRefreshCredentialRequestV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
 import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
-import { assertOrganizationPolicyEndpointAllowed, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock, OrganizationPolicyActionError, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
 
 import {
@@ -111,6 +111,7 @@ type PersistedCliAccountServiceSessionV1 = Readonly<{
 type PendingAuthentication = {
   readonly service: CliAccountServiceSelection;
   readonly credentialCustody: 'selected_service' | 'transient';
+  readonly replaceHiddenSelection: boolean;
   readonly controller: AbortController;
   readonly outcome: Promise<CliAccountServiceAuthenticationOutcome>;
   readonly resolve: (outcome: CliAccountServiceAuthenticationOutcome) => void;
@@ -340,6 +341,10 @@ function selectionsHaveSameCredentialAuthority(
     && left.canonicalServerUrl === right.canonicalServerUrl;
 }
 
+function selectionAuthority({ endpoint, serverIdentityId, canonicalServerUrl }: CliAccountServiceSelection): CliAccountServiceSelectionAuthority {
+  return { endpoint, serverIdentityId, canonicalServerUrl };
+}
+
 function requireSelectedService(
   record: StoredCliAccountServiceSessionV1 | null,
   service: CliAccountServiceSelectionAuthority,
@@ -374,6 +379,17 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
   protectedLocalStateOptions?: ProtectedLocalStateOptions;
 }>): CliAccountServiceSessionOwner {
   const organizationPolicy = input.organizationPolicy ?? configuration.organizationPolicy;
+  const policyLock = getOrganizationPolicyLock(organizationPolicy, 'accountService');
+  const isHiddenByPolicy = (selected: CliAccountServiceSelectionAuthority): boolean => {
+    if (!policyLock) return false;
+    try {
+      assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', selected.endpoint);
+      return false;
+    } catch (error) {
+      if (error instanceof OrganizationPolicyActionError && error.code === 'organization_policy_locked') return true;
+      throw error;
+    }
+  };
   const recordPath = resolveCliAccountServiceSessionRecordPath(input.happyHomeDir);
   const namespacePath = dirname(recordPath);
   const protectedLocalStateOptions = combineStorageOptions(input.protectedLocalStateOptions);
@@ -468,8 +484,8 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       try {
         const credential = requireCredential(credentialInput);
         if (attempt.credentialCustody === 'selected_service') {
-          const record = requireSelectedService(await readStoredRecord(), attempt.service);
-          await writeStoredRecord({ ...record, restrictedCredential: credential });
+          if (!attempt.replaceHiddenSelection) requireSelectedService(await readStoredRecord(), attempt.service);
+          await writeStoredRecord({ v: 1, selectedService: selectionAuthority(attempt.service), restrictedCredential: credential });
         }
         pendingAuthentication = null;
         resolvePending(attempt, { kind: 'authenticated', credential });
@@ -495,13 +511,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
     async readSelection() {
       return await serialize(async () => {
         const selected = (await readStoredRecord())?.selectedService ?? null;
-        // Keep the saved choice intact: removing policy restores it. A policy
-        // endpoint is discovered normally and never inherits another credential.
-        if (selected && organizationPolicy.status === 'loaded' && organizationPolicy.policy.accountService?.locked) {
-          try { assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', selected.endpoint); }
-          catch { return null; }
-        }
-        return selected;
+        return selected && isHiddenByPolicy(selected) ? null : selected;
       });
     },
 
@@ -526,21 +536,15 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
           throw error;
         }
         if (record && selectionsHaveSameCredentialAuthority(record.selectedService, service)) {
-          await writeStoredRecord({ ...record, selectedService: {
-            endpoint: service.endpoint,
-            serverIdentityId: service.serverIdentityId,
-            canonicalServerUrl: service.canonicalServerUrl,
-          } });
+          await writeStoredRecord({ ...record, selectedService: selectionAuthority(service) });
           return service;
         }
         cancelPending({ kind: 'cancelled' });
+        // Leave the hidden choice in place until a sign-in at the policy endpoint completes.
+        if (record && isHiddenByPolicy(record.selectedService)) return service;
         await writeStoredRecord({
           v: 1,
-          selectedService: {
-            endpoint: service.endpoint,
-            serverIdentityId: service.serverIdentityId,
-            canonicalServerUrl: service.canonicalServerUrl,
-          },
+          selectedService: selectionAuthority(service),
           restrictedCredential: null,
         });
         return service;
@@ -580,8 +584,15 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       if (signal?.aborted) return { kind: 'cancelled' };
 
       const attempt = await serialize(async (): Promise<PendingAuthentication> => {
+        let replaceHiddenSelection = false;
         if (credentialCustody === 'selected_service') {
-          requireSelectedService(await readStoredRecord(), service);
+          const record = await readStoredRecord();
+          replaceHiddenSelection = record !== null && isHiddenByPolicy(record.selectedService);
+          if (replaceHiddenSelection) {
+            assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', service.endpoint);
+          } else {
+            requireSelectedService(record, service);
+          }
         }
         cancelPending({ kind: 'cancelled' });
         const controller = new AbortController();
@@ -592,6 +603,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
         const next: PendingAuthentication = {
           service,
           credentialCustody,
+          replaceHiddenSelection,
           controller,
           outcome,
           resolve: resolveOutcome,
@@ -630,7 +642,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       await serialize(async () => {
         cancelPending({ kind: 'cancelled' });
         const record = await readStoredRecord();
-        if (!record || record.restrictedCredential === null) return;
+        if (!record || record.restrictedCredential === null || isHiddenByPolicy(record.selectedService)) return;
         await writeStoredRecord({ ...record, restrictedCredential: null });
       });
     },
