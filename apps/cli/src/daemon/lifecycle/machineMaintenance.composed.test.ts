@@ -158,4 +158,26 @@ describe.runIf(process.platform === 'linux')('automatic maintenance of a Machine
     ]);
     expect(machine.done).toEqual([]);
   });
+
+  it.each(['failed', 'rolledBack'] as const)('tells the person once when the update it started has %s after the window closed', async (outcome) => {
+    const machine = await server(policy({ osUpdates: 'off', reboot: 'off' }));
+    const closesAt = Date.UTC(2026, 11, 27, 4);
+    const daemon = machine.start();
+    machine.at(closesAt - 60_000);
+    await daemon.tick();
+    expect(machine.done).toEqual(['update Happier']);
+
+    machine.happier({ lastUpdate: { targetVersion: '0.3.1', outcome, at: closesAt + 1, message: null } });
+    machine.at(closesAt + 2);
+    await daemon.tick();
+    await daemon.tick();
+    expect(machine.told).toEqual([{ what: 'happier', reason: outcome }]);
+
+    // A person's own update later that day is theirs to see.
+    machine.happier({ lastUpdate: { targetVersion: '0.3.1', outcome, at: closesAt + 3_600_000, message: null } });
+    machine.at(closesAt + 3_600_001);
+    await daemon.tick();
+    expect(machine.told).toHaveLength(1);
+    expect(machine.done).toEqual(['update Happier']);
+  });
 });
