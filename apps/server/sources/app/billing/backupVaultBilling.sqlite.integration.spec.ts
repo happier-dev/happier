@@ -88,6 +88,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" } },
         { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", ending: true, update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" } },
+        { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", ending: true, update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_100gb", ending: true, update: null },
     ])("requires a subscription change to select $selection for an existing Vault (ending: $ending)", async ({ existing, selection, ending = false, update }) => {
         const account = await db.account.create({ data: {
@@ -122,10 +123,19 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect.soft(checkout.statusCode, checkout.body).toBe(409);
             expect.soft(checkout.json()).toEqual({ error: "polar_subscription_active" });
             expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
-            const response = await app.inject({
+            const change = (yes: object) => app.inject({
                 method: "POST", url: "/v1/billing/plan-switch", headers: { "x-test-user-id": account.id },
-                payload: { offerId: `backup_vault:${selection}` },
+                payload: { offerId: `backup_vault:${selection}`, ...yes },
             });
+            if (ending) {
+                for (const yes of [{}, { renewalShown: false }]) {
+                    const refused = await change(yes);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toEqual({ error: "plan_ending" });
+                }
+                expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
+            }
+            const response = await change(ending ? { renewalShown: true } : {});
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toEqual({
                 status: update || ending ? "changed" : "unchanged",
@@ -367,7 +377,8 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             // Changing the size shows at once, without waiting for Polar's webhook. A smaller size starts with the next bill.
             const changeSize = async (tier: string, answer: object = { status: "changed" }) => {
                 const response = await app.inject({
-                    method: "POST", url: "/v1/billing/plan-switch", headers, payload: { offerId: `backup_vault:${tier}` },
+                    method: "POST", url: "/v1/billing/plan-switch", headers,
+                    payload: { offerId: `backup_vault:${tier}`, renewalShown: true },
                 });
                 expect(response.statusCode, response.body).toBe(200);
                 expect(response.json()).toEqual(answer);

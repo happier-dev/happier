@@ -1006,7 +1006,7 @@ migration, wire epoch or compatibility adapter changes.
 
 Account plan changes may carry `renewalShown: true` on the existing strict
 `billing.plan.change` Action and signed Home route. When the current Polar
-plan is ending, a change without that confirmation returns `409 plan_ending`
+plan or Backup Vault subscription is ending, a change without that confirmation returns `409 plan_ending`
 and reconciles the plan. Older clients omit
 the confirmation and cannot resume an ending plan through a change. Reload
 matching 0.3 clients and Home before sending the new field.

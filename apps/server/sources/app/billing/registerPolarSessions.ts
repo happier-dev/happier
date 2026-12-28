@@ -300,6 +300,10 @@ export function registerPolarSessions(
         const unavailable = () => reply.code(404).send({ error: "plan_change_unavailable" });
         const requestEnv = env ?? await readRequestHomeEnv(request);
         const { offerId, interval = "month", renewalShown } = request.body;
+        const ending = async () => {
+            await reconcilePlanChange(request.userId, request);
+            return reply.code(409).send({ error: "plan_ending" });
+        };
         // Polar holds the change; a failed re-read is logged there, settled by the next one, and never reported as a failed change.
         const settled = async (status: "changed" | "unchanged", vaultChange?: "resumed" | "scheduled") => {
             await reconcilePlanChange(request.userId, request);
@@ -315,6 +319,8 @@ export function registerPolarSessions(
                 const existing = await readBackupVaultSubscription(polar, request.userId, vault.config);
                 if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
                 if (existing.status === "none") return unavailable();
+                // Every change of an ending subscription renews it again, so nothing is written without that yes.
+                if (existing.subscription.cancel_at_period_end === true && renewalShown !== true) return await ending();
                 if (existing.tier.id === vault.tier.id) {
                     if (existing.subscription.cancel_at_period_end !== true) return await settled("unchanged");
                     await polar.resumeSubscription(existing.subscription.id);
@@ -337,9 +343,7 @@ export function registerPolarSessions(
                 { mayRenew: renewalShown === true, admitIntake: makeAccountSubscriberAdmission(env, plan.id, productId) });
             switch (result.status) {
                 case "none": return unavailable();
-                case "renewal_not_agreed":
-                    await reconcilePlanChange(request.userId, request);
-                    return reply.code(409).send({ error: "plan_ending" });
+                case "renewal_not_agreed": return await ending();
                 case "ambiguous": return reply.code(503).send({ error: "provider_unavailable" });
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "capacity_reached": return reply.code(409).send({ error: "plan_capacity_reached" });

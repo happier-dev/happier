@@ -803,7 +803,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                     `${formatStorageBytes(offer.storageBytes)} · ${amount} ${t('planSurface.perMonthShort')}\n${t('planSurface.vaultChangeNote')}`,
                                 );
                                 if (!confirmed || !scope.isCurrent()) return;
-                                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId }, context);
+                                // The note above says that a subscription set to end renews again.
+                                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId, renewalShown: true }, context);
                                 if (!scope.isCurrent()) return;
                                 if (!result.ok) {
                                     setInlineError(formatPlanCheckoutActionError(result.errorCode));

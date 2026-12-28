@@ -732,6 +732,10 @@ describe('PlanSupporterScreen', () => {
             await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
             await vi.waitFor(() => expect(modal.alert!.mock.calls)
                 .toEqual([[t('planSurface.addOnVaultTitle'), t(`planSurface.${copy}`)]]));
+            // The confirmation says that an ending subscription renews again; the Home gets that yes.
+            expect(modal.confirm!.mock.lastCall?.[1]).toContain(t('planSurface.vaultChangeNote'));
+            expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input))
+                .toEqual([{ offerId, renewalShown: true }]);
         } finally {
             await screen.unmount();
             binding.dispose();
