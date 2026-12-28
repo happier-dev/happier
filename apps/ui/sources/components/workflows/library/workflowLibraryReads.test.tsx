@@ -606,7 +606,9 @@ describe('Workflow section membership through real Account HTTP', () => {
         if (!lifetime) throw new Error('Missing Account lifetime');
         const snapshotRoute = '/v2/session-organization';
         let entityFolderAssignments: { entityKind: 'workflow'; entityId: string; folderId: string }[] = [];
+        let unavailable = false;
         home.answer(serverId, snapshotRoute, { select: (_, request) => {
+            if (unavailable) return { status: 503, body: { error: 'unavailable' } };
             const params = new URL(request.url).searchParams;
             const selectedIds = params.get('assignmentEntityIds')?.split(',');
             return { body: { snapshot: {
@@ -658,6 +660,20 @@ describe('Workflow section membership through real Account HTTP', () => {
             const reopened = await renderHook(() => useWorkflowSections(true, lifetime, [definitionId]));
             await waitForHomeGovernance(() => expect(reopened.getCurrent().assignmentFor(definitionId)).toBe('section'));
             expect(reads()).toHaveLength(4);
+
+            // A change whose read failed is still owed when another Workflow's change is read next.
+            const move = (id: string) => publish(buildWorkflowFolderAssignmentChangeEntityIdV1(id),
+                { sessionOrganization: true, scope: 'folderAssignments', resourceIds: [id] });
+            entityFolderAssignments = [{ entityKind: 'workflow', entityId: definitionId, folderId: 'moved' }];
+            unavailable = true;
+            await act(async () => move(definitionId));
+            await waitForHomeGovernance(() => expect(reads().length).toBeGreaterThan(4));
+            expect(reopened.getCurrent().assignmentFor(definitionId)).toBe('section');
+            unavailable = false;
+            entityFolderAssignments.push({ entityKind: 'workflow', entityId: 'other-workflow', folderId: 'section' });
+            await act(async () => move('other-workflow'));
+            await waitForHomeGovernance(() => expect(reopened.getCurrent().assignmentFor('other-workflow')).toBe('section'));
+            expect(reopened.getCurrent().assignmentFor(definitionId)).toBe('moved');
             await reopened.unmount();
         } finally {
             await hook.unmount();

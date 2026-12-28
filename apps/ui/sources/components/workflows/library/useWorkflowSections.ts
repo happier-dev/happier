@@ -102,7 +102,7 @@ export function useWorkflowFolderAssignments(lifetime: ServerAccountScopeLifetim
             if (!lifetime.isCurrent()) return;
             const haveAssignments = store.getState().organizationWorkflowFolderAssignmentsByServerId[activeServerId] !== undefined;
             let changed: readonly string[] | undefined;
-            if (changedIds && haveAssignments && (!tracker.pending || tracker.pending.ids)) {
+            if (changedIds && haveAssignments && tracker.stale !== 'all' && (!tracker.pending || tracker.pending.ids)) {
                 const combined = [...new Set([...(tracker.pending?.ids ?? []), ...changedIds])];
                 if (combined.length <= SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) changed = combined;
             }
