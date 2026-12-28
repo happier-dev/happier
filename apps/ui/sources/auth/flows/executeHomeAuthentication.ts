@@ -936,7 +936,7 @@ async function runExecutableHomeAuthentication(
             if (!trial || options.signal?.aborted) return;
             try {
                 const failure = await commitVerifiedHomeClientCertificate(trial.address, trial.attempt);
-                if (failure) log.log('[homeAuthentication] Could not save the certificate used for sign-in', failure.code);
+                if (failure) log.log(`[homeAuthentication] Could not save the certificate used for sign-in: ${failure.code}`);
                 else trial = undefined;
             } catch {
                 log.log('[homeAuthentication] Could not save the certificate used for sign-in');
