@@ -39,26 +39,23 @@ export function createSessionFollowPreview(params: Readonly<{
       || (context.serverId && !await isServerProfileHomeIdentity(serverId, context.serverId))) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
     const homeServerId = await resolveServerProfileHomeIdentityId(serverId) ?? serverId;
     // Profile ids select credentials; portable Home ids qualify the shared predicates.
+    const { audiences, tagIds, projects, machines, sections, owners } = input.filter;
     const identifiers = new Set([...input.filter.homeServerIds,
-      ...[...input.filter.audiences.include, ...input.filter.audiences.exclude].map(row => row.serverId),
-      ...[...input.filter.tagIds.include, ...input.filter.tagIds.exclude].map(row => row.serverId),
-      ...(input.filter.projects ? [...input.filter.projects.include, ...input.filter.projects.exclude].map(row => row.serverId) : [])]);
+      ...[audiences, tagIds, projects, machines, sections, owners].flatMap(set => set ? [...set.include, ...set.exclude] : []).map(row => row.serverId)]);
     const homes = new Map(await Promise.all([...identifiers].map(async identifier =>
       [identifier, await resolveServerProfileHomeIdentityId(identifier) ?? identifier] as const)));
+    const onHomes = <Row extends Readonly<{ serverId: string }>>(set: Readonly<{ include: readonly Row[]; exclude: readonly Row[] }>) => {
+      const toHome = (row: Row): Row => ({ ...row, serverId: homes.get(row.serverId)! });
+      return { include: set.include.map(toHome), exclude: set.exclude.map(toHome) };
+    };
     const filter = { ...input.filter,
       homeServerIds: input.filter.homeServerIds.map(id => homes.get(id)!),
-      audiences: {
-        include: input.filter.audiences.include.map(row => ({ ...row, serverId: homes.get(row.serverId)! })),
-        exclude: input.filter.audiences.exclude.map(row => ({ ...row, serverId: homes.get(row.serverId)! })),
-      },
-      tagIds: {
-        include: input.filter.tagIds.include.map(row => ({ ...row, serverId: homes.get(row.serverId)! })),
-        exclude: input.filter.tagIds.exclude.map(row => ({ ...row, serverId: homes.get(row.serverId)! })),
-      },
-      ...(input.filter.projects ? { projects: {
-        include: input.filter.projects.include.map(row => ({ ...row, serverId: homes.get(row.serverId)! })),
-        exclude: input.filter.projects.exclude.map(row => ({ ...row, serverId: homes.get(row.serverId)! })),
-      } } : {}),
+      audiences: onHomes(audiences),
+      tagIds: onHomes(tagIds),
+      ...(projects ? { projects: onHomes(projects) } : {}),
+      ...(machines ? { machines: onHomes(machines) } : {}),
+      ...(sections ? { sections: onHomes(sections) } : {}),
+      ...(owners ? { owners: onHomes(owners) } : {}),
     };
     const receiver = FollowReceiverRefV1Schema.parse(input.receiver);
     const candidates: FollowRulePreviewCandidateV1[] = [];

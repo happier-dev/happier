@@ -377,6 +377,23 @@ describe('CLI Session target composition', () => {
       expect(previewQueries).toHaveLength(3);
       for (const query of previewQueries) expect(query).toMatchObject({ limit: SESSION_LIST_PAGE_MAX_LIMIT,
         includeInactive: true, includeAttention: false });
+      const { projects: _projects, ...withoutProjects } = filter;
+      for (const select of [
+        (serverId: string) => ({ sections: { include: [{ serverId, sectionId: 'folder' }], exclude: [] } }),
+        (serverId: string) => ({ sections: { include: [], exclude: [{ serverId, sectionId: 'folder' }] } }),
+        (serverId: string) => ({ machines: { include: [{ serverId, machineId: 'machine-selected' }], exclude: [] } }),
+        (serverId: string) => ({ owners: { include: [{ serverId, accountId: 'other-account' }], exclude: [] } }),
+      ]) {
+        const answers = [];
+        for (const serverId of [context.serverId, profileId]) {
+          previewQueries.length = 0;
+          const answer = await deps.sessionFollowPreview!({ context, serverId: context.serverId,
+            input: { receiver: { kind: 'account' }, filter: { ...withoutProjects, homeServerIds: [serverId], ...select(serverId) } } });
+          answers.push({ answer, queries: [...previewQueries] });
+        }
+        expect(answers[1]).toEqual(answers[0]);
+        expect(answers[0]!.queries).toHaveLength(1);
+      }
       await expect(deps.sessionList({ context, project, query: { v: 1, storage: 'active', includeInactive: true,
         scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } }))
         .resolves.toMatchObject({ sessions: [{ id: sessionId }] });
