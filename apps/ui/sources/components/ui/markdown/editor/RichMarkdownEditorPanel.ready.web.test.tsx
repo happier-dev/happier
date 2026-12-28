@@ -160,7 +160,7 @@ describe('rich markdown ready-panel boundary (web)', () => {
             await act(async () => { editorRef.current?.runCommand?.('redo'); });
             expect(text).toBe(edited);
             await act(async () => { editor.commands.insertContentAt(1, 'Pending '); });
-            const pending = '---\ntitle: Before\n---\n' + editor.getMarkdown();
+            const pending = '---\ntitle: Before\n---\n# Pending Updated Body\n';
             const replacement = '---\ntitle: Replacement\n---\n# New body\n';
             await act(async () => { editorRef.current?.runCommand?.({ replaceDocument: replacement }); });
             expect(text).toBe(replacement);
@@ -215,7 +215,7 @@ describe('rich markdown ready-panel boundary (web)', () => {
             expect(currentMode().showRich).toBe(true);
             const editor = engine.current!;
             await act(async () => { editor.commands.insertContentAt(1, 'Rich '); });
-            const edited = '---\ntitle: Raw\n---\n' + editor.getMarkdown();
+            const edited = '---\ntitle: Raw\n---\n# Rich Guide\n\n- one\n- two\n';
             await act(async () => { await currentMode().onToggle('raw'); });
             expect(text).toBe(edited);
             expect(container.querySelector('textarea')?.value).toBe(edited);

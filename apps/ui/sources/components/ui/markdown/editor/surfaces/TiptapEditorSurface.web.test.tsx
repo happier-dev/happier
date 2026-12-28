@@ -157,9 +157,9 @@ vi.mock('@tiptap/react', () => ({
     EditorContent: (props: any) => React.createElement('EditorContent', props),
 }));
 
-vi.mock('../core/tiptap/markdownSerialization', () => ({
+vi.mock(import('../core/tiptap/markdownSerialization'), async (importOriginal) => ({
+    ...await importOriginal(),
     markdownToDoc: (markdown: string) => ({ type: 'doc', markdownValue: markdown }),
-    docToMarkdown: (doc: any) => (doc?.markdownValue ?? ''),
 }));
 
 vi.mock('../core/tiptap/markdownEditorCommands', () => ({

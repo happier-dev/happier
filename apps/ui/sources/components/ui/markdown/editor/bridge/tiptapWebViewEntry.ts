@@ -26,6 +26,7 @@ import {
     readSelectionState,
     runMarkdownEditorCommand,
 } from '../core/tiptap/markdownEditorCommands';
+import { serializeEditedMarkdown } from '../core/tiptap/markdownSerialization';
 import { seedMarkdown } from '../core/tiptap/seedMarkdown';
 import { createTiptapFind } from '../core/tiptap/tiptapFind';
 import { menuTriggerKey } from '../core/tiptap/menuTriggerExtensionTypes';
@@ -146,9 +147,11 @@ function createRuntime(params: Readonly<{
     let lastMenuTriggerState: MenuTriggerState | null = null;
     let lastLinkBubbleState: LinkBubbleState | null = null;
 
+    const readMarkdown = (editor: Editor) => edited ? serializeEditedMarkdown(editor, source) : source;
+
     const emitDocChanged = (editor: Editor) => {
         try {
-            postEnvelope({ v: 1, type: 'docChanged', payload: { doc: editor.getMarkdown() } });
+            postEnvelope({ v: 1, type: 'docChanged', payload: { doc: readMarkdown(editor) } });
         } catch {
             // Ignore serialization errors; the host keeps the last good mirror.
         }
@@ -313,7 +316,7 @@ function createRuntime(params: Readonly<{
     richFind.find.subscribe(() => postEnvelope({ v: 1, type: 'find.status', payload: richFind.find.getSnapshot() }));
 
     const setDoc = (nextDoc: string) => {
-        const current = editor.getMarkdown();
+        const current = readMarkdown(editor);
         if (current === nextDoc) {
             source = nextDoc;
             edited = false;
@@ -406,7 +409,7 @@ function createRuntime(params: Readonly<{
             let doc = '';
             let readable = true;
             try {
-                doc = edited ? editor.getMarkdown() : source;
+                doc = readMarkdown(editor);
             } catch {
                 readable = false;
             }

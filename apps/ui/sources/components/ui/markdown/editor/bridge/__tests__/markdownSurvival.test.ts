@@ -29,7 +29,7 @@ const editable = 'Status is draft.';
 const edited = 'Status is ready.';
 // A: exact bytes after the unrelated edit. B: equivalent rendered structure.
 // C: changed rendered structure; a file with this fixture must open in Raw.
-const cases: ReadonlyArray<readonly [name: string, outcome: 'A' | 'B' | 'C', markdown: string]> = [
+const cases: ReadonlyArray<readonly [name: string, outcome: 'A' | 'B' | 'C', markdown: string, expected?: string]> = [
     ['task list', 'B', '- [ ] Install\n- [x] Configure'],
     ['nested bullets', 'B', '- Setup\n  - Linux\n    - Debian\n- Run'],
     ['ordered list starting at 3', 'B', '3. Prepare\n4. Install'],
@@ -72,10 +72,17 @@ const cases: ReadonlyArray<readonly [name: string, outcome: 'A' | 'B' | 'C', mar
     ['dash horizontal rule', 'A', 'Above.\n\n---\n\nBelow.'],
     ['dollar math', 'C', 'Use $x_i + y_i$ and $a*b*c$.'],
     ['emoji', 'A', 'Build passed ✅.'],
-    ['Windows line endings', 'B', '{{edit}}\r\n\r\n# Setup\r\n\r\nRun the installer.\r\n'],
+    ['Windows line endings', 'A', '{{edit}}\r\n\r\n# Setup\r\n\r\nRun the installer.\r\n'],
     ['consecutive blank lines', 'A', 'Before.\n\n\n\nAfter.'],
     ['no final newline', 'A', '# Setup\n\nRun the installer.'],
-    ['final newline', 'B', '# Setup\n\nRun the installer.\n'],
+    ['final newline', 'A', '# Setup\n\nRun the installer.\n'],
+    ['two final newlines', 'A', '# Setup\n\nRun the installer.\n\n'],
+    ['CRLF without a final newline', 'A', '{{edit}}\r\n\r\nRun the installer.'],
+    ['list and final newline', 'A', '- Setup\n- Run\n'],
+    ['list without a final newline', 'A', '- Setup\n- Run'],
+    ['heading 4 and final newline', 'A', '#### Details\n'],
+    ['code fence and final newline', 'A', '```sh\npnpm test\n```\n'],
+    ['mixed line endings keep the serializer body and source tail', 'A', '{{edit}}\r\n\r\nFirst.\n\nLast.\r\n', '{{edit}}\n\nFirst.\n\nLast.\r\n'],
     ['very long line', 'A', 'Option '.repeat(4000) + 'end.'],
     ['list item with paragraphs', 'B', '- First paragraph.\n\n  Second paragraph in the same item.\n\n- Another item.'],
     ['wiki link', 'B', 'Read [[Installation Guide]].'],
@@ -83,48 +90,69 @@ const cases: ReadonlyArray<readonly [name: string, outcome: 'A' | 'B' | 'C', mar
     ['README', 'C', '# Setup Kit\n\n{{edit}}\n\n## Install\n\n1. Run [the installer](https://example.test/install "Installer").\n2. Verify:\n   - [x] Environment\n   - [ ] Permissions\n\n> [!NOTE]\n> Run *locally* first.\n\n~~~sh\npnpm test\n~~~\n'],
 ];
 
-function editUnrelatedParagraph(root: HTMLElement) {
+function mountedEditor(root: HTMLElement) {
     // Tiptap attaches its mounted Editor to the contenteditable DOM element.
     const element = root.querySelector<HTMLElement & { editor?: Editor }>('.tiptap');
     const editor = element?.editor;
     if (!editor) throw new Error('Tiptap editor did not mount');
+    return editor;
+}
+
+function editUnrelatedParagraph(editor: Editor, time = Date.now()) {
     let position: number | undefined;
     editor.state.doc.forEach((node, offset) => {
         if (node.type.name === 'paragraph' && node.textContent === editable) position = offset + 1;
     });
     if (position === undefined) throw new Error('The unrelated paragraph was not seeded');
     const from = position + 'Status is '.length;
-    editor.view.dispatch(editor.state.tr.insertText('ready', from, from + 'draft'.length));
+    editor.view.dispatch(editor.state.tr.insertText('ready', from, from + 'draft'.length).setTime(time));
 }
 
-async function webRoundTrip(body: string) {
+type ExerciseSurface<T> = (surface: {
+    editor: Editor;
+    read: () => Promise<string>;
+    replace: (edit: Parameters<NonNullable<MarkdownEditorSurfaceRef['replaceDocumentIfCurrent']>>[0]) => Promise<unknown>;
+    undo: () => Promise<void>;
+    echo: (value: string) => Promise<void>;
+    lastChange: () => string | undefined;
+}) => Promise<T>;
+
+async function withWebSurface<T>(body: string, exercise: ExerciseSurface<T>): Promise<T> {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     const ref = React.createRef<MarkdownEditorSurfaceRef>();
     const onChange = vi.fn<(markdown: string) => void>();
+    const render = (value: string) => React.act(async () => {
+        root.render(React.createElement(TiptapEditorSurface, { ref, resetKey: 'survival', value, onChange }));
+    });
     try {
-        await React.act(async () => {
-            root.render(React.createElement(TiptapEditorSurface, { ref, resetKey: 'survival', value: body, onChange }));
-        });
+        await render(body);
         const surface = ref.current;
-        if (!surface) throw new Error('Web surface did not mount');
-        const flush = async () => {
-            await React.act(async () => { await surface.flushPendingChange(); });
-            return surface.getValue();
-        };
-        const before = await flush();
-        expect(onChange).not.toHaveBeenCalled();
-        await React.act(async () => { editUnrelatedParagraph(container); });
-        const after = await flush();
-        expect(onChange).toHaveBeenLastCalledWith(after);
-        return { before, after };
+        if (!surface?.replaceDocumentIfCurrent || !surface.runTextCommand) throw new Error('Web surface did not mount');
+        const { replaceDocumentIfCurrent, runTextCommand } = surface;
+        return await exercise({
+            editor: mountedEditor(container),
+            read: async () => {
+                await React.act(async () => { await surface.flushPendingChange(); });
+                return surface.getValue();
+            },
+            replace: async (edit) => {
+                let result: Awaited<ReturnType<typeof replaceDocumentIfCurrent>> | undefined;
+                await React.act(async () => { result = await replaceDocumentIfCurrent(edit); });
+                if (!result) throw new Error('Web surface did not return a replacement result');
+                return result;
+            },
+            undo: async () => { await React.act(async () => { runTextCommand('undo'); }); },
+            echo: async (value) => { await render(value); },
+            lastChange: () => onChange.mock.lastCall?.[0],
+        });
     } finally {
         await React.act(async () => { root.unmount(); });
         container.remove();
     }
 }
 
-function nativeRoundTrip(api: TiptapWebViewApi, body: string) {
+async function withNativeSurface<T>(api: TiptapWebViewApi, body: string, exercise: ExerciseSurface<T>): Promise<T> {
     const root = document.body.appendChild(document.createElement('div'));
     const messages: Array<{ type: string; payload?: unknown }> = [];
     const runtime = api.createRuntime({
@@ -132,18 +160,32 @@ function nativeRoundTrip(api: TiptapWebViewApi, body: string) {
         config: { readOnly: false, changeDebounceMs: 0 },
         postEnvelope: (message) => messages.push(message),
     });
-    const flush = (requestId: string) => {
-        runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId } });
+    const requestDoc = (replacement?: Parameters<NonNullable<MarkdownEditorSurfaceRef['replaceDocumentIfCurrent']>>[0]) => {
+        const requestId = String(messages.length);
+        runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId, replacement } });
         const payload = messages.findLast(({ type }) => type === 'docSnapshot')?.payload;
         if (typeof payload !== 'object' || !payload || !('requestId' in payload) || payload.requestId !== requestId
             || !('doc' in payload) || typeof payload.doc !== 'string') throw new Error('WebView did not return a document snapshot');
-        return payload.doc;
+        return { doc: payload.doc, replacement: 'replacement' in payload ? payload.replacement : undefined };
     };
     try {
         runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: body } });
-        const before = flush('before-edit');
-        editUnrelatedParagraph(root);
-        return { before, after: flush('after-edit') };
+        return await exercise({
+            editor: mountedEditor(root),
+            read: async () => requestDoc().doc,
+            replace: async (edit) => {
+                const result = requestDoc(edit).replacement;
+                if (!result) throw new Error('WebView did not return a replacement result');
+                return result;
+            },
+            undo: async () => { runtime.onEnvelope({ v: 1, type: 'text.command', payload: { command: 'undo' } }); },
+            echo: async (doc) => { runtime.onEnvelope({ v: 1, type: 'setDoc', payload: { doc } }); },
+            lastChange: () => {
+                const payload = messages.findLast(({ type }) => type === 'docChanged')?.payload;
+                return typeof payload === 'object' && payload && 'doc' in payload && typeof payload.doc === 'string'
+                    ? payload.doc : undefined;
+            },
+        });
     } finally {
         runtime.destroy();
         root.remove();
@@ -181,16 +223,21 @@ function loadGeneratedWebView(): TiptapWebViewApi {
 
 const nativeApi = loadGeneratedWebView();
 const platforms = [
-    { name: 'web', roundTrip: webRoundTrip, htmlRoundTrip: getRichMarkdownRoundTripOutput },
-    { name: 'native bundle', roundTrip: (body: string) => nativeRoundTrip(nativeApi, body), htmlRoundTrip: undefined },
+    { name: 'web', withSurface: withWebSurface, htmlRoundTrip: getRichMarkdownRoundTripOutput },
+    { name: 'native bundle', withSurface: <T,>(body: string, exercise: ExerciseSurface<T>) => withNativeSurface(nativeApi, body, exercise), htmlRoundTrip: undefined },
 ];
 
-describe.each(platforms)('rich Markdown ($name)', ({ roundTrip, htmlRoundTrip }) => {
-    it.each(cases)('%s [%s]', async (_name, outcome, fixture) => {
+describe.each(platforms)('rich Markdown ($name)', ({ withSurface, htmlRoundTrip }) => {
+    it.each(cases)('%s [%s]', async (_name, outcome, fixture, expectedFixture) => {
         const original = fixture.includes('{{edit}}') ? fixture.replace('{{edit}}', editable) : editable + '\n\n' + fixture;
-        const expected = original.replace(editable, edited);
+        const expected = expectedFixture?.replace('{{edit}}', edited) ?? original.replace(editable, edited);
         const { frontmatter, body } = extractFrontMatter(original);
-        const { before, after } = await roundTrip(body);
+        const { before, after } = await withSurface(body, async ({ editor, read, lastChange }) => {
+            const before = await read();
+            expect(lastChange()).toBeUndefined();
+            await React.act(async () => { editUnrelatedParagraph(editor); });
+            return { before, after: await read() };
+        });
         expect(reattachFrontMatter(frontmatter, before)).toBe(original);
 
         const actual = reattachFrontMatter(frontmatter, after);
@@ -215,5 +262,66 @@ describe.each(platforms)('rich Markdown ($name)', ({ roundTrip, htmlRoundTrip })
             htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
             ...(htmlRoundTrip ? { htmlRoundTrip } : {}),
         })).toMatchObject({ eligible: false });
+    });
+
+    const listDocument = editable + '\n\n- Setup\n- Run\n';
+
+    it('replaces against the published text of an edited list document', async () => {
+        await withSurface(listDocument, async ({ editor, read, replace, lastChange }) => {
+            await React.act(async () => { editUnrelatedParagraph(editor); });
+            const expectedText = listDocument.replace(editable, edited);
+            const replacement = expectedText.replace('Setup', 'Prepare');
+
+            const after = await read();
+            await vi.waitFor(() => expect(lastChange()).toBe(after));
+            expect(await replace({ expectedText, replacement })).toEqual({ ok: true, before: expectedText, after: replacement });
+            expect(await read()).toBe(replacement);
+        });
+    });
+
+    it('returns to the exact source after undo without losing editor history on echo', async () => {
+        await withSurface(listDocument, async ({ editor, read, echo, undo, lastChange }) => {
+            // Keep the user's edit in a separate history group from seeding the editor.
+            await React.act(async () => { editUnrelatedParagraph(editor, Date.now() + 1000); });
+            const after = await read();
+            await vi.waitFor(() => expect(lastChange()).toBe(after));
+            await echo(after);
+            await undo();
+            expect(await read()).toBe(listDocument);
+        });
+    });
+
+    it('keeps the caret in the trailing empty paragraph when the host echoes the edit', async () => {
+        await withSurface(editable + '\n', async ({ editor, read, echo, lastChange }) => {
+            await React.act(async () => {
+                editUnrelatedParagraph(editor);
+                editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+                expect(editor.commands.splitBlock()).toBe(true);
+            });
+            const caret = editor.state.selection.from;
+            const after = await read();
+            await vi.waitFor(() => expect(lastChange()).toBe(after));
+            const paragraph = editor.view.dom.lastElementChild;
+            await echo(after);
+            expect(editor.view.dom.lastElementChild).toBe(paragraph);
+            expect(editor.state.selection.from).toBe(caret);
+            expect(editor.state.selection.$from.parent.textContent).toBe('');
+            await React.act(async () => { editor.commands.insertContent('Next'); });
+            expect(await read()).toBe(edited + '\n\nNext\n');
+        });
+    });
+
+    it('reads a new empty document as empty text', async () => {
+        await withSurface('', async ({ read, lastChange }) => {
+            expect(await read()).toBe('');
+            expect(lastChange()).toBeUndefined();
+        });
+    });
+
+    it('saves an emptied document as empty text', async () => {
+        await withSurface(editable + '\n', async ({ editor, read }) => {
+            await React.act(async () => { editor.commands.clearContent(); });
+            expect(await read()).toBe('');
+        });
     });
 });

@@ -30,7 +30,7 @@ import { buildMarkdownProseCss } from '../markdownEditorProseStyle';
 // canonical merged ref type so web + native expose an identical ref.
 import type { MarkdownEditorSurfaceRef } from './TiptapWebViewSurface.native';
 import { createMarkdownEditorExtensions } from '../core/tiptap/createMarkdownEditorExtensions';
-import { markdownToDoc } from '../core/tiptap/markdownSerialization';
+import { markdownToDoc, serializeEditedMarkdown } from '../core/tiptap/markdownSerialization';
 import { createTiptapFind } from '../core/tiptap/tiptapFind';
 import { normalizeSoftBreaks } from '../core/tiptap/normalizeSoftBreaks';
 import { runWithPreservedTiptapViewState } from '../core/tiptap/preserveTiptapViewState';
@@ -191,6 +191,11 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             pendingChangeRef.current = null;
         }, []);
 
+        const readMarkdown = React.useCallback((editor: Editor) => (
+            seedDocumentRef.current && editor.state.doc.eq(seedDocumentRef.current)
+                ? seedRef.current : serializeEditedMarkdown(editor, seedRef.current)
+        ), []);
+
         const runTextCommand = React.useCallback((command: CodeEditorCommand, beforeApply?: () => void) => {
             const live = editorRef.current;
             if (!live || live.isDestroyed || readOnlyRef.current) return;
@@ -199,7 +204,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             let history: 'undo' | 'redo' | undefined;
             if (command === 'undo' || command === 'redo') {
                 if (!historyRef.current) { live.commands[command](); return; }
-                const current = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
+                const current = readMarkdown(live);
                 replacement = historyRef.current[command](current);
                 history = command;
             } else if (typeof command === 'object' && 'replaceDocument' in command) {
@@ -227,17 +232,17 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             } finally { ignoreChangeRef.current = false; }
             if (history) onChangeRef.current(next, { history });
             else onChangeRef.current(next);
-        }, [flushPendingChange]);
+        }, [flushPendingChange, readMarkdown]);
 
         const replaceDocumentIfCurrent = React.useCallback<NonNullable<MarkdownEditorSurfaceRef['replaceDocumentIfCurrent']>>(async (edit, documentContext) => {
             const live = editorRef.current;
             if (!live || live.isDestroyed || readOnlyRef.current || live.view.composing) return { ok: false, code: 'unavailable' };
             flushPendingChange();
-            const before = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
+            const before = readMarkdown(live);
             if (documentContext?.isCurrent() === false || before !== edit.expectedText) return { ok: false, code: 'version_mismatch' };
             if (before !== edit.replacement || documentContext?.beforePublish) runTextCommand({ replaceDocument: edit.replacement }, documentContext?.beforePublish);
             return { ok: true, before, after: edit.replacement };
-        }, [flushPendingChange, runTextCommand]);
+        }, [flushPendingChange, readMarkdown, runTextCommand]);
 
         const scheduleChange = React.useCallback(
             (next: string) => {
@@ -357,13 +362,12 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
         const handleUpdate = React.useCallback(
             (editor: Editor) => {
                 if (ignoreChangeRef.current) return;
-                const next = seedDocumentRef.current && editor.state.doc.eq(seedDocumentRef.current)
-                    ? seedRef.current : editor.getMarkdown();
+                const next = readMarkdown(editor);
                 if (next === latestValueRef.current) return;
                 latestValueRef.current = next;
                 scheduleChange(next);
             },
-            [scheduleChange],
+            [readMarkdown, scheduleChange],
         );
 
         // Build the live editor. Seeded from `value`; the suffix in `resetKey` is
@@ -569,7 +573,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
         // user edits (mirrors Monaco's ignoreChangeRef guard).
         React.useEffect(() => {
             if (!editor || editor.isDestroyed) return;
-            const current = editor.getMarkdown();
+            const current = readMarkdown(editor);
             if (current === props.value) {
                 props.onAcceptSeed?.();
                 appliedSeed.current = { value: props.value, accept: props.onAcceptSeed };
@@ -612,7 +616,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 seedDocumentRef.current = editor.state.doc;
                 ignoreChangeRef.current = false;
             }
-        }, [cancelPendingChange, editor, flushPendingChange, props.onAcceptSeed, props.value]);
+        }, [cancelPendingChange, editor, flushPendingChange, props.onAcceptSeed, props.value, readMarkdown]);
 
         React.useImperativeHandle(
             ref,
@@ -622,8 +626,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     const live = editorRef.current;
                     if (!live) return latestValueRef.current;
                     try {
-                        return seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current)
-                            ? seedRef.current : live.getMarkdown();
+                        return readMarkdown(live);
                     } catch {
                         return latestValueRef.current;
                     }
@@ -657,7 +660,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 subscribeSelectionRect: (callback) =>
                     controllerRef.current?.subscribeSelectionRect?.(callback) ?? (() => {}),
             }),
-            [flushPendingChange, replaceDocumentIfCurrent, richFind, runTextCommand],
+            [flushPendingChange, readMarkdown, replaceDocumentIfCurrent, richFind, runTextCommand],
         );
 
         React.useEffect(() => {
