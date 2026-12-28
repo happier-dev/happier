@@ -1158,7 +1158,7 @@ describe('createPluginExternalSessionsAdapter', () => {
       remoteSessionId: string;
       direction: 'older' | 'newer';
       maxBytes: number;
-      maxItems: number;
+      maxItems?: number;
       signal?: AbortSignal;
     }>) => {
       expect(candidateSource).toMatchObject({ projectId: 'project-newer' });
@@ -2413,7 +2413,7 @@ describe('createPluginExternalSessionsAdapter', () => {
   });
 
   it('preserves the SDK caller transcript page budget', async () => {
-    const pageTranscript = vi.fn(async ({ maxItems }: Readonly<{ maxItems: number }>) => ({
+    const pageTranscript = vi.fn(async ({ maxItems = 0 }: Readonly<{ maxItems?: number }>) => ({
       items: Array.from({ length: maxItems }, (_, index) => ({
         id: `m${index}`,
         createdAtMs: index,
