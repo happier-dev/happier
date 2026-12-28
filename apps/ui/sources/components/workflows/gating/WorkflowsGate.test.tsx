@@ -83,8 +83,8 @@ describe('WorkflowsGate', () => {
         const screen = await renderScreen(<WorkflowsGate surface={surface}><Allowed /></WorkflowsGate>);
         expect(screen.findAllByProps({ testID: 'workflows-allowed-child' })).toHaveLength(0);
         expect(screen.tree.root.findByProps({ testID: 'workflows-gate-disabled' }).props).toMatchObject({
-            title: 'workflows.destination.gate.serverTitle',
-            reason: 'workflows.destination.gate.serverBody',
+            title: 'automationPages.gate.serverTitle',
+            reason: 'automationPages.gate.serverBody',
         });
     });
     it('fails closed while the decisions are unresolved', async () => {

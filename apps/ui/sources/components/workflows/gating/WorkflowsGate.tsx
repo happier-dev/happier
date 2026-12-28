@@ -72,8 +72,8 @@ export function WorkflowsGate(props: Readonly<
         <SurfaceStateCard replacesContent
             testID="workflows-gate-disabled"
             kind="unavailable"
-            title={serverDisabled ? t('workflows.destination.gate.serverTitle') : unavailable.title}
-            reason={serverDisabled ? t('workflows.destination.gate.serverBody') : unavailable.message}
+            title={serverDisabled ? t('automationPages.gate.serverTitle') : unavailable.title}
+            reason={serverDisabled ? t('automationPages.gate.serverBody') : unavailable.message}
             accessibilitySemantics={unavailable.accessibilitySemantics}
         />
     );
