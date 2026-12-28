@@ -659,7 +659,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                             <Text style={styles.optionDescription}>{t('tools.askUserQuestion.claudeDialogNotice.description')}</Text>
                         </View>
                     </TouchableOpacity>
-                ) : hasAttachedTerminalSecondaryAction && isRunning && canApprovePermissions && attachedTerminalUnavailableMessage ? (
+                ) : hasAttachedTerminalSecondaryAction
+                    && isRunning
+                    && canApprovePermissions
+                    // The choices below can be answered here, so nobody needs to go to Herdr.
+                    && attachedSessionTerminal.unavailableReason !== 'open_in_herdr'
+                    && attachedTerminalUnavailableMessage ? (
                     <Text
                         testID="ask-user-question.attached-terminal-unavailable"
                         style={styles.optionDescription}

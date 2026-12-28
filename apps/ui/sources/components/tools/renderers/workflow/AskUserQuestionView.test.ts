@@ -379,6 +379,25 @@ describe('AskUserQuestionView', () => {
         expect(screen.findByProps({ testID: 'ask-user-question.submit' })).toBeTruthy();
     });
 
+    it('does not send people to Herdr when the choices can be answered here', async () => {
+        attachedSessionTerminalAvailable = false;
+        attachedSessionTerminalUnavailableReason = 'open_in_herdr';
+        const screen = await renderView(makeTool({
+            input: {
+                happierDialog: { kind: 'recognized', dialogId: 'ask_user_question', secondaryAction: 'open_terminal' },
+                questions: [{
+                    header: 'Probe',
+                    question: 'Which probe color?',
+                    multiSelect: false,
+                    options: [{ label: 'Amber', description: '' }],
+                }],
+            },
+        }));
+
+        expect(screen.findByProps({ testID: 'ask-user-question.option:0:0' })).toBeTruthy();
+        expect(screen.findAllByProps({ testID: 'ask-user-question.attached-terminal-unavailable' })).toHaveLength(0);
+    });
+
     it('keeps recognized dialog choices answerable while exposing attached-terminal navigation', async () => {
         activeAskUserQuestionRequest = {
             tool: 'AskUserQuestion',
