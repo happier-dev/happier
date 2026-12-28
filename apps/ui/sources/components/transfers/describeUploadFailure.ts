@@ -18,6 +18,7 @@ export function describeUploadFailureReason(reason: TransferFailureReason, machi
         case 'tooLarge': return t('files.transfers.failureReasons.tooLarge');
         case 'sourceUnavailable': return t('files.transfers.failureReasons.sourceUnavailable');
         case 'sessionUnavailable': return t('files.transfers.failureReasons.sessionUnavailable');
+        case 'targetUnavailable': return t('errors.actionTargetUnavailable');
         case 'unconfirmed': return t('files.transfers.failureReasons.unconfirmed');
         case 'other': return t('files.transfers.failureReasons.other', { machine: machineName });
     }

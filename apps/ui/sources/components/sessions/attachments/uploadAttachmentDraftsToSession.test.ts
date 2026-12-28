@@ -143,6 +143,35 @@ describe('uploadAttachmentDraftsToSession', () => {
         expect(failure).toMatchObject({ message: describeUploadFailure(reason, t('common.machine')), rpcErrorCode: errorCode });
     });
 
+    it('shows that the Session target is unavailable when sending a text attachment', async () => {
+        sessionAttachmentsUploadFileSpy.mockResolvedValue({
+            success: false,
+            error: 'RPC target unavailable',
+            errorCode: 'target_unavailable',
+        });
+        const source = { kind: 'memory', name: 'note.txt', bytes: new Uint8Array([1]), mimeType: 'text/plain' } as const;
+        const applyDraftPatch = vi.fn();
+
+        await expect(uploadAttachmentDraftsToSession({
+            sessionId: 's1',
+            messageLocalId: 'm1',
+            drafts: [{ id: 'note', status: 'pending', source }],
+            config: {
+                uploadLocation: 'workspace',
+                workspaceRelativeDir: '.happier/attachments',
+                vcsIgnoreStrategy: 'none',
+                vcsIgnoreWritesEnabled: false,
+                maxFileBytes: 1024,
+            },
+            applyDraftPatch,
+        })).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable' });
+        expect(applyDraftPatch).toHaveBeenLastCalledWith('note', {
+            status: 'error',
+            error: expect.stringContaining(t('errors.actionTargetUnavailable')),
+            errorCode: 'target_unavailable',
+        }, source);
+    });
+
     it('retains the issued attachment handle in message metadata and on uploaded-draft retry', async () => {
         const { uploadAttachmentDraftsToSession, buildSessionAttachmentIngressMeta } = await import('./uploadAttachmentDraftsToSession');
         const { RawIngressStructuredInputV1Schema } = await import('@happier-dev/protocol/runtime/input/structuredInputV1');

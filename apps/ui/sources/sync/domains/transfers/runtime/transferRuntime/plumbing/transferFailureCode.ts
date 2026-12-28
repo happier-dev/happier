@@ -23,12 +23,13 @@ export function readTransferFailureCode(error: unknown): string | undefined {
 /**
  * Why a finite transfer ended, in the words a transfer surface has for it. Every failure has exactly one reason, so a
  * status line never says only that something failed: the Machine stopped answering, the person did not approve it, a
- * permission refused it, its carrier is unavailable/interrupted, it is too large, the result is not known, or the
- * Machine could not take it. A carrier failure is not evidence of a Machine-side refusal.
+ * permission refused it, its target or carrier is unavailable, its carrier was interrupted, it is too large,
+ * the result is not known, or the Machine could not take it. A carrier failure is not evidence of a Machine-side refusal.
  */
 export type TransferFailureReason =
     | 'unreachable' | 'carrierUnavailable' | 'carrierInterrupted' | 'declined' | 'accessRefused' | 'teamSignIn'
-    | 'updateRequired' | 'executionUnavailable' | 'permission' | 'tooLarge' | 'sourceUnavailable' | 'sessionUnavailable' | 'unconfirmed' | 'other';
+    | 'updateRequired' | 'executionUnavailable' | 'permission' | 'tooLarge' | 'sourceUnavailable' | 'sessionUnavailable'
+    | 'targetUnavailable' | 'unconfirmed' | 'other';
 
 const REACHABILITY_CODES: ReadonlySet<string> = new Set([
     MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, 'server_unreachable', 'home_unreachable',
@@ -58,6 +59,7 @@ export function classifyTransferFailure(failure: Readonly<{ errorCode?: string |
     if (code === undefined) return 'other';
     if (code === 'attachment_source_unavailable') return 'sourceUnavailable';
     if (code === 'attachment_session_unavailable') return 'sessionUnavailable';
+    if (code === 'target_unavailable') return 'targetUnavailable';
     if (code === 'machine_carrier_unavailable' || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return 'carrierUnavailable';
     // The Home connection broke while the request was out.
     if (code === 'machine_carrier_transport_failed' || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return 'carrierInterrupted';
