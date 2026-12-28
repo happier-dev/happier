@@ -24,7 +24,6 @@ export function useWorkProjectTeam(work: WorkProject | null | undefined, scope: 
         : work && 'selection' in work ? projectSessionDefaultsSelectionForHome(work.selection, scope.serverId)?.sourceRef : undefined;
     const demanded = enabled && sourceRef !== undefined;
     const read = useProjectSessionDefaults({ ...(sourceRef ? { sourceRef } : {}), demanded });
-    const owner = read.data?.source?.owner;
-    return { teamId: owner?.kind === 'team' ? owner.teamId : null,
+    return { teamId: read.projectTeamId,
         loading: demanded && read.data === null && (read.status === 'idle' || read.status === 'loading') };
 }

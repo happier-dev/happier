@@ -11,6 +11,7 @@ import {
     hasConnectedServicesBindingsInAgentOptionState,
     parseConnectedServicesBindingsByServiceIdFromAgentOptionState,
 } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
+import { hasCollectiveSessionInitialAccessV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionAuthoringInputV2, type SessionServerStartSpawnDraftV1, type SessionSpawnNewInputV2, type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ManagedAcquireAgentStartV1Schema, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
@@ -1239,7 +1240,10 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(fields.sessionName ? { title: fields.sessionName } : {}),
         ...(fields.initialSessionFacts === undefined ? {} : { identity: fields.initialSessionFacts }),
         ...(fields.memoryEnabled === undefined ? {} : { memoryEnabled: fields.memoryEnabled }),
-        ...(params.draft.primaryTeamId ? { primaryTeamId: params.draft.primaryTeamId } : {}),
+        // Beside a shared Team, null is the person's choice. Without one, nothing was chosen.
+        ...(params.draft.primaryTeamId !== undefined && hasCollectiveSessionInitialAccessV1({
+            primaryTeamId: params.draft.primaryTeamId, initialAccess: params.draft.access ?? undefined,
+        }) ? { primaryTeamId: params.draft.primaryTeamId } : {}),
         ...(params.draft.projectContext ? { projectContext: params.draft.projectContext } : {}),
         ...buildSessionAuthoringCredentialOperands(params.draft),
         ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),

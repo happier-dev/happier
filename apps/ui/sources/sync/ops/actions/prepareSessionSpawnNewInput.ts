@@ -115,7 +115,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(managedPresetAcquisition ? { managedPresetAcquisition } : {}),
             ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}) };
         const prepared = { ...input, executionTarget,
-            ...(input.primaryTeamId == null && defaultsContext.primaryTeamId ? { primaryTeamId: defaultsContext.primaryTeamId } : {}),
+            ...(input.primaryTeamId === undefined && defaultsContext.primaryTeamId ? { primaryTeamId: defaultsContext.primaryTeamId } : {}),
             ...(acquiredTarget && input.sessionPlacement?.kind === 'managed' ? { sessionPlacement: input.sessionPlacement }
                 : !acquiredTarget && selected.placement.source === 'explicit' && authoredPlacement ? { sessionPlacement: authoredPlacement }
                     : placement ? { sessionPlacement: placement } : {}),

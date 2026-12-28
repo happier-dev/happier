@@ -3502,7 +3502,7 @@ describe('multi-Home Session creation composition', () => {
             publicKeyFile: file(comment, Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)) };
     }
 
-    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'create-activation' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct' | 'run-agent-readiness') {
+    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'launch-inherited' | 'create-activation' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct' | 'run-agent-readiness') {
         const replaceClosedLaunch = journey === 'replace-closed-launch';
         const incompatibleDirect = journey === 'retained-incompatible-direct';
         const runReadinessCase = journey === 'run-agent-readiness';
@@ -3511,7 +3511,8 @@ describe('multi-Home Session creation composition', () => {
         const noSelectableTeamModels = journey === 'empty-team-models' || journey === 'incompatible-team-models' || journey === 'managed-preset-empty';
         const createsActivation = journey === 'create-activation';
         const sourceCase = journey !== 'acquisition' && !createsActivation && !replaceClosedLaunch;
-        const launchCase = journey === 'launch' || journey === 'reopen' || noSelectableTeamModels || incompatibleDirect;
+        const inheritsModel = journey === 'launch-inherited';
+        const launchCase = journey === 'launch' || inheritsModel || journey === 'reopen' || noSelectableTeamModels || incompatibleDirect;
         const retainedTeamSelection = journey === 'reopen' || incompatibleDirect || !sourceCase || managedPresetCase || noSelectableTeamModels;
         const resourceRevision = journey === 'resume' ? 0 : 7;
         if (launchCase || journey === 'resume' || runReadinessCase) socketBoundary.nativeSignInStatus = 'signedOut';
@@ -3549,6 +3550,8 @@ describe('multi-Home Session creation composition', () => {
         const { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1, EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1, EPHEMERAL_RUNNER_CREATOR_RECIPIENT_PATH_V1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
         const { writeNewSessionDraft, writeSessionDraftLocalSupplement } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
         const scope = { serverId: homeBScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
         const activationId = replaceClosedLaunch ? crypto.randomUUID() : null;
@@ -3610,7 +3613,7 @@ describe('multi-Home Session creation composition', () => {
         const entitled = TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{ id: 'runner-resource', teamId: 'runner-team',
             displayName: teamCredentialDisplayNameFixture('Runner model'), resourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
             mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
-            sessionUsePolicy: journey === 'launch' || journey === 'run-refresh-selection' ? 'team_visibility_required' : 'personal_allowed',
+            sessionUsePolicy: journey === 'launch' || inheritsModel || journey === 'run-refresh-selection' ? 'team_visibility_required' : 'personal_allowed',
             providerModels: [{ selection: { kind: 'team_credential_provider_model', resourceId: 'runner-resource', teamId: 'runner-team',
                 expectedResourceRevision: resourceRevision, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5', deliveryMode: 'brokered' },
                 descriptor: { id: 'gpt-5', name: 'GPT-5', ...(sourceCase ? { modelOptions: [{ id: 'reasoning_effort', name: 'Thinking',
@@ -3780,6 +3783,16 @@ describe('multi-Home Session creation composition', () => {
                 // it must retain the wizard preference selected for this flow.
                 return Response.json({ content: { t: 'plain', v: { useEnhancedSessionWizard } }, version: 1 });
             }
+            if (inheritsModel && parsed.pathname === PROJECT_ACCOUNT_ROWS_ROUTE_V1) {
+                return Response.json(createPlainProjectAccountRowListFixture({}));
+            }
+            if (inheritsModel && parsed.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (key.kind !== 'project-session-defaults') return Response.json({ status: 'absent' });
+                const { kind: _kind, ...ref } = entitled.resources[0]!.providerModels[0]!.selection;
+                const value = { modelByAgentTargetKey: { [ref.agentTargetKey]: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...ref } } } };
+                return Response.json({ status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key, value } } } });
+            }
             if (closed && (init?.method ?? 'GET') === 'GET'
                 && parsed.pathname.startsWith(EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1)) return Response.json(closed);
             if (runReadinessCase && parsed.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'absent' });
@@ -3842,7 +3855,8 @@ describe('multi-Home Session creation composition', () => {
             return new Response('Unavailable publication', { status: 503 });
         });
         const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeBScopeId,
-            draftId, mountTemporaryController: !sourceCase });
+            draftId, mountTemporaryController: !sourceCase,
+            ...(inheritsModel ? { projectContext: { projectRef: { serverId: homeBScopeId, projectKey: 'team-model-project' } } } : {}) });
         let hookMounted = true;
         let sending: Promise<void> | undefined;
         const useLimaPreset = async () => {
@@ -4060,7 +4074,7 @@ describe('multi-Home Session creation composition', () => {
                 }
                 return;
             }
-            if (!retainedTeamSelection) await act(async () => {
+            if (!retainedTeamSelection && !inheritsModel) await act(async () => {
                 const model = hook.getCurrent();
                 if (model.variant !== 'wizard') throw new Error('Expected the production model selector');
                 await model.wizardProps.agent.onSelectTeamCredentialModel(entitled.resources[0]!.providerModels[0]!.selection);
@@ -4112,9 +4126,9 @@ describe('multi-Home Session creation composition', () => {
                     await act(async () => { await readProductionCreateAction(hook.getCurrent())({ initialMessage: 'skip' }); });
                     expect(sessionSpawnCalls()).toHaveLength(1);
                     expect(sessionSpawnCalls()[0]).toMatchObject({ input: {
-                        teamCredentialBindings: [{ resourceId: 'runner-resource', deliveryMode: 'brokered',
-                            teamId: 'runner-team', expectedResourceRevision: 7, slot: { kind: 'provider_model' } }],
-                        ...(journey === 'launch' ? { primaryTeamId: 'runner-team', initialAccess: { grants: [{
+                        ...(inheritsModel ? {} : { teamCredentialBindings: [{ resourceId: 'runner-resource', deliveryMode: 'brokered',
+                            teamId: 'runner-team', expectedResourceRevision: 7, slot: { kind: 'provider_model' } }] }),
+                        ...(journey === 'launch' || inheritsModel ? { primaryTeamId: 'runner-team', initialAccess: { grants: [{
                             subject: { kind: 'team', teamId: 'runner-team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}),
                     } });
                     expect(modalBoundary.confirm).not.toHaveBeenCalled();
@@ -4253,6 +4267,10 @@ describe('multi-Home Session creation composition', () => {
 
     it('submits a worker-confirmed Team model from New Session without native Agent sign-in', async () => {
         await runTemporaryTeamModelJourney('launch');
+    });
+
+    it('makes the Team of a Project default model primary when nothing is shared yet', async () => {
+        await runTemporaryTeamModelJourney('launch-inherited');
     });
 
     it('keeps the selected Team brokered model when the picker returns a pre-allocation Lima preset', async () => {

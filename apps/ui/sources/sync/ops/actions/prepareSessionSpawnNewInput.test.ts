@@ -77,6 +77,31 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.input.primaryTeamId).toBe('requester-team');
     });
 
+    it('sends No primary Team with a Team grant and the separately captured defaults', async () => {
+        const teamId = 'requester-team';
+        const approvalProfileId = 'team-approval';
+        const grants = [{ subject: { kind: 'team' as const, teamId }, accessLevel: 'view' as const, canApprovePermissions: false }];
+        const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
+            executionTarget: { kind: 'machine', target: executionTarget },
+            directory: '/repo', prompt: 'Start', agentTarget: authoredAgent, connectedServices: null,
+            access: { grants }, primaryTeamId: null,
+        });
+        const input = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft, creationKey: 'no-primary-team', permissionMode: 'default', configurationUpdatedAtMs: 1,
+        });
+        const request = projectSessionSpawnNewActionAuthoringInputV2(input);
+        expect.soft(request.primaryTeamId).toBeNull();
+        const unexpectedRead = async (): Promise<never> => { throw new Error('Captured defaults must not reread'); };
+        const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: unexpectedRead, createLoader: () => ({ readSource: unexpectedRead }) });
+        const context = buildManagedSessionDefaultsContext({ primaryTeamId: null, sharedTeamIds: [teamId],
+            team: { id: teamId, policy: { managedDefaults: { team: { approvalProfileId }, groups: {} } } } });
+        const prepared = await prepare(request, {
+            surface: 'ui', sessionCreationDefaults: { context, authoredChoices: { executionTarget } },
+        });
+        expect(prepared.defaults.context).toMatchObject({ primaryTeamId: teamId, teamDefaults: { team: { approvalProfileId } } });
+        expect(prepared.input).toMatchObject({ primaryTeamId: null, initialAccess: { grants } });
+    });
+
     it.each([false, true])('preserves typed optional defaults notes without refusing authored creation, captured=%s', async captured => {
         const failure = { ok: false as const, errorCode: 'defaults_unavailable', error: 'defaults_unavailable', effectAttempted: false };
         const unexpectedRead = async (): Promise<never> => { throw new Error('captured defaults must not reread'); };

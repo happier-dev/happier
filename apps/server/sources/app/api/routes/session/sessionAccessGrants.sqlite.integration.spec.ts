@@ -1007,7 +1007,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         }
     });
 
-    it("materializes initial Account and Team grants atomically with fresh creation", async () => {
+    it("materializes initial Account and Team grants atomically with fresh creation and no primary Team", async () => {
         const { owner, recipient, team } = await fixture();
         const initialAccess = {
             grants: [
@@ -1017,10 +1017,11 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         } as const;
         await withAuthenticatedTestApp(sessionRoutes, async (app) => {
             const created = await app.inject({ method: "POST", url: "/v1/sessions", headers: headers(owner.id), payload: {
-                ...body("atomic-grants"), initialAccess,
+                ...body("atomic-grants"), initialAccess, primaryTeamId: null,
             } });
             expect(created.statusCode, created.body).toBe(200);
             const session = await db.session.findUniqueOrThrow({ where: { accountId_tag: { accountId: owner.id, tag: "atomic-grants" } } });
+            expect(session.primaryTeamId).toBeNull();
             expect(await db.sessionGrant.findUnique({ where: { principalKind: 'account', sessionId_accountId: { sessionId: session.id, accountId: recipient.id } }, select: { accessLevel: true } }))
                 .toEqual({ accessLevel: "view" });
             expect(await db.sessionGrant.findUnique({ where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } }, select: { accessLevel: true } }))

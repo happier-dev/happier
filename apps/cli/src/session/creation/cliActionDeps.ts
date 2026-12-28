@@ -1220,8 +1220,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const retainsConfiguration = sourceContext !== undefined || retainedProviderId !== undefined;
       const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
       const selectedApprovalProfileTeamOrGroupDerived = defaults.approvalProfileTeamOrGroupDerived;
-      // An absent managed default must not author a Team choice for a private birth.
-      const selectedPrimaryTeamId = defaults.primaryTeamId === null ? primaryTeamId : primaryTeamId ?? defaults.primaryTeamId;
+      // Only omitted choices inherit the legacy Team fallback. Explicit null means no primary Team.
+      const selectedPrimaryTeamId = primaryTeamId === undefined && defaults.primaryTeamId !== null ? defaults.primaryTeamId : primaryTeamId;
       const configurationWithNativeSandbox = (nativeSandbox: typeof defaults.nativeSandbox) =>
         withSessionNativeSandbox(configurationSnapshot, nativeSandbox);
       configurationSnapshot = configurationWithNativeSandbox(defaults.nativeSandbox);

@@ -1260,7 +1260,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentTargetKey: resolveBackendTargetKeyV2(routeBackendTarget ?? hydratedTempBackendTarget
             ?? hydratedPersistedBackendTarget ?? { kind: 'backend', backendId: DEFAULT_AGENT_ID }),
     });
-    projectTeamId.current = accessDraftState.primaryTeamId === null ? managedSessionDefaults.read.context.primaryTeamId ?? null : null;
+    const projectOwnerTeamId = managedSessionDefaults.projectRead.projectTeamId;
+    projectTeamId.current = accessDraftState.primaryTeamId === null ? projectOwnerTeamId : null;
     // Session admission completes an omitted Start as with this winner. Show it without authoring it.
     const projectPresetId = React.useMemo(() => !launchProjectContext || authoredAgentChoice
         || sourceContextState.sourceContext || resumeSessionId.trim() ? null
@@ -1754,9 +1755,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentTargetKey: selectedBackendTargetKey,
         explicitChoices: inheritedApprovalProfileId !== undefined ? { approvalProfileId: inheritedApprovalProfileId } : explicitApprovalProfileChoice,
     }).approvalProfileId, [creationDefaultsContext, selectedBackendTargetKey, explicitApprovalProfileChoice, inheritedApprovalProfileId]);
-    const authoredPrimaryTeamId = managedSessionDefaults.read.context.primaryTeamId ?? accessDraftState.primaryTeamId;
-    const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId: authoredPrimaryTeamId }),
-        [accessDraftState.access, authoredPrimaryTeamId]);
+    const primaryTeamId = accessDraftState.primaryTeamId ?? projectOwnerTeamId;
+    const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId }),
+        [accessDraftState.access, primaryTeamId]);
     const plannedSession = React.useMemo(() => {
         const { primaryTeamId, access } = accessForPersistence;
         const teamVisibilityTeamIds = readSessionInitialAccessVisibilityTeamIdsV1(access);
@@ -2754,8 +2755,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const inheritedVisibilityTeamId = inheritedTeamVisibility?.teamId ?? null;
     const launchAccess = React.useMemo(() => inheritedVisibilityTeamId === null ? accessForPersistence : {
         access: withTeamVisibility(accessForPersistence.access, inheritedVisibilityTeamId),
-        primaryTeamId: managedSessionDefaults.read.context.primaryTeamId ?? inheritedVisibilityTeamId,
-    }, [accessForPersistence, inheritedVisibilityTeamId, managedSessionDefaults.read.context.primaryTeamId]);
+        primaryTeamId: accessForPersistence.primaryTeamId ?? inheritedVisibilityTeamId,
+    }, [accessForPersistence, inheritedVisibilityTeamId]);
 
     const allProfilesRequirementNames = React.useMemo(() => {
         const names = new Set<string>();

@@ -360,6 +360,18 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(applyWorkflowSelectionToServerStartSpawnDraftV1({ spawn: nativeSpawn, selection: {},
             configurationUpdatedAtMs: 2 })).toMatchObject({ kind: 'available', spawn: { projectContext } });
     });
+    it.each([
+        ['leaves the primary Team out of a private start', null, {}],
+        ['sends a cleared primary Team beside a shared Team', { grants: [{
+            subject: { kind: 'team' as const, teamId: 'team-a' }, accessLevel: 'view' as const, canApprovePermissions: false }] }, { primaryTeamId: null }],
+    ])('%s', (_name, access, expected) => {
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, access, primaryTeamId: null });
+        const { primaryTeamId } = buildSessionSpawnNewInputV2FromAuthoringDraft({ draft, creationKey: 'team-choice',
+            permissionMode: 'default', configurationUpdatedAtMs: 1 });
+        expect(primaryTeamId === undefined ? {} : { primaryTeamId }).toEqual(expected);
+    });
     it('starts a Session that was authored without a Project on both Session admission paths', () => {
         const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
             executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },

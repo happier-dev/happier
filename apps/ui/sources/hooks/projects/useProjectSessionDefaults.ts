@@ -24,6 +24,7 @@ import { t } from '@/text';
 type Snapshot = Readonly<{ data: ProjectSessionDefaultsGetOutputV1 | null; status: 'idle' | 'loading' | 'ready' | 'refreshing' | 'error' | 'unavailable'; error: unknown }>;
 const EMPTY: Snapshot = Object.freeze({ data: null, status: 'idle', error: null });
 type ProjectSessionDefaultsRead = Snapshot & Readonly<{
+    projectTeamId: string | null;
     input: ProjectSessionDefaultsGetInputV1;
     scope: ServerAccountScope | null;
     refresh: () => Promise<void>;
@@ -150,8 +151,10 @@ export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV
     const visible: Snapshot = !input.demanded ? EMPTY : resolution.kind !== 'bound'
         ? { data: null, status: resolution.kind === 'resolving' ? 'loading' : 'unavailable', error: resolution }
         : snapshot;
-    return React.useMemo(() => reuse ?? { ...visible, input: selected, scope, refresh, applyPersonalDefaultsReceipt, applySourceReceipt },
-        [reuse, visible, selected, scope, refresh, applyPersonalDefaultsReceipt, applySourceReceipt]);
+    const owner = visible.data?.source?.owner;
+    const projectTeamId = owner?.kind === 'team' ? owner.teamId : null;
+    return React.useMemo(() => reuse ?? { ...visible, projectTeamId, input: selected, scope, refresh, applyPersonalDefaultsReceipt, applySourceReceipt },
+        [reuse, visible, projectTeamId, selected, scope, refresh, applyPersonalDefaultsReceipt, applySourceReceipt]);
 }
 
 const NO_DEFAULTS: ProjectSessionDefaultsV1 = Object.freeze({});

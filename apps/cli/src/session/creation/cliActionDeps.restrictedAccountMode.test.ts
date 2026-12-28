@@ -2,6 +2,7 @@ import { installationRecipientFixture, installationXWingFixture } from '../../..
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -125,6 +126,49 @@ describe("another person's Restricted start on this Machine", () => {
 
     expect(currentnessReads, JSON.stringify(settled)).toEqual([]);
     expect(admissionModes, JSON.stringify(settled)).toEqual([mode]);
+  });
+
+  it('starts a Session with a Team grant but no primary Team when that Team supplied the defaults', async () => {
+    const teamId = 'shared-team';
+    const initialAccess = { grants: [{ subject: { kind: 'team' as const, teamId },
+      accessLevel: 'view' as const, canApprovePermissions: false }] };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    httpGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      return { status: 404 };
+    });
+    httpPost.mockImplementation(async (url: string) => url.endsWith('/v2/sessions/lookup-by-tags')
+      ? { status: 200, data: { sessions: [] } } : { status: 404 });
+    // The real action resolves its captured defaults before crossing the native transport.
+    const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
+    const deps = createCliActionDeps({ token, credentials, sessionId: '', serverId: homeId, serverIdentityId: homeId,
+      mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+      sessionSpawnDirectTargetTransport: { machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+        prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const creationKey = SessionCreationKeyV1Schema.parse('start-without-primary-team');
+    const executionTarget = { serverId: homeId, machineId };
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget,
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} }, initialAccess, primaryTeamId: null,
+    });
+    const settled = await deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+      invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+        { agentId: 'claude', reason: 'probe_failed', errorCode: 'unknown-capability' }] } }),
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      context: { surface: 'ui', authority: 'present_user', sessionCreationDefaults: {
+        authoredChoices: { executionTarget }, context: buildManagedSessionDefaultsContext({ sharedTeamIds: [teamId] }),
+      } },
+    }).catch((error: unknown) => error);
+
+    expect(spawn, settled instanceof Error ? settled.stack : JSON.stringify(settled)).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialAccess, primaryTeamId: null });
   });
 
   // The weekly memory upkeep follows a setting of this Machine's owner, and no automation starts from here for that person.

@@ -646,6 +646,72 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         expect(latest).toMatchObject({ access: expected, primaryTeamId: 'team-default' });
     });
 
+    it('makes the first shared Team primary, and keeps a cleared primary Team cleared beside its row', async () => {
+        const team = { kind: 'team' as const, teamId: 'team-default' };
+        let latest: NewSessionAccessDraftState | null = null;
+        const onReady = (state: NewSessionAccessDraftState) => { latest = state; };
+        const screen = await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
+            sourceAccess={alice} sourcePrimaryTeamId={null} onReady={onReady} />);
+        await act(async () => { accessDraftActions(latest!).addPrincipal(team); });
+        await vi.waitFor(() => {
+            const context = accessDraftEditor(latest!).model.context;
+            expect(context?.primaryTeamId).toBe(team.teamId);
+            expect(context?.options.find(({ teamId }) => teamId === null)?.blockedReason).toBeUndefined();
+            expect(context?.options.find(({ teamId }) => teamId === team.teamId)?.blockedReason).toBeUndefined();
+        });
+        // Sharing keeps the View it was added with.
+        expect(latest!.access?.grants.at(-1)).toEqual({ subject: team, accessLevel: 'view', canApprovePermissions: false });
+
+        await act(async () => { accessDraftActions(latest!).setContext(null); });
+        if (accessDraftEditor(latest!).model.context?.confirmation) await act(async () => { accessDraftActions(latest!).confirmContext(); });
+        expect(latest!.primaryTeamId).toBeNull();
+        await act(async () => { accessDraftActions(latest!).setAccessLevel(team, 'edit'); });
+        expect(latest).toMatchObject({ primaryTeamId: null, access: { grants: [{}, { subject: team, accessLevel: 'edit' }] } });
+        await screen.unmount();
+    });
+
+    const team = (teamId: string) => ({ kind: 'team' as const, teamId });
+    it.each([
+        ['goes with its row', ['+team-default', '-team-default'], null],
+        ['changes from one Team to the other', ['+team-default', '-team-default', '+team-other'], 'team-other'],
+        ['goes over to the Team that is left', ['+team-default', '+team-other', '-team-default'], 'team-other'],
+        ['stays with the first Team while its row stays', ['+team-default', '+team-other', '-team-other'], 'team-default'],
+    ])('a primary Team that sharing wrote %s', async (_name, steps, expected) => {
+        shareCandidateAvailability.value = true;
+        let latest: NewSessionAccessDraftState | null = null;
+        await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
+            sourceAccess={null} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
+        for (const step of steps) await act(async () => {
+            const { addPrincipal, requestRemove } = accessDraftActions(latest!);
+            (step.startsWith('+') ? addPrincipal : requestRemove)(team(step.slice(1)));
+        });
+        expect(latest!.primaryTeamId).toBe(expected);
+        expect(latest!.access?.grants.map(({ subject }) => subject) ?? []).toEqual(expected ? [team(expected)] : []);
+    });
+
+    it.each(['by hand', 'with one of its shared accounts'])('keeps a primary Team chosen %s when its row is removed', async (way) => {
+        shareCandidateAvailability.value = true;
+        let latest: NewSessionAccessDraftState | null = null;
+        await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
+            sourceAccess={null} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
+        await act(async () => {
+            if (way === 'by hand') accessDraftActions(latest!).setContext('team-default');
+            else latest!.applyTeamCredentialPolicy('team-default', true);
+        });
+        if (accessDraftEditor(latest!).model.context?.confirmation) await act(async () => { accessDraftActions(latest!).confirmContext(); });
+        await vi.waitFor(() => expect(latest!.access?.grants).toHaveLength(1));
+        await act(async () => { accessDraftActions(latest!).requestRemove(team('team-default')); });
+        expect(latest).toMatchObject({ access: null, primaryTeamId: 'team-default' });
+    });
+
+    it('leaves the primary Team to the Project when another Team is shared with', async () => {
+        let latest: NewSessionAccessDraftState | null = null;
+        await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1} projectTeamId="team-project"
+            sourceAccess={alice} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
+        await act(async () => { accessDraftActions(latest!).addPrincipal({ kind: 'team', teamId: 'team-default' }); });
+        expect(latest!.primaryTeamId).toBeNull();
+    });
+
     it('does not overwrite a newer device edit when an unrelated repository revision arrives', async () => {
         let latest: NewSessionAccessDraftState | null = null;
         const screen = await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}

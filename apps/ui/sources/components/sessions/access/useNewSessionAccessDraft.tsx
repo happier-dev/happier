@@ -2,6 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import * as React from 'react';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
+import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import type { createSessionAccessActionChip } from '@/components/sessions/agentInput/definitions/createSessionAccessActionChip';
 import { useSessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -50,6 +51,10 @@ function sameAccessDraft(
     return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }
 
+function sharedTeamIds(access: SessionInitialAccessDraftV1 | null): string[] {
+    return access?.grants.flatMap(({ subject }) => subject.kind === 'account' ? [] : [subject.teamId]) ?? [];
+}
+
 /**
  * Lets a Team see the Session, as one of its shared accounts requires. That is not a level decision: a grant the
  * creator (or the Team policy floor owned by the draft controller) already chose is kept as it is.
@@ -90,7 +95,7 @@ export function useNewSessionAccessDraft(input: Readonly<{
      */
     sourceAccessConflict?: boolean | null;
     sourcePrimaryTeamConflict?: boolean | null;
-    /** The Team of the chosen Project, or the only one shared with, which this screen saves into the draft itself. */
+    /** The Team that owns the chosen Project, which the screen can save into the draft as a fallback. */
     projectTeamId?: React.RefObject<string | null>;
 }>): NewSessionAccessDraftState {
     const serverId = input.targetServerId ?? null;
@@ -101,6 +106,8 @@ export function useNewSessionAccessDraft(input: Readonly<{
     const accessRef = React.useRef(access);
     const primaryTeamIdRef = React.useRef(primaryTeamId);
     const enteredContextTeamId = React.useRef(primaryTeamId);
+    /** The primary Team that sharing wrote here, not the person. */
+    const sharedPrimaryTeamId = React.useRef<string | null>(null);
     const accessHasNewerLocalEdit = React.useRef(false);
     const primaryTeamHasNewerLocalEdit = React.useRef(false);
     const observedSource = React.useRef({
@@ -186,23 +193,41 @@ export function useNewSessionAccessDraft(input: Readonly<{
         }
     }
 
-    const updateAccess = React.useCallback((next: SessionInitialAccessDraftV1 | null) => {
-        if (sameAccessDraft(accessRef.current, next)) return;
-        accessHasNewerLocalEdit.current = !sameAccessDraft(observedSource.current.access, next);
-        setHomeReconciled(false);
-        setAccess(next);
-    }, []);
     const updatePrimaryTeamId = React.useCallback((next: string | null) => {
         if (primaryTeamIdRef.current === next) return;
         primaryTeamHasNewerLocalEdit.current = observedSource.current.primaryTeamId !== next;
         setHomeReconciled(false);
+        primaryTeamIdRef.current = next;
         setPrimaryTeamId(next);
     }, []);
-    const applyTeamCredentialPolicy = React.useCallback((teamId: string, requireVisibility: boolean) => {
+    const choosePrimaryTeamId = React.useCallback((next: string | null) => {
+        sharedPrimaryTeamId.current = null;
+        updatePrimaryTeamId(next);
+    }, [updatePrimaryTeamId]);
+    const projectTeamId = input.projectTeamId;
+    const updateAccess = React.useCallback((next: SessionInitialAccessDraftV1 | null) => {
+        const previous = accessRef.current;
+        if (sameAccessDraft(previous, next)) return;
+        accessHasNewerLocalEdit.current = !sameAccessDraft(observedSource.current.access, next);
+        setHomeReconciled(false);
+        setAccess(next);
+        // The first Team shared with becomes the primary Team here, once, and goes again with its row.
+        // Beside a Team that is already shared with, no primary Team is the person's own choice and stays.
+        const teamIds = sharedTeamIds(next);
+        const primary = primaryTeamIdRef.current;
+        const goesWithRow = primary !== null && primary === sharedPrimaryTeamId.current && !teamIds.includes(primary);
+        if (!goesWithRow && (primary !== null || sharedTeamIds(previous).length > 0)) return;
+        const teamId = projectTeamId?.current ? null : resolveManagedSessionDefaultsTeamId({ sharedTeamIds: teamIds });
+        sharedPrimaryTeamId.current = teamId;
+        // The row was chosen by hand, so the Team's default row doesn't replace it.
+        if (teamId !== null) enteredContextTeamId.current = teamId;
         updatePrimaryTeamId(teamId);
+    }, [projectTeamId, updatePrimaryTeamId]);
+    const applyTeamCredentialPolicy = React.useCallback((teamId: string, requireVisibility: boolean) => {
+        choosePrimaryTeamId(teamId);
         if (!requireVisibility) return;
         updateAccess(withTeamVisibility(accessRef.current, teamId));
-    }, [updateAccess, updatePrimaryTeamId]);
+    }, [choosePrimaryTeamId, updateAccess]);
 
     const resolution = useServerCredentialAccountScopeResolution(serverId);
     // Draft candidate reads and eventual authority-bearing grants are action admission and intentionally fail closed.
@@ -231,7 +256,7 @@ export function useNewSessionAccessDraft(input: Readonly<{
         enteredContextTeamId,
         demanded: popoverDemand > 0,
         onChange: updateAccess,
-        onPrimaryTeamIdChange: updatePrimaryTeamId,
+        onPrimaryTeamIdChange: choosePrimaryTeamId,
     });
     const chip = React.useMemo<NewSessionAccessDraftState['chip']>(() => {
         // A restored shared draft must remain reachable even if this Home can no
