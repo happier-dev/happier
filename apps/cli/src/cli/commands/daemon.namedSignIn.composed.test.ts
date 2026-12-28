@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { resolveInvocationUrlServerId } from '@/configuration/serverSelection';
@@ -56,17 +55,16 @@ describe('named daemon startup after persisted terminal pairing', () => {
       await new Promise<void>(ready => home.listen(0, '127.0.0.1', ready));
       forward = 'http://127.0.0.1:' + (home.address() as AddressInfo).port;
       const cliRoot = resolve(import.meta.dirname, '../../..');
-      const run = (args: string[]) => new Promise<{ code: string | number; stdout: string; stderr: string }>(complete => {
-        execFile(process.execPath, ['--conditions=happier-source', '--import',
-          resolve(cliRoot, '../../packages/cli-common/registerSourceRuntime.mjs'),
-          join(cliRoot, 'src/index.ts'), ...args], {
-          cwd: cliRoot, timeout: 125_000,
-          env: {
-            PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: homeDir, USERPROFILE: homeDir,
-            HAPPIER_HOME_DIR: homeDir, HAPPIER_NO_BROWSER_OPEN: '1', HAPPIER_LOG_LEVEL: 'warn',
-            NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE,
-          },
-        }, (error, stdout, stderr) => complete({ code: error?.code ?? (error ? 'interrupted' : 0), stdout, stderr }));
+      const command = (args: string[]) => ['--conditions=happier-source', '--import',
+        resolve(cliRoot, '../../packages/cli-common/registerSourceRuntime.mjs'), join(cliRoot, 'src/index.ts'), ...args];
+      const env = {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: homeDir, USERPROFILE: homeDir,
+        HAPPIER_HOME_DIR: homeDir, HAPPIER_NO_BROWSER_OPEN: '1', HAPPIER_LOG_LEVEL: 'warn',
+        NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE,
+      };
+      const run = (args: string[]) => new Promise<{ code: string | number; stdout: string }>(complete => {
+        execFile(process.execPath, command(args), { cwd: cliRoot, timeout: 125_000, env },
+          (error, stdout) => complete({ code: error?.code ?? (error ? 'interrupted' : 0), stdout }));
       });
 
       try {
@@ -89,21 +87,20 @@ describe('named daemon startup after persisted terminal pairing', () => {
         expect(foreignProfile, 'a foreign override cannot borrow the saved sign-in').not.toBe(signedInProfile);
 
         const named = ['--server-url', forward];
-        const started = await run([...named, 'daemon', 'start', '--json']);
-        expect(/no valid sign-in|daemon_authentication_required/.test(started.stdout + started.stderr),
-          'the spawned daemon must accept the persisted sign-in').toBe(false);
-        expect(started.code, 'daemon start command').toBe(0);
-        expect(receivedDaemonCredential, 'the spawned daemon used its sign-in through the forwarder').toBe(true);
+        // The daemon itself, in the foreground: `daemon start` refuses to detach one from a systemd job without a user manager.
+        const daemon = spawn(process.execPath, command([...named, 'daemon', 'start-sync']), { cwd: cliRoot, env, stdio: 'ignore' });
+        const exited = new Promise<void>(done => { daemon.once('exit', () => done()); });
+        try {
+          await vi.waitFor(() => {
+            if (!receivedDaemonCredential) throw new Error(`the daemon has not used its sign-in (exit code ${daemon.exitCode})`);
+          }, { timeout: 90_000, interval: 100 });
+        } finally {
+          daemon.kill('SIGTERM');
+          await exited;
+        }
         const status = await run([...named, 'auth', 'status', '--json']);
         expect(JSON.parse(status.stdout).data?.authenticated, 'named sign-in status').toBe(true);
       } finally {
-        const paths = await readdir(homeDir, { recursive: true }).catch(() => []);
-        for (const path of paths.filter(name => /(?:^|\/)daemon\.state\.json$/.test(name))) {
-          const state = await readFile(join(homeDir, path), 'utf8').then(JSON.parse).catch(() => null);
-          if (typeof state?.pid === 'number' && state.pid > 1) {
-            try { process.kill(state.pid, 'SIGTERM'); } catch { /* The fixture daemon already exited. */ }
-          }
-        }
         await new Promise<void>(ready => {
           home.close(() => ready());
           home.closeAllConnections();
