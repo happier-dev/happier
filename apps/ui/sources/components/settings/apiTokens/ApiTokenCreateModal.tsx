@@ -8,6 +8,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ApiTokenCreateRecovery } from './ApiTokenCreateRecovery';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -109,12 +110,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     error: {
         color: theme.colors.state.danger.textForeground,
         ...Typography.variant('body'),
-    },
-    secret: {
-        ...Typography.mono(),
-        color: theme.colors.text.primary,
-        fontSize: 13,
-        lineHeight: 19,
     },
 }));
 
@@ -338,9 +333,10 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             opensOnlyOwnSessions={!draft.embedConfig && !widened && isEncryptedAccountAvailability(state.encryptionAvailability)}
                         />}
                         {widened && encryptionChoice && !pickerOpen ? <ItemGroup>{encryptionChoice}</ItemGroup> : null}
-                        {state.createError ? (
+                        {!pickerOpen ? <ApiTokenCreateRecovery controller={props.controller} tokenId={state.recoveryTokenId} /> : null}
+                        {state.createError && !state.recoveryTokenId ? (
                             <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
-                                {t(resolveApiTokenOperationErrorMessageKey(state.createError))}
+                                {t(resolveApiTokenOperationErrorMessageKey(state.createError, 'create'))}
                             </Text>
                         ) : null}
                     </View>
@@ -445,27 +441,12 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 </Pressable>
                             </View>
                         ) : null}
-                {state.createError ? (
+                {state.createError && !state.recoveryTokenId ? (
                     <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
-                        {t(resolveApiTokenOperationErrorMessageKey(state.createError))}
+                        {t(resolveApiTokenOperationErrorMessageKey(state.createError, 'create'))}
                     </Text>
                 ) : null}
-                {state.recoveryTokenId ? (
-                    <View testID="settings-api-tokens-create-recovery" style={{ gap: theme.space.s10 }}>
-                        <Text style={styles.guidanceText}>{t('settingsApiTokens.encryption.outcomeUnknown')}</Text>
-                        <Text selectable style={styles.secret}>{state.recoveryTokenId}</Text>
-                        <RoundButton size="normal" display="inverted" title={t('common.refresh')}
-                            action={props.controller.refresh} />
-                        <RoundButton size="normal" display="inverted" title={t('settingsApiTokens.revoke.confirm')}
-                            action={async () => {
-                                const tokenId = state.recoveryTokenId;
-                                if (!tokenId) return;
-                                if (props.controller.getState().recoveryTokenId === tokenId) {
-                                    await props.controller.revokeToken(tokenId);
-                                }
-                            }} />
-                    </View>
-                ) : null}
+                <ApiTokenCreateRecovery controller={props.controller} tokenId={state.recoveryTokenId} />
                 {(state.createError === 'api_token_encryption_not_ready' || state.createError === 'api_token_encryption_stale')
                     && activeServerAccountScope ? (
                     <RoundButton

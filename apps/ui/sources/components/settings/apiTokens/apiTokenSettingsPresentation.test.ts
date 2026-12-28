@@ -179,7 +179,8 @@ describe('API-token Settings presentation', () => {
         expect(resolveApiTokenOperationErrorMessageKey('api_token_encryption_stale')).toBe('settingsApiTokens.encryption.stale');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_id_conflict')).toBe('settingsApiTokens.encryption.idConflict');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_required')).toBe('approvalProfileConnections.failure.connectionGone');
-        expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown')).toBe('settingsApiTokens.encryption.outcomeUnknown');
+        expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown', 'create')).toBe('settingsApiTokens.encryption.outcomeUnknown');
+        expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown')).toBe('connectedServices.errors.accountStateUncertain');
         expect(resolveApiTokenOperationErrorMessageKey('present_user_required')).toBe('settingsApiTokens.errors.presentUserRequired');
         expect(resolveApiTokenOperationErrorMessageKey('invalid_request')).toBe('settingsApiTokens.errors.unavailable');
         expect(resolveApiTokenOperationErrorMessageKey('auth_unavailable')).toBe('settingsApiTokens.errors.unavailable');

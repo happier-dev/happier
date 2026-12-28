@@ -97,11 +97,10 @@ export function buildApiTokenRowPresentation(params: Readonly<{
     };
 }
 
-export function resolveApiTokenOperationErrorMessageKey(error: unknown, operation?: 'consent'): TranslationKeyNoParams {
+export function resolveApiTokenOperationErrorMessageKey(error: unknown, operation?: 'create' | 'consent'): TranslationKeyNoParams {
     if (error === 'api_token_encryption_unavailable') return 'settingsApiTokens.encryption.unknown';
     if (operation === 'consent') {
         if (error === 'client_required') return 'apiTokenRecord.saveAccessToChangeEncryptedContent';
-        if (error === 'outcome_unknown') return 'connectedServices.errors.accountStateUncertain';
         if (error === 'api_token_encryption_not_ready') return 'settingsApiTokens.errors.encryptionMaterialUnavailable';
         if (error === 'unsupported' || error === 'unsupported_action') return 'settingsApiTokens.encryptedContentConsent.failed';
     }
@@ -112,7 +111,11 @@ export function resolveApiTokenOperationErrorMessageKey(error: unknown, operatio
     if (error === 'api_token_required') return 'approvalProfileConnections.failure.connectionGone';
     if (error === 'credential_authentication_evidence_limit') return 'settingsApiTokens.unattended.evidenceLimit';
     if (error === 'credential_authentication_evidence_unavailable') return 'settingsApiTokens.unattended.evidenceUnavailable';
-    if (error === 'outcome_unknown') return 'settingsApiTokens.encryption.outcomeUnknown';
+    if (error === 'outcome_unknown') {
+        return operation === 'create'
+            ? 'settingsApiTokens.encryption.outcomeUnknown'
+            : 'connectedServices.errors.accountStateUncertain';
+    }
     if (error === 'label_required') return 'settingsApiTokens.errors.labelRequired';
     if (error === 'account_changed') return 'settingsApiTokens.errors.accountChanged';
     if (error === 'present_user_required') return 'settingsApiTokens.errors.presentUserRequired';

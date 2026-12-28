@@ -649,6 +649,7 @@ export function createApiTokenSettingsController(
         const recoveryTokenId = state.recoveryTokenId
             && result.value.tokens.some((token) => token.tokenId === state.recoveryTokenId)
             ? state.recoveryTokenId : null;
+        const recovered = state.recoveryTokenId !== null && recoveryTokenId === null && state.createError === 'outcome_unknown';
         const opened = await openApiTokens(lifetime, result.value.tokens);
         if (opened === null) {
             if (retired || !lifetime.isCurrent()) return false;
@@ -658,6 +659,7 @@ export function createApiTokenSettingsController(
                 isRefreshing: false,
                 listError: 'unavailable',
                 recoveryTokenId,
+                createError: recovered ? null : state.createError,
             });
             return false;
         }
@@ -668,6 +670,7 @@ export function createApiTokenSettingsController(
             tokens: opened.tokens,
             labelFailure: opened.labelFailure,
             recoveryTokenId,
+            createError: recovered ? null : state.createError,
             isRefreshing: false,
             listError: null,
         });
@@ -927,7 +930,7 @@ export function createApiTokenSettingsController(
                 operationTokenId: null,
                 operationError: null,
                 operationNotice: 'revoked',
-                recoveryTokenId: state.recoveryTokenId === tokenId ? null : state.recoveryTokenId,
+                ...(state.recoveryTokenId === tokenId ? { recoveryTokenId: null, createError: state.createError === 'outcome_unknown' ? null : state.createError } : {}),
             });
             return true;
         },
@@ -951,7 +954,7 @@ export function createApiTokenSettingsController(
                 operation: null,
                 operationError: null,
                 operationNotice: 'revokedAll',
-                recoveryTokenId: null,
+                ...(state.recoveryTokenId ? { recoveryTokenId: null, createError: state.createError === 'outcome_unknown' ? null : state.createError } : {}),
             });
             return result.value.revokedCount;
         },

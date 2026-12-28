@@ -19,6 +19,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const baseInput: EmbedSnippetsInput = {
     happierUrl: 'https://app.happier.dev',
     serverUrl: 'https://api.happier.dev',
+    accountMode: 'plain',
     hasListingOrganization: true,
     organizationLabel: 'folder Leads · tag inbound',
     createAllowed: true,
