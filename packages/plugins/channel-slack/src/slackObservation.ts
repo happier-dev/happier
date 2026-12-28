@@ -39,17 +39,9 @@ export function readSlackMessageCallback(payload: unknown, identity: Pick<SlackI
     || payload.team_id !== identity.teamId || payload.api_app_id !== identity.appId
     || typeof payload.event_id !== 'string' || !payload.event_id || !isRecord(payload.event)) return null;
   const event = payload.event;
-  if ((event.type !== 'message' && event.type !== 'app_mention') || typeof event.channel !== 'string') return null;
+  if ((event.type !== 'message' && event.type !== 'app_mention') || typeof event.channel !== 'string'
+    || event.subtype === 'message_deleted') return null;
   return { event, channelId: event.channel, eventId: payload.event_id };
-}
-
-/** Authenticated Slack Events API evidence with the transport's settlement identity. */
-export function mapSlackEventToIngress(input: Readonly<{
-  payload: unknown; identity: SlackIdentity; channel: SlackChannel;
-}>): ConversationNormalizedIngressV1 | null {
-  const { payload, identity, channel } = input;
-  const callback = readSlackMessageCallback(payload, identity);
-  return callback === null ? null : mapSlackMessageCallbackToIngress({ callback, identity, channel, transport: 'socket' });
 }
 
 export function mapSlackMessageCallbackToIngress(input: Readonly<{
@@ -59,7 +51,6 @@ export function mapSlackMessageCallbackToIngress(input: Readonly<{
   const { callback, identity, channel, transport } = input;
   if (callback.channelId !== channel.id) return null;
   const { event, eventId } = callback;
-  if (event.subtype === 'message_deleted') return null;
   const edited = event.subtype === 'message_changed';
   if (!edited && event.subtype !== undefined
     && event.subtype !== 'bot_message' && event.subtype !== 'file_share' && event.subtype !== 'thread_broadcast') return null;

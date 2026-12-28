@@ -99,7 +99,7 @@ import { deliverTelegramMessage, pollTelegramObservations } from '../../channel-
 import { parseDiscordMessageDispatch } from '../../channel-discord/src/discordMessage.js';
 import { mapDiscordMessageToSocketIngress } from '../../channel-discord/src/discordObservation.js';
 import { createDiscordIngressScheduler } from '../../channel-discord/src/discordIngressScheduler.js';
-import { mapSlackEventToIngress } from '../../channel-slack/src/slackObservation.js';
+import { mapSlackMessageCallbackToIngress, readSlackMessageCallback } from '../../channel-slack/src/slackObservation.js';
 import { createConversationPairingManager } from './pairing.js';
 import { createConversationPairingResourceRuntime } from './pairingResource.js';
 import { notifyInboundConversation } from './inboundConversationNotice.js';
@@ -3456,7 +3456,9 @@ describe('Conversation provider observation ingress', () => {
       });
       const [wire] = await received;
       const payload: unknown = JSON.parse(wire.toString());
-      const normalized = mapSlackEventToIngress({ identity, channel, payload });
+      const callback = readSlackMessageCallback(payload, identity);
+      if (callback === null) throw new Error('Expected Slack message callback');
+      const normalized = mapSlackMessageCallbackToIngress({ callback, identity, channel, transport: 'socket' });
       if (normalized === null) throw new Error('Expected real Slack adapter output');
       await ingestConversationProviderObservationForInvocation(ConversationProviderObservationIngestInputV1Schema.parse({
         connectionId: 'connection-1', authorityEpoch: 4, entry: { observation: normalized, eventCandidate: null },

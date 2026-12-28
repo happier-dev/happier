@@ -52,6 +52,34 @@ function httpBoundary(channelResults: readonly Readonly<{ status: number; body: 
 }
 
 describe('Slack Socket Mode worker', () => {
+  it('acknowledges a delete from an unavailable channel and continues to admit messages', async () => {
+    const deleted = { ...envelope, envelope_id: 'envelope-delete', payload: { ...envelope.payload, event_id: 'EvDelete',
+      event: { type: 'message', subtype: 'message_deleted', channel: 'C2', deleted_ts: '1700000000.000002' },
+    } };
+    const boundary = socketBoundary([hello, deleted, envelope, { type: 'disconnect', reason: 'refresh_requested' }]);
+    const http = httpBoundary();
+    const request = http.request.getMockImplementation()!;
+    const channels: string[] = [];
+    http.request.mockImplementation(async (input) => {
+      const channelId = new URL(input.url).searchParams.get('channel');
+      if (channelId !== null) channels.push(channelId);
+      if (channelId === 'C2') return { status: 200, finalUrl: input.url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ ok: false, error: 'channel_not_found' })) };
+      return request(input);
+    });
+    const admissions: unknown[] = [];
+    const worker = startSlackSocketWorker({ connection: { connectionId: 'connection-1', authorityEpoch: 7, identity },
+      api: http.api, webSockets: { openWebSocket: async () => boundary.socket },
+      admitObservation: async value => { admissions.push(ConversationProviderObservationIngestInputV1Schema.parse(value)); },
+      signal: new AbortController().signal });
+    await expect(worker.result).resolves.toEqual({ kind: 'stopped' });
+    expect(channels).toEqual(['C1']);
+    expect(admissions).toMatchObject([{ entry: { observation: { observation: { message: { text: 'hello' } } } } }]);
+    expect(boundary.sent).toEqual(['envelope-delete', 'envelope-1'].map(envelope_id => ({
+      kind: 'text', text: JSON.stringify({ envelope_id }),
+    })));
+  });
+
   it.each([
     ['own delivery', { ...envelope.payload.event, user: 'U1', bot_id: 'B1' }],
     ['edited message', { ...envelope.payload.event, subtype: 'message_changed', message: {

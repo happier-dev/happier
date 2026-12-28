@@ -1,13 +1,19 @@
 import { ConversationNormalizedIngressV1Schema } from '@happier-dev/channels-protocol/v1';
 import { describe, expect, it } from 'vitest';
 
-import { createSlackAutomationEventCandidate, mapSlackEventToIngress } from './slackObservation.js';
+import { createSlackAutomationEventCandidate, mapSlackMessageCallbackToIngress, readSlackMessageCallback } from './slackObservation.js';
 
 const identity = { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Happier' };
 const channel = { id: 'C1', isIm: false, isMpim: false, isPrivate: false, isArchived: false };
 function payload(event: Record<string, unknown> = {}) {
   return { type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: 'Ev1',
     event: { type: 'message', channel: 'C1', user: 'U2', text: '<@U1> hello', ts: '1700000000.123456', ...event } };
+}
+function mapSlackEventToIngress(input: { payload: unknown; identity: typeof identity; channel: typeof channel }) {
+  const callback = readSlackMessageCallback(input.payload, input.identity);
+  return callback === null ? null : mapSlackMessageCallbackToIngress({
+    callback, identity: input.identity, channel: input.channel, transport: 'socket',
+  });
 }
 
 describe('Slack authenticated message normalization', () => {
