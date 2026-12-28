@@ -204,6 +204,29 @@ describe('Channels file attachment', () => {
     expect(fetchCount).toBe(1);
   });
 
+  it.each([
+    { bytes: new Uint8Array([0xff, 0x80]), mediaType: 'text/plain; charset=vendor-unknown' },
+    { bytes: new TextEncoder().encode('%PDF-1.7\ninvalid document'), mediaType: 'application/pdf' },
+  ])('delivers original bytes when optional text cannot be read ($mediaType)', async attachment => {
+    const { result, fileBytes } = await resolveFixtureFile(attachment);
+    expect(fileBytes).toEqual(Buffer.from(attachment.bytes));
+    expect(result).toMatchObject({ attachments: [{ status: 'ready' }] });
+    expect(JSON.stringify(result)).not.toContain('Text:');
+  });
+
+  it.each([
+    { bytes: new Uint8Array([0xff, 0x80]), mediaType: 'text/plain; charset=vendor-unknown' },
+    { bytes: new TextEncoder().encode('%PDF-1.7\ninvalid document'), mediaType: 'application/pdf' },
+  ])('preserves the original message when remote attachment text cannot be read ($mediaType)', async attachment => {
+    const { result, fileBytes } = await resolveFixtureFile({ ...attachment, machineId: 'machine-2' });
+    expect(result).toMatchObject({
+      inputText: expect.stringMatching(/Original inline mail[\s\S]*"lead-0" isn't available on this machine\./),
+      attachments: [{ status: 'ready', data: { file: { kind: 'unavailable', reason: 'attachmentNotAvailableOnThisMachine' } } }],
+    });
+    expect(JSON.stringify(result)).not.toContain('Its text:');
+    expect(fileBytes).toBeNull();
+  });
+
   it('preserves binary files without pretending they have a text layer', async () => {
     const bytes = new Uint8Array([0, 255, 3, 128]);
     const { result, fileBytes } = await resolveFixtureFile({ bytes, mediaType: 'image/png' });

@@ -15268,7 +15268,9 @@ For a remote Session, the dispatch callback performs no fetch and reports typed 
 unavailability in the existing ready result's `data.file` (`kind: 'unavailable'`,
 `reason: 'attachmentNotAvailableOnThisMachine'`). The context names the missing
 file without exposing the provider-local path, so inline text and the original
-message remain dispatchable. Text and PDF text-layer context uses the attachment
+message remain dispatchable. An unsupported text encoding or an invalid or
+password-protected PDF skips inline text. The message and the ordinary file
+outcome remain available. Text and PDF text-layer context uses the attachment
 context contract, not the separate reference-preview ceiling. These are source
 contracts, not a claim of a verified composed loaded-runtime journey.
 

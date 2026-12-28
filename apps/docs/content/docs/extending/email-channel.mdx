@@ -235,7 +235,9 @@ Each consuming operation fetches and parses the message once for all its files;
 temporary transfer files are released when their consumers finish or cancel.
 On the same machine, Happier materializes files in the Session's attachment folder.
 PDF text layers and `text/*` are also inlined with untrusted/forwarded provenance,
-so an exclusive MCP-only recipe can read their text without a file tool.
+so an exclusive MCP-only recipe can read their text without a file tool. A file
+with an unsupported text encoding or an invalid or password-protected PDF still
+arrives as a file on the same machine, and the message still arrives across machines.
 
 Across machines, the Session names each file that isn't available there and quotes the
 text of text files and PDFs. The file outcome is

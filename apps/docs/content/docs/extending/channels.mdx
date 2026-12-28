@@ -420,7 +420,9 @@ still pending; this is not a released availability claim.
 
 Files are available on the connection's machine in this version. A Session on
 another machine receives inline text from text files and PDFs, with explicit
-file unavailability. Telegram's cloud Bot API has a
+file unavailability. When an attachment uses an unsupported text encoding or
+its PDF is invalid or password-protected, the message still arrives and the
+original file remains available on the connection's machine. Telegram's cloud Bot API has a
 [20 MB download limit](https://core.telegram.org/bots/api#getfile); a larger
 file stays attached and is reported unavailable rather than disappearing.
 Telegram requests a fresh file path on each materialization. Discord's
