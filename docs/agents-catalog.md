@@ -1728,7 +1728,9 @@ Session input results still use the accepted turn and its committed final reply.
 
 Claude resolves the config directory from explicit Session launch values and
 the Session host's inherited selectors. The native launch and Session runtime
-descriptor use that same selection. An explicit unset of `CLAUDE_CONFIG_DIR`
+descriptor use that same selection. The host expands `~/` and `~\` against
+the effective user home before it opens the selected native config directory.
+An explicit unset of `CLAUDE_CONFIG_DIR`
 keeps the vendor key absent.
 
 For an isolated Claude Session, Happier publishes the native resume ID and transcript

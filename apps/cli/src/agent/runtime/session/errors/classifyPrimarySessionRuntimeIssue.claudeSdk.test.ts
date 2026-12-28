@@ -99,7 +99,7 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
     }
   });
 
-  it.each(['selected home', 'selected home and config source'] as const)(
+  it.each(['selected home', 'selected home and config source', 'home-relative selection'] as const)(
     'carries the issued profile and measured SDK window into the durable failed turn with %s',
     async homeLayout => withTempDir('happier-claude-measured-quota-', async cwd => {
         const exec = createSdkExecFixture();
@@ -117,7 +117,9 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
           credentialFingerprint: `sha256:${'a'.repeat(64)}`, credentialRevision: revision,
         }));
         const launchEnv = {
-          CLAUDE_CONFIG_DIR: selectedHome,
+          HOME: cwd,
+          USERPROFILE: cwd,
+          CLAUDE_CONFIG_DIR: homeLayout === 'home-relative selection' ? '~/selected-home' : selectedHome,
           ...(homeLayout === 'selected home and config source' ? { HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: configSource } : {}),
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
             { kind: 'profile', serviceId, profileId: 'issued-profile', credentialRevision: revision },
