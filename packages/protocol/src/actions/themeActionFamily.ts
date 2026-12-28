@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { THEME_ACTION_IDS, THEME_ACTION_ID_LIST, type ThemeActionId } from './themeActionIdsV1.js';
 import { ThemeProfileSourceSchema, ThemeReferenceSchema, ThemeMiniatureDataSchema,
@@ -121,7 +122,8 @@ export const ThemeActionInputSchemas = {
     group: z.optional(z.string()), transition: z.optional(z.literal('none')) }),
   [THEME_ACTION_IDS.revert]: z.strictObject({ previewRef: identifier }),
   [THEME_ACTION_IDS.keep]: z.strictObject({ previewRef: identifier }),
-  [THEME_ACTION_IDS.save]: z.strictObject({ document: ThemeProfileDocumentSchema, ref: z.optional(ThemeReferenceSchema), useInMode: z.optional(mode) }),
+  [THEME_ACTION_IDS.save]: z.strictObject({ document: ThemeProfileDocumentSchema, ref: z.optional(ThemeReferenceSchema),
+    expectedRevision: z.optional(ArtifactRevisionV1Schema), useInMode: z.optional(mode) }),
   [THEME_ACTION_IDS.duplicate]: referenceInput,
   [THEME_ACTION_IDS.apply]: z.strictObject({ ref: z.nullable(ThemeReferenceSchema), mode, clientId: z.optional(identifier) }),
   [THEME_ACTION_IDS.undo]: z.strictObject({ undoHandle: identifier }),
@@ -147,7 +149,7 @@ export const ThemeActionOutputSchemas = {
     compatibility: ThemePresentationCompatibilitySchema }),
   [THEME_ACTION_IDS.revert]: restoredResult,
   [THEME_ACTION_IDS.keep]: z.strictObject({ entry: z.nullable(ThemeLibraryEntrySchema), applied, undoHandle: identifier }),
-  [THEME_ACTION_IDS.save]: z.strictObject({ entry: ThemeLibraryEntrySchema, undoHandle: z.optional(identifier) }),
+  [THEME_ACTION_IDS.save]: z.strictObject({ entry: ThemeLibraryEntrySchema, revision: z.optional(ArtifactRevisionV1Schema), undoHandle: z.optional(identifier) }),
   [THEME_ACTION_IDS.duplicate]: entryResult,
   [THEME_ACTION_IDS.apply]: z.strictObject({ applied, undoHandle: identifier }),
   [THEME_ACTION_IDS.undo]: restoredResult,

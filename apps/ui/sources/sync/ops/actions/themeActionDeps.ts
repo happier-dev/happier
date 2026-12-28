@@ -2,7 +2,7 @@ import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ThemeActionInput, ThemeActionRequest, ThemeCssCoverage, ThemeCssDetailedCoverage } from '@happier-dev/protocol/actions/themeActionFamily';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeLibrarySaveResult, type ThemeProfileMode, type ThemeReference, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 
 import { importThemeProfileFromJson, exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
 import type { ThemeProfileLibraryWithRead } from '@/theme/profiles/themeProfileLibrary';
@@ -161,23 +161,26 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                     return { applied: { mode: request.input.mode, ...(clientId ? { clientId } : {}) }, undoHandle: result.undo! };
                 }
                 case THEME_ACTION_IDS.save: {
-                    const { ref, useInMode } = request.input;
+                    const { ref, expectedRevision, useInMode } = request.input;
                     if (ref && ref.kind !== 'artifact') {
                         return { ok: false as const, errorCode: 'theme_immutable_source', error: 'theme_immutable_source' };
                     }
-                    // A save that names a theme changes that theme; it never creates one, also when this client had not opened it.
-                    if (ref && !await library.get(ref)) {
+                    if (expectedRevision && !ref) {
+                        return { ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
+                    }
+                    // Versioned saves resolve their target in the library. Legacy named saves can address a cold Artifact.
+                    if (ref && !expectedRevision && !await library.get(ref)) {
                         return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
                     }
                     const document = ref ? mergeThemeProfileDocumentEdit(request.input.document, { id: ref.id }) : request.input.document;
-                    const result = !ref && useInMode
+                    const result: ThemeLibrarySaveResult = !ref && useInMode
                         ? await library.keep({ document, mode: useInMode })
-                        : await library.save({ document });
+                        : await library.save({ document, ...(expectedRevision ? { expectedRevision } : {}) });
                     if (!result.entry) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
                     const undo = ref && useInMode
                         ? (await library.select({ reference: result.entry.reference, mode: useInMode })).undo
                         : result.undo;
-                    return { entry: result.entry, ...(undo ? { undoHandle: undo } : {}) };
+                    return { entry: result.entry, ...(result.revision ? { revision: result.revision } : {}), ...(undo ? { undoHandle: undo } : {}) };
                 }
                 case THEME_ACTION_IDS.undo:
                     await library.undo(request.input.undoHandle);

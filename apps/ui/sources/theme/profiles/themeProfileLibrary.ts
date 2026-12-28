@@ -1,5 +1,6 @@
-import { mergeThemeProfileDocumentEdit, type ThemeProfileDocument, type ThemeLibraryEntry, type ThemeProfileLibrary, type ThemeLibraryMutationResult, type ThemeProfileMode, type ThemeProfileSource, type ThemeReference, type ThemeUndoContext, type ThemeUndoHandle } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { mergeThemeProfileDocumentEdit, type ThemeProfileDocument, type ThemeLibraryEntry, type ThemeProfileLibrary, type ThemeLibraryMutationResult, type ThemeLibrarySaveResult, type ThemeProfileMode, type ThemeProfileSource, type ThemeReference, type ThemeUndoContext, type ThemeUndoHandle } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getBuiltInThemeLibraryEntries, getBuiltInThemeProfileDocument } from './builtInThemeProfiles';
@@ -14,7 +15,7 @@ export interface ThemeProfileArtifactAdapter {
     list(): readonly ThemeProfileArtifactSummary[];
     get(id: string): Promise<ThemeProfileArtifactRecord | null>;
     getSummary(id: string): Promise<ThemeProfileArtifactSummary | null>;
-    save(document: ThemeProfileDocument, expectedRevision?: number): Promise<Readonly<{ id: string; revision: number; headerVersion: number; document: ThemeProfileDocument; created?: boolean }>>;
+    save(document: ThemeProfileDocument, expectedRevision?: ArtifactRevisionV1): Promise<Readonly<{ id: string; revision: number; headerVersion: number; document: ThemeProfileDocument; created?: boolean }>>;
     delete(id: string, expectedRevision?: number): Promise<void>;
 }
 /** One current operation on this client, retained by the captured Account's Sync owner. */
@@ -50,6 +51,9 @@ export type ThemeProfileLibraryContext = Readonly<{
     undoState?: ThemeProfileUndoState;
     pluginProfiles?: Readonly<{ list(): readonly ThemeLibraryEntry[]; get(reference: Extract<ThemeReference, { kind: 'plugin' }>): Promise<ThemeProfileDocument | null> }>;
 }>;
+function artifactRevision(record: Pick<ThemeProfileArtifactRecord, 'revision' | 'headerVersion'>): ArtifactRevisionV1 {
+    return { headerVersion: record.headerVersion, bodyVersion: record.revision };
+}
 const unchanged = (entry: ThemeLibraryEntry | null = null): ThemeLibraryMutationResult => ({ entry, change: { changedIds: [], removedIds: [], selectionChangedModes: [] } });
 function assertYours(source: ThemeProfileSource): void {
     if (source.kind !== 'yours') throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_immutable_source', error: 'Duplicate this theme before editing' });
@@ -92,26 +96,29 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
         if (changed || preferenceChange) await context.writeSelection(mode, reference, preferenceChange?.applied);
         return { changed, undo: { mode, previousSelection, appliedSelection: reference, ...(preferenceChange ? { preferenceChange } : {}) } };
     };
-    const save = async (document: ThemeProfileDocument, operation: 'save' | 'keep' = 'save') => {
+    const save = async (document: ThemeProfileDocument, operation: 'save' | 'keep', expectedRevision?: ArtifactRevisionV1) => {
         assertYours(document.profile.source ?? { kind: 'yours' });
         const reference: ThemeReference = { kind: 'artifact', id: document.profile.id };
         const summary = find(reference);
         if (summary) assertYours(summary.source);
-        const current = summary ? await artifacts.get(document.profile.id) : null;
-        if (summary && !current) throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_not_found', error: 'Theme not found' });
-        if (current && sameContent(current.document, document)) return { result: unchanged(summary), createdRecord: undefined };
+        const isUpdate = summary !== null || expectedRevision !== undefined;
+        const current = isUpdate ? await artifacts.get(document.profile.id) : null;
+        if (isUpdate && !current) throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_not_found', error: 'Theme not found' });
+        if (current && !summary) assertYours(current.document.profile.source ?? { kind: 'yours' });
+        if (current && !expectedRevision && sameContent(current.document, document)) return { result: unchanged(summary), createdRecord: undefined };
         if (current && operation === 'keep') throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_already_saved',
             error: 'This theme is already saved with other content. Save the change with its ref, then apply it.' });
         const id = current || ArtifactCreateIdV1Schema.safeParse(document.profile.id).success ? document.profile.id : context.createId();
         const next = mergeThemeProfileDocumentEdit(document, { id, ...(current ? { updatedAt: new Date(context.now()).toISOString() } : {}) });
-        const written = await artifacts.save(next, current?.revision);
+        const written = await artifacts.save(next, expectedRevision ?? (current ? artifactRevision(current) : undefined));
         if (!current && operation === 'keep' && written.created === undefined) {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_content_unavailable', error: 'This server did not acknowledge whether the theme was created; open the saved theme before applying it' });
         }
         if (!current) assertAcknowledgedContent(next, written.document);
         const entry = projectThemeLibraryEntry(written.document);
-        const result: ThemeLibraryMutationResult = !current && written.created === false ? unchanged(entry)
-            : { entry, change: { changedIds: [written.id], removedIds: [], selectionChangedModes: [] } };
+        const result: ThemeLibrarySaveResult = !current && written.created === false ? unchanged(entry)
+            : { entry, change: { changedIds: [written.id], removedIds: [], selectionChangedModes: [] },
+                ...(expectedRevision ? { revision: artifactRevision(written) } : {}) };
         return { result, createdRecord: !current && written.created === true ? { id: written.id, revision: written.revision } : undefined };
     };
     const library: ThemeProfileLibraryWithRead = {
@@ -138,7 +145,7 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
             const summary = await artifacts.getSummary(reference.id);
             return summary ? { entry: summary.entry, ...(document ? { document } : {}) } : null;
         },
-        save: async ({ document }) => (await save(document)).result,
+        save: async ({ document, expectedRevision }) => (await save(document, 'save', expectedRevision)).result,
         keep: async ({ document, mode }) => {
             const saved = await save(document, 'keep');
             const reference: ThemeReference = { kind: 'artifact', id: saved.result.entry!.id };
@@ -238,7 +245,7 @@ export function createThemeProfileSourceAdapter(context: ThemeProfileLibraryCont
                 if (sameContent(current.document, comparable)) return unchanged(currentSummary!.entry);
                 next = mergeThemeProfileDocumentEdit(next, { updatedAt: new Date(context.now()).toISOString() });
             }
-            const result = await context.artifacts.save(next, current?.revision);
+            const result = await context.artifacts.save(next, current ? artifactRevision(current) : undefined);
             if (!current) assertAcknowledgedContent(next, result.document);
             const entry = projectThemeLibraryEntry(result.document);
             index().set(keyOf(source), { entry, revision: result.revision, headerVersion: result.headerVersion });

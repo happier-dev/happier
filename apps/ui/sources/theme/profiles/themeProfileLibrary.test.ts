@@ -31,7 +31,8 @@ function setup(acknowledgeCreation = true, initialPreference?: ThemePreference) 
         save: async (value, expectedRevision) => {
             writes++;
             const previous = records.get(value.profile.id);
-            if (previous && previous.revision !== expectedRevision) throw new Error('version_mismatch');
+            if (previous && (previous.revision !== expectedRevision?.bodyVersion
+                || previous.headerVersion !== expectedRevision.headerVersion)) throw new Error('version_mismatch');
             const row = { document: value, revision: (previous?.revision ?? 0) + 1, headerVersion: (previous?.headerVersion ?? 0) + 1 };
             records.set(value.profile.id, row);
             return { id: value.profile.id, revision: row.revision, headerVersion: row.headerVersion, document: row.document, ...(acknowledgeCreation ? { created: !previous } : {}) };

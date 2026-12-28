@@ -4,6 +4,7 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -140,7 +141,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         ? startFrom ? readThemePresetSourceReferenceId(startFrom) : selection[initialMode]
         : readThemePresetSourceReferenceId(profileId);
     const initialSource = React.useRef(reference);
-    const savedReference = React.useRef<ThemeReference | null>(null);
+    const saveTarget = React.useRef<{ reference: ThemeReference; revision?: ArtifactRevisionV1 } | null>(null);
     const sourceRead = useThemeProfileDocument(initialSource.current, presented);
     const sourceDocument = previewSource.snapshot?.document ?? sourceRead.document;
     const sourceProfile = sourceDocument?.profile ?? null;
@@ -171,6 +172,9 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         retainedDocument.current = sourceDocument;
         loadedPresetProfile.current = sourceProfile;
         if (!isNewProfile) {
+            if (initialSource.current?.kind === 'artifact') {
+                saveTarget.current = { reference: initialSource.current, revision: sourceRead.revision };
+            }
             setDraft(sourceProfile);
             if (sourceProfile && (sourceProfile.assetAppearance !== undefined || profileHasAnyColorOverrides(sourceProfile)))
                 setMode(resolveThemePresetSourcePreferredMode(sourceProfile));
@@ -189,7 +193,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         }
         setDraft(next);
         if (sourceDocument) setMode(resolveThemePresetSourcePreferredMode(sourceDocument.profile));
-    }, [presented, entries, initialMode, isNewProfile, previewRef, previewSource, sourceDocument, sourceProfile, sourceRead.state]);
+    }, [presented, entries, initialMode, isNewProfile, previewRef, previewSource, sourceDocument, sourceProfile, sourceRead.revision, sourceRead.state]);
     const draftDocument = React.useCallback((profile: ThemeProfileV1,
         removeKnownFields?: NonNullable<Parameters<typeof mergeThemeProfileDocumentEdit>[2]>['removeKnownFields']): ThemeProfileDocument => {
         const retained = retainedDocument.current;
@@ -327,10 +331,10 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             const css = codeEditorRef.current?.getValue() ?? draft.css;
             const profile = { ...draft, ...(css !== undefined ? { css } : {}), assetAppearance };
             const document = draftDocument(profile);
-            const reference = savedReference.current ?? (!isNewProfile ? initialSource.current : null);
+            const target = saveTarget.current;
             const saved = await editorActions.saveAndUse({ document, mode: assetAppearance,
-                ...(reference ? { reference } : {}) });
-            savedReference.current = saved.reference;
+                ...(target ? { reference: target.reference, expectedRevision: target.revision } : {}) });
+            saveTarget.current = { reference: saved.entry.reference, revision: saved.revision };
         } catch (error) {
             if (isActionApprovalDeclinedErrorCode(readActionErrorCodeV1(error))) return;
             alertActionFailure({ code: readActionErrorCodeV1(error), reason: resolveActionExecutionErrorMessage(error, t('common.requestFailed')) });
@@ -338,7 +342,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         }
         // From the list, not "back": an Ask-first review opened above this editor would otherwise land here again.
         router.dismissTo(themesListRoute);
-    }, [assetAppearance, draft, draftDocument, editorActions, isNewProfile, readonly, router, saveDisabled]);
+    }, [assetAppearance, draft, draftDocument, editorActions, readonly, router, saveDisabled]);
 
     const deactivate = React.useCallback(async () => {
         if (!draft) return;

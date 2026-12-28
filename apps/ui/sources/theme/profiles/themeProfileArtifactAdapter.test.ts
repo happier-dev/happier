@@ -87,12 +87,19 @@ describe('captured theme Artifact adapter', () => {
         expect(await agent.execute(THEME_ACTION_IDS.save, { ref: { kind: 'artifact', id: missing }, document: document(missing) },
             { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'theme_not_found' });
         expect(home.boundary.read(missing)).toBeNull();
+        const opened = await adapter().get(first);
+        if (!opened) throw new Error('Expected the opened theme');
         const originalDocument = document(first);
         for (const name of ['Changed name', first]) {
             store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
             expect(await agent.execute(THEME_ACTION_IDS.save, { ref, document: mergeThemeProfileDocumentEdit(originalDocument, { name }) },
                 { surface: 'ui' })).toMatchObject({ ok: true, result: { entry: { reference: ref, name } } });
         }
+        expect(await agent.execute(THEME_ACTION_IDS.save, { ref,
+            expectedRevision: { headerVersion: opened.headerVersion, bodyVersion: opened.revision },
+            document: mergeThemeProfileDocumentEdit(opened.document, { css: '.surface { color: green; }' }),
+        }, { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+        expect(JSON.parse(home.boundary.readPlainBody(first)!).css).toBe(originalDocument.profile.css);
         expect(home.requests.slice(saveReads).some(request => request.method === 'POST' && request.path === '/v1/artifacts')).toBe(false);
         store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
 

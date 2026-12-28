@@ -202,7 +202,7 @@ const setThemeProfiles = (state: ThemeProfilesLocalStateV1) => {
         const rawHeader = { v: 1, kind: THEME_ARTIFACT_KIND, title: entry.name, mode: entry.mode, themeSource: entry.source,
             compatibility: entry.compatibility, palette: projectThemeMiniaturePalette(profile) };
         const row: Extract<DecryptedArtifact, { isDecrypted: true }> = { id: profile.id, title: profile.name,
-            body: JSON.stringify(document.raw), rawHeader, headerVersion: 0, bodyVersion: 0, seq: 0,
+            body: JSON.stringify(document.raw), rawHeader, headerVersion: 1, bodyVersion: 1, seq: 0,
             createdAt: Date.parse(profile.createdAt), updatedAt: Date.parse(profile.updatedAt),
             isDecrypted: true, ownerAccountId: account.scope.accountId, access: 'owner', sourceServerId: account.scope.serverId };
         account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(row, account.scope.accountId));
@@ -1489,6 +1489,37 @@ describe('Theme profile editor', () => {
         expect(saved.profiles).toHaveLength(1);
         expect(saved.activeProfileIds).toEqual({ light: null, dark: saved.profiles[0]?.id });
         expect(saved.profiles[0]?.overrides.dark['background.canvas']).toBe('#193954');
+    });
+
+    it('keeps the newer CSS and active theme when an open CSS draft conflicts', async () => {
+        const profile = { ...baseProfile('ocean'), assetAppearance: 'dark' as const,
+            css: '[data-surface="composer"] { color: red; }' };
+        const latestCss = '[data-surface="composer"] { color: blue; }';
+        const draftCss = '[data-surface="composer"] { color: green; }';
+        setThemeProfiles({ profiles: [profile], activeProfileIds: { light: null, dark: 'premiumDark' } });
+        const screen = await renderEditorScreen(profile.id);
+        const view = () => screen.findAllByType(ThemeProfileEditorView)[0]!.props;
+        expect(view().css.value).toBe(profile.css);
+
+        const newer = parseThemeProfileDocument({ ...profile, css: latestCss });
+        if (!newer.ok) throw new Error(newer.error);
+        await act(async () => {
+            await getSyncSingleton().withThemeProfileLibrary(library => library.save({ document: newer.document }));
+            view().css.onChange(draftCss);
+        });
+        expect(getThemeProfiles().profiles[0]?.css).toBe(latestCss);
+        expect(view().css.value).toBe(draftCss);
+
+        await screen.pressByTestIdAsync('settings-theme-profile-save');
+        await vi.waitFor(() => expect(Boolean(shared.routerDismissTo.mock.calls.length || vi.mocked(Modal.alert).mock.calls.length)).toBe(true));
+        expect(getThemeProfiles().profiles[0]?.css).toBe(latestCss);
+        expect(getThemeProfiles().activeProfileIds.dark).toBe('premiumDark');
+        expect(shared.routerDismissTo).not.toHaveBeenCalled();
+        expect(view().css.value).toBe(draftCss);
+        const details = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+        expect(details).toBeDefined();
+        await act(async () => { details?.onPress?.(); });
+        expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('version_mismatch'));
     });
 
     it('previews a saved dark asset temporarily and switches the explicit mode when kept', async () => {

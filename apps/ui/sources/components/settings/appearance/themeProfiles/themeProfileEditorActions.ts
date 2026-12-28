@@ -1,4 +1,5 @@
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import type { ThemeProfileDocument, ThemeProfileMode, ThemeReference } from '@happier-dev/protocol/account/settings/themeProfiles';
 import type { ThemeUiActionExecute } from './useThemeActionExecution';
 
@@ -10,11 +11,13 @@ export function createThemeProfileEditorActions(execute: ThemeEditorExecute) {
         preview({ document, mode }: ThemeEditorDraft) {
             return execute(THEME_ACTION_IDS.tryOn, { document, mode, origin: { kind: 'editor' }, transition: 'none' });
         },
-        async saveAndUse({ document, mode, reference }: ThemeEditorDraft & Readonly<{ reference?: ThemeReference }>) {
-            const { entry } = await execute(THEME_ACTION_IDS.save, {
+        saveAndUse({ document, mode, reference, expectedRevision }: ThemeEditorDraft & Readonly<{
+            reference?: ThemeReference; expectedRevision?: ArtifactRevisionV1;
+        }>) {
+            return execute(THEME_ACTION_IDS.save, {
                 document, useInMode: mode, ...(reference ? { ref: reference } : {}),
+                ...(expectedRevision ? { expectedRevision } : {}),
             });
-            return entry;
         },
     };
 }
