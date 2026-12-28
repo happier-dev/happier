@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, ProviderBoundModelRefSchema, readBackendTargetRefV2, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import { RUN_CARRIED_PROVIDER_EFFORT_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -199,7 +200,11 @@ describe('Voice execution-run resume launch custody', () => {
             expect(seen.map((options) => options.teamCredentialModel)).toEqual([chatTeamCredentialModel, commitTeamCredentialModel]);
             expect(seen.map((options) => options.modelId)).toEqual(['chat-model', 'commit-model']);
             for (const options of seen) {
-                expect(options.sessionConfigOptionOverrides).toEqual(run.launch?.sessionConfigOptionOverrides);
+                expect(options.sessionConfigOptionOverrides).toEqual({
+                    v: 1,
+                    updatedAt: 1,
+                    overrides: { reasoning_effort: { updatedAt: RUN_CARRIED_PROVIDER_EFFORT_AT, value: 'high' } },
+                });
                 expect(options).toMatchObject({ secretReferenceOverlay: run.launch?.secretReferenceOverlay, start: { cwd: '/original-workspace', acpSessionModeId: 'plan', intent: 'voice_agent' } });
             }
         } finally { await voiceAgentManager.dispose(); }
