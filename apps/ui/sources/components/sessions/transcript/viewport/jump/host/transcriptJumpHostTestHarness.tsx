@@ -168,6 +168,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
     const getMessage = (id: string) => messages.current[id]
         ?? getStorage().getState().sessionMessages[currentSessionId.current]?.messagesById[id];
     const resolveSeq = (id: string) => getMessage(id)?.seq ?? null;
+    const renderedRows = ref<readonly ChatTranscriptListItem[]>([]);
     const windowFacts = ref<ReturnType<typeof useTranscriptJumpWindowFacts> | null>(null);
     const resolveTargetWindowItemSeq = (item: { id: string }) => {
         const row = rows.current.find(candidate => candidate.id === item.id);
@@ -199,6 +200,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
                 } : {}),
                 createWindowGapItem: (gap): ChatTranscriptListItem => ({ ...gap, kind: 'transcript-window-gap' }),
             });
+            renderedRows.current = projection.listData;
             return projection.indexMap.resolveRendererTargetForItemId(rows.current[index]!.id);
         },
         resolveWebScrollMetrics: () => metrics.current
@@ -255,6 +257,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
         const source = useSessionTranscriptSource();
         source.history.useState();
         const committedWindowFacts = useTranscriptJumpWindowFacts({
+            forkMessageMetadataById: deps.forkMessageMetadataById,
             getMessageById: getMessage,
             messagesById: deps.messagesById,
             sessionId: deps.sessionId,
@@ -292,6 +295,6 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
             return hook.rerender(next);
         } };
     }
-    return { base, props, render, useOwner, rows, messages, native, renderer, listRef, metrics, lifecycleHost,
+    return { base, props, render, useOwner, rows, renderedRows, messages, native, renderer, listRef, metrics, lifecycleHost,
         viewport, settledRoutes, bottomFollow, scrollPin, scheduler, currentSessionId, wantsPinned, isPinned };
 }

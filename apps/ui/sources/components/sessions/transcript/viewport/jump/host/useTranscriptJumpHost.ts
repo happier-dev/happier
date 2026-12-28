@@ -157,7 +157,7 @@ const TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO = 0.4;
  * not on this axis, and saying so here is what lets every other consumer — window slicing, gap
  * detection, loaded-range checks — treat a fork exactly like an ordinary transcript.
  */
-function isMessageOnSessionSeqAxis(
+export function isMessageOnSessionSeqAxis(
     messageId: string,
     sessionId: string,
     forkMessageMetadataById: TranscriptForkMessageMetadataById | null | undefined,
@@ -282,6 +282,7 @@ export type TranscriptJumpHostDeps = Readonly<{
     endExplicitJumpWriteBarrier(): void;
     executeViewportCommand(command: TranscriptViewportCommand): boolean;
     executeViewportCommandWithAnimation(command: TranscriptViewportCommand, animated: boolean): boolean;
+    forkMessageMetadataById?: TranscriptForkMessageMetadataById | null;
     forkedTranscriptEnabled: boolean;
     hasMoreOlderRef: MutableRef<boolean | null>;
     observeOlderLoadResult(result: TranscriptOlderPageLoadResult): void;
@@ -414,6 +415,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         endExplicitJumpWriteBarrier,
         executeViewportCommand,
         executeViewportCommandWithAnimation,
+        forkMessageMetadataById,
         forkedTranscriptEnabled,
         hasMoreOlderRef,
         observeOlderLoadResult,
@@ -523,6 +525,10 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         return storedMessage ? 'unknown' : null;
     }, [sessionId]);
 
+    const isOnSessionSeqAxis = React.useMemo(() => forkMessageMetadataById
+        ? (messageId: string) => isMessageOnSessionSeqAxis(messageId, sessionId, forkMessageMetadataById)
+        : undefined, [forkMessageMetadataById, sessionId]);
+
     const resolveJumpToSeqIndexFromLoadedItems = React.useCallback((
         targetSeq: number | null,
         routeMessageId?: string | null,
@@ -543,6 +549,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                     role,
                 },
                 items: itemsRef.current as readonly Record<string, unknown>[],
+                isOnSessionSeqAxis,
                 resolveSeqForMessageId: resolveSeqForMessageIdRef.current,
                 resolveRouteMessageIdForMessageId,
                 resolveTranscriptBlockIndexForMessageId,
@@ -555,12 +562,14 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         if (normalizedSeq === null) return null;
         return resolveTranscriptJumpSeqIndex({
             targetSeq: normalizedSeq,
+            isOnSessionSeqAxis,
             items: itemsRef.current,
             resolveSeqForMessageId: resolveSeqForMessageIdRef.current,
             hasMoreOlder: hasMoreOlderRef.current !== false,
         });
     }, [
         hasMoreOlderRef,
+        isOnSessionSeqAxis,
         itemsRef,
         resolveRoleForMessageId,
         resolveRouteMessageIdForMessageId,
@@ -576,6 +585,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     const resolveJumpTargetIndexFromRenderedWindow = React.useCallback((target: TranscriptJumpTarget): TranscriptJumpTargetIndexResult => {
         return resolveTranscriptJumpTargetIndex({
             target,
+            isOnSessionSeqAxis,
             items: canonicalWindowedItemsRef.current as readonly Record<string, unknown>[],
             resolveSeqForMessageId: resolveSeqForMessageIdRef.current,
             resolveRouteMessageIdForMessageId,
@@ -587,6 +597,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     }, [
         canonicalWindowedItemsRef,
         hasMoreOlderRef,
+        isOnSessionSeqAxis,
         resolveRoleForMessageId,
         resolveRouteMessageIdForMessageId,
         resolveSeqForMessageIdRef,

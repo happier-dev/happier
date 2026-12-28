@@ -559,6 +559,32 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
         await hook.unmount();
     });
 
+    it.each([true, false])('opens the parent sequence on its own segment (already rendered: %s)', async (loaded) => {
+        const ancestor = { ...row(500, 'ancestor'), messageId: 'message-ancestor' };
+        const parent = row(500, 'parent');
+        read = () => Response.json(transcriptJumpPage(500));
+        const harness = createTranscriptJumpHostTestHarness({ rows: loaded ? [ancestor, parent] : [ancestor] });
+        const fork = { forkMessageMetadataById: {
+            'message-ancestor': { originSessionId: 'ancestor', isReadOnlyContext: true },
+        } };
+        const route = { ...fork, forkedTranscriptEnabled: true, jumpToSeq: 500 };
+        const hook = await harness.render(route);
+        try {
+            if (!loaded) {
+                await vi.waitFor(() => expect(initialReads).toHaveLength(1));
+                expect(harness.native.indexWrites).toEqual([]);
+                harness.rows.current = [ancestor, parent];
+                await hook.rerender(harness.props(route));
+            }
+            await vi.waitFor(() => expect(harness.settledRoutes).toEqual(['s1']));
+            const landing = harness.native.indexWrites.at(-1);
+            expect(landing && harness.renderedRows.current[landing.index]?.id).toBe('parent');
+            expect(initialReads).toHaveLength(loaded ? 0 : 1);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('attests and scrolls the exact route row instead of a neighbor sharing its seq', async () => {
         const target = { kind: 'route-message-id' as const, routeMessageId: 'local:target', seqHint: 500 };
         const messages: Record<string, Message> = Object.fromEntries(['wrong', 'target'].map(id => [id, {

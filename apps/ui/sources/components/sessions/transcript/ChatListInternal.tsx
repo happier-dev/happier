@@ -1861,6 +1861,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         endExplicitJumpWriteBarrier,
         executeViewportCommand,
         executeViewportCommandWithAnimation,
+        forkMessageMetadataById: props.forkMessageMetadataById,
         forkedTranscriptEnabled: props.forkedTranscriptEnabled,
         hasMoreOlderRef,
         observeOlderLoadResult: olderPagination.observeLoadResult,

@@ -7,6 +7,7 @@ import type {
 export type TranscriptJumpTargetResolvableItem = Readonly<Record<string, unknown>>;
 
 type ResolvedAnchor = Readonly<{
+    messageId: string | null;
     index: number;
     seq: number | null;
     routeMessageId: string | null;
@@ -106,7 +107,7 @@ function pushAnchor(params: {
         ?? resolveMessageRole(params.messageId, params.resolveRoleForMessageId);
 
     if (seq == null && routeMessageId == null) return;
-    params.anchors.push({ index: params.index, seq, routeMessageId, transcriptBlockIndex, role });
+    params.anchors.push({ index: params.index, messageId: normalizeString(params.messageId), seq, routeMessageId, transcriptBlockIndex, role });
 }
 
 function collectAnchors(params: Readonly<{
@@ -234,6 +235,7 @@ function resolveBySeq(params: Readonly<{
     targetSeq: number;
     anchors: readonly ResolvedAnchor[];
     exactIsFound: boolean;
+    isOnSessionSeqAxis?: (messageId: string) => boolean;
     hasMoreOlder: boolean;
     hasMoreNewer: boolean;
 }>): TranscriptJumpTargetIndexResult {
@@ -243,6 +245,7 @@ function resolveBySeq(params: Readonly<{
 
     for (const anchor of params.anchors) {
         if (anchor.seq == null) continue;
+        if (anchor.messageId !== null && params.isOnSessionSeqAxis?.(anchor.messageId) === false) continue;
         if (anchor.seq === params.targetSeq) {
             exact = anchor;
             break;
@@ -332,6 +335,7 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
     resolveRouteMessageIdForMessageId?: (messageId: string) => string | null | undefined;
     resolveTranscriptBlockIndexForMessageId?: (messageId: string) => number | null | undefined;
     resolveRoleForMessageId?: (messageId: string) => TranscriptJumpTargetRole | null | undefined;
+    isOnSessionSeqAxis?: (messageId: string) => boolean;
     hasMoreOlder: boolean;
     hasMoreNewer: boolean;
 }>): TranscriptJumpTargetIndexResult {
@@ -363,6 +367,7 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
             targetSeq,
             anchors,
             exactIsFound: false,
+            isOnSessionSeqAxis: params.isOnSessionSeqAxis,
             hasMoreOlder: params.hasMoreOlder,
             hasMoreNewer: params.hasMoreNewer,
         });
@@ -376,6 +381,7 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
         targetSeq,
         anchors,
         exactIsFound: params.target.kind === 'seq',
+        isOnSessionSeqAxis: params.isOnSessionSeqAxis,
         hasMoreOlder: params.hasMoreOlder,
         hasMoreNewer: params.hasMoreNewer,
     });
@@ -385,11 +391,13 @@ export function resolveTranscriptJumpSeqIndex(params: Readonly<{
     targetSeq: number;
     items: readonly TranscriptJumpTargetResolvableItem[];
     resolveSeqForMessageId: (messageId: string) => number | null | undefined;
+    isOnSessionSeqAxis?: (messageId: string) => boolean;
     hasMoreOlder: boolean;
 }>): number | null {
     const result = resolveTranscriptJumpTargetIndex({
         target: { kind: 'seq', seq: params.targetSeq },
         items: params.items,
+        isOnSessionSeqAxis: params.isOnSessionSeqAxis,
         resolveSeqForMessageId: params.resolveSeqForMessageId,
         hasMoreOlder: params.hasMoreOlder,
         hasMoreNewer: false,
