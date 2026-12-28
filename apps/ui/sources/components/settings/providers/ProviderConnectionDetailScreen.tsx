@@ -337,7 +337,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             declaration: usageDeclaration, machineId, grants: query.catalog,
             secretBindings: readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, connection.connectionId) })
         : null;
-    const accountProbe = machineId === null && addressedScope !== null && connection?.probeCapability === 'catalog';
     const pickerVisibility = useProviderModelPickerVisibility(connection ? props.connectionId : null,
         storedConnection && pickerSourceKind ? {
             kind: pickerSourceKind,
@@ -378,18 +377,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     React.useEffect(() => {
         if (!connectedAccountScopeMatchesTarget) discardManagedPurposeDraft();
     }, [connectedAccountScopeMatchesTarget, discardManagedPurposeDraft]);
-    const probeObservationIdentity = connection?.probeObservationIdentity ?? null;
-    // A null identity cannot establish semantic equivalence. Treat the connection
-    // snapshot as an opaque fail-closed sentinel instead of reconstructing daemon facts.
-    const legacyProbeSnapshot = probeObservationIdentity === null ? connection : null;
-    const probeScope = React.useMemo(() => ({
-        machineId,
-        connectionId: props.connectionId,
-        probeObservationIdentity,
-        legacyProbeSnapshot,
-    }), [legacyProbeSnapshot, machineId, probeObservationIdentity, props.connectionId]);
-    const activeProbeScopeRef = React.useRef(probeScope);
-    activeProbeScopeRef.current = probeScope;
     const localCandidate = query.data?.discoveryCandidates.find((candidate) =>
         candidate.machineId === machineId
         && candidate.connection.status === 'matched'
@@ -438,57 +425,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         if (!selectedMachineId) return;
         await setMachineEnabled(selectedMachineId, true);
     }, [selectedMachineId, setMachineEnabled]);
-
-    React.useEffect(() => {
-        invalidateProbe();
-        return () => {
-            probeGenerationRef.current += 1;
-            pendingProbe.current?.abort();
-            pendingProbe.current = null;
-        };
-    }, [focused, invalidateProbe, probeScope, serverId]);
-
-    // A gateway is tested where its saved placement runs it (its hub machine), not on the page's inspection
-    // machine; every other connection is tested on the selected machine.
-    const runProbe = React.useCallback(async (placement?: Readonly<{ machineId: string; refresh: () => Promise<unknown> }>) => {
-        // Re-resolve immediately before the probe: the rendered target may have
-        // moved to another machine or server profile since this row rendered.
-        const target = accountProbe && !placement ? null : resolveCurrentTarget();
-        if (!focused || (!accountProbe && (!target || target.machineId !== machineId))) return;
-        const probeMachineId = placement?.machineId ?? target?.machineId;
-        const refreshPlacement = placement && placement.machineId !== machineId ? placement.refresh : null;
-        const generation = ++probeGenerationRef.current;
-        pendingProbe.current?.abort();
-        const controller = new AbortController();
-        pendingProbe.current = controller;
-        const requestScope = probeScope;
-        setProbeState('probing');
-        setProbeError(null);
-        try {
-            const result = await probeProviderConnection({
-                ...(probeMachineId ? { machineId: probeMachineId } : { scope: 'account' as const }),
-                serverId: target?.serverId ?? serverId,
-                connectionId: props.connectionId,
-            }, { signal: controller.signal });
-            if (probeGenerationRef.current !== generation || activeProbeScopeRef.current !== requestScope) return;
-            if (result.status === 'error') {
-                setProbeState('idle');
-                setProbeError(result.error);
-            } else {
-                setProbeState(result.status === 'success' ? 'success' : 'notSupported');
-            }
-            if (probeMachineId) await Promise.all([query.refresh(), refreshPlacement?.()]);
-        } catch (caught) {
-            if (probeGenerationRef.current !== generation || activeProbeScopeRef.current !== requestScope) return;
-            setProbeState('idle');
-            setProbeError(providerErrorFromRpcFailure(caught, {
-                connectionId: props.connectionId,
-                machineId: probeMachineId,
-            }));
-        } finally {
-            if (pendingProbe.current === controller) pendingProbe.current = null;
-        }
-    }, [accountProbe, focused, machineId, probeProviderConnection, probeScope, props.connectionId, query.refresh, resolveCurrentTarget, serverId]);
 
     // One Saved Secret writer for every declared slot: the inference key and a usage source's billing key.
     const bindSecret = React.useCallback((scope: 'account' | 'machine', targetMachineId: string | null, credentialSlotId = 'apiKey') => {
@@ -948,6 +884,79 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         ? gatewayRuntimeQuery.data?.connections.find(row => row.connectionId === props.connectionId) ?? null
         : null;
     const gatewayRuntime = gatewayRuntimeConnection?.runtime.gateway;
+    const gatewayOff = gateway !== null && connection != null && !isProviderGatewayOn({
+        accountEnabled: connection.grants.accountEnabled,
+        enabledMachineCount: connection.grants.enabledMachineIds.length,
+    });
+    const isGateway = gateway !== null;
+    const probeConnection = isGateway ? gatewayRuntimeConnection : connection;
+    const probeCapability = (probeConnection ?? connection)?.probeCapability ?? 'none';
+    const gatewayProbeMachineId = isGateway && !gatewayOff && probeCapability !== 'none'
+        && gatewayHubOnline && selectedTargetServerMatchesActiveAccount ? gatewayHubMachineId : null;
+    const accountProbe = !isGateway && machineId === null && addressedScope !== null && connection?.probeCapability === 'catalog';
+    const probeScopeMachineId = isGateway ? gatewayProbeMachineId : machineId;
+    const probeObservationIdentity = probeConnection?.probeObservationIdentity ?? null;
+    // A null identity cannot establish semantic equivalence. Treat the connection
+    // snapshot as an opaque fail-closed sentinel instead of reconstructing daemon facts.
+    const legacyProbeSnapshot = probeObservationIdentity === null ? probeConnection : null;
+    const probeScope = React.useMemo(() => ({
+        machineId: probeScopeMachineId,
+        connectionId: props.connectionId,
+        probeObservationIdentity,
+        legacyProbeSnapshot,
+    }), [legacyProbeSnapshot, probeObservationIdentity, probeScopeMachineId, props.connectionId]);
+    const activeProbeScopeRef = React.useRef(probeScope);
+    activeProbeScopeRef.current = probeScope;
+
+    React.useEffect(() => {
+        invalidateProbe();
+        return () => {
+            probeGenerationRef.current += 1;
+            pendingProbe.current?.abort();
+            pendingProbe.current = null;
+        };
+    }, [focused, invalidateProbe, probeScope, serverId]);
+
+    const refreshProbeTarget = isGateway ? gatewayRuntimeQuery.refresh : query.refresh;
+    const runProbe = React.useCallback(async () => {
+        if (!focused || (isGateway && !gatewayProbeMachineId)) return;
+        // An ordinary Machine probe still re-resolves its inspected target before dispatch.
+        const target = isGateway || accountProbe ? null : resolveCurrentTarget();
+        if (!isGateway && !accountProbe && (!target || target.machineId !== machineId)) return;
+        const probeMachineId = gatewayProbeMachineId ?? target?.machineId;
+        const generation = ++probeGenerationRef.current;
+        pendingProbe.current?.abort();
+        const controller = new AbortController();
+        pendingProbe.current = controller;
+        const requestScope = probeScope;
+        setProbeState('probing');
+        setProbeError(null);
+        try {
+            const result = await probeProviderConnection({
+                ...(probeMachineId ? { machineId: probeMachineId } : { scope: 'account' as const }),
+                serverId: target?.serverId ?? serverId,
+                connectionId: props.connectionId,
+            }, { signal: controller.signal });
+            if (probeGenerationRef.current !== generation || activeProbeScopeRef.current !== requestScope) return;
+            if (result.status === 'error') {
+                setProbeState('idle');
+                setProbeError(result.error);
+            } else {
+                setProbeState(result.status === 'success' ? 'success' : 'notSupported');
+            }
+            if (probeMachineId) await refreshProbeTarget();
+        } catch (caught) {
+            if (probeGenerationRef.current !== generation || activeProbeScopeRef.current !== requestScope) return;
+            setProbeState('idle');
+            setProbeError(providerErrorFromRpcFailure(caught, {
+                connectionId: props.connectionId,
+                machineId: probeMachineId,
+            }));
+        } finally {
+            if (pendingProbe.current === controller) pendingProbe.current = null;
+        }
+    }, [accountProbe, focused, gatewayProbeMachineId, isGateway, machineId, probeProviderConnection, probeScope, props.connectionId, refreshProbeTarget, resolveCurrentTarget, serverId]);
+
     const connectGatewayService = React.useCallback((serviceKey: string) => {
         const service = parseQualifiedPluginContributionKey(serviceKey) ?? undefined;
         fireAndForget(presentConnectSheet({ scope: addressedScope, service, intent: 'link' }), {
@@ -1049,10 +1058,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const accountGrantStaleShownAtControl = accountGrantStale && displayFailure !== null
         && displayFailure.error !== mutation.error && presentProviderError(displayFailure.error).scope === 'account'
         && (connection?.scope === 'account' || connection?.grants.accountState !== 'absent');
-    const gatewayOff = gateway !== null && connection != null && !isProviderGatewayOn({
-        accountEnabled: connection.grants.accountEnabled,
-        enabledMachineCount: connection.grants.enabledMachineIds.length,
-    });
     const displayError = accountGrantStaleShownAtControl
         || (gateway !== null && !connection?.grants.accountEnabled && displayFailure?.error.code === 'provider_not_enabled_on_machine')
         ? null : displayFailure?.error ?? null;
@@ -1194,7 +1199,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             failed: check.failed,
         }
         : null;
-    const probeDetail = connection.probeCapability === 'none'
+    const probeDetail = probeCapability === 'none'
         ? t('settingsProviders.detail.testOnFirstSession')
         : visibleProbeError
             ? t(probeErrorPresentation.descriptionKey)
@@ -1204,7 +1209,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const probeFailed = Boolean(visibleProbeError)
         || ((probeState === 'idle' || probeState === 'success') && lastCheck?.failed === true);
     // A gateway's last check is read on its hub machine; another machine's observation is not its result.
-    const gatewayProbeDetail = gateway && connectionEnabled && connection.probeCapability !== 'none' && probeState !== 'probing'
+    const gatewayProbeDetail = gateway && connectionEnabled && probeCapability !== 'none' && probeState !== 'probing'
         ? probeDetail : null;
     const apiKeyActionsDisabled = !selectedTargetServerMatchesActiveAccount;
     const selectedMachineName = selectedMachineId
@@ -1449,7 +1454,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     <ProviderHeaderActions>
                         {/* A gateway has no per-machine section, so its Test sits in the header and runs where the
                             gateway runs (lab crProv/gw). */}
-                        {gateway && connection.probeCapability !== 'none' ? (
+                        {gateway && probeCapability !== 'none' ? (
                             <RoundButton
                                 testID="provider-connection-test"
                                 size="small"
@@ -1457,10 +1462,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                 title={t('settingsProvidersCollection.test')}
                                 accessibilityLabel={t('settingsProviders.detail.testConnection')}
                                 loading={probeState === 'probing'}
-                                disabled={!connectionEnabled || (!accountProbe
-                                    && (gatewayUnavailableMachineName !== null || !selectedTargetServerMatchesActiveAccount))}
-                                onPress={() => void runProbe(accountProbe ? undefined
-                                    : { machineId: gatewayHubMachineId ?? machineId!, refresh: gatewayHubQuery.refresh })}
+                                disabled={!gatewayProbeMachineId}
+                                onPress={() => void runProbe()}
                             />
                         ) : null}
                         {/* Share is a header action, as on an account or a pool (lab crDetail). */}

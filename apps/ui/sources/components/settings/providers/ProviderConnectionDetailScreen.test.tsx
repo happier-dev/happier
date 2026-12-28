@@ -883,6 +883,72 @@ describe('ProviderConnectionDetailScreen', () => {
         }
     });
 
+    it.each([
+        { offline: 'machine-a', hubOnline: true },
+        { offline: 'machine-b', hubOnline: false },
+    ])('follows saved gateway placement for Test when $offline is offline', async ({ offline, hubOnline }) => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'machine', machineId: 'machine-b' },
+            revision: 3, createdAt: 1, updatedAt: 1 });
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        expect(await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        })(parseProviderActionRequestV1('providers.connections.enabled.set', {
+            action: 'setEnabled', connectionId: saved.id, scope: 'account', enabled: true,
+        }), {})).toMatchObject({ ok: true });
+        await account.restore({
+            accountId: `account-gateway-test-${offline}`, catalog, waivedActions: ['providers.probe'],
+            machines: machines.map(machine => machine.id === offline
+                ? { ...machine, presenceProtocolVersion: 1 as const, active: false, activeAt: 1 }
+                : machine),
+        });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+        const view = createProviderConnectionViewFixture({
+            connectionId: saved.id,
+            contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
+            revision: saved.revision,
+            displayName: saved.displayName,
+            displayNameMode: saved.displayNameMode,
+            role: saved.role,
+            deployment: { kind: 'managedLocal', targetMachineId: 'machine-b', effects: null },
+            gatewayPlacement: saved.gatewayPlacement,
+            probeCapability: 'availability',
+            probeObservationIdentity: ProviderProbeObservationIdentityV1Schema.parse('probe-observation:v1:gateway-test'),
+            grants: { accountEnabled: true, accountState: 'valid' },
+            runtime: { health: 'not_checked', checkedAt: null },
+        });
+        state.connection = view;
+
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        const testButton = () => findComposite(screen, 'provider-connection-test', 'disabled');
+        const probes = () => providerHarness.state.requests
+            .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_PROBE)
+            .map(request => request.machineId);
+        if (hubOnline) {
+            await waitForHomeGovernance(() => expect(testButton()?.props.disabled).toBe(false));
+            probeProviderConnection.mockImplementationOnce(async () => {
+                state.connection = { ...view, runtime: { ...view.runtime, health: 'available', checkedAt: 2 } };
+                return { status: 'success', models: [], requestFingerprint: 'probe-request:v1:detail' };
+            });
+            await pressAndFlush(findTestRow(screen));
+            expect(probes()).toEqual(['machine-b']);
+            await waitForHomeGovernance(() => expect(screen.getTextContent())
+                .toContain('connectedServicesCollection.checkedAt'));
+        } else {
+            await waitForHomeGovernance(() => expect(findComposite(screen, 'provider-gateway-offline', 'title')?.props.title)
+                .toBe('settingsProvidersCollection.gateway.offlineTitle(machine=Linux box)'));
+            expect(testButton()?.props.disabled).toBe(true);
+            expect(probes()).toEqual([]);
+        }
+    });
+
     it.each(['account', 'machine'] as const)('restores only the %s gateway grant when all grants are off', async scope => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
