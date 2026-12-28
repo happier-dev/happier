@@ -48,6 +48,10 @@ import { NewBotDraftFace } from '@/components/sessions/bots/NewBotDraftHeader';
 import { Switch } from '@/components/ui/forms/Switch';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
+import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -72,6 +76,46 @@ afterEach(async () => {
     unregisterCommands?.(); unregisterCommands = undefined; commandReader = null;
     await home?.dispose(); home = undefined;
 });
+
+function createCopyPetFixture() {
+    const bytes = Uint8Array.of(1, 2, 3);
+    const pkg = buildAccountPetCreateRequestV1({
+        manifest: { id: 'capy', displayName: 'Capy', description: 'A companion', spritesheetPath: 'spritesheet.webp', spriteVersionNumber: 1 },
+        mediaType: 'image/webp', spritesheetBytes: bytes, origin: { kind: 'manualImport' },
+    });
+    const heldPet: AccountPetLibraryEntryV1 = {
+        accountPetId: 'my-capy', manifest: pkg.manifest, origin: pkg.origin, packageFormat: 'codex-compatible-atlas-v1',
+        spritesheetAssetRef: { assetId: 'my-sheet', mediaType: pkg.spritesheet.mediaType, digest: pkg.spritesheet.digest, sizeBytes: bytes.length },
+        digest: computeAccountPetPackageDigestV1(pkg.manifest, bytes), sizeBytes: bytes.length, createdAt: 1, updatedAt: 1,
+    };
+    return { bytes, pkg, heldPet };
+}
+
+const petSyncFeatures = (enabled: boolean) => createRootLayoutFeaturesResponse({
+    features: { pets: { companion: { enabled: true }, sync: { enabled } } },
+});
+
+async function selectOtherPetHome(label: string, selectedSync: boolean,
+    credentials: Awaited<ReturnType<typeof TokenStorage.getCredentialsForServerUrl>>) {
+    if (!credentials) throw new Error('Missing fixture credentials');
+    const selected = await upsertServerProfileOnly({ serverUrl: `https://selected-for-pet-${label}.test` });
+    const restoreCredentials = await TokenStorage.setCredentialsForServerUrlWithRollback(selected.serverUrl, { serverId: selected.id }, credentials);
+    const removeOverlay = pushRuntimeFetchOverlay(next => async (input, init) => {
+        const url = new URL(String(input));
+        return url.origin === selected.serverUrl && (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated')
+            ? Response.json(petSyncFeatures(selectedSync)) : next(input, init);
+    });
+    const selection: { previous?: Parameters<Parameters<typeof updateEffectiveHomeViewState>[0]>[0] } = {};
+    await updateEffectiveHomeViewState(current => {
+        selection.previous = current;
+        return { ...current, activeTargetKind: 'server', activeTargetId: selected.id };
+    }, { scope: 'device' });
+    onTestFinished(async () => {
+        if (selection.previous) await updateEffectiveHomeViewState(() => selection.previous!, { scope: 'device' });
+        removeOverlay();
+        await restoreCredentials?.rollback();
+    });
+}
 
 function PublishRecipientCommands() {
     commandReader = useOptionalCurrentUiContextReader();
@@ -287,11 +331,13 @@ describe('recipient template page', () => {
         expect(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })?.localSupplement.launchUserAttemptId).toBeUndefined();
         await reopened.unmount();
     });
-    it('shares the mounted setup selections between visible controls and Agent read and patch', async () => {
+    it.each([true, false])('uses the mounted setup and starts the Copy with pet sync %s', async copySync => {
+        const { pkg, heldPet } = createCopyPetFixture();
+        const serverUrl = `https://template-setup-draft-${copySync}.test`;
         let sessionBirthRequests = 0;
         let bornMetadata: unknown;
         const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
-        await adoptHomeProfile({ descriptor: { serverUrl: 'https://template-setup-draft.test',
+        await adoptHomeProfile({ descriptor: { serverUrl: serverUrl,
             homeServerIdentityId: 'srv_template_setup', displayName: 'Setup' }, source: 'manual', suggestedName: 'Setup' });
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
         const machine = { ...createPlainMachineRowFixture({ id: 'selected-machine', accountId: 'artifact-account' }),
@@ -302,14 +348,17 @@ describe('recipient template page', () => {
         // Copying a template saves its Preset through the Account's rows before the Session starts.
         const presets: ProfileRowV1[] = [];
         const presetGuard = () => presets.length || 'absent';
-        const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } },
+        const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true },
+            pets: { companion: { enabled: true }, sync: { enabled: copySync } } },
             capabilities: { serverIdentity: { serverIdentityId: 'srv_template_setup' } } });
-        home = await createPlainArtifactHomeFixture('https://template-setup-draft.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true,
             serverFeatures: features,
             handleRequest: async (path, init) => {
                 if (path === '/v1/features/authenticated') return Response.json(features);
                 if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                 if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+                if (path === '/v1/account/pets') return init?.method === 'POST'
+                    ? Response.json({ ok: true, pet: heldPet }) : Response.json({ ok: true, pets: [] });
                 if (path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (path === '/v1/machines') return Response.json([machineRow(init)]);
                 if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
@@ -341,8 +390,11 @@ describe('recipient template page', () => {
                 return Response.json(refusal.payload, { status: refusal.statusCode });
             } });
         storage.setState({ isSessionDraftsReady: true });
+        storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'pets.companion': true, 'pets.sync': true } });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice', face: { seed: 'template-face', body: 'tall' } }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice', face: { seed: 'template-face', body: 'tall' } },
+                pet: { name: 'Capy', source: { kind: 'package', package: pkg } },
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
           workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
                 memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [{
@@ -361,6 +413,7 @@ describe('recipient template page', () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 });
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+        await selectOtherPetHome(`setup-${copySync}`, !copySync, credentials);
         const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
         const authority = captureActiveServerAccountScopeLifetime();
         const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
@@ -404,6 +457,9 @@ describe('recipient template page', () => {
         expect(await invokeRead()).toMatchObject({ ok: true, result: { value: { selections: {
             mcpServers: [{ key: 'search', selection: { action: 'skip' } }],
         } } } });
+        const petSwitch = () => screen.root.find(node => node.type === Switch && node.props.testID === 'bot-template-copy-pet-switch');
+        await vi.waitFor(() => expect(petSwitch().props).toMatchObject({ value: copySync, disabled: !copySync }));
+        if (copySync) await act(async () => { petSwitch().props.onValueChange(false); });
         expect(screen.findByType(NewBotDraftFace).props.face).toMatchObject({ seed: 'template-face', body: 'tall' });
         onTestFinished(withPopoverWebGlobals());
         await screen.pressByTestIdAsync('new-bot-draft-face-button');
@@ -424,6 +480,7 @@ describe('recipient template page', () => {
             directory: { kind: 'managed' as const }, agentTarget: { kind: 'agent' as const,
                 identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, permissionMode: 'default' as const, title: 'My Garden',
             identity: withNewBotDraftFaceSeed(draft.initialSessionFacts, draftId) };
+        if (copySync) await act(async () => { petSwitch().props.onValueChange(true); });
         let result: unknown;
         await act(async () => {
             result = await host.executeSpawnAction!(creation, { surface: 'ui', authority: 'present_user',
@@ -431,7 +488,9 @@ describe('recipient template page', () => {
         });
         expect(sessionBirthRequests, JSON.stringify(result)).toBe(1);
         expect(bornMetadata).toMatchObject({ bot: { kind: 'bot' } });
-        expect(bornMetadata).toHaveProperty('botFace', { seed: draftId });
+        expect(bornMetadata).toHaveProperty('botFace', { seed: draftId, ...(copySync
+            ? { pet: { kind: 'accountPet', accountPetId: heldPet.accountPetId, displayName: heldPet.manifest.displayName } } : {}) });
+        expect(home.requests.some(request => request.path === '/v1/account/pets' && request.method === 'POST')).toBe(copySync);
         // The ordinary Session HTTP refusal is this fixture's stopping point.
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, error: 'credential_scope_denied',
             failureCause: { httpStatus: 403 } });
@@ -501,19 +560,15 @@ describe('recipient template page', () => {
         await screen.unmount();
     });
 
-    it.each(['registry', 'package'] as const)('offers a %s pet in Copy and leaves it out when deselected', async kind => {
-        const bytes = Uint8Array.of(1, 2, 3);
-        const pkg = buildAccountPetCreateRequestV1({
-            manifest: { id: 'capy', displayName: 'Capy', description: 'A companion', spritesheetPath: 'spritesheet.webp', spriteVersionNumber: 1 },
-            mediaType: 'image/webp', spritesheetBytes: bytes, origin: { kind: 'manualImport' },
-        });
-        const heldPet: AccountPetLibraryEntryV1 = {
-            accountPetId: 'my-capy', manifest: pkg.manifest, origin: pkg.origin, packageFormat: 'codex-compatible-atlas-v1',
-            spritesheetAssetRef: { assetId: 'my-sheet', mediaType: pkg.spritesheet.mediaType, digest: pkg.spritesheet.digest, sizeBytes: bytes.length },
-            digest: computeAccountPetPackageDigestV1(pkg.manifest, bytes), sizeBytes: bytes.length, createdAt: 1, updatedAt: 1,
-        };
-        const petFeatures = createRootLayoutFeaturesResponse({ features: { pets: { companion: { enabled: true }, sync: { enabled: true } } } });
-        home = await createPlainArtifactHomeFixture('https://template-recipient-pet.test', { currentAccount: true, serverFeatures: petFeatures,
+    it.each([
+        { kind: 'registry', copySync: true, selectedSync: false },
+        { kind: 'package', copySync: true, selectedSync: false },
+        { kind: 'package', copySync: true, selectedSync: true },
+        { kind: 'package', copySync: false, selectedSync: true },
+    ] as const)('uses the Copy Home for $kind pets (Copy sync=$copySync, selected sync=$selectedSync)', async ({ kind, copySync, selectedSync }) => {
+        const { bytes, pkg, heldPet } = createCopyPetFixture();
+        const petFeatures = petSyncFeatures(copySync);
+        home = await createPlainArtifactHomeFixture(`https://template-recipient-pet-${kind}-${copySync}-${selectedSync}.test`, { currentAccount: true, serverFeatures: petFeatures,
             handleRequest: async path => {
                 if (path === '/v1/features/authenticated') return Response.json(petFeatures);
                 if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
@@ -537,22 +592,43 @@ describe('recipient template page', () => {
             header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 });
+
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><BotTemplateRecipientScreen source={{ kind: 'artifact', serverId: home.home.id,
-            artifactId: 'pet-template' }} serverId={home.home.id} /></InjectedAuthProvider>);
+        await selectOtherPetHome(`${kind}-${copySync}-${selectedSync}`, selectedSync, credentials);
+        let selectedFeatureState: string | undefined;
+        function SelectedHomeSyncProbe() {
+            selectedFeatureState = useFeatureDecision('pets.sync')?.state;
+            return null;
+        }
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <SelectedHomeSyncProbe />
+            <BotTemplateRecipientScreen source={{ kind: 'artifact', serverId: home.home.id,
+                artifactId: 'pet-template' }} serverId={home.home.id} />
+        </InjectedAuthProvider>);
+        await vi.waitFor(() => expect(selectedFeatureState).toBe(selectedSync ? 'enabled' : 'disabled'));
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
         await screen.pressByTestIdAsync('bot-template-make-own');
-        await vi.waitFor(() => expect(screen.findByTestId('bot-template-copy-pet')).not.toBeNull());
-        expect(screen.getTextContent()).toContain('petShare.copyRow');
+        await vi.waitFor(() => expect(screen.findByTestId('bot-template-copy')).not.toBeNull());
         const petSwitch = () => screen.root.find(node => node.type === Switch && node.props.testID === 'bot-template-copy-pet-switch');
+        if (!copySync) {
+            expect(screen.findByType(NewBotDraftFace)).toBeTruthy();
+            expect(petSwitch().props).toMatchObject({ value: false, disabled: true });
+            await screen.unmount();
+            return;
+        }
+        expect(screen.getTextContent()).toContain('petShare.copyRow');
         // Selected by default: the copy wears the pet, so "Your copy" shows it rather than the face chooser.
-        expect(petSwitch().props.value).toBe(true);
+        await vi.waitFor(() => expect(petSwitch().props).toMatchObject({ value: true, disabled: false }));
         expect(screen.findByTestId('bot-template-copy-pet-face')).not.toBeNull();
         if (kind === 'package') {
             await vi.waitFor(() => {
-                expect(home?.requests.some(request => request.path === '/v1/account/pets/my-capy/spritesheet')).toBe(true);
                 const face = screen.findAllByType(BotFacePet).find(node => node.props.testID === 'bot-template-copy-pet-face');
-                expect(face?.props.spritesheetSource).toBe('data:image/webp;base64,AQID');
+                expect(face?.props.spritesheetSource).toEqual(selectedSync
+                    ? 'data:image/webp;base64,AQID'
+                    : { uri: 'data:image/webp;base64,AQID' });
+                if (selectedSync) {
+                    expect(home?.requests.some(request => request.path === '/v1/account/pets/my-capy/spritesheet')).toBe(true);
+                }
             });
         }
         expect(screen.root.findAllByType(NewBotDraftFace)).toHaveLength(0);

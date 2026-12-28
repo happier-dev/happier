@@ -29,7 +29,7 @@ import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { Switch } from '@/components/ui/forms/Switch';
 import { PortablePetFace } from '@/components/sessions/bots/face/PortablePetFace';
 import { Modal } from '@/modal';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { storage, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplatePreview } from './BotTemplatePreview';
@@ -50,6 +50,8 @@ type CopyProps = Readonly<{
     notice: React.ReactNode;
 }>;
 
+const COPY_PET_FEATURES = ['pets.companion', 'pets.sync'] as const;
+
 export default function BotTemplateCopyForm(props: CopyProps) {
     const { execution, preview, setParams, onVersionChanged } = props;
     const setup = React.useRef<BotTemplateSetupSelectionsV1>(EMPTY_BOT_TEMPLATE_SETUP);
@@ -61,7 +63,9 @@ export default function BotTemplateCopyForm(props: CopyProps) {
     const releaseKey = JSON.stringify([preview.source, preview.release.version, preview.revision]);
     React.useLayoutEffect(() => { setup.current = EMPTY_BOT_TEMPLATE_SETUP; }, [releaseKey]);
     // A pet joins the library only where pets and their sync are on; elsewhere the copy keeps its own face, asked for nothing.
-    const petsAvailable = usePetsAvailable();
+    const petDecisions = useFeatureDecisions(COPY_PET_FEATURES, { scopeKind: 'spawn', serverId });
+    const petsAvailable = Boolean(serverId) && petDecisions['pets.companion']?.state === 'enabled'
+        && petDecisions['pets.sync']?.state === 'enabled';
     const executeSpawnAction = React.useCallback<SessionSpawnNewActionExecutor>(async (creation, context) => {
         const draft = JSON.stringify([serverId, accountId, draftId, releaseKey, creation.title]);
         if (savedSetup.current?.draft !== draft) { savedSetup.current = null; setSetupSaved(false); }
@@ -108,12 +112,12 @@ export default function BotTemplateCopyForm(props: CopyProps) {
     const addresses = React.useMemo(() => [{ kind: 'newSession' as const, draftId }], [draftId]);
     return <NewSessionEmbeddedHostProvider host={host}>
         <SessionDraftHydrationBoundary lifetime={execution.binding} addresses={addresses}>
-            <CopyControls key={releaseKey} {...props} draftId={draftId} setup={setup} setupSaved={setupSaved} />
+            <CopyControls key={releaseKey} {...props} draftId={draftId} setup={setup} setupSaved={setupSaved} petsAvailable={petsAvailable} />
         </SessionDraftHydrationBoundary>
     </NewSessionEmbeddedHostProvider>;
 }
 
-function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: React.RefObject<BotTemplateSetupSelectionsV1>; setupSaved: boolean }>) {
+function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: React.RefObject<BotTemplateSetupSelectionsV1>; setupSaved: boolean; petsAvailable: boolean }>) {
     const model = useNewSessionScreenModel({ draftId: props.draftId });
     const machineId = model.variant === 'simple' ? model.simpleProps.selectedMachineId ?? null : null;
     const serverId = (model.variant === 'simple' ? model.simpleProps.targetServerId : null) ?? props.execution.binding?.scope.serverId;
@@ -137,7 +141,7 @@ function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: Reac
         },
     });
     const readiness = getBotTemplateSetupReadiness(props.preview.release.content.needs, setup);
-    const petsAvailable = usePetsAvailable();
+    const { petsAvailable } = props;
     // A Bot draft is the ordinary simple composer, including when the Account prefers the wizard.
     if (model.variant !== 'simple' || !model.botCreation || !serverId) return null;
     return <NewSessionLaunchSurface temporaryComputerLaunch={model.temporaryComputerLaunch} presentation="embedded">
@@ -183,12 +187,6 @@ function CopySummary({ botCreation, software }: Readonly<{ botCreation: NewSessi
 }
 
 const EMPTY_FACE: SessionBotFaceV1 = Object.freeze({});
-
-function usePetsAvailable(): boolean {
-    const companion = useFeatureEnabled('pets.companion');
-    const sync = useFeatureEnabled('pets.sync');
-    return companion && sync;
-}
 
 /**
  * "Your copy" (lab r2 install-setup): the face and name the new Bot is born with, both the person's to change. A template
