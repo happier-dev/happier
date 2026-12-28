@@ -301,6 +301,7 @@
     "color": "^5.0.0",
     "css-tree": "3.2.1",
     "diff": "^8.0.2",
+    "entities": "9.0.0",
     "expo": "58.1.2",
     "expo-alternate-app-icons": "11.0.0",
     "expo-application": "~58.1.2",

@@ -25,6 +25,8 @@ import {
     type MarkdownInlineReferences,
 } from '../markdownInlineReferences';
 import { useEnrichedMarkdownRuntimeStatus } from './preloadEnrichedMarkdownRuntime';
+import { hasMarkdownEntity } from '../markdownEntities';
+import { prepareEnrichedMarkdownEntities } from './prepareEnrichedMarkdownEntities';
 import { resolveEnrichedMarkdownFlavor } from './resolveEnrichedMarkdownFlavor';
 import { useEnrichedMarkdownStyle, type EnrichedMarkdownStyleBundle } from './useEnrichedMarkdownStyle';
 import { isAssistantMarkdownProfile, type MarkdownRenderingProfile } from '../rendering/MarkdownRenderingProfile';
@@ -261,8 +263,12 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
         preset: props.streamingRevealPreset,
     });
     const sanitized = React.useMemo(
-        () => sanitizeEnrichedMarkdownWithInlineReferences(props.markdown, inlineReferences, { workspaceFileLinks }),
-        [inlineReferences, props.markdown, workspaceFileLinks],
+        () => {
+            const sanitized = sanitizeEnrichedMarkdownWithInlineReferences(props.markdown, inlineReferences, { workspaceFileLinks });
+            if (!hasMarkdownEntity(sanitized.markdown)) return sanitized;
+            return { ...sanitized, markdown: prepareEnrichedMarkdownEntities(sanitized.markdown, props.agentTexMath) };
+        },
+        [inlineReferences, props.markdown, props.agentTexMath, workspaceFileLinks],
     );
     const sanitizedMarkdown = sanitized.markdown;
     const referenceScope = React.useId();

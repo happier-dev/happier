@@ -1,3 +1,4 @@
+import { prepareEnrichedMarkdownEntities } from '../enriched/prepareEnrichedMarkdownEntities';
 import { enrichedMarkdownPackageFileUrl } from '@/dev/testkit/harness/enrichedMarkdownPackage';
 import { describe, expect, it } from 'vitest';
 import { projectMarkdownFindSpans, projectMarkdownFindText } from './markdownFindProjection';
@@ -49,12 +50,24 @@ describe('projectMarkdownFindText', () => {
             .toEqual([...source.matchAll(/spruce/g)].map(({ index }) => index));
     });
 
-    it('matches actual enriched escape and omitted-entity behavior, but preserves inline code literally', () => {
-        const markdown = '\\* &amp; &#x1F600; `&amp; \\*`';
+    it('decodes entities and maps every decoded code unit to its complete source spelling', () => {
+        const markdown = '\\* &amp; &#x1F600; &NotEqualTilde; &foo; \\&lt; \u0060&amp; \\*\u0060';
         const result = projectMarkdownFindText(markdown);
-        expect(result.text).toBe('*   &amp; \\*');
-        expect(result.sourceOffsets.slice(0, 4)).toEqual([1, 2, 8, 18]);
-        expect(result.sourceEnds.slice(0, 4)).toEqual([2, 3, 9, 19]);
+        expect(result.text).toBe('* & 😀 ≂̸ &foo; &lt; &amp; \\*');
+        for (const [source, display] of [['&amp;', '&'], ['&#x1F600;', '😀'], ['&NotEqualTilde;', '≂̸']] as const) {
+            const start = markdown.indexOf(source);
+            const index = result.text.indexOf(display);
+            expect(result.sourceOffsets.slice(index, index + display.length)).toEqual(Array(display.length).fill(start));
+            expect(result.sourceEnds.slice(index, index + display.length)).toEqual(Array(display.length).fill(start + source.length));
+        }
+    });
+
+    it('maps entities in formatted table cells without decoding code cells', () => {
+        const markdown = '| Item | Code |\n| --- | --- |\n| **a&#124;b** | \u0060&#124;\u0060 |';
+        const projection = projectMarkdownFindText(markdown);
+        expect(projection.text).toBe('Item\nCode\na|b\n&#124;');
+        const index = projection.text.indexOf('|');
+        expect(markdown.slice(projection.sourceOffsets[index], projection.sourceEnds[index])).toBe('&#124;');
     });
 
     it('uses special block display text rather than fence syntax, language, or option tags', () => {
@@ -117,6 +130,10 @@ describe('projectMarkdownFindText', () => {
             'Read [undefined] and [guide][missing].',
             '**bold *nested***',
             '\\* &amp; &#x1F600; `&amp;`',
+            '&lt;div&gt; &#xA9; &CounterClockwiseContourIntegral; &foo;',
+            '&amp;lt; &#42;x&#42; &#95;under&#95;',
+            '&#35; heading\n&#45; item',
+            '<i title="&quot;">&nbsp; &amp;</i>',
             '[shown][ref]\n\n[ref]: https://hidden',
             '<i>visible</i>',
             '# heading ###',
@@ -126,9 +143,30 @@ describe('projectMarkdownFindText', () => {
             'a  \nb',
             'a\n  b',
         ]) {
-            const ast: unknown = await runtime.parseMarkdown(source);
+            const ast: unknown = await runtime.parseMarkdown(prepareEnrichedMarkdownEntities(source, false));
+            if (source.includes('&#x1F600;')) expect(readText(ast)).toBe('* & 😀 &amp;');
+            if (source.includes('&#42;')) {
+                expect(readText(ast)).toBe('&lt; *x* _under_');
+                expect(ast).toMatchObject({ children: [{ type: 'Paragraph', children: [{ type: 'Text' }] }] });
+            }
             expect(projectMarkdownFindText(source).text).toBe(readText(ast));
         }
+
+        const linkAndMath = '[&copy;](https://example.test/?a=1&amp;b=2 "A &amp; B") $x&amp;y$ &amp; \\(z&amp;w\\)';
+        const prepared = prepareEnrichedMarkdownEntities(linkAndMath, true);
+        expect(prepared).toContain('(https://example.test/?a=1&amp;b=2 "A &amp; B")');
+        const ast: unknown = await runtime.parseMarkdown(prepared, { latexMath: true, texMathBackslashDelimiters: true });
+        expect(ast).toMatchObject({ children: [{ type: 'Paragraph', children: [
+            { type: 'Link', attributes: { url: 'https://example.test/?a=1&amp;b=2' }, children: [{ type: 'Text', content: '©' }] },
+            { type: 'Text', content: ' ' },
+            { type: 'LatexMathInline', children: [{ type: 'Text', content: 'x&amp;y' }] },
+            { type: 'Text', content: ' & ' },
+            { type: 'LatexMathInline', children: [{ type: 'Text', content: 'z&amp;w' }] },
+        ] }] });
+        const lineSource = 'a&#10;# b';
+        const lineBreak: unknown = await runtime.parseMarkdown(prepareEnrichedMarkdownEntities(lineSource, false));
+        expect(projectMarkdownFindText(lineSource).text).toBe('a\n# b');
+        expect(lineBreak).toMatchObject({ children: [{ type: 'Paragraph', children: [{ type: 'Text', content: 'a\u2028# b' }] }] });
     });
 
     it('finds cells on rows with a trailing pipe or with no edge pipes', () => {

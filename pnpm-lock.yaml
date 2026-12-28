@@ -2104,6 +2104,9 @@ importers:
       diff:
         specifier: ^8.0.2
         version: 8.0.2
+      entities:
+        specifier: 9.0.0
+        version: 9.0.0
       expo:
         specifier: 58.1.2
         version: 58.1.2(patch_hash=519cbbf62a93248634cb010cbd997bfee4d4da10898d4d0000a95cfd20f72a12)(cfcb0618a1ec8e19ab3734c15d54c8dd)

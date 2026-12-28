@@ -1,4 +1,5 @@
 import type { MarkdownSpan } from './markdownTypes';
+import { applyMarkdownEntityEdits, hasMarkdownEntity, readMarkdownEntityEdits, type MarkdownEntityEdit } from './markdownEntities';
 import {
     indexClosingMarkdownDelimiters,
     extractMarkdownLinkDestination,
@@ -90,7 +91,7 @@ export function readMarkdownWebAutoLinkAt(source: string, start: number): { text
     return text && start + text.length > prefixEnd ? { text, url: webAutoLinkHref(text) } : null;
 }
 
-type EmitSpan = (span: MarkdownSpan, sourceStart: number) => void;
+export type EmitSpan = (span: MarkdownSpan, sourceStart: number, entityEdits?: readonly MarkdownEntityEdit[]) => void;
 
 function emitAutoLink(full: string, sourceStart: number, styles: MarkdownSpan['styles'], emit: EmitSpan): void {
     const text = trimAutoLinkText(full, markdownLinkTrailingPunctuation);
@@ -279,9 +280,18 @@ export function parseMarkdownSpans(
     policy: MarkdownLinkPolicy = portableMarkdownLinkPolicy,
 ): MarkdownSpan[] {
     const spans: MarkdownSpan[] = [];
+    const edits = hasMarkdownEntity(markdown) ? readMarkdownEntityEdits(markdown) : [];
+    let nextEdit = 0;
     emitInlineSpans(markdown, 0, header, options, policy, (span, sourceStart) => {
-        spans.push(span);
-        onSpanSource?.(span, sourceStart);
+        const firstEdit = nextEdit;
+        const sourceEnd = sourceStart + span.text.length;
+        while (edits[nextEdit] && edits[nextEdit]!.end <= sourceEnd) nextEdit++;
+        const spanEdits = firstEdit === nextEdit || span.styles.includes('code') ? undefined
+            : edits.slice(firstEdit, nextEdit).filter(edit => edit.start >= sourceStart
+                && edit.text !== markdown.slice(edit.start, edit.end));
+        const display = spanEdits?.length ? { ...span, text: applyMarkdownEntityEdits(span.text, spanEdits, undefined, sourceStart) } : span;
+        spans.push(display);
+        onSpanSource?.(display, sourceStart, spanEdits);
     });
     return spans;
 }
