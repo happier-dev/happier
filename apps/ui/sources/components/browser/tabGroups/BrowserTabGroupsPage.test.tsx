@@ -37,12 +37,12 @@ vi.mock('react-native', async () => {
 const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: () => route.params }).module;
+    return createExpoRouterMock({ params: () => route.params, router: { push: navigation.push } }).module;
 });
-const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined) }));
+const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined), push: vi.fn<(href: unknown) => void>() }));
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
 // The daemon's live stream is the network boundary: the page only reads its picture and its events.
-type StreamInput = { browserSessionId: string; enabled?: boolean; interactionEnabled?: boolean; onBrowserEvent?: (event: unknown) => void };
+type StreamInput = { browserSessionId: string; enabled?: boolean; view?: { viewId: string } | null; interactionEnabled?: boolean; onBrowserEvent?: (event: unknown) => void };
 const stream = vi.hoisted(() => ({ byGroup: new Map<string, StreamInput>() }));
 const machineRequest = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
@@ -52,10 +52,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => ({
     useBrowserStreamedSurfaceRuntime: (input: StreamInput) => {
         stream.byGroup.set(input.browserSessionId, input);
-        return { machineName: null, playerState: { lastFrameUrl: `data:image/png;base64,${input.browserSessionId}` } };
+        const id = input.browserSessionId === 'shared-group' ? input.view?.viewId : input.browserSessionId;
+        return { machineName: null, playerState: { lastFrameUrl: id ? `data:image/png;base64,${id}` : null } };
     },
 }));
-afterEach(() => { stream.byGroup.clear(); navigation.navigateToSession.mockClear(); modal.alert.mockClear(); });
+afterEach(() => { stream.byGroup.clear(); navigation.navigateToSession.mockClear(); navigation.push.mockClear(); modal.alert.mockClear(); });
 beforeEach(() => {
     machineRequest.mockReset().mockImplementation(({ signal }: { signal: AbortSignal }) => new Promise(resolve => {
         signal.addEventListener('abort', () => resolve(null), { once: true });
@@ -300,6 +301,34 @@ describe('BrowserTabGroupsPage', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('never draws the managed page for a personal group and follows a live personal tab after handback', async () => {
+        const groupId = 'shared-group';
+        const { screen } = await renderPage([connected([{ ...auth, browserSessionId: groupId }])]);
+        const event = async (value: unknown) => act(async () => { stream.byGroup.get(groupId)!.onBrowserEvent!(value); });
+        const opened = (adapterKind: 'chromiumSidecar' | 'userBrowserExtension', id: string) => ({
+            kind: 'viewOpened', eventId: `open-${id}`, occurredAt: 1, browserSessionId: groupId,
+            viewId: id, platform: 'web', adapterKind, engineKind: 'streamedSurface',
+            target: { kind: 'externalUrl', targetId: id, url: 'https://example.test/' },
+            adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind, supportedTargetKinds: ['externalUrl'],
+                supportedRenderEngines: ['streamedSurface'] }),
+        });
+        const ended = (viewId: string) => ({ kind: 'adapterUnavailable', eventId: `end-${viewId}`, occurredAt: 2,
+            browserSessionId: groupId, viewId, reasonCode: 'user_revoked' });
+        const picture = () => screen.findByTestId(`browser-tab-group-picture:${groupId}`)?.props.source.uri;
+        try {
+            await event(opened('chromiumSidecar', 'managed'));
+            await event(ended('personal'));
+            expect(picture()).toBeUndefined();
+            await event(opened('userBrowserExtension', 'personal'));
+            expect(picture()).toBe('data:image/png;base64,personal');
+            await event(opened('userBrowserExtension', 'second-tab'));
+            await event(ended('personal'));
+            expect(picture()).toBe('data:image/png;base64,second-tab');
+            await event(ended('second-tab'));
+            expect(picture()).toBe('data:image/png;base64,second-tab');
+        } finally { await screen.unmount(); }
+    });
+
     it('shows every tab group of the Machine with its live page and opens the one pressed', async () => {
         const { screen } = await renderPage([connected([{ ...auth, lastStep: { kind: 'click', target: 'Sign in', at: Date.now() } }, billing])]);
         expect(screen.getTextContent()).toContain('Auth refactor 3 tabs · Clicking “Sign in”');
@@ -311,6 +340,32 @@ describe('BrowserTabGroupsPage', () => {
         await screen.pressByTestIdAsync('browser-tab-group:session_billing');
         expect(navigation.navigateToSession).toHaveBeenCalledWith('session_billing', { serverId: 'home_1' });
         await screen.unmount();
+    });
+
+    it('takes each live card to its own browser view when two groups belong to one Session', async () => {
+        const secondGroup = { ...billing, sessionId: auth.sessionId };
+        const { screen } = await renderPage([connected([auth, secondGroup])]);
+        try {
+            for (const [group, viewId] of [[auth, 'personal-auth'], [secondGroup, 'personal-billing']] as const) {
+                await act(async () => { stream.byGroup.get(group.browserSessionId)!.onBrowserEvent!({
+                    kind: 'viewOpened', eventId: viewId, occurredAt: 1, browserSessionId: group.browserSessionId,
+                    viewId, platform: 'web', adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface',
+                    target: { kind: 'externalUrl', targetId: viewId, url: 'https://app.test/' },
+                    adapterCapabilities: buildBrowserAdapterCapabilities({
+                        adapterKind: 'userBrowserExtension', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+                    }),
+                }); });
+                await screen.pressByTestIdAsync(`browser-tab-group:${group.browserSessionId}`);
+                const href = navigation.push.mock.lastCall?.[0];
+                expect(href).toBeTypeOf('string');
+                const destination = new URL(String(href), 'https://happier.test');
+                expect(destination.pathname).toBe('/session/' + auth.sessionId);
+                expect(destination.searchParams.get('serverId')).toBe('home_1');
+                expect(destination.searchParams.get('mobileSurface') ?? destination.searchParams.get('right')).toBe('browser');
+                expect(destination.searchParams.get('browserSessionId')).toBe(group.browserSessionId);
+                expect(destination.searchParams.get('browserViewId')).toBe(viewId);
+            }
+        } finally { await screen.unmount(); }
     });
 
     it('does not carry the previous Machine’s groups across a Session handoff', async () => {

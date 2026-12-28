@@ -5,13 +5,16 @@ import * as React from 'react';
 import type { View } from 'react-native';
 
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { buildSessionDestinationRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
+import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { useBrowserStreamedSurfaceRuntime } from '@/components/browser/streamed/useBrowserStreamedSurfaceRuntime';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
-import { selectActiveBrowserView } from '@/sync/domains/browser/shell';
+import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import { t } from '@/text';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
@@ -19,6 +22,8 @@ import { BrowserTabGroupsView, TabGroupCardView } from './BrowserTabGroupsView';
 import { useBrowserBridgeStatus, type BrowserBridgeActionExecutor } from './useBrowserBridgeStatus';
 
 const EMPTY_GROUPS: readonly BrowserBridgeTabGroupSummaryV1[] = [];
+
+type BrowserTabGroupView = Readonly<{ browserSessionId: string; viewId: string }>;
 
 type BrowserTabGroupsSource = Readonly<{
     serverId: string | null;
@@ -54,6 +59,14 @@ export function BrowserTabGroupsBody(props: BrowserTabGroupsSource & Readonly<{
         enabled: presented && viewed,
         machineId: props.machineId, serverId: props.serverId, sessionId: props.sessionId, executeAction: props.executeAction,
     });
+    const { push } = useRouter();
+    const { cockpitEnabled } = useMobileWorkspaceExperienceState();
+    const openLiveView = React.useCallback((sessionId: string, view: BrowserTabGroupView) => {
+        push(buildSessionDestinationRouteHref({
+            sessionId, serverId: props.serverId, cockpitEnabled, surface: 'browser', rightTabId: 'browser',
+            query: { browserSessionId: view.browserSessionId, browserViewId: view.viewId },
+        }) as Href);
+    }, [cockpitEnabled, props.serverId, push]);
     const connected = presentation.kind === 'connected';
     const groups = lastConnected?.groups ?? EMPTY_GROUPS;
     const seenAtMs = connected ? null : lastConnected?.atMs ?? null;
@@ -61,7 +74,7 @@ export function BrowserTabGroupsBody(props: BrowserTabGroupsSource & Readonly<{
     return <BrowserTabGroupsView bridge={bridge} automationAvailable={automationAvailable} presentation={presentation} machineName={props.machineName} groups={groups}
         underPageHead={props.underPageHead}
         renderGroup={group => <TabGroupCard group={group} serverId={props.serverId} machineId={props.machineId}
-            seenAtMs={seenAtMs} viewed={viewed} />} />;
+            seenAtMs={seenAtMs} viewed={viewed} openLiveView={openLiveView} />} />;
 }
 
 type TabGroupPageInput = Readonly<{
@@ -70,15 +83,28 @@ type TabGroupPageInput = Readonly<{
 
 /** The group's page as the daemon streams it, watched without taking part: no input, no controls. */
 function useTabGroupPage(input: TabGroupPageInput) {
-    const [state, setState] = React.useState(createBrowserControlState);
+    const [preview, setPreview] = React.useState(() => ({ control: createBrowserControlState(), viewId: null as string | null }));
     const onBrowserEvent = React.useCallback((event: BrowserEventV1) => {
-        setState(current => applyBrowserControlEvent(current, event));
-    }, []);
-    return useBrowserStreamedSurfaceRuntime({
-        view: selectActiveBrowserView(state, input.browserSessionId),
+        if (event.browserSessionId !== input.browserSessionId || (event.kind === 'viewOpened' && event.adapterKind !== 'userBrowserExtension')) return;
+        setPreview(current => {
+            const control = applyBrowserControlEvent(current.control, event);
+            if (control === current.control) return current;
+            const previous = current.viewId ? control.viewsById[current.viewId] : undefined;
+            const live = previous && readChromeTabEnd(previous) === null ? previous
+                : Object.values(control.viewsById).find(view => readChromeTabEnd(view) === null);
+            return { control, viewId: live?.viewId ?? previous?.viewId ?? null };
+        });
+    }, [input.browserSessionId]);
+    const view = preview.viewId ? preview.control.viewsById[preview.viewId] ?? null : null;
+    const runtime = useBrowserStreamedSurfaceRuntime({
+        view,
         browserSessionId: input.browserSessionId, machineId: input.machineId, serverId: input.serverId,
         interactionEnabled: false, enabled: input.enabled, onBrowserEvent,
-    })?.playerState ?? null;
+    });
+    return {
+        pictureUrl: runtime?.playerState?.lastFrameUrl ?? null,
+        liveView: view && readChromeTabEnd(view) === null ? view : null,
+    };
 }
 
 const TabGroupCard = React.memo(function TabGroupCard(props: Readonly<{
@@ -87,6 +113,7 @@ const TabGroupCard = React.memo(function TabGroupCard(props: Readonly<{
     machineId: string | null;
     seenAtMs: number | null;
     viewed: boolean;
+    openLiveView: (sessionId: string, view: BrowserTabGroupView) => void;
 }>) {
     const { browserSessionId, sessionId } = props.group;
     const { serverId } = props;
@@ -95,8 +122,13 @@ const TabGroupCard = React.memo(function TabGroupCard(props: Readonly<{
     const presented = useLayoutPresentationActive();
     const node = React.useRef<View>(null);
     const { near, measure } = useMeasuredNearViewport(tracker, node, presented, browserSessionId);
-    const page = useTabGroupPage({ browserSessionId, serverId, machineId: props.machineId, enabled: near && presented && props.viewed });
-    const open = React.useCallback(() => { if (sessionId) void navigateToSession(sessionId, { serverId }); }, [navigateToSession, serverId, sessionId]);
-    return <TabGroupCardView group={props.group} seenAtMs={props.seenAtMs} pictureUrl={page?.lastFrameUrl ?? null}
+    const { pictureUrl, liveView } = useTabGroupPage({ browserSessionId, serverId, machineId: props.machineId, enabled: near && presented && props.viewed });
+    const { openLiveView, seenAtMs } = props;
+    const open = React.useCallback(() => {
+        if (!sessionId) return;
+        if (seenAtMs === null && liveView) openLiveView(sessionId, liveView);
+        else void navigateToSession(sessionId, { serverId });
+    }, [liveView, navigateToSession, openLiveView, seenAtMs, serverId, sessionId]);
+    return <TabGroupCardView group={props.group} seenAtMs={seenAtMs} pictureUrl={pictureUrl}
         cardRef={node} onLayout={measure} onOpen={sessionId ? open : undefined} />;
 });

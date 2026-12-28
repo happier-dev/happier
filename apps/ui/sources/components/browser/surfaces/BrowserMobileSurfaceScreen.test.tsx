@@ -31,6 +31,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSes
     usePreferredServerIdForSession: ({ serverId }: { serverId?: string | null }) => serverId ?? home.serverId,
 }));
 
+const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ params: () => route.params }).module;
+});
+
 const home = vi.hoisted(() => ({ serverId: '' }));
 const paneStub = vi.hoisted(() => ({ current: null as AppPaneScopeApi | null }));
 const sessionRuntimeState = vi.hoisted(() => {
@@ -150,6 +156,20 @@ function paneWithBrowserView(): AppPaneScopeApi {
 }
 
 describe('BrowserMobileSurfaceScreen (scoped workspace)', () => {
+    it('opens the browser view requested by the Session destination', async () => {
+        paneStub.current = paneWithBrowserView();
+        route.params = { id: 'session_1', browserSessionId: 'group_2', browserViewId: 'personal_2' };
+        const screen = await renderScreen(<BrowserMobileSurfaceScreen sessionId="session_1" scopeId="session:session_1:mobile-browser" />);
+        try {
+            expect(paneStub.current.openDetailsTab).toHaveBeenCalledWith(expect.objectContaining({
+                resource: expect.objectContaining({ browserSessionId: 'group_2', viewId: 'personal_2' }),
+            }), { present: false });
+        } finally {
+            route.params = {};
+            await screen.unmount();
+        }
+    });
+
     it('mounts the details-workspace engine and activates a browser-view tab', async () => {
         paneStub.current = paneWithBrowserView();
 
