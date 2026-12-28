@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { admitAgentIsolationLaunchForHost, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import type { ScmCommandInput, ScmCommandRunner, ScmExecResult } from './runtime';
+import { logger } from '@/ui/logger';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -299,6 +300,10 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
         }
         return result;
     } finally {
-        await removeHappierTempDirAsync(directory);
+        try {
+            await removeHappierTempDirAsync(directory);
+        } catch {
+            logger.warnLocalFile('[SCM] Git push scratch cleanup failed');
+        }
     }
 }
