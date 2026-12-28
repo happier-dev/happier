@@ -494,6 +494,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const { homes, unmountedStates } = React.useMemo(() => normalizeHomes(input.homes), [input.homes]);
     const readableHomes = React.useMemo(() => homes.filter((home) => !home.deferRead), [homes]);
     const homeServerIds = React.useMemo(() => homes.map((home) => home.serverId), [homes]);
+    useSessionListAgentTargetDemand(homeServerIds, input.enabled && input.agentTargetDemand === true);
     const queriesByServerId = React.useMemo(() => new Map(homes.map(home => [home.serverId, home.query])), [homes]);
     const supportByServerId = useSessionListQueryHomeSupportByServerId(homeServerIds, input.enabled, queriesByServerId);
     // Discovery can refuse before an Account binding can create a page controller.
@@ -919,7 +920,6 @@ export function useSessionListQuerySourceState(input: SessionListQueryInput & Re
         })), [input.rowPredicate, layer.coverageComplete, layer.homes, layer.statesByServerId]);
     // Project filtering cannot certify unknown Bot metadata in a different Project as complete.
     const selectedCoverageComplete = useSessionListRowsByServerId(input.rowPredicate ? homeServerIds : NO_SERVER_IDS, selectCoverage);
-    useSessionListAgentTargetDemand(homeServerIds, input.enabled && input.agentTargetDemand === true);
     // Names only (machine displays): resource publications keep the list rows.
     const machineDisplaysByServerId = useMachineDisplaysByServerId(homeServerIds);
     const layoutV1 = useSetting('sessionListLayoutV1');

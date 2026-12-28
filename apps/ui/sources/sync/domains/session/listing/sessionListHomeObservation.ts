@@ -55,6 +55,13 @@ export function resolveOrdinarySessionListCoverage(input: Readonly<{
         : 'incomplete';
 }
 
+export function isExactSessionListQueryApplied(
+    state: Pick<SessionListQueryHomeState, 'appliedSourceKind' | 'appliedQueryKey'> | null | undefined,
+    queryKey: string,
+): boolean {
+    return state?.appliedSourceKind === 'query' && state.appliedQueryKey === queryKey;
+}
+
 export type SessionListObservationCacheByServerId = Readonly<Record<string, Readonly<{
     listObservation?: SessionListHomeObservation | null;
 }> | null | undefined>>;

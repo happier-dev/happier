@@ -25,7 +25,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { compileSessionListRowLocalFilter, compileWorkflowRunSessionListFilter, resolveWorkflowRunHomeCoverage } from '@/sync/domains/session/listing/sessionListWorkFilter';
-import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkflowRunRows } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionOrganizationProjections, useSessionListRowsByServerId, useWorkflowRunRows } from '@/sync/domains/state/storage';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -53,7 +53,7 @@ import {
 } from './boardCards';
 import { NO_UNDETERMINED_BOARD_MEMBERSHIP, createBoardMembershipProjection, type BoardFilterRunRead, type BoardMembership, type BoardMembershipSources, type BoardUndeterminedMembership } from './boardMembership';
 import { fromStoredSessionListFilter } from '@/components/sessions/shell/search/storedSessionListFilter';
-import { isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
+import { isExactSessionListQueryApplied, isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { createBoardSessionSourceProjection, readBoardMachineSourceState, readBoardPagedEntitySourceState, shouldLoadNextBoardEntityPage } from './boardEntityBinding';
 import { useBoardTaskItems } from './useBoardTaskItems';
 import { useBoardMembershipState } from './useBoardMembershipState';
@@ -406,7 +406,11 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         // The Board evaluates its row predicate over every Session of the exhaustive corpus.
         }).map(home => ({ ...home, readMode: 'complete' as const, hydration: 'required' as const }));
     }, [filter, homes.mountedServerIds, includesSessions, projectRefs]);
-    const states = useSessionListQueryHomeStates({ enabled: includesSessions, homes: queryHomes });
+    const agentTargetDemand = Boolean(filter?.agents && (filter.agents.include.length || filter.agents.exclude.length));
+    const states = useSessionListQueryHomeStates({ enabled: includesSessions, homes: queryHomes, agentTargetDemand });
+    const sectionHomeIds = React.useMemo(() => filter?.sections?.exclude.length || filter?.sections?.include.length
+        ? queryHomes.map(home => home.serverId) : NO_IDS, [filter?.sections, queryHomes]);
+    const organization = useSessionOrganizationProjections(sectionHomeIds);
     // The query owner completes each traversal before applying a queued refresh. A
     // consumer continuation effect would let ordinary Home wakes starve later pages.
     const viewerBindings = useServerCredentialAccountScopeBindings(includesSessions || includesRuns ? filter.homeServerIds : NO_IDS);
@@ -449,10 +453,15 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         combined?: Readonly<{ sources: readonly FilterSourceAnswer[]; answer: FilterSourceAnswer }>;
     }>(() => ({ sessions: new Map() }), [board.id, selectionKey, homes.activeServerId, credentialScopeKey]);
     const predicateContext = React.useMemo(() => ({
-        sessions: new Map(queryHomes.map(home => [home.serverId, compileSessionListRowLocalFilter(filter!, home.serverId)])),
+        sessions: new Map(queryHomes.map(home => {
+            const local = compileSessionListRowLocalFilter(filter!, home.serverId);
+            const queried = home.query.folderIds === undefined ? local
+                : compileSessionListRowLocalFilter(filter!, home.serverId, home.query.folderIds);
+            return [home.serverId, { local, queried, assignments: organization[home.serverId]?.folderAssignmentsBySessionId }];
+        })),
         runs: filter ? compileWorkflowRunSessionListFilter(filter) : null,
         sessionProjectKeyResolver: createSessionProjectKeyResolverV1(workspaceRefs, workspaceRefResolutionContextV1()),
-    }), [sourceMembership, queryHomes, workspaceRefs, filterDeadline.revision, projectReaderAnswered]);
+    }), [sourceMembership, queryHomes, workspaceRefs, filterDeadline.revision, projectReaderAnswered, organization]);
     const selectAnswered = React.useMemo(() => (sessionRows: Parameters<typeof readSessionListRowsForServerId>[0]) => {
         // The delta is only an incremental hint; a missed revision performs a full read.
         const sessionDelta = includesSessions ? getStorage().getState().sessionListRenderableDelta : undefined;
@@ -487,13 +496,17 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
                 && (!readsProjects || workspaceRefs !== undefined || projectReaderAnswered);
             if (ready) {
                 const binding = viewerBindings.get(resolveServerProfileScopeIdForIdentifier(home.serverId) || home.serverId);
+                const { local, queried, assignments } = predicateContext.sessions.get(home.serverId)!;
+                const predicate = isExactSessionListQueryApplied(state, home.queryKey) ? queried : local;
                 sourceMembership.sessions.set(home.serverId, projectBoardSessionFilter({
                     previous: sourceMembership.sessions.get(home.serverId), serverId: home.serverId, addresses,
-                    rows: readSessionListRowsForServerId(sessionRows, home.serverId), context: predicateContext, delta: sessionDelta,
+                    rows: readSessionListRowsForServerId(sessionRows, home.serverId), context: predicate, delta: sessionDelta,
                     withheld: state.metadataUpgradeRequiredCount ?? 0,
                     evaluate: row => {
                         let fields: readonly string[] = [];
-                        const match = predicateContext.sessions.get(home.serverId)!(row, {
+                        const sectionId = row ? assignments?.[row.id] : undefined;
+                        const match = predicate(row, {
+                            section: sectionId === undefined ? undefined : sectionId === null ? null : { serverId: home.serverId, sectionId },
                             nowMs: Math.max(filterNowMs, Date.now()), workspaceRefs, sessionProjectKeyResolver: predicateContext.sessionProjectKeyResolver,
                             workspaceRefsServerId: homes.activeServerId ?? undefined,
                             viewerAccountId: binding?.isCurrent() ? binding.accountId : undefined,

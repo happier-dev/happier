@@ -22,6 +22,7 @@ import {
 import { computeVisibleSessionListIndex, computeVisibleSessionListProjection, keepVisibleSessionListProjectionForRowChanges, type SessionListWorkMembershipProjection, type VisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { isExactSessionListQueryApplied } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { buildSessionListQueryKey } from '@/sync/domains/session/listing/sessionListQueryKey';
 import { isSessionListQueryRowPlaceable, resolveSessionListQueryRowMembership } from '@/sync/domains/session/listing/sessionListQuerySelection';
 import { readSessionListRowPlacementFacts } from '@/sync/domains/session/listing/sessionListRowPlacement';
@@ -853,8 +854,7 @@ export function useVisibleSessionListViewState(
         for (const home of queryHomes ?? []) {
             const homeId = resolveScopeId(home.serverId) || home.serverId;
             const state = queryStatesByServerId[homeId] ?? queryStatesByServerId[home.serverId];
-            if (state?.appliedSourceKind === 'query'
-                && state.appliedQueryKey === buildSessionListQueryKey(home.serverId, home.query)) {
+            if (isExactSessionListQueryApplied(state, buildSessionListQueryKey(home.serverId, home.query))) {
                 if (home.query.folderIds !== undefined) proof.set(homeId, home.query.folderIds);
                 const team = options.fixedTeam;
                 if (team && viewerBindings.get(homeId)?.isCurrent() === true
