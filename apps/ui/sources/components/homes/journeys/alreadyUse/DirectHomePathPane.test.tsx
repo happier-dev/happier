@@ -21,7 +21,13 @@ vi.mock('@/components/systemTasks/createTauriSystemTaskBridge', () => ({
 }));
 
 describe('Direct Home address outcome', () => {
-    beforeEach(() => setRuntimeFetch(network.fetch));
+    const manual = createManualSystemTaskRunner('tauri');
+
+    beforeEach(() => {
+        manual.bridge.start.mockClear();
+        os.bridge = manual.bridge;
+        setRuntimeFetch(network.fetch);
+    });
 
     afterEach(() => {
         network.fetch.mockReset();
@@ -29,15 +35,29 @@ describe('Direct Home address outcome', () => {
         vi.unstubAllGlobals();
     });
 
-    it('offers Tailscale repair on desktop, retries after the real task runner succeeds, and shows task failure inline', async () => {
-        const manual = createManualSystemTaskRunner('tauri');
-        os.bridge = manual.bridge;
+    // Each failed probe first inspects Tailscale without installing or signing in; only a confirmed
+    // missing sign-in offers setup. Answer each task once the real runner subscribes to it.
+    const answer = async (taskNumber: number, error?: { code: string; message: string }) => {
+        await vi.waitFor(() => expect(manual.bridge.start.mock.results[taskNumber - 1]?.value).toBeDefined());
+        const taskId = await manual.bridge.start.mock.results[taskNumber - 1]!.value;
+        await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalledWith(taskId, expect.anything()));
+        await act(async () => manual.emitResult(taskId, error
+            ? { protocolVersion: 1, taskId, ok: false, error }
+            : { protocolVersion: 1, taskId, ok: true, data: {} }));
+    };
+    const signInRequired = { code: 'tailscale_login_required', message: 'Sign in to Tailscale' };
+
+    function stubDesktopShell() {
         vi.stubGlobal('isTauri', true);
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
             if (command === 'desktop_secure_storage_read') return null;
             throw new Error(`Unexpected desktop command: ${command}`);
         } });
         vi.stubGlobal('location', { protocol: 'https:' });
+    }
+
+    it('offers Tailscale repair on desktop, retries after the real task runner succeeds, and shows task failure inline', async () => {
+        stubDesktopShell();
         network.fetch.mockImplementation(async () => new Response('{}', { status: 404 }));
         const screen = await renderScreen(
             <DirectHomePathPane
@@ -47,16 +67,6 @@ describe('Direct Home address outcome', () => {
             />,
         );
 
-        // Each failed probe first inspects Tailscale without installing or signing in; only a confirmed
-        // missing sign-in offers setup. Answer each task once the real runner subscribes to it.
-        const answer = async (taskNumber: number, error?: { code: string; message: string }) => {
-            const taskId = `personal-home-task-${taskNumber}`;
-            await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalledWith(taskId, expect.anything()));
-            await act(async () => manual.emitResult(taskId, error
-                ? { protocolVersion: 1, taskId, ok: false, error }
-                : { protocolVersion: 1, taskId, ok: true, data: {} }));
-        };
-        const signInRequired = { code: 'tailscale_login_required', message: 'Sign in to Tailscale' };
         const setupPolicies = () => manual.bridge.start.mock.calls.map(([spec]) => spec.params);
 
         await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
@@ -81,6 +91,52 @@ describe('Direct Home address outcome', () => {
         ]);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Tailscale sign-in was declined'));
         await screen.unmount();
+    });
+
+    it.each([false, true])('does not retry the old Home when Tailscale finishes after an address edit (replacement connecting: %s)', async (connectReplacement) => {
+        stubDesktopShell();
+        network.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+            if (String(url).startsWith('https://other.example.test/')) {
+                return new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const screen = await renderScreen(
+            <DirectHomePathPane
+                initialAddress="https://home.tailnet.ts.net"
+                onHomeConnected={() => {}}
+                onLeave={() => {}}
+            />,
+        );
+
+        await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+        // Connect settles only after the inspection answers, so it is pressed without awaiting it.
+        const connecting = screen.pressByTestIdAsync('already-use-happier.home-connect');
+        await answer(1, signInRequired);
+        await connecting;
+        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).not.toBeNull());
+        await screen.pressByTestIdAsync('server-settings-add-remediation-action-prepare_tailscale');
+        const replacement = 'https://other.example.test';
+        try {
+            await act(async () => screen.changeTextByTestId('already-use-happier.home-address', replacement));
+            if (connectReplacement) {
+                void screen.pressByTestIdAsync('already-use-happier.home-connect');
+                await vi.waitFor(() => expect(network.fetch).toHaveBeenCalledWith(
+                    `${replacement}/health`, expect.anything(),
+                ));
+            }
+
+            await answer(2);
+            const healthUrls = network.fetch.mock.calls.map(([url]) => String(url)).filter(url => url.endsWith('/health'));
+            expect(healthUrls).toEqual([
+                'https://home.tailnet.ts.net/health',
+                ...(connectReplacement ? [`${replacement}/health`] : []),
+            ]);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('explains browser mixed content instead of treating the Home as unreachable', async () => {
