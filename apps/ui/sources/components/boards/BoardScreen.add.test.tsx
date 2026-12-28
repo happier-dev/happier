@@ -9,10 +9,16 @@ import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/work
 import { buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WidgetDefinitionV1Schema, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createCompactSessionListFetchBoundary, createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -34,6 +40,7 @@ vi.mock('react-native', async () => ({
     useWindowDimensions: () => viewport,
     Dimensions: { get: () => viewport, addEventListener: () => ({ remove() {} }) },
 }));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/boards/qa43-board' }).module);
 
 // Saving a file is the platform's own effect.
@@ -56,11 +63,17 @@ afterEach(async () => {
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
-    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode) {
+    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered = false) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
-    home = await createPlainArtifactHomeFixture('https://board-phone.test', { accountId: sharedWidget ? 'viewer' : 'owner', ...(handleRequest ? { handleRequest } : {}) });
+    home = await createPlainArtifactHomeFixture('https://board-phone.test', {
+        accountId: sharedWidget ? 'viewer' : 'owner',
+        ...(handleRequest ? { handleRequest } : {}),
+        ...(alongsideFiltered ? { serverFeatures: createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+        }) } : {}),
+    });
     const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
     if (!credentials) throw new Error('Expected the Board Home credential');
     // Boards read only for a sign-in the connection has admitted.
@@ -89,20 +102,31 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     });
     const press = async (testID: string) => { await act(async () => { find(testID)!.click(); }); };
     const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
-    await act(async () => root.render(<InjectedAuthProvider credentials={credentials}>
-        <AppPaneProvider><DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
-            pathname={`/boards/${board.id}`} focused visible phone={!desktop}
-            navigation={navigation}>
-            <BoardScreen boardId={board.id} />
-            {observer}
-        </DestinationInstanceHost></AppPaneProvider>
-    </InjectedAuthProvider>));
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
+    const setFocus = (target: 'saved' | 'filtered') => act(async () => {
+        if (alongsideFiltered) storage.getState().setSocketStatus('connected');
+        root.render(<InjectedAuthProvider credentials={credentials}>
+            <AppPaneProvider>
+                <DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
+                    pathname={`/boards/${board.id}`} focused={target === 'saved'} visible phone={!desktop}
+                    navigation={navigation}>
+                    <BoardScreen boardId={board.id} />
+                    {observer}
+                </DestinationInstanceHost>
+                {alongsideFiltered ? <DestinationInstanceHost tabId="board-filtered" ref={{ kind: 'boards', params: {} }}
+                    pathname="/boards" focused={target === 'filtered'} visible phone={!desktop} navigation={navigation}>
+                    <FilteredBoardScreen filter={filter} />
+                </DestinationInstanceHost> : null}
+            </AppPaneProvider>
+        </InjectedAuthProvider>);
+    });
+    await setFocus('saved');
     // jsdom has no layout engine: deliver the measured widths RNW would, so the real pane policy decides.
     const measure = async () => { for (const node of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
         const handler = (node as HTMLElement & { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }).__reactLayoutHandler;
         if (handler) await act(async () => handler({ nativeEvent: { layout: { x: 0, y: 0, width: viewport.width, height: viewport.height } } }));
     } };
-    return { serverId: home.home.id, find, expectReady, press, measure, navigation, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
+    return { serverId: home.home.id, find, expectReady, press, measure, navigation, setFocus, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
 const sharedTextWidget = () => WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-board-widget', name: 'Shared widget',
@@ -205,6 +229,64 @@ it.each(['edit', 'view'] as const)('uses the owner widget key when a person with
             const board = JSON.parse(body.body) as WorkBoardV1;
             expect(Object.keys(board.positionsByItemRef)).toEqual([key]);
             expect(board.positionsByItemRef[key]).toEqual(access === 'edit' ? { x: 72, y: 24 } : { x: 48, y: 24 });
+        });
+    } finally { await screen.dispose(); }
+});
+
+it('moves live demand, drag eligibility and card focus between visible Board panes', async () => {
+    const session = createSessionFixture({ id: 'filtered-card', active: true, activeAt: Date.now() });
+    let requests = 0;
+    let key = '';
+    const request = createCompactSessionListFetchBoundary(async (path, init) => {
+        if (path === '/v2/account/settings' && init.method !== 'POST') {
+            return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+        }
+        if (path.split('?')[0] !== '/v2/sessions/query') return createEmptyAccountBootstrapHttpResponse(path, init);
+        requests += 1;
+        return Response.json(createSessionListSourceFixture({ sessions: [{
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: true, activeAt: session.activeAt }),
+            viewer: createSessionOwnerViewerFixture(session),
+        }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
+    });
+    const screen = await mountBoard(undefined, undefined, request, true, sharedTextWidget(), 'edit', board => {
+        key = buildWorkBoardWidgetKeyV1(board.widgets![0]!.ref);
+        return { ...board, mode: 'canvas', positionsByItemRef: { [key]: { x: 48, y: 24 } } };
+    }, undefined, true);
+    try {
+        const gripId = `board-canvas-organize:${key}`;
+        await screen.expectReady(gripId);
+        await screen.measure();
+        const grip = screen.find(gripId)!;
+        const filtered = screen.find('board-filter-view')!;
+        expect(filtered).toBeTruthy();
+        expect(requests).toBe(0);
+        await screen.setFocus('filtered');
+        await waitForHomeGovernance(() => expect(requests).toBeGreaterThan(0));
+        const findCard = () => filtered.querySelector<HTMLElement>('[data-testid^="board-status-card:"]');
+        await waitForHomeGovernance(async () => { await act(async () => {}); expect(findCard()).not.toBeNull(); });
+        const moveGrip = async () => {
+            await act(async () => { grip.focus(); });
+            for (const movementKey of [' ', 'ArrowRight', 'Enter']) {
+                await act(async () => { grip.dispatchEvent(new KeyboardEvent('keydown', { key: movementKey, bubbles: true, cancelable: true })); });
+            }
+        };
+        const position = () => {
+            const body = decodePlainArtifactStoredContent(home!.boundary.read('qa43-board')!.body) as { body: string };
+            return (JSON.parse(body.body) as WorkBoardV1).positionsByItemRef[key];
+        };
+        await moveGrip();
+        expect(position()).toEqual({ x: 48, y: 24 });
+        const card = findCard()!;
+        await act(async () => { card.click(); });
+        await screen.setFocus('saved');
+        await moveGrip();
+        await waitForHomeGovernance(() => expect(position()).toEqual({ x: 72, y: 24 }));
+        expect(document.activeElement).toBe(grip);
+        await screen.setFocus('filtered');
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(screen.find('board-filter-view')).toBe(filtered);
+            expect(document.activeElement).toBe(findCard());
         });
     } finally { await screen.dispose(); }
 });
