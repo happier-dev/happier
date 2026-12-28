@@ -26795,7 +26795,7 @@ const enOrganizationPolicy = {
     lockedExplanation: "This choice is set by your organization. Contact your administrator to change it.",
     pluginBlocked: "Blocked by your organization",
     teamDoorTitle: ({ organization }: { organization: string }) => `Continue with ${organization}`,
-    teamDoorSubtitle: "Sign in and join your company’s Team",
+    teamDoorSubtitle: "Sign in to your company’s Team",
     support: "Contact support",
     invalidTitle: "Organization policy needs attention",
     invalidBody: "Changing the account service or Home, and setting up a new Home, is unavailable until your administrator fixes the policy.",

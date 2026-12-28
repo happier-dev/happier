@@ -2018,7 +2018,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         lockedExplanation: '此選項由您的組織設定。請聯絡管理員進行變更。',
         pluginBlocked: '已被您的組織封鎖',
         teamDoorTitle: ({ organization }: { organization: string }) => `使用 ${organization} 繼續`,
-        teamDoorSubtitle: "登入並加入公司的團隊",
+        teamDoorSubtitle: "登入公司的團隊",
         support: '聯絡支援',
         invalidTitle: '組織原則需要處理',
         invalidBody: '在管理員修復原則之前，無法變更帳戶服務或 Home，也無法設定新的 Home。',

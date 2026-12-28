@@ -1900,7 +1900,7 @@ export const de: TranslationStructure = {
     lockedExplanation: "Deine Organisation legt diese Auswahl fest. Wende dich für Änderungen an die Administration.",
     pluginBlocked: "Von deiner Organisation gesperrt",
     teamDoorTitle: ({ organization }: { organization: string }) => `Weiter mit ${organization}`,
-    teamDoorSubtitle: "Anmelden und dem Team deines Unternehmens beitreten",
+    teamDoorSubtitle: "Beim Team deines Unternehmens anmelden",
     support: "Support kontaktieren",
     invalidTitle: "Organisationsrichtlinie überprüfen",
     invalidBody: "Kontodienst und Home können erst wieder geändert und neue Homes eingerichtet werden, wenn die Administration die Richtlinie korrigiert hat.",

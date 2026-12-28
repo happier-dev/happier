@@ -2118,7 +2118,7 @@ export const ja: TranslationStructure = {
     lockedExplanation: "この選択は組織によって設定されています。変更するには管理者にお問い合わせください。",
     pluginBlocked: "組織によってブロックされています",
     teamDoorTitle: ({ organization }: { organization: string }) => `${organization}で続ける`,
-    teamDoorSubtitle: "サインインして会社のチームに参加します",
+    teamDoorSubtitle: "会社のチームにサインインします",
     support: "サポートに問い合わせる",
     invalidTitle: "組織ポリシーの確認が必要です",
     invalidBody: "管理者がポリシーを修正するまで、アカウントサービスやHomeの変更、新しいHomeの設定は利用できません。",

@@ -2082,7 +2082,7 @@ export const fr: TranslationStructure = {
     lockedExplanation: "Ce choix est défini par votre organisation. Contactez votre administrateur pour le modifier.",
     pluginBlocked: "Bloqué par votre organisation",
     teamDoorTitle: ({ organization }: { organization: string }) => `Continuer avec ${organization}`,
-    teamDoorSubtitle: "Connectez-vous et rejoignez l’équipe de votre entreprise",
+    teamDoorSubtitle: "Connectez-vous à l’équipe de votre entreprise",
     support: "Contacter l’assistance",
     invalidTitle: "La politique de l’organisation nécessite votre attention",
     invalidBody: "Le changement de service de compte ou de Home et la création d’un Home sont indisponibles jusqu’à ce que votre administrateur corrige la politique.",

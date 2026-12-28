@@ -2134,7 +2134,7 @@ export const zhHans: TranslationStructure = {
     lockedExplanation: "此选项由您的组织设置。请联系管理员进行更改。",
     pluginBlocked: "已被您的组织阻止",
     teamDoorTitle: ({ organization }: { organization: string }) => `使用 ${organization} 继续`,
-    teamDoorSubtitle: "登录并加入公司的团队",
+    teamDoorSubtitle: "登录公司的团队",
     support: "联系支持",
     invalidTitle: "组织策略需要处理",
     invalidBody: "在管理员修复策略之前，无法更改账户服务或 Home，也无法设置新的 Home。",

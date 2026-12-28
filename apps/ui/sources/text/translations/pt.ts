@@ -2169,7 +2169,7 @@ export const pt: TranslationStructure = {
     lockedExplanation: "Esta escolha é definida pela sua organização. Contacte o administrador para a alterar.",
     pluginBlocked: "Bloqueado pela sua organização",
     teamDoorTitle: ({ organization }: { organization: string }) => `Continuar com ${organization}`,
-    teamDoorSubtitle: "Entre e participe da equipe da sua empresa",
+    teamDoorSubtitle: "Entre na equipe da sua empresa",
     support: "Contactar o suporte",
     invalidTitle: "A política da organização precisa de atenção",
     invalidBody: "Não é possível alterar o serviço de conta ou o Home nem configurar um novo Home até o administrador corrigir a política.",

@@ -2101,7 +2101,7 @@ export const ca: TranslationStructure = {
     lockedExplanation: "La teva organització estableix aquesta opció. Contacta amb l’administrador per canviar-la.",
     pluginBlocked: "Bloquejat per la teva organització",
     teamDoorTitle: ({ organization }: { organization: string }) => `Continua amb ${organization}`,
-    teamDoorSubtitle: "Inicia la sessió i uneix-te a l’equip de la teva empresa",
+    teamDoorSubtitle: "Inicia la sessió a l’equip de la teva empresa",
     support: "Contacta amb el suport",
     invalidTitle: "Cal revisar la política de l’organització",
     invalidBody: "No es pot canviar el servei de compte o el Home ni configurar un Home nou fins que l’administrador corregeixi la política.",
