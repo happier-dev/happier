@@ -550,11 +550,12 @@ describe('executionRunRegistry', () => {
   });
 
   it.each([
-    { kind: 'resting kept', runClass: 'long_lived', working: false, expected: 'running' },
-    { kind: 'working kept', runClass: 'long_lived', working: true, expected: 'failed' },
-    { kind: 'working finite', runClass: 'bounded', working: true, expected: 'failed' },
-    { kind: 'answered finite', runClass: 'bounded', working: false, expected: 'succeeded' },
-  ] as const)('reconciles an absent host for a $kind Run', async ({ runClass, working, expected }) => {
+    { kind: 'resting kept', runClass: 'long_lived', working: false, nativeActivity: undefined, expected: 'running' },
+    { kind: 'answered kept with background work', runClass: 'long_lived', working: false, nativeActivity: 'active', expected: 'running' },
+    { kind: 'working kept', runClass: 'long_lived', working: true, nativeActivity: undefined, expected: 'failed' },
+    { kind: 'working finite', runClass: 'bounded', working: true, nativeActivity: undefined, expected: 'failed' },
+    { kind: 'answered finite', runClass: 'bounded', working: false, nativeActivity: undefined, expected: 'succeeded' },
+  ] as const)('reconciles an absent host for a $kind Run', async ({ runClass, working, nativeActivity, expected }) => {
     const registry = executionRunRegistry;
     const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
     const last = { turnId: 'answered', inputIds: ['first-input'], state: 'completed',
@@ -564,6 +565,7 @@ describe('executionRunRegistry', () => {
       intent: 'agent', backendId: 'codex', backendTarget, instructions: 'Reply',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass, ioMode: 'streaming',
       status: 'running', startedAtMs: 1, turnInFlight: working, notifyParentOnCompletion: true,
+      ...(nativeActivity ? { nativeRuntimeActivity: nativeActivity } : {}),
       latestToolResult: last.result.value,
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'install' },
       resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId: 'conversation' },
@@ -582,8 +584,8 @@ describe('executionRunRegistry', () => {
     const inventory = createManagedActivityInventory({ producers: [registry.createExecutionRunLiveWorkProducer()] });
     onTestFinished(() => inventory.dispose());
     const readComputer = async () => { await inventory.read(); return (await inventory.readDecision()).kind; };
-    // A finite Run still owns its outcome after the last turn; a kept Run that answered waits for the person.
-    await vi.waitFor(async () => expect(await readComputer()).toBe(working || runClass === 'bounded' ? 'busy' : 'idle'));
+    const busy = working || runClass === 'bounded' || nativeActivity === 'active';
+    await vi.waitFor(async () => expect(await readComputer()).toBe(busy ? 'busy' : 'idle'));
     await registry.gcExecutionRunMarkers({ nowMs: 3, terminalTtlMs: 1_000,
       isPidAlive: () => false, isPidSafeHappyProcess: () => false });
     if (expected === 'running') {
@@ -595,7 +597,8 @@ describe('executionRunRegistry', () => {
     const recovered = await registry.readRetainedExecutionRunRecord(state.runId);
     expect(recovered?.state.status).toBe(expected);
     if (expected === 'running') {
-      expect(recovered).toEqual(before);
+      expect(recovered).toEqual({ ...before, state: { ...before?.state, nativeRuntimeActivity: undefined } });
+      expect(recovered?.state).not.toHaveProperty('nativeRuntimeActivity');
       const rows = await registry.listExecutionRunEntries({ requesterAccountId: 'guest' });
       expect(rows).toEqual([expect.objectContaining({ runId: state.runId, status: 'running', turnInFlight: false })]);
       expect(await registry.listExecutionRunEntries({ requesterAccountId: 'other' })).toEqual([]);

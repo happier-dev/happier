@@ -2961,6 +2961,8 @@ work was recovered.
 
 Session absence requires exact committed runtime activity and a current Pending projection: the runner reads the authoritative Session snapshot once per Session socket connection (and whenever its projection is unknown), after which live `pending-changed` updates keep it current, so idle activity reads issue no Session read. Absence also requires no accepted, returned-batch, preparing or dispatched input custody. Content-free host notifications invalidate observations; they do not authorize idle. A foreign requester's unavailable Session transport remains unknown. External execution markers are observed on demand through the existing registry's native directory watcher; uncovered or failed observation cannot prove idle.
 
+The Run host checkpoints a live Agent's reported activity in the retained Run record. The daemon's execution-run inventory counts that report through a completed answer and across a daemon restart while the reporting host survives. An idle report or loss of the host clears the contribution. The Run's turn and readiness keep their existing meaning for follow-up messages.
+
 In 0.3 development source, that same Session live-work read also includes live
 host subagents, Agent activity headlines, and pending permission/question requests.
 A settled turn cannot prove absence while any of those remain active or unknown.

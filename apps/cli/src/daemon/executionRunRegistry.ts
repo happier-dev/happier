@@ -77,9 +77,27 @@ function notifyExecutionRunLiveWorkChanged(): void {
 /** The markers as last read. Each read asks the file system whether a file changed before it takes one from here. */
 const markerProjections = new Map<string, ExecutionRunMarkerProjection>();
 
+type RetainedRunOwner = Pick<RetainedExecutionRunRecord, 'ownerPid' | 'ownerProcessStartTimeMs'>;
+
+async function isRetainedRunOwnerAlive(
+  { ownerPid, ownerProcessStartTimeMs }: RetainedRunOwner,
+  isPidAlive: (pid: number) => boolean | Promise<boolean> = isPidPresent,
+): Promise<boolean> {
+  if (ownerPid === null || !await isPidAlive(ownerPid)) return false;
+  // Inconclusive process identity alone does not establish that the owner ended.
+  const identity = ownerProcessStartTimeMs !== undefined ? await readProcessIdentityByPid(ownerPid) : null;
+  return !processGenerationProvesReuse(ownerProcessStartTimeMs, identity?.processStartTimeMs);
+}
+
 export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
   const listeners = new Set<() => void>();
-  type RetainedWork = Readonly<{ runId: string; turnInFlight?: boolean; state: LiveWorkItemV1['state']; attribution?: RequesterWorkAttributionV1 }>;
+  type RetainedWork = Readonly<{
+    runId: string;
+    turnInFlight?: boolean;
+    state: LiveWorkItemV1['state'];
+    attribution?: RequesterWorkAttributionV1;
+    activityOwner?: RetainedRunOwner;
+  }>;
   const retainedProjections = new Map<string, RetainedExecutionRunProjection<RetainedWork>>();
   let invalidated = true;
   let pending: Promise<Awaited<ReturnType<LiveWorkProducerV1['read']>>> | undefined;
@@ -179,7 +197,9 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
             project: record => ({ runId: record.state.runId,
               turnInFlight: record.state.turnInFlight,
               state: keepsComputerBusy(record.state) || record.terminalEventId ? 'active' as const : 'settled' as const,
-              attribution: record.requesterWorkAttributionV1 }),
+              attribution: record.requesterWorkAttributionV1,
+              activityOwner: record.state.status === 'running' && record.state.nativeRuntimeActivity === 'active'
+                ? { ownerPid: record.ownerPid, ownerProcessStartTimeMs: record.ownerProcessStartTimeMs } : undefined }),
           }),
           readPendingExecutionRunWorkerUpdates(incomplete, [], { entries: sharedEntries, dirStat: sharedDirStat }),
         ]);
@@ -202,7 +222,9 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
           || marker.executionRunConnectedServicesCleanupReceiptV1 ? 'active' : 'settled', marker.requesterWorkAttributionV1);
       }
       if (retained.status === 'fulfilled') for (const record of retained.value) {
-        put(record.runId, record.state, record.attribution);
+        const active = record.state === 'active'
+          || (record.activityOwner && await isRetainedRunOwnerAlive(record.activityOwner));
+        put(record.runId, active ? 'active' : 'settled', record.attribution);
       }
       if (deliveries.status === 'fulfilled') for (const delivery of deliveries.value) put(delivery.update.workerId, 'active', delivery.requesterWorkAttributionV1);
       if (observedWatcher && watcher === observedWatcher) {
@@ -546,6 +568,7 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
+        nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
       }), ...(pendingEventId ? { terminalEventId: pendingEventId } : {}),
     };
     // Equal checkpoints neither rewrite the sealed file nor wake live-work readers.
@@ -791,17 +814,18 @@ async function reconcileRetainedExecutionRunRecordInternal(
         params.onRestingWithoutHost?.(record);
         return record;
       }
-      const alive = await (params.isPidAlive ?? isPidPresent)(ownerPid);
-      // Process recognition can be inconclusive. Its visibility-only boolean
-      // is not authority to settle a live owner's lifecycle or admit resume.
-      const identity = alive && record.ownerProcessStartTimeMs !== undefined ? await readProcessIdentityByPid(ownerPid) : null;
-      const reused = processGenerationProvesReuse(record.ownerProcessStartTimeMs, identity?.processStartTimeMs);
-      if (!alive || reused) {
+      if (!await isRetainedRunOwnerAlive(record, params.isPidAlive)) {
         const lost = projectExecutionRunHostLoss(record, params.nowMs);
         if (lost === record) {
-          params.onReconciled?.(record, true);
-          params.onRestingWithoutHost?.(record);
-          return record;
+          if (record.state.nativeRuntimeActivity) {
+            const { nativeRuntimeActivity: _nativeRuntimeActivity, ...state } = record.state;
+            next = { ...record, state };
+            await writeRetainedExecutionRunRecord(next, false, false, false, undefined, await getStorage());
+            onDirectoryMutated?.();
+          }
+          params.onReconciled?.(next, true);
+          params.onRestingWithoutHost?.(next);
+          return next;
         }
         const { terminalEventId, ...settled } = lost;
         const update = terminalEventId ? composeExecutionRunWorkerUpdate(lost.state, terminalEventId) : null;

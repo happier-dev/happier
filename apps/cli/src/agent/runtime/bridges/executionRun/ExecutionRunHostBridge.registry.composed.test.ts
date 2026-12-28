@@ -22,7 +22,13 @@ import { readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { listExecutionRunMarkers, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { createExecutionRunLiveWorkProducer, listExecutionRunMarkers, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
+import { createClaudeNativeRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import {
+  createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
+} from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
@@ -71,6 +77,85 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
   }, presentUser);
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
+  it.each(['session', 'detached'] as const)('counts a reported Claude command after the %s Run answers', async scope => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const sdk = createSdkExecFixture();
+        const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: sdk.service });
+        const runtime = createClaudeNativeRuntime({
+          resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false,
+          openSession: async ({ request }) => createClaudeAgentSdkTurnOperations({
+            ctx: boundary, directory: request.cwd, happierSessionId: request.sessionId, launchEnv: {},
+            permissionMode: 'default', enableSessionResumability: true, publishTranscriptMessages: true,
+          }),
+        });
+        fixture.nativeOpen.mockImplementation((request, context) => Promise.resolve(runtime.sessions.open(request, context)));
+        fixture.nativeDetachedOpen.mockImplementation((request, context) => Promise.resolve(runtime.sessions.open(request, {
+          ...context, services: { ...context.services, exec: createDetachedClaudeExec(sdk),
+            logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+          executionRun: { ...context.executionRun, services: { ...context.executionRun.services,
+            hooks: boundary.agentRuntime.sessionHooks, fileFollow: boundary.agentRuntime.transcripts.fileFollow,
+          } },
+        })));
+        const { runId } = await fixture.start({ ...(scope === 'detached' ? { sessionId: null, intent: 'agent' } : {}), instructions: '',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
+        const openInventory = () => createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
+        let inventory = openInventory();
+        const providerSessionId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
+        const emit = (row: Record<string, unknown>) => sdk.emit({ session_id: providerSessionId, ...row });
+        const answer = async (text: string) => {
+          await emit({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+          await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: text, queued_turn_count: 0 });
+          await vi.waitFor(async () => expect(await readRun(fixture, runId)).toMatchObject({
+            status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed', result: { kind: 'text', value: text } } },
+          }));
+        };
+        let messageNumber = 0;
+        const sendMessage = (message: string) => fixture.bridge!.send(runId, { message, localInputId: `message-${++messageNumber}` });
+        const startCommand = (taskId: string) => emit({
+          type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: `toolu_${taskId}`, task_type: 'local_bash',
+        });
+        try {
+          const first = await sendMessage('Answer without background work');
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+          if (scope === 'session') await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'SessionStart', source: 'startup',
+            transcript_path: join(fixture.directory, 'native.jsonl') });
+          await answer('No command');
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
+
+          await expect(sendMessage('Leave a command running')).resolves.toMatchObject({ ok: true });
+          await startCommand('reported-command');
+          await answer('Command is running');
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'busy', reasons: ['execution_run'] }));
+          inventory.dispose();
+          await fixture.restartDaemon();
+          inventory = openInventory();
+          await expect(inventory.readDecision()).resolves.toMatchObject({ kind: 'busy', reasons: ['execution_run'] });
+
+          await expect(sendMessage('Answer again while it runs')).resolves.toMatchObject({ ok: true });
+          await answer('Still running');
+          await emit({ type: 'system', subtype: 'task_notification', task_id: 'reported-command', tool_use_id: 'toolu_reported-command', status: 'completed' });
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
+
+          await expect(sendMessage('Leave one more command running')).resolves.toMatchObject({ ok: true });
+          await startCommand('interrupted-command');
+          await answer('Second command is running');
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'busy', reasons: ['execution_run'] }));
+          await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' });
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
+        } finally {
+          inventory.dispose();
+          await stop(fixture, runId);
+        }
+      },
+    });
+  });
+
   it('settles a native input rejection on Resume through the Run host with its original cause and custody', async () => {
     await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
       machineRunAgentIsolation: requester => ({

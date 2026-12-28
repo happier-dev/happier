@@ -96,6 +96,7 @@ export type ExecutionRunBackendController = {
   turnCount: number;
   turnEpoch: number;
   turnInFlight: boolean;
+  nativeRuntimeActivity?: 'active';
   /** A child borrowing this retained conversation holds this controller's turn until settlement. */
   delegatedTurn?: Readonly<{ admission: Promise<string | null>; settled: Promise<void> }>;
   /** Native evidence for the current and most recently settled input turn, never a history ledger. */

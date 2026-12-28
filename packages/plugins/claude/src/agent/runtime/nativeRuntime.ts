@@ -1462,10 +1462,11 @@ function createClaudeExecutionRunConversationFromOperations(
       : undefined);
     if (mapped) forward(mapped, providerEvent.emittedAtMs);
   });
-  const unsubscribeCompaction = operations.subscribeCanonicalAgentSessionEvents(event => {
-    if (event.kind !== 'context-compaction') return;
+  const unsubscribeCanonicalEvents = operations.subscribeCanonicalAgentSessionEvents(event => {
+    if (event.kind !== 'context-compaction' && event.kind !== 'runtime-activity-snapshot') return;
     const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...input } = event;
-    forward(input, emittedAtMs);
+    if (input.kind === 'runtime-activity-snapshot') emit(input, emittedAtMs);
+    else forward(input, emittedAtMs);
   });
   const unsubscribeUsage = operations.subscribeUsageObservation((observation) => {
     const { emittedAtMs, ...event } = projectClaudeUsageObservation(observation, context => context);
@@ -1533,7 +1534,7 @@ function createClaudeExecutionRunConversationFromOperations(
       bufferedEvents?.dispose();
       bufferedEvents = null;
       unsubscribe();
-      unsubscribeCompaction();
+      unsubscribeCanonicalEvents();
       unsubscribeUsage();
       listeners.clear();
       await release();

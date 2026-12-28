@@ -87,6 +87,7 @@ const RetainedRunStateSchema = z.strictObject({
   ownedVendorSessionId: z.optional(z.string().check(z.minLength(1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   turnInFlight: ExecutionRunPublicStateSchema.shape.turnInFlight,
+  nativeRuntimeActivity: z.optional(z.literal('active')),
   startContentOmissions: ExecutionRunPublicStateSchema.shape.startContentOmissions,
   connectedServicesDefaultWarning: ExecutionRunPublicStateSchema.shape.connectedServicesDefaultWarning,
   error: z.optional(z.strictObject(ExecutionRunErrorSchema.shape)),

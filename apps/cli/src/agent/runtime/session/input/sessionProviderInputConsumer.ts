@@ -1,5 +1,6 @@
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readNativeRuntimeActivity } from '../activity/createHostRuntimeActivityProjection';
 
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
@@ -265,8 +266,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     const session = tail && readSettledIdleRevision(tail.settlement) !== undefined
       ? 'settled' : tail?.custody?.value.state === 'active'
         || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
-    const nativeState = opts.session.readNativeRuntimeActivitySnapshot?.().state;
-    const nativeRuntimeActivity = nativeState === 'idle' ? 'settled' : nativeState ?? 'unknown';
+    const nativeRuntimeActivity = readNativeRuntimeActivity(opts.session.readNativeRuntimeActivitySnapshot?.());
     const metadata = opts.session.getMetadataSnapshot?.();
     const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
       ? metadata as Record<string, unknown> : null;

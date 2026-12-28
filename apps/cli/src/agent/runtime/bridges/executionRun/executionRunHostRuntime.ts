@@ -49,6 +49,7 @@ export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-custody-unknown' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'config-options' }>, 'sessionId' | 'sequence'>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'sessionId' | 'sequence'>;
 
 /** Settlement of report-owned permission requests before publishing its result. */

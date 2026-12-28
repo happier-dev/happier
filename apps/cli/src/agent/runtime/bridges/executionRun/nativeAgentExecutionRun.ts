@@ -1655,7 +1655,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             emitRunEvent({ kind: 'checkpoint', checkpointId: event.providerSessionId });
             return;
         }
-        if (event.kind === 'config-options') {
+        if (event.kind === 'config-options' || event.kind === 'runtime-activity-snapshot') {
             for (const listener of runtimeEventListeners) listener({ ...event, emittedAtMs: event.emittedAtMs ?? Date.now() });
             return;
         }

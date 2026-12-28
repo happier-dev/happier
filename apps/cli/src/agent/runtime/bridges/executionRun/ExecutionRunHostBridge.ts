@@ -186,6 +186,7 @@ import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositio
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
+import { readNativeRuntimeActivity } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority, narrowWorkAuthority } from './takeExecutionRunInput';
@@ -1100,6 +1101,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             delete controller.recoveryWait;
           }
           this.emitPublicStateUpdated(runId);
+        } else if (event.kind === 'runtime-activity-snapshot') {
+          if (controller.backend.getRuntimeLifetimeSignal().aborted) return;
+          this.updateNativeRuntimeActivity(runId, controller, readNativeRuntimeActivity(event) === 'active' ? 'active' : undefined);
         } else if (event.kind === 'config-options') {
           const run = this.runs.get(runId);
           const effortOptionId = findReasoningEffortOption(event.configOptions)?.id;
@@ -1162,6 +1166,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       () => this.handleBackendRuntimeEndedInRunSecretScope(runId, controller, event));
   }
 
+  private updateNativeRuntimeActivity(runId: string, controller: ExecutionRunBackendController, activity: 'active' | undefined): void {
+    if (!isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
+      || controller.nativeRuntimeActivity === activity) return;
+    controller.nativeRuntimeActivity = activity;
+    this.enqueueCurrentRunCheckpoint(runId);
+  }
+
   private async handleBackendRuntimeEndedInRunSecretScope(
     runId: string,
     controller: ExecutionRunBackendController,
@@ -1169,6 +1180,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<void> {
     const isCurrent = () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers });
     if (!isCurrent() || this.runs.get(runId)?.status !== 'running') return;
+    this.updateNativeRuntimeActivity(runId, controller, undefined);
     let publicationFailure: ReturnType<typeof projectExecutionRunError> | undefined;
     try { await controller.pendingHostBarrier; }
     catch (error) { publicationFailure = projectExecutionRunError(error, { runId }); }
@@ -1670,14 +1682,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
-  private emitPublicStateUpdated(runId: string, options?: ExecutionRunPublicStateUpdateOptions): void {
-    const controller = this.controllers.get(runId);
-    const transcriptSettled = options && 'transcriptSettled' in options ? options.transcriptSettled : null;
-    if (transcriptSettled && controller !== transcriptSettled) return;
-    // A Run that a still working turn starts after the refusal.
-    if (this.homeRefused.signal.aborted && controller?.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
-    const alreadyRetained = options && 'alreadyRetained' in options;
-    const state = transcriptSettled || alreadyRetained ? null : this.captureCheckpoint(runId);
+  private enqueueCurrentRunCheckpoint(runId: string): void {
+    const state = this.captureCheckpoint(runId);
     const waiting = this.waitingCheckpoints.get(runId);
     if (state && waiting) waiting.state = state;
     else if (state) {
@@ -1690,6 +1696,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       });
       this.waitingCheckpoints.set(runId, checkpoint);
     }
+  }
+
+  private emitPublicStateUpdated(runId: string, options?: ExecutionRunPublicStateUpdateOptions): void {
+    const controller = this.controllers.get(runId);
+    const transcriptSettled = options && 'transcriptSettled' in options ? options.transcriptSettled : null;
+    if (transcriptSettled && controller !== transcriptSettled) return;
+    // A Run that a still working turn starts after the refusal.
+    if (this.homeRefused.signal.aborted && controller?.kind === 'backend') endExecutionRunHomeDeliveryWait(controller);
+    const alreadyRetained = options && 'alreadyRetained' in options;
+    if (!transcriptSettled && !alreadyRetained) this.enqueueCurrentRunCheckpoint(runId);
     for (const waiter of this.runStateChangeWaiters) waiter(runId);
     const callback = this.onPublicStateUpdated;
     if (!callback) return;
@@ -2960,6 +2976,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
     return {
       ...projected, ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}), attention: this.readRunAttention(run, controller),
+      nativeRuntimeActivity: run.status === 'running' && controller?.kind === 'backend'
+        && !controller.cancelled && !controller.backend.getRuntimeLifetimeSignal().aborted
+        ? controller.nativeRuntimeActivity : undefined,
       turnInFlight: run.status === 'running' ? readExecutionRunTurnInFlight(projected, controller ?? null,
         controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined) : undefined,
       ...(runtimeId ? { resumeHandle: { kind: 'provider_session.v1' as const, backendTarget: readBackendTargetRefV2(run.backendTarget), providerSessionId: runtimeId } } : {}),
