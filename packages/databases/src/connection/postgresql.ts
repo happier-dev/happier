@@ -174,7 +174,11 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         });
     };
     let setup: PostgresqlSetupFactsV1 | undefined;
-    const loadSetup = async (nativeQuery: typeof query) => setup ??= decodePostgresqlSetupV1(await nativeQuery(compilePostgresqlSetupV1()));
+    const loadSetup = async (nativeQuery: typeof query, readsStatementStats = false) => {
+        // Enable or external installation can make an absent extension available on this session.
+        if (setup && (!readsStatementStats || setup.pgStatStatements)) return setup;
+        return setup = decodePostgresqlSetupV1(await nativeQuery(compilePostgresqlSetupV1()));
+    };
     let writeRoleSql: string | undefined;
     const onConnectAbort = () => { void close().catch(() => {}); };
     signal?.addEventListener('abort', onConnectAbort, { once: true });
@@ -230,7 +234,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 return query(statement, statement.resultFields ? undefined : maxRows);
             };
             if (input.operation === 'stats.read') {
-                executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation), input, { holdsSession: true });
+                executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation, readsStatementStats), input, { holdsSession: true });
             }
             const result = await executePostgresqlOperation(input, queryOperation, executionOptions);
             operationSignal?.throwIfAborted();
@@ -268,6 +272,8 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 return statsOperationResultV1('postgresql', input.request,
                     { status: 'unavailable', reason: 'visibility_restricted' }, [], executionOptions.stats);
             }
+            // External DDL can remove or move the statistics relation out from under a held session.
+            if (readsStatementStats && failureCause.code === '42P01') setup = undefined;
             // Installed pg_stat_statements reports 55000 when its shared library
             // was not loaded. Preserve this connection
             // for ordinary reads and leaving user-authored SQL failures intact.

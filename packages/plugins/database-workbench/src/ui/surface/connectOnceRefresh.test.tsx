@@ -35,15 +35,14 @@ const surfaceContext = createSurfaceContextFixture({
 const sql = 'SELECT 73142 AS connect_once_result';
 const address = 'postgresql://fixture:synthetic@db.test/postgres';
 
-function postgresFixture(extensionInstalled: boolean): DatabaseEnginesServiceV1 {
+function postgresFixture(extension: { installed: boolean }): DatabaseEnginesServiceV1 {
   const basis = { bindingKey: 'fixture', databaseIdentity: 'postgres', selectionKey: 'statements' };
   return {
     list: () => [{ id: 'fixture', engineId: 'postgresql', scheme: 'postgresql',
       capabilities: builtinDatabaseCapabilities('postgresql') }],
     async open(engine, { connectionString, access }) {
       if (connectionString !== address) throw new Error('The database did not receive its address');
-      // PostgreSQL's extension discovery is cached for the life of a driver session.
-      const hadExtension = extensionInstalled;
+      let hadExtension = false;
       let closed = false;
       return {
         engine,
@@ -55,13 +54,16 @@ function postgresFixture(extensionInstalled: boolean): DatabaseEnginesServiceV1 
           switch (input.operation) {
             case 'stats.enable':
               if (access !== 'write') throw new Error('The database refused a write on a read connection');
-              extensionInstalled = true;
+              extension.installed = true;
               return { ok: true, operation: input.operation, status: 'enabled' };
             case 'stats.read':
-              if (input.request.group === 'statements') return { ok: true, operation: input.operation,
-                observation: hadExtension
-                  ? { ...observation, group: 'statements', status: 'available', coverage: { status: 'complete' }, completeness: { complete: true }, data: [] }
-                  : { ...observation, group: 'statements', status: 'unavailable', reason: 'extension_missing' } };
+              if (input.request.group === 'statements') {
+                hadExtension ||= extension.installed;
+                return { ok: true, operation: input.operation,
+                  observation: hadExtension
+                    ? { ...observation, group: 'statements', status: 'available', coverage: { status: 'complete' }, completeness: { complete: true }, data: [] }
+                    : { ...observation, group: 'statements', status: 'unavailable', reason: 'extension_missing' } };
+              }
               return { ok: true, operation: input.operation,
                 observation: { ...observation, group: input.request.group, status: 'unavailable', reason: 'unsupported_group' } };
             case 'schemas.list': return { ok: true, operation: input.operation, schemas: [], completeness: { complete: true } };
@@ -97,9 +99,10 @@ function sharedScope(): PluginEphemeralSharedScope {
   };
 }
 
-it.each(['already enabled', 'enabled from Insights'] as const)(
+it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as const)(
   'keeps Connect once for two Refreshes and a Console SELECT with statistics %s', async mode => {
-    const databaseEngines = postgresFixture(mode === 'already enabled');
+    const extension = { installed: mode === 'already enabled' };
+    const databaseEngines = postgresFixture(extension);
     type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
     const subscriptions = new Map<string, Producer>();
     const retired: Promise<void>[] = [];
@@ -242,6 +245,11 @@ it.each(['already enabled', 'enabled from Insights'] as const)(
         await act(async () => controls.press('Enable statistics'));
         await vi.waitFor(() => expect(results.some(result => result.ok && result.operation === 'stats.enable'
           && result.status === 'enabled'), 'Enable statistics succeeds on the held connection: ' + actionFailure).toBe(true));
+      }
+      if (mode === 'enabled externally') {
+        await page.findByRole('button', { name: 'Enable statistics' });
+        extension.installed = true;
+        await page.press(await page.findByRole('button', { name: 'Refresh' }));
       }
       await vi.waitFor(() => expect(hasStatistics(), 'Insights reads available statement statistics').toBeGreaterThan(0));
       for (let refresh = 0; refresh < 2; refresh++) {

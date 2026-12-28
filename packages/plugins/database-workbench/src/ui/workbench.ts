@@ -323,7 +323,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         renewStatisticsDemand(targetKey: string, group: DatabaseStatsReadV1['group'], hasAvailableSample = true) {
             if (group !== 'statements') return;
             const descriptor = target(targetKey);
-            // PostgreSQL discovers the statistics extension when the read demand opens.
+            // Saved targets can renew the read demand to refresh PostgreSQL setup facts.
             if (descriptor.engine === 'postgresql' || !hasAvailableSample) {
                 renewSavedStatisticsDemand(descriptor.target);
             }
