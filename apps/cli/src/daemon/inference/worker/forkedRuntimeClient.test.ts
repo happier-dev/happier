@@ -648,63 +648,65 @@ describe('forked voice inference runtime client', () => {
     await client.stop();
   });
 
-  it('settles an executing TTS abort locally and terminates an unresponsive native worker', async () => {
-    const abortTargets: string[] = [];
-    let pendingId: string | null = null;
-    let terminateCount = 0;
-    const fake = createFakeChannel({
-      onRequest: (frame) => {
-        if (frame.kind === 'synthesize') {
-          // Model the real synchronous native engine: the request is executing, but the child
-          // event loop cannot consume the abort frame or emit a terminal response.
-          pendingId = frame.id;
-          return;
-        }
-        if (frame.kind === 'abort') {
-          abortTargets.push(frame.targetId);
-        }
-      },
-    });
-    const channel: VoiceInferenceWorkerChannel = {
-      ...fake.channel,
-      forceTerminate: () => {
-        terminateCount += 1;
-        fake.channel.forceTerminate();
-      },
-    };
-    const client = createForkedVoiceInferenceRuntimeClient({ channelFactory: async () => channel });
-
-    const controller = new AbortController();
-    const pending = client.synthesizeTts({
-      requestId: 'tts-native-active-cancel',
-      text: 'cancel active native synthesis',
+  it('discards late audio after an executing TTS abort and reuses the loaded worker', async () => {
+    const output = { codec: 'wav', mimeType: 'audio/wav' } as const;
+    const input = {
+      text: 'Speak this sentence.',
       packId: 'pack-1',
       packDir: '/tmp/pack-1',
       manifest,
       voiceId: null,
       speed: null,
-      output: { codec: 'wav', mimeType: 'audio/wav' },
-      signal: controller.signal,
+      output,
+    };
+    const active: { id?: string } = {};
+    let spawnCount = 0;
+    let forceTerminateCount = 0;
+    const client = createForkedVoiceInferenceRuntimeClient({
+      channelFactory: async () => {
+        spawnCount += 1;
+        const fake = createFakeChannel({
+          onRequest: (frame, reply) => {
+            if (frame.kind !== 'synthesize') return;
+            if (frame.requestId === 'interrupted') {
+              active.id = frame.id;
+            } else {
+              reply({ kind: 'result', id: frame.id, result: {
+                kind: 'synthesize', output, bytes: Buffer.from(`worker-${spawnCount}`), name: 'next.wav',
+              } });
+            }
+          },
+        });
+        if (spawnCount === 1) firstWorker = fake;
+        return {
+          ...fake.channel,
+          forceTerminate: () => {
+            forceTerminateCount += 1;
+            fake.channel.forceTerminate();
+          },
+        };
+      },
     });
-    await vi.waitFor(() => expect(pendingId).not.toBeNull());
-    controller.abort();
-
-    const outcome = await Promise.race([
-      pending.then(
-        () => ({ kind: 'resolved' as const }),
-        (error: unknown) => ({ kind: 'rejected' as const, error }),
-      ),
-      new Promise<{ kind: 'timeout' }>((resolve) => {
-        setTimeout(() => resolve({ kind: 'timeout' }), 100);
-      }),
-    ]);
-    expect(outcome).toMatchObject({
-      kind: 'rejected',
-      error: { code: 'cancelled' },
-    });
-    expect(abortTargets).toEqual([pendingId]);
-    expect(terminateCount).toBe(1);
-    await client.stop();
+    let firstWorker: ReturnType<typeof createFakeChannel> | undefined;
+    try {
+      const controller = new AbortController();
+      const cancelled = client.synthesizeTts({ ...input, requestId: 'interrupted', signal: controller.signal });
+      const outcome = cancelled.catch((error: unknown) => error);
+      await vi.waitFor(() => expect(active.id).toBeDefined());
+      controller.abort();
+      // Synchronous native generation can only publish a terminal response once it returns.
+      firstWorker!.reply({ kind: 'result', id: active.id!, result: {
+        kind: 'synthesize', output, bytes: Buffer.from('discard this audio'), name: 'interrupted.wav',
+      } });
+      await expect(outcome).resolves.toMatchObject({ code: 'cancelled' });
+      await expect(client.synthesizeTts({ ...input, requestId: 'next' })).resolves.toMatchObject({
+        bytes: Buffer.from('worker-1'), name: 'next.wav',
+      });
+      expect(spawnCount).toBe(1);
+      expect(forceTerminateCount).toBe(0);
+    } finally {
+      await client.stop();
+    }
   });
 
   it.each(['warm', 'prime'] as const)(
@@ -851,124 +853,6 @@ describe('forked voice inference runtime client', () => {
     },
   );
 
-  it('routes an immediate retry to the replacement while the cancelled TTS worker is still terminating', async () => {
-    let spawnCount = 0;
-    let forceTerminateCount = 0;
-    let cancelledRequestId: string | null = null;
-    let staleRetryCount = 0;
-    const firstFakeRef: { value: ReturnType<typeof createFakeChannel> | null } = { value: null };
-
-    const client = createForkedVoiceInferenceRuntimeClient({
-      channelFactory: async () => {
-        spawnCount += 1;
-        const generation = spawnCount;
-        const fake = createFakeChannel({
-          pid: 4_200 + generation,
-          onRequest: (frame, reply) => {
-            if (frame.kind !== 'synthesize') {
-              return;
-            }
-            if (generation === 1 && cancelledRequestId === null) {
-              cancelledRequestId = frame.id;
-              return;
-            }
-            if (generation === 1) {
-              staleRetryCount += 1;
-              reply({
-                kind: 'error',
-                id: frame.id,
-                code: 'runtime_unavailable',
-                message: 'retiring_worker_rejected_retry',
-              });
-              return;
-            }
-            reply({
-              kind: 'result',
-              id: frame.id,
-              result: {
-                kind: 'synthesize',
-                output: { codec: 'wav', mimeType: 'audio/wav' },
-                bytes: Buffer.from(`replacement-${generation}`),
-                name: 'replacement.wav',
-              },
-            });
-          },
-        });
-        if (generation === 1) {
-          firstFakeRef.value = fake;
-          return {
-            ...fake.channel,
-            forceTerminate: () => {
-              forceTerminateCount += 1;
-              // Model asynchronous OS termination: cancellation settles before waitForTermination.
-            },
-          };
-        }
-        return fake.channel;
-      },
-      random: () => 0,
-      policy: {
-        kind: 'other',
-        restart: { mode: 'on_unexpected_exit', maxRestarts: null, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0 },
-        logging: { logTerminationEvents: false },
-        artifacts: { captureStderr: false },
-        terminateGraceMs: 0,
-      },
-    });
-
-    const controller = new AbortController();
-    const cancelled = client.synthesizeTts({
-      requestId: 'tts-cancel-before-immediate-retry',
-      text: 'cancel active native synthesis',
-      packId: 'pack-1',
-      packDir: '/tmp/pack-1',
-      manifest,
-      voiceId: null,
-      speed: null,
-      output: { codec: 'wav', mimeType: 'audio/wav' },
-      signal: controller.signal,
-    });
-    await vi.waitFor(() => expect(cancelledRequestId).not.toBeNull());
-    controller.abort();
-    await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' });
-
-    const retry = client.synthesizeTts({
-      requestId: 'tts-immediate-retry',
-      text: 'route me to the replacement',
-      packId: 'pack-1',
-      packDir: '/tmp/pack-1',
-      manifest,
-      voiceId: null,
-      speed: null,
-      output: { codec: 'wav', mimeType: 'audio/wav' },
-    });
-
-    const retiringFake = firstFakeRef.value;
-    if (!retiringFake || cancelledRequestId === null) {
-      throw new Error('expected the first worker to own the cancelled request');
-    }
-    // A late result from the doomed child must remain inert. Its eventual exit is what gives the
-    // existing sequential supervisor authority to create the replacement.
-    retiringFake.reply({
-      kind: 'result',
-      id: cancelledRequestId,
-      result: {
-        kind: 'synthesize',
-        output: { codec: 'wav', mimeType: 'audio/wav' },
-        bytes: Buffer.from('stale-cancelled-output'),
-        name: 'stale.wav',
-      },
-    });
-    expect(spawnCount).toBe(1);
-    retiringFake.crash();
-
-    await expect(retry).resolves.toMatchObject({ name: 'replacement.wav' });
-    expect(forceTerminateCount).toBe(1);
-    expect(staleRetryCount).toBe(0);
-    expect(spawnCount).toBe(2);
-    await client.stop();
-  });
-
   it('retires an aborted STT worker before stale output and admits a successor only after its exact replacement', async () => {
     let spawnCount = 0;
     let forceTerminateCount = 0;
@@ -1090,7 +974,7 @@ describe('forked voice inference runtime client', () => {
         spawnCount += 1;
         const fake = createFakeChannel({
           onRequest: (frame) => {
-            if (frame.kind === 'synthesize') {
+            if (frame.kind === 'prime') {
               cancelledRequestId = frame.id;
             }
           },
@@ -1109,17 +993,7 @@ describe('forked voice inference runtime client', () => {
     });
 
     const controller = new AbortController();
-    const cancelled = client.synthesizeTts({
-      requestId: 'tts-cancel-before-stop',
-      text: 'cancel before daemon stop',
-      packId: 'pack-1',
-      packDir: '/tmp/pack-1',
-      manifest,
-      voiceId: null,
-      speed: null,
-      output: { codec: 'wav', mimeType: 'audio/wav' },
-      signal: controller.signal,
-    });
+    const cancelled = invokeWarmOrPrime(client, 'prime', controller.signal);
     await vi.waitFor(() => expect(cancelledRequestId).not.toBeNull());
     controller.abort();
     await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' });

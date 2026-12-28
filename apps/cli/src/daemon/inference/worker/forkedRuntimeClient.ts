@@ -408,9 +408,8 @@ export function createForkedVoiceInferenceRuntimeClient(
       };
 
       const onAbort = () => {
-        // Tell cooperative runtimes to cancel first. Synchronous native TTS cannot consume this
-        // frame while generate() owns the event loop, so its caller also terminates the exact
-        // channel below and lets the existing supervisor replace it.
+        // Let cooperative operations cancel in the child. Operations that require immediate
+        // termination retire the exact channel below.
         try {
           channel.send(encodeVoiceInferenceWorkerFrame({ kind: 'abort', id: nextRequestId(), targetId: id }, maxFrameBytes));
         } catch {
@@ -549,7 +548,7 @@ export function createForkedVoiceInferenceRuntimeClient(
   async function synthesizeTts(
     input: VoiceInferenceRuntimeSynthesizeInput,
   ): Promise<VoiceInferenceRuntimeSynthesizeResult> {
-    return await request(
+    const result = await request(
       (id) => ({
         kind: 'synthesize',
         id,
@@ -576,13 +575,15 @@ export function createForkedVoiceInferenceRuntimeClient(
       },
       {
         signal: input.signal,
-        terminateChannelOnAbort: true,
         // Synchronous native generation has no cooperative progress boundary.
         // Reuse the measured native-operation budget rather than interpreting
         // the ordinary control-request deadline as evidence of a wedged child.
         timeoutMs: warmPrimeRequestTimeoutMs,
       },
     );
+    // A native segment already generating can finish with the models loaded.
+    throwIfAborted(input.signal);
+    return result;
   }
 
   async function transcribeAudio(

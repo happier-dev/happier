@@ -22,7 +22,6 @@ const EXPECTED_TOTAL_BYTES = 186_129_644;
 const EXPECTED_NORMALIZED_ALIAS_COUNT = 104;
 const NORMALIZED_ALIAS_PREFIX = 'kokoro-82m-v1.0-onnx-q8-wasm__espeak-ng-data__voices__.v__';
 const enabled = process.env.HAPPIER_F34_REAL_KOKORO === '1';
-const ACTIVE_CANCELLATION_SETTLEMENT_BOUND_MS = 3_000;
 const DEFAULT_TIMEOUT_MAX_ONE_MINUTE_LOAD_PER_CPU = 0.75;
 const DEFAULT_TIMEOUT_CONTENTION_WAIT_MS = 20 * 60_000;
 const CURRENT_SOURCE_RUNTIME_MODULE = new URL(
@@ -326,10 +325,10 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
       requestId: 'kokoro-real-active-cancelled',
       text: [
         'Happier is measuring cancellation while Kokoro is actively generating speech.',
-        'The native generation must stop without publishing stale audio.',
-        'The supervised worker must recover for the next synthesis request.',
+        'The native generation can finish without publishing stale audio.',
+        'The loaded worker must serve the next synthesis request.',
         'This sentence keeps the real generation unsettled long enough to cancel in flight.',
-        'Cancellation remains bounded even while the synchronous native engine is occupied.',
+        'The synchronous native engine keeps its existing synthesis deadline.',
       ].join(' '),
       packId: KOKORO_PACK_ID,
       voiceId: null,
@@ -343,28 +342,8 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
     });
     const activeCancelStartedAt = performance.now();
     await firstWorker.cancelTts('kokoro-real-active-cancelled');
-    const activeCancellationResult = await Promise.race([
-      activeSynthesis.then(
-        () => ({ kind: 'resolved' as const }),
-        (error: unknown) => ({ kind: 'rejected' as const, error }),
-      ),
-      new Promise<{ kind: 'timeout' }>((resolve) => {
-        setTimeout(
-          () => resolve({ kind: 'timeout' }),
-          ACTIVE_CANCELLATION_SETTLEMENT_BOUND_MS,
-        );
-      }),
-    ]);
+    await expect(activeSynthesis).rejects.toMatchObject({ code: 'cancelled' });
     const activeCancellationSettlementMs = performance.now() - activeCancelStartedAt;
-    expect(activeCancellationResult).toMatchObject({
-      kind: 'rejected',
-      error: { code: 'cancelled' },
-    });
-    expect(activeCancellationSettlementMs).toBeLessThan(ACTIVE_CANCELLATION_SETTLEMENT_BOUND_MS);
-    const activeTermination = await ownedWorkerProcesses.waitForTermination(activeWorkerPid);
-    expect(activeTermination).toMatchObject({ type: 'signaled', signal: 'SIGKILL' });
-    const activeWorkerTerminationMs = performance.now() - activeCancelStartedAt;
-    expect(activeWorkerTerminationMs).toBeLessThan(ACTIVE_CANCELLATION_SETTLEMENT_BOUND_MS);
     expect(await readdir(paths.tempDir)).toEqual([]);
 
     const postCancelSynthesisStartedAt = performance.now();
@@ -376,9 +355,8 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
       speed: 1,
       output: { codec: 'wav', mimeType: 'audio/wav' },
     });
-    const replacementWorkerPid = await ownedWorkerProcesses.waitForNewPid([activeWorkerPid]);
-    expect(replacementWorkerPid).not.toBe(activeWorkerPid);
     const postCancelAudio = await postCancelSynthesis;
+    expect(ownedWorkerProcesses.activePids()).toEqual([activeWorkerPid]);
     const postCancelSynthesisMs = performance.now() - postCancelSynthesisStartedAt;
     const postCancelAudioInspection = inspectPcm16Wav(Buffer.from(postCancelAudio.bytes));
     console.info('kokoro-real-stage', {
@@ -386,8 +364,6 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
       workerPid: activeWorkerPid,
       unsettledSynthesisObservationMs: Math.round(unsettledSynthesisObservationMs),
       activeCancellationSettlementMs: Math.round(activeCancellationSettlementMs),
-      activeWorkerTerminationMs: Math.round(activeWorkerTerminationMs),
-      replacementWorkerPid,
       staleOutputEntries: 0,
       postCancelSynthesisMs: Math.round(postCancelSynthesisMs),
       postCancelAudio: postCancelAudioInspection,
@@ -478,7 +454,6 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
       firstSynthesisMs: Math.round(firstSynthesisMs),
       cancellationSettlementMs: Math.round(cancellationSettlementMs),
       activeCancellationSettlementMs: Math.round(activeCancellationSettlementMs),
-      activeWorkerTerminationMs: Math.round(activeWorkerTerminationMs),
       unsettledSynthesisObservationMs: Math.round(unsettledSynthesisObservationMs),
       postCancelSynthesisMs: Math.round(postCancelSynthesisMs),
       stopMs: Math.round(stopMs),
