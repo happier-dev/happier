@@ -8,11 +8,13 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { loadPendingOutboxForSession, savePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
+    blockPendingDeliveryV2,
     deletePendingMessageV2 as deletePendingMessageV2Impl,
     enqueuePendingMessageV2,
     fetchAndApplyPendingMessagesV2,
     markPendingDeliveryHandledV2 as markPendingDeliveryHandledV2Impl,
     replayPersistedPendingOutboxForSession,
+    sendPendingDeliveryAsNewV2,
     updatePendingMessageV2 as updatePendingMessageV2Impl,
     updatePendingRequestedActionV2 as updatePendingRequestedActionV2Impl,
 } from './pendingQueueV2';
@@ -84,6 +86,55 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
         setSession({ ...guestSession, accessLevel: undefined } as Session, scmGitIdentity);
         await enqueue('own');
         expect(sealed()).toBeUndefined();
+    });
+
+    it.each(['still reserved', 'already handled'] as const)('checks Home before sending unconfirmed words again (%s)', async delivery => {
+        const sessionId = 'voice-session';
+        const pendingId = 'voice-words';
+        const rawRecord = { role: 'user', content: { type: 'text', text: 'Keep these words.' } };
+        storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+        storage.getState().upsertPendingMessage(sessionId, {
+            id: pendingId, localId: pendingId, createdAt: 1, updatedAt: 1, text: rawRecord.content.text,
+            source: 'server_pending', pendingOutboxScope: outboxScope, deliveryStatus: 'accepted',
+            pendingDeliveryStatus: 'external_handoff', rawRecord,
+        });
+
+        const target = { sessionId, pendingId, outboxScope, encryption: null };
+        await expect(blockPendingDeliveryV2({
+            ...target, reason: 'delivery_outcome_uncertain',
+            request: async () => { throw new TypeError('Failed to fetch'); },
+        })).rejects.toThrow('Failed to fetch');
+        const actions: string[] = [];
+        let localId = pendingId;
+        const request = async (path: string, init?: RequestInit) => {
+            if (init?.method !== 'POST') {
+                return Response.json({ pending: [{
+                    localId, position: 0, status: 'queued', messageRole: 'user', createdAt: 1, updatedAt: 2,
+                    content: { t: 'plain', v: rawRecord },
+                    deliveryStatus: { status: localId === pendingId ? 'external_handoff' : 'server_queued' },
+                }] });
+            }
+            const action = path.split('/').at(-1)!;
+            actions.push(action);
+            if (action === 'block') return delivery === 'already handled'
+                ? Response.json({ error: 'pending_not_found' }, { status: 404 })
+                : new Response(null, { status: 204 });
+            localId = 'server-replacement';
+            return Response.json({ newLocalId: localId });
+        };
+        await fetchAndApplyPendingMessagesV2({ ...target, request });
+        expect(storage.getState().sessionPending[sessionId]?.messages[0]).toMatchObject({
+            localId: pendingId, pendingExternalHandoffUnconfirmed: true,
+        });
+
+        if (delivery === 'already handled') {
+            await expect(sendPendingDeliveryAsNewV2({ ...target, request })).rejects.toThrow();
+            expect(actions).toEqual(['block']);
+        } else {
+            await expect(sendPendingDeliveryAsNewV2({ ...target, request })).resolves.toBe('server-replacement');
+            expect(actions).toEqual(['block', 'send-as-new']);
+            expect(storage.getState().sessionPending[sessionId]?.messages.map(message => message.localId)).toEqual(['server-replacement']);
+        }
     });
 
     it.each(['plain', 'e2ee'] as const)('restores a queued upload after reading it back (%s)', async encryptionMode => {

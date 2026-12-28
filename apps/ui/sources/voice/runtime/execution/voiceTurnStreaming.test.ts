@@ -36,7 +36,7 @@ afterEach(async () => {
     finally { disposeStreamingFixture = undefined; }
 });
 
-async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; idleTtlSeconds?: number; staleRpc?: boolean; bootstrapReceipt?: boolean; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>> }> = {}) {
+async function createStreamingFixture(options: Readonly<{ streaming?: boolean; target?: boolean | 'available'; targetWithoutTerminal?: boolean; persistent?: boolean; resumabilityMode?: 'replay'; idleTtlSeconds?: number; staleRpc?: boolean; bootstrapReceipt?: boolean; beforePendingRequest?: (path: string, init?: RequestInit) => void; daemon?: Awaited<ReturnType<typeof createPictureTurnDaemon>> }> = {}) {
     const starts: Array<ReturnType<typeof ExecutionRunTurnStreamStartRequestSchema.parse>> = [];
     const reads: Array<ReturnType<typeof ExecutionRunTurnStreamReadRequestSchema.parse>> = [];
     let events: ExecutionRunTurnStreamEvent[] = [{ t: 'done', assistantText: 'assistant reply', actions: [] }];
@@ -88,6 +88,7 @@ async function createStreamingFixture(options: Readonly<{ streaming?: boolean; t
     const pending = options.daemon ? createSessionPendingHttpBoundary('voice-parent') : null;
     const fixture = await createStandaloneVoicePolicyHarness({
         ...(pending ? { capabilities: { session: { pendingInput: { protocolVersion: 1 } } }, async handleRequest(path: string, init?: RequestInit) {
+            options.beforePendingRequest?.(path, init);
             const response = pending.handle(new URL(path, 'https://voice.test'), init);
             if (response) return response;
             const [, localId] = /^\/v2\/sessions\/voice-parent\/pending\/([^/]+)\/delivery\/handled$/.exec(path) ?? [];
@@ -710,6 +711,46 @@ describe('Voice streaming through retained initialization, execution transport a
         expect(daemon.bodies).toHaveLength(0);
         expect(daemon.readRunId()).toBe(runId);
         expect(presentation.failureMessage).toBe(t('session.runtimeFailure.inputStopped'));
+    });
+
+    it('shows Retry and releases an unconfirmed pending turn when settlement cannot reach Home', async () => {
+        const daemon = await createPictureTurnDaemon('unsupported');
+        let dropRead = true;
+        const settlementAttempts: string[] = [];
+        const f = await createStreamingFixture({
+            daemon: { ...daemon, async dispatch(method, input) {
+                const reply = daemon.dispatch(method, input);
+                if (dropRead && method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+                    dropRead = false;
+                    void reply.catch(() => {});
+                    throw new Error('socket has been disconnected');
+                }
+                return await reply;
+            } },
+            beforePendingRequest(path, init) {
+                if (init?.method !== 'POST' || !path.includes('/delivery/')) return;
+                settlementAttempts.push(path);
+                throw new TypeError('Failed to fetch');
+            },
+        });
+        daemon.script.push(async signal => {
+            await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+            signal?.throwIfAborted();
+        });
+
+        const { sendLocalVoiceAgentTextTurn } = await import('@/voice/local/localVoiceEngine');
+        await expect(sendLocalVoiceAgentTextTurn(f.controlSessionId, 'After changing networks.')).rejects.toThrow();
+
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        expect(voiceConversationRuntimeMachine.getSnapshot().error).toMatchObject({
+            recoveryAction: 'retry', failureCause: { errorCode: 'server_unreachable' },
+        });
+        expect(settlementAttempts.map(path => path.split('/').at(-1))).toContain('block');
+        expect(daemon.transcriptWords).toHaveLength(0);
+        const pending = f.storage.getState().sessionPending[f.binding.conversationSessionId!]?.messages[0];
+        expect(pending).toBeDefined();
+        const { getPendingMessageVisualState } = await import('@/components/sessions/pending/pendingMessageVisualState');
+        expect(getPendingMessageVisualState(pending!)).toMatchObject({ kind: 'blocked' });
     });
 
     it.each(['still thinks', 'finished unread'] as const)('answers the next words after the Home was away during a turn (%s)', async progress => {

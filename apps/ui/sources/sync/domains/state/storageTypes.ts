@@ -267,6 +267,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** Descriptive detail for a delivering row; never an outcome or settlement authority. */
     pendingDeliveryDetail?: import('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1').PendingDeliveryDetailV1;
     pendingDeliveryStatusRaw?: string;
+    /** This device could not settle the external delivery with its Home. */
+    pendingExternalHandoffUnconfirmed?: true;
     pendingDeliveryBlockedReason?: PendingDeliveryBlockedReason;
     pendingDeliveryBlockedReasonRaw?: string;
     /** Typed runtime refusal for this input's current blocked delivery. */

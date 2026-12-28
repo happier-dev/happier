@@ -507,7 +507,9 @@ export function getPendingMessageVisualState(
 ): PendingMessageVisualState {
     const localId = typeof message.localId === 'string' ? message.localId : message.id;
     // A message whose fate only the person can decide stays as it is while they are asked, and until the Home answers.
-    const awaitsDecision = message.pendingDeliveryStatus === 'blocked' && message.pendingDeliveryBlockedReason === 'delivery_outcome_uncertain';
+    const blockedReason = message.pendingExternalHandoffUnconfirmed ? 'delivery_outcome_uncertain' : message.pendingDeliveryBlockedReason;
+    const isBlocked = message.pendingDeliveryStatus === 'blocked' || message.pendingExternalHandoffUnconfirmed === true;
+    const awaitsDecision = isBlocked && blockedReason === 'delivery_outcome_uncertain';
     if (options?.materializingLocalIds?.has(localId) && !awaitsDecision) {
         return {
             kind: 'materializing',
@@ -587,16 +589,18 @@ export function getPendingMessageVisualState(
         };
     }
 
-    if (message.pendingDeliveryStatus === 'blocked') {
+    if (isBlocked) {
         const deliveryMutationPolicy = getDeliveryMutationPolicy({
             status: 'blocked',
-            reason: message.pendingDeliveryBlockedReason ?? 'unknown',
+            reason: blockedReason ?? 'unknown',
         });
         return {
             kind: 'blocked',
             showSpinner: false,
             iconName: 'warning-circle',
-            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(message, options?.machineAccessRemoved, options?.session, options?.startupDiagnosticText),
+            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(
+                message.pendingExternalHandoffUnconfirmed ? { ...message, pendingDeliveryBlockedReason: blockedReason } : message,
+                options?.machineAccessRemoved, options?.session, options?.startupDiagnosticText),
             ...(deliveryMutationPolicy ? { deliveryMutationPolicy } : {}),
         };
     }

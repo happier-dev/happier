@@ -2581,8 +2581,12 @@ async function fetchAndApplyPendingMessagesV2Owned(
         const localId = message.localId ?? message.id;
         const row = rowsByLocalId.get(localId);
         if (!row) continue;
+        const previous = previousActorsByLocalId.get(localId);
+        if (message.pendingDeliveryStatus === 'external_handoff' && previous?.pendingExternalHandoffUnconfirmed) {
+            message.pendingExternalHandoffUnconfirmed = true;
+        }
         message.authorAccountId = row.authorAccountId;
-        applyTranscriptAccountActorMetadata(message, previousActorsByLocalId.get(localId));
+        applyTranscriptAccountActorMetadata(message, previous);
         applyTranscriptAccountActorMetadata(message, row);
     }
     storage.getState().applyPendingSnapshot(sessionId, {
@@ -3918,7 +3922,10 @@ export async function dismissPendingDeliveryV2(params: {
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
 }): Promise<void> {
     const { sessionId, pendingId, encryption, request } = params;
-    const { localId, recipient } = (await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId));
+    const { target, localId, recipient } = await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId);
+    if (target?.pendingExternalHandoffUnconfirmed) {
+        await requestPendingDeliveryBlock(request, pendingMessagePath(sessionId, localId, recipient), 'delivery_outcome_uncertain');
+    }
 
     const response = await request(`${pendingMessagePath(sessionId, localId, recipient)}/delivery/dismiss`, {
         method: 'POST',
@@ -3928,11 +3935,27 @@ export async function dismissPendingDeliveryV2(params: {
     if (!response.ok) {
         await assertPendingResponseOk(response, 'Failed to dismiss pending delivery');
     }
+    if (target?.pendingExternalHandoffUnconfirmed && (!params.isOutboxScopeCurrent || await params.isOutboxScopeCurrent())) {
+        removePendingOutboxProjectionIfOwned(sessionId, localId, params.outboxScope);
+    }
     invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
     await fetchAndApplyPendingMessagesV2({
         sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
         isOutboxScopeCurrent: params.isOutboxScopeCurrent,
     });
+}
+
+async function requestPendingDeliveryBlock(
+    request: (path: string, init?: RequestInit) => Promise<Response>,
+    path: string,
+    reason: PendingDeliveryBlockedReason,
+): Promise<void> {
+    const response = await request(`${path}/delivery/block`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+    });
+    if (!response.ok) await assertPendingResponseOk(response, 'Failed to block pending delivery');
 }
 
 export async function blockPendingDeliveryV2(params: {
@@ -3945,21 +3968,25 @@ export async function blockPendingDeliveryV2(params: {
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
 }): Promise<void> {
     const { sessionId, pendingId, reason, encryption, request } = params;
-    const { localId, recipient } = (await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope));
+    const { target, localId, recipient } = await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope);
 
-    const response = await request(`${pendingMessagePath(sessionId, localId, recipient)}/delivery/block`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason }),
-    });
-    if (!response.ok) {
-        await assertPendingResponseOk(response, 'Failed to block pending delivery');
+    try {
+        await requestPendingDeliveryBlock(request, pendingMessagePath(sessionId, localId, recipient), reason);
+        invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
+        await fetchAndApplyPendingMessagesV2({
+            sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
+            isOutboxScopeCurrent: params.isOutboxScopeCurrent,
+        });
+    } catch (error) {
+        // Keep the reservation and its identity. A recovery action must still settle it with Home.
+        const scopeCurrent = await Promise.resolve().then(() => params.isOutboxScopeCurrent?.() ?? true).catch(() => false);
+        const existing = scopeCurrent && revalidateResolvedPendingMutationTarget(sessionId, target, localId, params.outboxScope);
+        if (existing && existing.pendingDeliveryStatus === 'external_handoff' && !existing.pendingExternalHandoffUnconfirmed
+            && isPendingMessageForRecipient(existing, recipient) && isPendingOutboxProjectionInScope(existing, params.outboxScope)) {
+            storage.getState().upsertPendingMessage(sessionId, { ...existing, pendingExternalHandoffUnconfirmed: true });
+        }
+        throw error;
     }
-    invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
-    await fetchAndApplyPendingMessagesV2({
-        sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
-        isOutboxScopeCurrent: params.isOutboxScopeCurrent,
-    });
 }
 
 export async function sendPendingDeliveryAsNewV2(params: {
@@ -3972,7 +3999,10 @@ export async function sendPendingDeliveryAsNewV2(params: {
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
 }): Promise<string> {
     const { sessionId, pendingId, encryption, request } = params;
-    const { localId, recipient } = (await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId));
+    const { target, localId, recipient } = await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId);
+    if (target?.pendingExternalHandoffUnconfirmed) {
+        await requestPendingDeliveryBlock(request, pendingMessagePath(sessionId, localId, recipient), 'delivery_outcome_uncertain');
+    }
 
     const response = await request(`${pendingMessagePath(sessionId, localId, recipient)}/delivery/send-as-new`, {
         method: 'POST',
@@ -3997,6 +4027,9 @@ export async function sendPendingDeliveryAsNewV2(params: {
     // `apiSocket.request` can answer from exactly such an older read and which would otherwise
     // republish the DISCARDED original while omitting the replacement.
     recordAcceptance(newLocalId);
+    if (target?.pendingExternalHandoffUnconfirmed && (!params.isOutboxScopeCurrent || await params.isOutboxScopeCurrent())) {
+        removePendingOutboxProjectionIfOwned(sessionId, localId, params.outboxScope);
+    }
     await fetchAndApplyPendingMessagesV2({
         sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
         isOutboxScopeCurrent: params.isOutboxScopeCurrent,

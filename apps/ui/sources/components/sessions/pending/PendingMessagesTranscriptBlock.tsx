@@ -857,7 +857,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const deliveryStateAccessibilityLabel = [deliveryStateLabel, blockedDeliveryLabel ?? startFailureCauseLabel, queuedReasonLabel]
             .filter((part): part is string => Boolean(part)).join('. ');
         const canUseDirectDeliveryActions = canUseDirectPendingDeliveryActions(message, visualState, session);
-        const canSendAsNew = message.pendingRecovery?.canSendAsNew === true;
+        const canSendAsNew = message.pendingRecovery?.canSendAsNew === true || message.pendingExternalHandoffUnconfirmed === true;
         const reactionWake = presentation.reactionWake;
         const reactionTarget = reactionWake?.target;
         const reactionUndo = reactionTarget && visualState.kind === 'queued' && accountActorViewerScope
