@@ -54,7 +54,7 @@ export function useMachineGuestExecution(input: Readonly<{
     // The UI must show the preview's effects before calling this on person intent; the direction is the reviewed one.
     // Return the typed Action result intact, including approval, conflict and refusal.
     const applySeparateUsers = React.useCallback((review: ReadyPreview, signal?: AbortSignal, target: MachineAgentRunAs = 'member', actionRequestId?: string) => serverId && accountId
-        ? execute('machines.agentIsolation.set', {
+        ? execute.confirmed('machines.agentIsolation.set', {
             serverId, machineId, ...policyInput(target),
             expectedPolicy: review.policy, expectedMetadataVersion: review.metadataVersion, expectedPlanDigest: review.plan.planDigest,
         } satisfies MachineAgentIsolationSetInputV1,

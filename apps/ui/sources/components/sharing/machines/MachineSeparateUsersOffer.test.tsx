@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createActionExecutor, type ActionOperationSnapshotV1, type MachineAgentIsolationPreviewResultV1 } from '@happier-dev/protocol';
+import type { ActionOperationSnapshotV1, MachineAgentIsolationPreviewResultV1 } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecution';
 import { t } from '@/text';
 import { MachineSeparateUsersOffer, SeparateUsersChangeStep, useSeparateUsersChange } from './MachineSeparateUsersOffer';
@@ -11,6 +13,13 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+
+function createReviewedActionExecutor(
+    deps: Parameters<typeof createUiActionExecutorBoundary>[0],
+    settings?: Parameters<typeof createUiActionExecutorBoundary>[2],
+) {
+    return createUiActionExecutorBoundary(deps, 'owner', settings);
+}
 
 const baseline = storage.getState();
 afterEach(() => {
@@ -41,7 +50,7 @@ describe('separate users reviewed setup', () => {
         const path = '/tmp/Q94-BROWSER-NAV-r95';
         const forgotten: unknown[] = [];
         let confirmed = false;
-        const execute = createFrontDoorActionExecute(createActionExecutor({
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({
             presentUserActionConfirmation: async () => confirmed,
             machineAgentIsolationAction: async () => ({ kind: 'unavailable',
                 status: { kind: 'unavailable', code: 'provisioning_unavailable', prerequisite: {
@@ -75,7 +84,7 @@ describe('separate users reviewed setup', () => {
     it.each(['preview', 'apply'] as const)('preserves a Machine admission refusal through the mounted $0', async (stage) => {
         const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId }) => {
             if (stage === 'apply' && actionId === 'machines.agentIsolation.preview') return preview;
             throw new RpcError('Private Machine admission detail', RPC_ERROR_CODES.FORBIDDEN);
@@ -110,7 +119,7 @@ describe('separate users reviewed setup', () => {
             metadataVersion: 1, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: false, planDigest: 'reviewed' } } as const satisfies MachineAgentIsolationPreviewResultV1;
         // The daemon RPC is the boundary: the UI consumes its typed native cause.
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId }) => actionId === 'machines.agentIsolation.preview' ? preview
                 : { kind, metadataVersion: 1, ...(kind === 'accepted' ? { operationId: 'repair' } : {}),
                     status } }));
@@ -135,7 +144,7 @@ describe('separate users reviewed setup', () => {
             metadataVersion: 1, status: { kind: 'disabled' }, plan: { roots: [], ancestorAcls: [],
                 sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } };
         let reads = 0, writes = 0;
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId }) => {
                 if (actionId === 'machines.agentIsolation.preview') { reads++; return preview; }
                 writes++;
@@ -175,7 +184,7 @@ describe('separate users reviewed setup', () => {
     ] as const)('explains the setup prerequisite when the reviewed Apply is refused: $setup.reasonCode', async ({ setup, message }) => {
         const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId }) => actionId === 'machines.agentIsolation.preview' ? preview
                 : { kind: 'failed', code: 'denied', operationId: 'missing-prerequisite', setup },
         }));
@@ -204,7 +213,7 @@ describe('separate users reviewed setup', () => {
     ] as const)('words the Tailscale socket refusal only when readiness names it: $status.code $status.prerequisite.requiredFact', async ({ status, message }) => {
         const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId }) => actionId === 'machines.agentIsolation.preview' ? preview
                 : { kind: 'failed', code: 'unavailable', operationId: 'refused', status },
         }));
@@ -231,7 +240,7 @@ describe('separate users reviewed setup', () => {
         let release!: () => void;
         const answered = new Promise<void>(resolve => { release = resolve; });
         // The Machine transport is the boundary: it retains the operation that asks, under the App's own request.
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId, context }) => {
                 if (actionId === 'machines.agentIsolation.preview') return preview;
                 actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: 'attended-isolation', revision: 1,
@@ -271,7 +280,7 @@ describe('separate users reviewed setup', () => {
             scope: { accountId: 'owner', machineId: 'machine' }, title: 'Change Agent isolation', createdAt: 100, startedAt: 100,
             cancellation: 'supported' } as const;
         // The Machine transport is the boundary: the cancelled operation settles as the Machine reports it.
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId, context }) => {
                 if (actionId === 'machines.agentIsolation.preview') return preview;
                 actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...operation,
@@ -309,7 +318,7 @@ describe('separate users reviewed setup', () => {
             metadataVersion: 1, status: { kind: 'disabled' }, plan: { roots: [], ancestorAcls: [],
                 sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } };
         // The native Machine transport is the boundary; the Action and offer stay real.
-        const executor = createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const executor = createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId, signal }) => {
             if (actionId === 'machines.agentIsolation.preview') return preview;
             admitted = true;
@@ -337,6 +346,48 @@ describe('separate users reviewed setup', () => {
             release();
             await vi.waitFor(() => expect(applied).toBe(true));
         } finally { release(); }
+    });
+
+    it('confirms the reviewed Separate users plan once and refuses a changed plan', async () => {
+        const path = '/work/reviewed';
+        const preview: Extract<MachineAgentIsolationPreviewResultV1, { kind: 'ready' }> = {
+            kind: 'ready', policy: { enabled: false }, metadataVersion: 4, status: { kind: 'disabled' },
+            plan: { roots: [{ rootId: 'reviewed', path, changes: ['group'] }], ancestorAcls: [],
+                sessionsToReplace: 1, requiresAdmin: true, planDigest: 'reviewed' },
+        };
+        const presentUserActionConfirmation = vi.fn(async () => true);
+        const requests: { input: unknown; requestId: string | null | undefined }[] = [];
+        const settings = ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'machines.agentIsolation.set': { approvalRequiredSurfaces: ['ui'] } } });
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({
+            presentUserActionConfirmation,
+            machineAgentIsolationAction: async ({ actionId, input, context }) => {
+                if (actionId === 'machines.agentIsolation.preview') return preview;
+                requests.push({ input, requestId: context.actionRequestId });
+                return { kind: 'plan_changed',
+                    current: { ...preview, plan: { ...preview.plan, planDigest: 'changed' } } };
+            },
+        }, settings));
+        let change!: ReturnType<typeof useSeparateUsersChange>;
+        function Surface() {
+            const guestExecution = useMachineGuestExecution({ machineId: 'machine', scope: { serverId: 'home', accountId: 'owner' },
+                canManage: true, execute });
+            change = useSeparateUsersChange({ machine: 'Devbox', guestExecution, target: 'member' });
+            return <SeparateUsersChangeStep change={change} machine="Devbox" testID="machine-security-separate-users" />;
+        }
+        const screen = await renderScreen(<Surface />);
+        try {
+            await act(async () => { await change.review(); });
+            expect(screen.getTextContent()).toContain(path);
+            expect(requests).toHaveLength(0);
+            await screen.pressByTestIdAsync('machine-security-separate-users-confirm');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machines.sharing.fallback.changed', { machine: 'Devbox' })));
+            expect(requests).toEqual([{ input: expect.objectContaining({ expectedPolicy: preview.policy,
+                expectedMetadataVersion: preview.metadataVersion, expectedPlanDigest: preview.plan.planDigest }),
+                requestId: expect.any(String) }]);
+            expect(screen.findByTestId('machine-security-separate-users-result-action')).not.toBeNull();
+            expect(presentUserActionConfirmation).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
     });
 
     const unavailable = { kind: 'unavailable', status: { kind: 'unavailable', code: 'provisioning_unavailable' } } as const;
@@ -373,7 +424,7 @@ describe('separate users reviewed setup', () => {
         // The Machine transport is the boundary. Action dispatch, wire parsing,
         // the guest-execution hook and the mounted offer stay real.
         let reads = 0;
-        const executor = createActionExecutor({ machineAgentIsolationAction: async () => {
+        const executor = createReviewedActionExecutor({ machineAgentIsolationAction: async () => {
             reads++;
             return result;
         } });
@@ -426,7 +477,7 @@ describe('Security tab: how agents run, changed through the same review', () => 
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 1, requiresAdmin: true, planDigest: 'reviewed' } };
         let requests = 0, renders = 0;
         // Only the Machine transport is substituted. The Action, stores, hooks and rendered step stay real.
-        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId }) => {
                 requests++;
                 return actionId === 'machines.agentIsolation.preview' ? preview
@@ -491,7 +542,7 @@ describe('Security tab: how agents run, changed through the same review', () => 
             status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 2, requiresAdmin: true, planDigest: 'change-1' } };
         // The native Machine transport is the boundary; the Actions, the hook and the step stay real.
-        const executor = createActionExecutor({ presentUserActionConfirmation: async () => true,
+        const executor = createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId, input }) => {
                 calls.push({ actionId, input });
                 if (actionId === 'machines.agentIsolation.preview') return preview;
@@ -528,7 +579,7 @@ describe('Security tab: how agents run, changed through the same review', () => 
 describe('Sharing leads to the one review of how agents run', () => {
     it('opens the Machine\u2019s Security tab instead of reviewing in the share sheet', async () => {
         router.push.mockReset();
-        const execute = createFrontDoorActionExecute(createActionExecutor({ machineAgentIsolationAction: async () => {
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ machineAgentIsolationAction: async () => {
             throw new Error('Sharing must not preview');
         } }));
         function Surface() {
