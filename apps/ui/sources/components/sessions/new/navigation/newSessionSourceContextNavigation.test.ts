@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -45,6 +45,8 @@ describe('openNewSessionSourceContextNavigation', () => {
         const session = createSessionFixture({ id: 'continued-session', serverId: scope.serverId,
             metadata: { path: '/repo', host: 'dev', machineId: 'machine-a', flavor: 'codex' } });
         storage.getState().applySessions([session]);
+        // Continue reads the Session from its Home, which may have moved it to another computer.
+        homes.answer(scope.serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
         const navigate = vi.fn();
         expect((await openNewSessionSourceContextNavigation({ sourceSessionId: session.id, forkPoint: { type: 'latest' },
             serverId: scope.serverId, createDraftId: () => 'continue-draft', continuation: true, navigateToNewSession: navigate })).kind)
@@ -56,6 +58,7 @@ describe('openNewSessionSourceContextNavigation', () => {
         const session = createSessionFixture({ id: 'continued-twice', serverId: scope.serverId,
             metadata: { path: '/repo', host: 'dev', machineId: 'machine-a', flavor: 'codex' } });
         storage.getState().applySessions([session]);
+        homes.answer(scope.serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
         const open = async (draftId: string, waiting: readonly string[]) => {
             const navigate = vi.fn();
             await openNewSessionSourceContextNavigation({ sourceSessionId: session.id, forkPoint: { type: 'latest' }, serverId: scope.serverId,

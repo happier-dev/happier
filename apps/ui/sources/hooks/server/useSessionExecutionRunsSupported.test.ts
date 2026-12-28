@@ -123,7 +123,9 @@ async function warmLiveSupport(sessionId: string, server = home) {
       ok: true, checkedAt: 1, data: { backends: { codex: { available: true, intents: ['delegate'] } } },
     } } });
   const { prefetchMachineCapabilities } = await import('./useMachineCapabilitiesCache');
-  await prefetchMachineCapabilities({ machineId, serverId: server.id, request: { requests: [{ id: 'tool.executionRuns' }] } });
+  const { getMachineContributionRegistryProjectionRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+  await prefetchMachineCapabilities({ machineId, serverId: server.id,
+    cacheKeySalt: getMachineContributionRegistryProjectionRevision({ machineId, serverId: server.id }), request: { requests: [{ id: 'tool.executionRuns' }] } });
   return machineId;
 }
 
