@@ -220,6 +220,8 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
         'secrets.create': { approvalRequiredSurfaces: ['ui', 'agent'] },
         'secrets.update': { approvalRequiredSurfaces: ['ui', 'agent'] },
         'secrets.delete': { approvalRequiredSurfaces: ['ui', 'agent'] },
+        'secrets.link': { approvalRequiredSurfaces: ['ui', 'agent'] },
+        'secrets.export': { approvalRequiredSurfaces: ['ui', 'agent'] },
         'secrets.shared.create': { approvalRequiredSurfaces: ['ui', 'agent'] },
         'secrets.shared.promote': { approvalRequiredSurfaces: ['ui', 'agent'] },
         'secrets.shared.update': { approvalRequiredSurfaces: options.askAgentUpdate ? ['agent'] : ['ui', 'agent'] },
@@ -1554,8 +1556,13 @@ describe('Saved Secret operations through their real Account and Action owners',
         await hook.unmount();
     });
 
-    it('starts fresh when another vault account lists items with the same IDs', async () => {
-        const account = await openAccount();
+    it.each([
+        ['uses the refreshed vault choice to link Saved Secrets', 'link'],
+        ['uses the refreshed vault choice to move Saved Secrets', 'move'],
+        ['an approved link leaves a replacement Saved Secret editor open', 'replace'],
+    ] as const)('%s', async (_title, operation) => {
+        const surface = operation === 'move' ? 'move' : 'link';
+        const account = await openAccount('plain', { ask: true });
         const contribution = { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' };
         const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
         replacePluginAccountAvailabilityProjection({ scope: account.scope, snapshot: {
@@ -1565,39 +1572,148 @@ describe('Saved Secret operations through their real Account and Action owners',
                 uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
                 declaredManifest: PluginManifestV2LoadSchema.parse({ schemaVersion: 2, id: contribution.pluginId,
                     version: '0.0.0', displayName: 'Vault', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
-                    contributes: { secretSources: [{ id: contribution.localId, title: 'Vault', capabilities: { list: true } }] } }),
+                    contributes: { secretSources: [{ id: contribution.localId, title: 'Vault', capabilities: { list: true, store: true } }] } }),
             }],
         } });
         if (!vaultSocket) throw new Error('Expected Socket boundary');
+        let refresh: ReturnType<typeof createDeferred<unknown>> | undefined;
         vaultRpc = async (event, raw) => {
             if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
-            const { params } = raw as { params: { source: { account: string } } };
+            const { params } = raw as { params: { operation: 'list'; source: { account: string } } | { operation: 'store' } };
+            if (params.operation === 'store') return { ok: true, result: { ok: true,
+                account: 'work', reference: 'op://private/moved/password' } };
             const vaultAccount = params.source.account;
+            if (refresh) return refresh.promise;
             return { ok: true, result: { ok: true, fields: ['first', 'second'].map(id => ({
                 account: vaultAccount, reference: `op://private/${id}/password`, vault: { id: 'private', name: vaultAccount },
                 item: { id, title: `${vaultAccount} ${id}` }, field: { id: 'password', title: 'Password', kind: 'password' },
             })) } };
         };
         configureVaultRpc(vaultSocket);
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope, includeMaterial: false }));
-        const catalog = hook.getCurrent();
-        const screen = await renderScreen(React.createElement(SavedSecretCreateEditor, {
-            scope: account.scope, onLinkVault: catalog.linkVaultItems, onCreatePersonal: catalog.personalMutations.create,
-            approvalPending: false, requestApproval: vi.fn(), onCreated: vi.fn(),
+        const { useSavedSecretSources } = await import('@/components/secrets/vault/useSavedSecretSources');
+        const hook = await renderHook(() => ({
+            source: useSavedSecretSources(account.scope, true)[0],
+            catalog: useSavedSecretCatalog({ scope: account.scope, includeMaterial: false }),
         }));
-        await screen.pressByTestIdAsync(`saved-secret-create-origin:${contribution.pluginId}/${contribution.localId}`);
-        const firstItem = 'saved-secret-create-vault-items-item:first';
+        const { source, catalog } = hook.getCurrent();
+        if (!source) throw new Error('Expected installed vault source');
+        const { Modal } = await import('@/modal');
+        const onCreated = vi.fn();
+        const linkReturned = createDeferred<void>();
+        const editorProps: React.ComponentProps<typeof SavedSecretCreateEditor> = {
+            scope: account.scope, onCreatePersonal: catalog.personalMutations.create,
+            onLinkVault: async (...args) => {
+                try { return await catalog.linkVaultItems(...args); }
+                finally { linkReturned.resolve(); }
+            },
+            approvalPending: false, requestApproval: vi.fn(), onCreated,
+        };
+        let screen: Awaited<ReturnType<typeof renderScreen>>;
+        if (surface === 'link') {
+            screen = await renderScreen(React.createElement(SavedSecretCreateEditor, editorProps));
+            await screen.pressByTestIdAsync(`saved-secret-create-origin:${source.key}`);
+        } else {
+            const row = account.materialRow('move-secret', 'plain', sealSavedSecretResourceStoredContentV1({
+                resourceId: 'move-secret', mode: 'plain', content: { v: 1, name: 'Move secret', kind: 'token', value: 'synthetic' },
+            }), 3);
+            account.resources.set('move-secret', { ...row, entry: { ...row.entry,
+                audience: { accounts: [], teams: [], groups: [] } } });
+            const { presentSavedSecretVaultExportSheet } = await import('@/components/secrets/vault/SavedSecretVaultExportSheet');
+            const show = vi.spyOn(Modal, 'show');
+            presentSavedSecretVaultExportSheet({ scope: account.scope, source, candidates: [row.entry], initialRef: row.entry.ref,
+                exportResources: catalog.exportResourcesToVault, requestApproval: vi.fn(), onSettled: vi.fn() });
+            const modal = show.mock.calls.at(-1)?.[0];
+            show.mockRestore();
+            if (!modal) throw new Error('Expected export modal');
+            screen = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: vi.fn() }));
+        }
+
+        const prefix = surface === 'link' ? 'saved-secret-create-vault' : 'saved-secret-export-vault';
+        const submit = surface === 'link' ? 'saved-secret-create-submit' : 'saved-secret-export:confirm';
+        const firstItem = `${prefix}-items-item:first`;
         const showAccount = async (name: string) => {
-            screen.changeTextByTestId('saved-secret-create-vault-account', name);
+            screen.changeTextByTestId(`${prefix}-account`, name);
             await flushHookEffects();
-            await screen.pressByTestIdAsync('saved-secret-create-vault-show');
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${name} first`));
+            await screen.pressByTestIdAsync(`${prefix}-show`);
+            await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
         };
         await showAccount('work');
-        await screen.pressByTestIdAsync(firstItem);
-        expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(false);
-        await showAccount('personal');
-        expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(true);
+        if (surface === 'link') {
+            await screen.pressByTestIdAsync(firstItem);
+            expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(false);
+        }
+
+        if (operation !== 'replace') {
+            refresh = createDeferred<unknown>();
+            const { invokeTestInstanceHandler } = await import('@/dev/testkit/render/renderScreen');
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId(`${prefix}-account`), 'onSubmitEditing');
+            });
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-loading`)).toBeTruthy());
+            expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+            await act(async () => {
+                refresh?.resolve({ ok: true, result: { ok: false, code: 'source_unavailable' } });
+            });
+            await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-unavailable`)).toBeTruthy());
+            expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+            expect(account.writes).toEqual([]);
+
+            refresh = undefined;
+            await screen.pressByTestIdAsync(`${prefix}-unavailable-action`);
+            await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
+            if (surface === 'link') {
+                expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(false);
+                expect(screen.findByTestId(`${prefix}-items-item:second`)?.props.accessibilityState.checked).toBe(true);
+            }
+        }
+        account.setEffect((path, body) => {
+            if (surface === 'link') {
+                expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']);
+                const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
+                account.materialRow(input.resourceId, 'plain', input.storedContent, 1);
+                return Response.json({ resourceId: input.resourceId, settingsVersion: account.settingsVersion });
+            }
+            expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']);
+            const input = SharedSavedSecretUpdateInputV1Schema.parse(body);
+            account.materialRow(input.resourceId, 'plain', input.storedContent!, 4);
+            return Response.json({ resourceId: input.resourceId, revision: 4 });
+        });
+        const approval = createDeferred<boolean>();
+        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValueOnce(approval.promise).mockResolvedValue(true);
+        try {
+            await screen.pressByTestIdAsync(submit);
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            expect(account.writes).toEqual([]);
+            if (operation === 'replace') {
+                await screen.unmount();
+                screen = await renderScreen(React.createElement(SavedSecretCreateEditor, editorProps));
+                await act(async () => {
+                    screen.changeTextByTestId('saved-secret-create-name', 'Replacement draft');
+                    approval.resolve(true);
+                    await linkReturned.promise;
+                });
+                expect(onCreated).not.toHaveBeenCalled();
+                expect(screen.findByTestId('saved-secret-create-name')?.props.value).toBe('Replacement draft');
+            } else {
+                await act(async () => { approval.resolve(false); });
+                await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
+                expect(account.writes).toEqual([]);
+                await screen.pressByTestIdAsync(submit);
+                if (surface === 'link') await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+                else await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.exportMoved'));
+            }
+            expect([...account.resources.values()]).toMatchObject([{ storedContent: { t: 'plain', v: {
+                source: { reference: surface === 'link' ? 'op://private/second/password' : 'op://private/moved/password' },
+            } } }]);
+            expect(account.writes).toHaveLength(1);
+            expect(account.artifacts).toEqual([]);
+        } finally {
+            confirm.mockRestore();
+        }
+        if (operation === 'link') {
+            await showAccount('personal');
+            expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(true);
+        }
         await hook.unmount();
     });
 

@@ -156,7 +156,7 @@ export function useSavedSecretVaultChoice(
   // The read answers for the account it was asked about; an edited account waits for Show vaults again.
   const current = committed !== null && committed === account.trim() && !needsMachine;
   const target =
-    current && vault && input.source
+    current && picker.state.status === 'ready' && vault && input.source
       ? {
           contribution: input.source.contribution,
           account: committed,

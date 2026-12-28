@@ -29,6 +29,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { createSavedSecretResource, projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
@@ -150,6 +151,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     React.useEffect(() => { props.onDirtyChange?.(dirty); }, [dirty, props.onDirtyChange]);
     const operationInFlight = React.useRef(false);
     const scopeKey = props.scope ? `${props.scope.serverId}:${props.scope.accountId}` : 'unscoped';
+    const mounted = useMountedRef();
     const currentScopeKey = React.useRef(scopeKey);
     currentScopeKey.current = scopeKey;
 
@@ -179,11 +181,11 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     }, [scopeKey]);
 
     const finishCreated = React.useCallback(async (ref: string, requestedScopeKey: string, created: SecretStorage) => {
-        if (currentScopeKey.current !== requestedScopeKey) return;
+        if (!mounted.current || currentScopeKey.current !== requestedScopeKey) return;
         setSubmitting(false);
         operationInFlight.current = false;
         await props.onCreated(ref, created);
-    }, [props.onCreated]);
+    }, [mounted, props.onCreated]);
 
     // An account and a reference belong to the source they were typed for.
     const chooseOrigin = React.useCallback((origin: string) => {
