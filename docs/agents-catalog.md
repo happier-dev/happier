@@ -3255,10 +3255,13 @@ agy subagents outlive the turn that launched them. The per-Session
 `createAntigravitySubagentWork` (`packages/plugins/antigravity/src/agent/runtime/subagents/`) keeps
 a live work hand-off (`invoke_subagent`, `swarm add`, `send_message`, a worker-mentioning `post_message`) `in_progress` (agy completes it as soon as the subagent
 exists), so the background continuation retains it past the foreground turn like a background
-command. The continuation reads agy's records only while a launch is held (on calls, usage reports,
-mirrored inbox messages, finished calls, config updates, or work resuming outside a turn). Right after the host registers it, the continuation publishes the cards of subagents agy still records at work (a restart or session load) and finishes, so the host retains them as background calls until agy's records settle them, keeps its stall and
-settle timers open while a subagent works, and publishes each launch's terminal update through the
-turn that owns the Session; an abandoned turn stops following its launches. The SDK
+command. While a live launch is held, the continuation reads agy's records on calls, usage
+reports, mirrored inbox messages, finished calls, config updates, or work resuming outside a turn.
+It keeps its stall and settle timers open while a witnessed subagent works and publishes the
+launch's terminal update through the turn that owns the Session. After a restart or session load,
+Happier reconstructs cards for work agy still records as active. The next foreground turn
+publishes those cards and any recorded results. The recovered cards carry no continuation
+authority. An abandoned foreground turn stops following its launches. The SDK
 `AgentAcpProviderTurnSource.readExecutedModelId` lets a source name the model its native records
 say ran; the host uses it as the usage observation's `modelId` only when the ACP usage report or
 prompt response names none, and Antigravity reads the newest `PLANNER_RESPONSE.model` of the

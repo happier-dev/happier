@@ -159,10 +159,11 @@ or reconnect it, use it in a pool session, or its last known limit resets. See
   each worker posts its final `[done]` update to the swarm board or is stopped;
   progress updates and questions keep it running. Antigravity streams
   only an `invoke_subagent` subagent's tool calls, not its messages and not a
-  `/swarm` worker's activity. When you reopen or resume a session, a subagent
-  Antigravity still records at work shows as running until Antigravity, which
-  stops subagents when it restarts, marks it cancelled. A subagent Happier cannot match to its launch keeps its
-  tool calls out of the main reply but does not appear under a card.
+  `/swarm` worker's activity. In development builds, after you reopen a session,
+  your next prompt restores cards for subagents Antigravity still recorded as
+  active when you reopened it. The cards then show any recorded result, including
+  cancellation. A subagent Happier cannot match to its launch keeps its tool calls
+  out of the main reply but does not appear under a card.
 - **Questions** from Antigravity's question tool appear as Happier questions with
   the offered choices and a free-text answer; your answer goes back to the agent.
 - **Images** attached to a message are sent with the prompt, because `agy`
