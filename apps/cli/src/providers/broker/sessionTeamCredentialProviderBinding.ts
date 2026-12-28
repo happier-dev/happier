@@ -33,6 +33,7 @@ import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/r
 import { resolveProviderCredentialPlaintextAsync } from '@/providers/spawn/credentials';
 import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { readMachinesUnreachableCode } from '@/daemon/peer/iroh/machineCarrier';
+import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import {
@@ -616,7 +617,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       lease: input.lease, agentId: input.agentId, signal: input.signal,
       model: {
         application: match.application,
-        descriptor: knownModel ?? { id: input.modelId, name: input.modelId },
+        descriptor: ProviderModelDescriptorV1Schema.parse(knownModel ?? { id: input.modelId, name: input.modelId }),
         sourceFacts: { endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities,
           modelIdPattern: template.modelIdPattern }, credential: source.facts.credential,
           compatibilityOverrides: source.facts.compatibilityOverrides },
