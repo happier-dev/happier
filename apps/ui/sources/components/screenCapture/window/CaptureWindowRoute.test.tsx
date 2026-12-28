@@ -10,7 +10,7 @@ import { CaptureWindowRoute } from './CaptureWindowRoute';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ModalProvider } from '@/modal';
 import { RecentCaptureGrid } from '../recent/RecentCaptureGrid';
-import { CaptureWindowNote } from './CaptureWindowNote';
+import { CaptureWindowNote, CaptureWindowTargetLine } from './CaptureWindowNote';
 import { SessionChooser } from '@/components/sessions/selection/SessionChooser';
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 import { CaptureWindowScreen, type CaptureDeliveryOutcome } from './CaptureWindowScreen';
@@ -536,6 +536,143 @@ describe('Capture permission route', () => {
         await settled(() => screen.findByType(CaptureWindowNote).props.target?.cue).toBeUndefined();
         // Assistive tech tells cascaded windows apart by this title; a source-less still is a region.
         expect(nativeTitles).toEqual([t('screenCapture.window.nativeTitle', { subject: t('screenCapture.window.region') })]);
+    });
+
+    it.each(['send', 'addToDraft', 'refused'] as const)('uses the confirmed Capture destination for %s', async operation => {
+        browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
+        vi.stubGlobal('window', browser.window);
+        vi.stubGlobal('document', browser.window.document);
+        setReducedMotionPreferenceOverride(true);
+        Object.defineProperty(browser.window.HTMLElement.prototype, 'animate', { value: () => ({ finished: Promise.resolve(), cancel() {}, id: '' }) });
+        Object.defineProperty(browser.window.HTMLElement.prototype, 'getAnimations', { value: () => [] });
+        installImageAnnotationCanvasBoundary();
+        const capture: NativeCaptureResult = { captureRef: 'destinations', kind: 'still', path: '/captures/destinations.png',
+            mimeType: 'image/png', byteSize: 3, pixelSize: { width: 40, height: 30 }, scale: 1,
+            origin: null, source: null, windowTextRef: null };
+        const target = (sessionId: string) => ({ serverId: 'home', accountId: 'account', sessionId });
+        const ready = createDeferred<void>();
+        const choice = createDeferred<void>();
+        const lateLookup = createDeferred<void>();
+        const preparation = createDeferred<void>();
+        const deliveries: unknown[] = [];
+        const openedSessions: unknown[] = [];
+        let delayLookup = false;
+        let lookupWaiting = false;
+        let choiceWaiting = false;
+        let preparationStarted = false;
+        let holdPreparation = false;
+        const publish = (sessionId: string) => events.listeners.get('desktopCapture://state')?.({ payload: {
+            status: 'completed', operationRef: 1, result: capture, targetSession: target(sessionId),
+        } });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_set_window_title' || command === 'desktop_capture_window_present') return null;
+            if (command === 'desktop_capture_window_placement') return { previousFrame: null };
+            if (command === 'desktop_capture_window_ready') {
+                if (args?.phase === 'paint') return true;
+                if (args?.phase === 'wake') { events.listeners.get('desktopCapture://window')?.({ payload: 'start' }); return true; }
+                publish('A');
+                ready.resolve();
+                return;
+            }
+            if (command === 'desktop_capture_display_facts') return [{ displayId: 1,
+                frame: { x: 0, y: 0, width: 1440, height: 900 }, scale: 1, desktopScale: 1,
+                storageKey: null, localizedName: null, safeAreaTop: 0, physicalNotchSize: null }];
+            if (command === 'desktop_capture_read_source_png') return [9, 8, 7];
+            if (command === 'desktop_capture_window_text') return { status: 'unavailable', reason: 'provider_unavailable', source: null };
+            if (command === 'desktop_capture_write_prepared_png') {
+                preparationStarted = true;
+                if (holdPreparation) await preparation.promise;
+                return { captureRef: capture.captureRef };
+            }
+            if (command !== 'desktop_window_emit_action') throw new Error(`Unexpected desktop command: ${command}`);
+            const request = args?.payload as DesktopWindowActionRequest;
+            const respond = (outcome: object) => events.listeners.get('desktopWindow://action-result')?.({ payload: {
+                ...request, phase: 'settled', ...outcome,
+            } });
+            const data = request.data as { kind?: string; targetSession?: ReturnType<typeof target>; session?: ReturnType<typeof target> };
+            if (request.actionIdentifier === 'screenCapture.sessionChooser.read') {
+                if (data.kind === 'page') return respond({ ok: true, result: { rows: [], total: 0 } });
+                const { serverId, sessionId } = data.targetSession!;
+                const address = { serverId, sessionId };
+                if (sessionId === 'A' && delayLookup) {
+                    lookupWaiting = true;
+                    await lateLookup.promise;
+                }
+                return respond({ ok: true, result: { address, accountId: 'account',
+                    row: { id: `home:${sessionId}`, address, label: `Session ${sessionId}`,
+                        subtitle: '/repo', agentId: '', machineId: null, machineName: 'Machine', place: '/repo', working: false,
+                        statusText: '', statusTone: 'neutral', activityLabel: '' },
+                    uploadAvailable: true, machineReachability: 'reachable', hasDraftText: false } });
+            }
+            if (request.actionIdentifier === 'screenCapture.open' && request.intent === 'chooseSession') {
+                choiceWaiting = true;
+                await choice.promise;
+                if (operation === 'refused') return respond({ ok: false, errorCode: 'file_io' });
+                publish(data.targetSession!.sessionId);
+                return respond({ ok: true, result: { captureRef: capture.captureRef, status: 'opened', targetSession: data.targetSession } });
+            }
+            if (request.actionIdentifier === 'screenCapture.send' || request.actionIdentifier === 'screenCapture.addToDraft') {
+                deliveries.push({ action: request.actionIdentifier, session: data.session });
+                return respond({ ok: true, result: { captureRef: capture.captureRef, imageNumber: 3, messageRef: 'accepted' } });
+            }
+            if (request.actionIdentifier === 'screenCapture.session.open') {
+                openedSessions.push(request.data);
+                return respond({ ok: true, result: {} });
+            }
+            throw new Error(`Unexpected desktop action: ${request.actionIdentifier}`);
+        } });
+        const screen = await renderScreen(<CaptureWindowRoute />, { createNodeMock: () => {
+            const node = browser!.window.document.createElement('div');
+            browser!.window.document.body.append(node);
+            return node;
+        } });
+        await act(async () => { await ready.promise; });
+        const note = () => screen.findByType(CaptureWindowNote).props;
+        await settled(() => screen.findAllByType(CaptureWindowNote)[0]?.props.target?.title).toBe('Session A');
+        await act(async () => { screen.findByType(CaptureWindowScreen).props.onMeasure({ chromeTop: 60, chromeBottom: 90, floorWidth: 500 }); });
+        await settled(() => note().busy).toBe(false);
+        if (operation === 'addToDraft') {
+            delayLookup = true;
+            await act(async () => { publish('A'); });
+            await settled(() => lookupWaiting).toBe(true);
+        }
+        await act(async () => { screen.findByType(SessionChooser).props.onSelect({ serverId: 'home', sessionId: 'B' }); });
+        await settled(() => choiceWaiting).toBe(true);
+        expect(note().target?.title).toBe('Session B');
+        const press = () => operation === 'addToDraft' ? note().onAddToDraft() : note().onSend();
+        if (operation !== 'refused') {
+            await act(async () => { press(); });
+            expect(deliveries).toEqual([]);
+            expect(preparationStarted).toBe(false);
+            expect(screen.findAllByType(RoundButton).filter(button =>
+                button.props.testID === 'capture-window-send' || button.props.testID === 'capture-window-add',
+            ).map(button => button.props.disabled)).toEqual([true, true]);
+        }
+        await act(async () => { choice.resolve(); });
+        if (operation === 'refused') {
+            await settled(() => note().target?.title).toBe('Session A');
+            expect(screen.findByType(CaptureWindowTargetLine).props.cause).toEqual({ kind: 'refused', reason: 'file_io' });
+            expect(deliveries).toEqual([]);
+            return;
+        }
+        if (operation === 'addToDraft') await act(async () => { lateLookup.resolve(); });
+        expect(note().target?.title).toBe('Session B');
+        holdPreparation = true;
+        await act(async () => { press(); });
+        await settled(() => preparationStarted).toBe(true);
+        if (operation === 'send') {
+            await act(async () => { publish('C'); });
+            await settled(() => note().target?.title).toBe('Session C');
+        }
+        await act(async () => { preparation.resolve(); });
+        await settled(() => deliveries).toEqual([{ action: `screenCapture.${operation}`, session: target('B') }]);
+        const pill = () => screen.findByType(CaptureDeliveryPill).props;
+        await settled(() => pill().state).toMatchObject(operation === 'send'
+            ? { kind: 'sent', session: 'Session B' } : { kind: 'added', session: 'Session B', imageNumber: 3 });
+        if (operation === 'send') {
+            await act(async () => { pill().onOpen?.(); });
+            await settled(() => openedSessions).toEqual([target('B')]);
+        }
     });
 
     it.each([

@@ -127,6 +127,8 @@ export function CaptureWindowScreen(props: Readonly<{
     discardedTitle?: string;
     caption: CaptureWindowCaption;
     target: CaptureWindowTarget | null;
+    targetPending?: boolean;
+    targetFailure?: string;
     /** Main-owned draft summary; the Send tooltip explains that this text goes too (D6). */
     sendIncludesDraftText?: boolean;
     /** Absent, the chip names the target and doesn't open. */
@@ -182,7 +184,7 @@ export function CaptureWindowScreen(props: Readonly<{
     const [pill, setPill] = React.useState<CapturePillState | null>(null);
     const [copied, setCopied] = React.useState(false);
     const [holding, setHolding] = React.useState(false);
-    const lastDelivery = React.useRef<CaptureDelivery>('send');
+    const lastDelivery = React.useRef<{ delivery: CaptureDelivery; target: CaptureWindowTarget } | null>(null);
     const opened = React.useRef(false);
     const sizes = React.useRef({ topHeight: 0, bottomHeight: 0, topWidth: 0, railWidth: 0 });
     const radius = theme.borderRadius.xxl;
@@ -275,13 +277,13 @@ export function CaptureWindowScreen(props: Readonly<{
     };
 
     const deliver = (delivery: CaptureDelivery) => {
-        const target = props.target ?? { title: '' };
-        if (phase !== 'open' || !frame || !pillRect || !props.target || props.target.disabledReason
-            || (delivery === 'send' && (props.target.kind === 'newSession' || props.unreachable !== null))) return;
-        lastDelivery.current = delivery;
+        const { target } = props;
+        if (phase !== 'open' || !frame || !pillRect || !target || props.targetPending || target.disabledReason
+            || (delivery === 'send' && (target.kind === 'newSession' || props.unreachable !== null))) return;
+        lastDelivery.current = { delivery, target };
         setPillRect(null);
         setPhase('delivering');
-        setPill(pendingPill(delivery, target.title, props.target.kind === 'newSession'));
+        setPill(pendingPill(delivery, target.title, target.kind === 'newSession'));
         void settle(props.onDeliver(delivery), target, delivery);
         void playDeliveryMoment({
             ...elements(),
@@ -366,9 +368,10 @@ export function CaptureWindowScreen(props: Readonly<{
             void close('pill');
             return;
         }
-        const target = props.target ?? { title: '' };
-        setPill(pendingPill(lastDelivery.current, target.title, props.target?.kind === 'newSession'));
-        void settle(props.onRetry(lastDelivery.current), target, lastDelivery.current);
+        if (!lastDelivery.current) return;
+        const { delivery, target } = lastDelivery.current;
+        setPill(pendingPill(delivery, target.title, target.kind === 'newSession'));
+        void settle(props.onRetry(delivery), target, delivery);
     };
 
     const undoDiscard = () => {
@@ -540,7 +543,8 @@ export function CaptureWindowScreen(props: Readonly<{
                     <AnnotatorSteps annotator={props.annotator} presentation="list" style={styles.steps} />
                     <View style={styles.foot}>
                         {props.notice}
-                        {props.unreachable ? <CaptureWindowTargetLine cause={{ kind: 'unreachable', unreachable: props.unreachable }} onChooseSession={chooseSession} />
+                        {props.targetFailure ? <CaptureWindowTargetLine cause={{ kind: 'refused', reason: props.targetFailure }} onChooseSession={chooseSession} />
+                            : props.unreachable ? <CaptureWindowTargetLine cause={{ kind: 'unreachable', unreachable: props.unreachable }} onChooseSession={chooseSession} />
                             : props.target?.kind === 'newSession' ? <CaptureWindowTargetLine cause={{ kind: 'refused', reason: t('transcript.selection.sendTo.newSessionSubtitle') }} onChooseSession={chooseSession} />
                             : props.target?.disabledReason ? <CaptureWindowTargetLine cause={{ kind: 'refused', reason: props.target.disabledReason }} onChooseSession={chooseSession} />
                             : null}
@@ -554,7 +558,7 @@ export function CaptureWindowScreen(props: Readonly<{
                             choosing={choosing}
                             unreachable={props.unreachable}
                             windowText={props.renderWindowText?.({ noteRef: notePanelRef, paperRef, stageRef })}
-                            busy={phase !== 'open'}
+                            busy={phase !== 'open' || props.targetPending === true}
                             onSend={() => deliver('send')}
                             onAddToDraft={() => deliver('addToDraft')}
                             chipRef={chipRef}
