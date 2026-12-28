@@ -396,10 +396,12 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
             }),
         } });
-        expect(await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
+        const choices = (accountId: string) => inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
             requesterAccountId: owner.id, purpose: 'growth_x_publish',
-            ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected-provider-account' },
-        }))).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
+            ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId },
+        }));
+        expect(await choices('provider-account-1')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
+        expect(await choices('another-account')).toEqual({ resources: [] });
         const input = { requesterAccountId: owner.id, resourceId,
             purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
             expectedTeamId: null, expectedAccountRef: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' } };

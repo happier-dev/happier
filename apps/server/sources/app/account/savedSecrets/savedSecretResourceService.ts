@@ -19,6 +19,8 @@ import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountSettingsUpgradeInputV1 } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
+import { hostedProviderForSecretPurpose } from '@happier-dev/plugins-social/scheduled-posts';
+import { standaloneSocialGrantBelongsTo } from '@/app/growth/standaloneSocialGrant';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { retireObsoleteSavedSecretGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -1160,6 +1162,8 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
         if (content?.t !== 'plain' || (content.v.v !== 1 && content.v.v !== 3)
             || !content.v.hostedWorkerConsents?.some(consent => consent.service === 'always_on' && consent.purpose === input.purpose)) return [];
         if (content.v.v === 3 && !sameQualifiedConnectedAccountRef(content.v.source.ref, input.ref)) return [];
+        if (content.v.v === 1 && hostedProviderForSecretPurpose(input.purpose)
+            && !standaloneSocialGrantBelongsTo({ purpose: input.purpose, grant: content.v.value, ref: input.ref })) return [];
         return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName,
             source: content.v.v === 1 ? 'standalone' as const : 'qualified_connected_account' as const }];
     }) };
