@@ -417,7 +417,7 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(actionOperationStore.getSnapshot().operationsByKey.size).toBe(0);
         } finally { abort.abort(); await fixture.close(); }
     });
-    it.each(['alice', 'bob'])('executes the Home-admitted person %s open and extension install without the agent approval floor', async accountId => {
+    it.each(['alice', 'bob'])('executes the Home-admitted person %s open without the agent approval floor and installs an extension only for the owner', async accountId => {
         const fixture = await setupInstalledRequester(accountId, 'decision', false, 'ui');
         try {
             // Real installed ingress restores Home's private present-user invocation;
@@ -431,8 +431,9 @@ describe('managed Browser provisioning through the approved first open', () => {
             const extension = await fixture.invoke('browser.extensions.install', { machineId: 'machine', profileId: 'personal',
                 source: { kind: 'unpacked', directory },
                 reviewedPermissions: { version: '1.0', permissions: ['storage'], hostPermissions: [] } }, 'present-user-extension');
-            expect(extension, JSON.stringify(extension)).toMatchObject({ ok: true, result: { status: 'updated', entry: {
-                    extension: { name: 'Present user extension', enabled: true } } } });
+            // Bob may use this Machine; changing its browser extensions takes Manage.
+            expect(extension, JSON.stringify(extension)).toMatchObject(accountId === 'bob' ? { ok: false, errorCode: 'access_denied' }
+                : { ok: true, result: { status: 'updated', entry: { extension: { name: 'Present user extension', enabled: true } } } });
             fixture.release.resolve();
             if (opened.ok && opened.result && typeof opened.result === 'object' && 'operationId' in opened.result) {
                 expect(await fixture.read(String(opened.result.operationId), true)).toMatchObject({ kind: 'found',

@@ -280,7 +280,7 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
       const snapshotRead = snapshotReadBoundaryFixture(input);
       if (snapshotRead !== undefined) return snapshotRead;
       if (input.method === 'Runtime.evaluate') {
-        const value: unknown = Function('document', 'window', 'CSS', `return ${String(input.params?.expression)};`)(document, { CSS: true }, { escape: String });
+        const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', `return ${String(input.params?.expression)};`)(document, { CSS: true }, { escape: String }, () => ({ visibility: 'visible' }));
         return { result: { type: typeof value, value } };
       }
       if (input.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test/welcome', title: 'Welcome' }] };
