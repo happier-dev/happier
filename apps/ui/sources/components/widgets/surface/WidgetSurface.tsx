@@ -304,6 +304,7 @@ export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
             enabled={props.enabled !== false && props.isCurrent?.() !== false} /> : null}
         <WidgetMachineNoticeBoundary
             testID={props.testID}
+            serverId={props.appRuntime.accountLifetime?.scope.serverId}
             onIntrinsicHeightChange={props.onIntrinsicHeightChange}
             missingMachineReason={runsOnMachine ? t('widgetGlances.triageNeedsMachineReason') : undefined}
             machineMissing={machineMissing}

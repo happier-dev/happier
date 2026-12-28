@@ -31,6 +31,7 @@ export const WidgetMachineAddRecoveryContext = React.createContext(false);
 
 export function WidgetMachineNoticeBoundary(props: Readonly<{
     testID: string;
+    serverId?: string;
     /** A body that reports its own height does so through the function it is given. */
     children: React.ReactNode | ((reportBodyHeight: ((height: number) => void) | undefined) => React.ReactNode);
     missingMachineReason?: string;
@@ -48,7 +49,7 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{
         setAttempt((current) => current + 1);
     }, []);
     const router = useRouter();
-    const addMachineAction = useAddMachineAction(router);
+    const addMachineAction = useAddMachineAction(router, props.serverId);
     // Healthy widgets (source === null) hold zero machine/settings subscriptions; active notices evaluate source once per update.
     const refused = useStorage(
         useShallow(() => {
