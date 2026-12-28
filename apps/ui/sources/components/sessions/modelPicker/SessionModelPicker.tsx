@@ -89,7 +89,7 @@ import type { SelectionListKeyboardHint, SelectionListQuickActionShortcut } from
 import { resolveModModifier } from '@/keyboard/bindings';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { useInlineLevelFocusReturn } from '@/keyboard/focusReturn';
-import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
+import { providerConnectionDetailRoute, providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 import {
     SessionModelHiddenSources,
     type SessionModelBrowseScope,
@@ -1189,6 +1189,10 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }] : []),
         { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
     ], [bindsFavoriteDigits]);
+    const openProviderConnection = useEventCallback((connectionId: string) => {
+        router.pushRetainingCurrent(providerConnectionDetailRoute(connectionId,
+            providerConnectionRouteTargetForAddress(props.sourceBrowse)) as never);
+    });
     const pickSource = useEventCallback((source: SessionModelPickerSource, label: string) => {
         const option = source.state === 'ready'
             ? source.options.find(candidate => candidate.disabled !== true && candidate.availability !== 'unavailable')
@@ -1200,7 +1204,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             props.onBrowseSource({ connectionId: source.providerConnectionId, label });
             return;
         }
-        router.pushRetainingCurrent(providerConnectionDetailRoute(source.providerConnectionId) as never);
+        openProviderConnection(source.providerConnectionId);
     });
     const updateFavoriteEffort = useEventCallback((ref: PersonalSessionModelRef, effort: string) => {
         props.onUpdateFavoriteModelReasoningEffort?.(ref, effort);
@@ -1466,9 +1470,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                         <SessionModelSourceUsage
                             usage={props.sourceUsage}
                             onOpenApproval={sourceUsageApprovalOpen}
-                            onOpenConnection={() => router.pushRetainingCurrent(
-                                providerConnectionDetailRoute(props.scope!.scope.connectionId!) as never,
-                            )}
+                            onOpenConnection={() => openProviderConnection(props.scope!.scope.connectionId!)}
                         />
                     ) : null}
                 </>
@@ -1497,7 +1499,8 @@ function SessionModelBandSourceUsage(props: Readonly<{
     const openApproval = React.useMemo(() => approvalHref
         ? () => router.pushRetainingCurrent(approvalHref as never) : null, [approvalHref, router]);
     const openConnection = React.useCallback(() => router.pushRetainingCurrent(
-        providerConnectionDetailRoute(props.connectionId) as never), [props.connectionId, router]);
+        providerConnectionDetailRoute(props.connectionId, providerConnectionRouteTargetForAddress(props.sourceBrowse)) as never),
+    [props.connectionId, props.sourceBrowse, router]);
     return <SessionModelSourceUsage usage={usage} onOpenApproval={openApproval} onOpenConnection={openConnection}
         comparisonLabel={props.comparisonLabel} />;
 }

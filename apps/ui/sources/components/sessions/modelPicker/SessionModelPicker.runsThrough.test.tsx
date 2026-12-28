@@ -18,6 +18,10 @@ vi.mock('react-native', async () => {
   return createReactNativeWebMock();
 });
 
+const pushRoute = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+  router: { push: pushRoute },
+}).module);
 const { SessionModelPicker } = await import('./SessionModelPicker');
 const { sessionModelSelectionKey } = await import('./sessionModelSelectionKey');
 const { DropdownMenu } =
@@ -381,7 +385,14 @@ describe('SessionModelPicker Runs through', () => {
     }
   });
 
-  it('turns three or more serving sources into a select whose menu also lists hidden and needs-key sources', async () => {
+  it('offers alternate serving sources and opens connection recovery on the picker’s Home and Machine', async () => {
+    const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+    const url = 'https://picker-session-home.test';
+    const sessionHome = await adoptHomeProfile({ source: 'manual', descriptor: {
+      v: 1, homeServerIdentityId: 'srv_picker_session', canonicalServerUrl: url, revision: 1,
+      endpoints: [{ kind: 'https', url }],
+    } });
+    pushRoute.mockClear();
     const onSelect = vi.fn();
     const screen = await renderScreen(
       picker({
@@ -411,7 +422,7 @@ describe('SessionModelPicker Runs through', () => {
             ],
           },
         ],
-        sourceBrowse: { machineId: null, serverId: null },
+        sourceBrowse: { machineId: 'session-machine', serverId: sessionHome.id },
       }),
     );
     try {
@@ -425,7 +436,9 @@ describe('SessionModelPicker Runs through', () => {
       )[0]!;
       // Every serving source, then the one that needs a key; their states come from the Runs-through
       // content model (SessionModelRunsThrough.test.tsx), which this harness has no connections for.
-      expect(menu.props.items).toHaveLength(4);
+      expect(menu.props.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ title: expect.stringContaining('Vercel AI Gateway') }),
+      ]));
       const api = menu.props.items.find((item: { title: string }) =>
         item.title.includes('Anthropic API key'),
       );
@@ -435,6 +448,15 @@ describe('SessionModelPicker Runs through', () => {
       expect(onSelect).toHaveBeenCalledWith(
         expect.objectContaining({ providerConnectionId: apiKey }),
       );
+      const needsKey = menu.props.items.find((item: { title: string }) =>
+        item.title.includes('OpenRouter'),
+      );
+      await act(async () => { menu.props.onSelect(needsKey.id); });
+      const href = new URL(pushRoute.mock.lastCall?.[0], 'https://app.test');
+      expect(href.pathname).toBe(`/(app)/settings/providers/${gateway}`);
+      expect(Object.fromEntries(href.searchParams)).toEqual({
+        serverId: sessionHome.id, serverIdentityId: 'srv_picker_session', machineId: 'session-machine',
+      });
     } finally {
       await screen.unmount();
     }

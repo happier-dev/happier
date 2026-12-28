@@ -12,6 +12,7 @@ import {
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -57,6 +58,57 @@ function NavigationBoundary(props: React.PropsWithChildren) {
 }
 
 describe('Provider Detail addressed Account custody', () => {
+    it('opens the Provider account from the Session’s Home and Machine', async () => {
+        const connectionId = 'pc_session_link';
+        const machineId = 'session-machine';
+        const selectedMachine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+        const catalog = (displayName: string) => ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [ProviderConnectionV1Schema.parse({ v: 1, id: connectionId,
+                source: { kind: 'contribution', contributionKey: 'happier.provider.openrouter/openrouter' },
+                role: 'named', displayName, displayNameMode: 'custom',
+                deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1 })],
+        });
+        await account.restore({ catalog: catalog('Focused connection'), serverIdentityId: 'srv_session_link_focused',
+            machines: [selectedMachine] });
+        await account.selectMachine(account.serverId, machineId);
+        const peerIdentity = 'srv_session_link_peer';
+        const peerServerId = await account.addHome({ name: 'Session Home', serverUrl: 'https://provider-session-peer.test',
+            serverIdentityId: peerIdentity, accountId: 'peer-account', active: false, machines: [selectedMachine] });
+        account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog('Session connection') } },
+        });
+        const sessionId = 'c123456789012345678901234';
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const session = createSessionFixture({ id: sessionId, serverId: peerServerId, metadata: {
+            path: '/repo', host: 'Session machine', machineId, providerBindingV1: {
+                v: 1, connectionId, contributionKey: null, connectionRevision: 1, protocol: 'openai-responses',
+                materialization: 'engineConfig', compatibilityFingerprint: 'compatibility:v1:session',
+                bindingSecurityFingerprint: 'binding-security:v1:session',
+                displaySnapshot: { providerName: 'OpenRouter', connectionName: 'Session connection',
+                    connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+            },
+        } });
+        getStorage().setState(state => ({ sessions: { ...state.sessions, [sessionId]: session } }));
+        const { SessionConnectionAccounts } = await import('@/components/sessions/panes/SessionConnectionAccounts');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const connections = await renderScreen(<NavigationBoundary><InjectedAuthProvider credentials={account.credentials}>
+            <SessionConnectionAccounts address={{ sessionId, serverId: peerServerId }} active />
+        </InjectedAuthProvider></NavigationBoundary>);
+        await connections.pressByTestIdAsync(`session-connections.account:${connectionId}`);
+        const url = followRoute(route.push.mock.lastCall?.[0]);
+        route.params.connectionId = url.pathname.split('/').at(-1)!;
+        expect.soft(route.params).toMatchObject({ connectionId, serverId: peerServerId, serverIdentityId: peerIdentity, machineId });
+
+        const { ProviderConnectionRoute } = await import('@/app/(app)/settings/providers/[connectionId]');
+        const detail = await renderScreen(<NavigationBoundary><ProviderConnectionRoute /></NavigationBoundary>);
+        await waitForHomeGovernance(() => expect(detail.getTextContent()).toContain('Session connection'));
+        const { useProviderSettingsTarget } = await import('@/providers/hooks/targetMachine');
+        const target = await renderHook(() => useProviderSettingsTarget());
+        await waitForHomeGovernance(() => expect(target.getCurrent()).toMatchObject({ serverId: peerServerId, machineId }));
+        expect(getStorage().getState().settingsScope?.serverId).toBe('srv_session_link_focused');
+    });
+
     it('opens the saved Gateway from its Connected services Home with another Provider target selected', async () => {
         const gateway = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway_home',
             source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },

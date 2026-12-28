@@ -5,7 +5,8 @@ import type { ProviderConnectionV1 } from '@happier-dev/protocol/providers/conne
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AccountProviderCatalogCountV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
-import { buildMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
+import { buildMachineAdministrationTargetRouteParams, readMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { readAccountProviderDeclaration } from '@/providers/catalog/accountProviderDeclarations';
 
@@ -223,6 +224,18 @@ type ProviderConnectionRouteTarget = Readonly<{
     machine?: MachineAdministrationTargetV1;
     serverId?: string;
 }>;
+
+/** Address a connection on the Home and Machine already known by the caller. */
+export function providerConnectionRouteTargetForAddress(
+    address: Readonly<{ serverId: string | null; machineId: string | null }> | undefined,
+): ProviderConnectionRouteTarget {
+    const serverId = address?.serverId ?? undefined;
+    const machine = readMachineAdministrationTargetRouteParams({
+        machineId: address?.machineId ?? undefined,
+        serverIdentityId: resolvePortableServerIdentityForRoutingId(serverId) ?? undefined,
+    });
+    return { serverId, machine: machine ?? undefined };
+}
 
 function providerConnectionRouteQuery(options: ProviderConnectionRouteTarget & Readonly<{
     connected?: boolean;

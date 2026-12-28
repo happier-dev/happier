@@ -10,7 +10,7 @@ import { useSessionViewShellSession } from '@/components/sessions/shell/sessionV
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
-import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
+import { providerConnectionDetailRoute, providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -61,14 +61,14 @@ export function SessionConnectionAccountsContent(props: Readonly<{ accounts: rea
     </ItemGroup>;
 }
 
-function ActiveProviderUsage(props: Readonly<{ address: SessionAddress; machineId: string | null; connectionId: string; active: boolean }>) {
+function ActiveProviderUsage(props: Readonly<{ address: SessionAddress; machineId: string | null; connectionId: string; active: boolean; onOpenConnection: () => void }>) {
     const router = useRouter();
     const usage = useProviderConnectionUsageForSource({ ...props.address, machineId: props.machineId,
         connectionId: props.connectionId, active: props.active });
     const approval = usage.pendingApproval?.href;
     return <SessionModelSourceUsage usage={usage}
         onOpenApproval={approval ? () => router.pushRetainingCurrent(approval as never) : null}
-        onOpenConnection={() => router.pushRetainingCurrent(providerConnectionDetailRoute(props.connectionId) as never)} />;
+        onOpenConnection={props.onOpenConnection} />;
 }
 
 export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddress; active: boolean }>) {
@@ -118,11 +118,15 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
     });
     if (provider) {
         const { connectionId, displaySnapshot } = provider;
+        const machineId = metadata?.machineId ?? null;
+        const openConnection = () => router.pushRetainingCurrent(providerConnectionDetailRoute(connectionId,
+            providerConnectionRouteTargetForAddress({ serverId: address.serverId, machineId })) as never);
         accounts.push({
             key: connectionId, title: displaySnapshot.providerName, qualifier: displaySnapshot.connectionName,
             subtitle: t('sessionWork.connections.runsThisSession'),
-            onOpen: () => router.pushRetainingCurrent(providerConnectionDetailRoute(connectionId) as never),
-            usage: <ActiveProviderUsage address={address} machineId={metadata?.machineId ?? null} connectionId={connectionId} active={props.active} />,
+            onOpen: openConnection,
+            usage: <ActiveProviderUsage address={address} machineId={machineId} connectionId={connectionId}
+                active={props.active} onOpenConnection={openConnection} />,
         });
     }
     return <SessionConnectionAccountsContent accounts={accounts} loading={session === null || loading} />;
