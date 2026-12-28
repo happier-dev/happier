@@ -35,5 +35,9 @@ it('projects every shared plugin-ui message that plugin-ui or a bundled plugin a
     const french = projected.get('fr');
     const english = projected.get('en');
     expect(french?.['happier.plugin-ui.capture.noQueries']).not.toBe(english?.['happier.plugin-ui.capture.noQueries']);
+    // The component shows this sentence as it comes, so the day's format is already in it.
+    for (const [locale, translations] of projected) {
+        expect(translations['happier.plugin-ui.propertyList.date'], locale).toContain(translations['happier.plugin-ui.propertyList.datePlaceholder']);
+    }
     expect(french?.['happier.plugin-ui.form.required']).not.toBe(english?.['happier.plugin-ui.form.required']);
 });
