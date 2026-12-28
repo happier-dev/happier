@@ -811,6 +811,47 @@ describe('Discord Gateway worker', () => {
     );
   });
 
+  it('admits a message tagging the bot and a role without a member lookup', async () => {
+    vi.useFakeTimers();
+    const socket = socketUntilClosed([
+      { op: 10, d: { heartbeat_interval: 60_000 } },
+      { op: 0, s: 1, t: 'READY', d: { session_id: 'mixed-mention', resume_gateway_url: 'wss://gateway.discord.gg' } },
+      { op: 0, s: 2, t: 'MESSAGE_CREATE', d: {
+        id: 'mixed-message', channel_id: 'channel-1', guild_id: 'guild-1',
+        timestamp: '2024-01-01T00:00:00.000Z', type: 0, content: 'hello',
+        author: { id: 'human-1', bot: false }, mentions: [{ id: 'bot-1' }], mention_roles: ['role-1'],
+      } },
+    ]);
+    const getGuildMember = vi.fn(async () => { throw new Error('The member endpoint is unavailable'); });
+    const admitObservation = vi.fn(async () => undefined);
+    const worker = startDiscordGatewayWorker({
+      connection: { connectionId: 'mixed-mention', authorityEpoch: 8, applicationId: 'application-1', botUserId: 'bot-1',
+        token: 'bot-token', runtime: { requiresFullSharedMessageContent: false },
+        applicationMessageContentIntentPermission: { kind: 'disabled', source: 'flags' } },
+      api: {
+        getGatewayBot: async () => gatewayBot(),
+        getChannel: async () => ({ channelId: 'channel-1', kind: 'shared' }),
+        getGuildMember,
+      },
+      webSockets: { openWebSocket: async () => socket },
+      admitObservation,
+      signal: new AbortController().signal,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitObservation).toHaveBeenCalledWith(expect.objectContaining({
+        entry: expect.objectContaining({ observation: expect.objectContaining({
+          observation: expect.objectContaining({ message: expect.objectContaining({ id: 'mixed-message' }) }),
+        }) }),
+      }), expect.anything());
+      expect(getGuildMember).not.toHaveBeenCalled();
+    } finally {
+      worker.stop();
+      await worker.result;
+      vi.useRealTimers();
+    }
+  });
+
   it('does not admit resumed product data after an incumbent current role read fails', async () => {
     const immediateClock = {
       now: () => Date.now(),

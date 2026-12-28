@@ -183,8 +183,9 @@ function includesString(value: unknown, expected: string): boolean {
   return Array.isArray(value) && value.some((entry) => entry === expected);
 }
 
-function includesMention(value: unknown, expectedId: string): boolean {
-  return Array.isArray(value) && value.some((entry) => isRecord(entry) && entry.id === expectedId);
+export function isDirectDiscordIntegrationMention(payload: unknown, botUserId: string): boolean {
+  return isRecord(payload) && Array.isArray(payload.mentions)
+    && payload.mentions.some((entry) => isRecord(entry) && entry.id === botUserId);
 }
 
 function messageReplyToBot(
@@ -276,7 +277,7 @@ function addressingForMessage(
   messageType: number,
   replyToMessageId: string | null,
 ): DiscordMessageAddressing {
-  if (includesMention(payload.mentions, context.botUserId)) return 'directIntegrationMention';
+  if (isDirectDiscordIntegrationMention(payload, context.botUserId)) return 'directIntegrationMention';
   if (context.botRoleIds.some((roleId) => includesString(payload.mention_roles, roleId))) return 'integrationRoleMention';
   if (messageReplyToBot(payload, context, messageType, replyToMessageId)) return 'replyToIntegration';
   return 'none';

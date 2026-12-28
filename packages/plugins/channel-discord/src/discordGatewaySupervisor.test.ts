@@ -411,6 +411,71 @@ describe('Discord Gateway supervisor', () => {
     }
   });
 
+  it.each([true, false])('consumes a retry due during another scoped read (enabled: %s)', async (enabled) => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const supervisor = createDiscordGatewaySupervisor({ reconciliationIntervalMs: 100 });
+    let current = snapshot();
+    const other = snapshot({ connectionId: 'connection-2', enabled: false });
+    const admissionAttempts: string[] = [];
+    const scopedReads: string[] = [];
+    let releaseOther!: () => void;
+    const otherRead = new Promise<void>(resolve => { releaseOther = resolve; });
+    const running = supervisor.run(backgroundContext({
+      connectedAccounts: { watch: () => ({ dispose() {} }) },
+      http: {},
+      actions: {
+        async execute(action: Readonly<{ localId: string }>, input: unknown, options?: { signal?: AbortSignal }) {
+          switch (action.localId) {
+            case CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList:
+              return { [current.connectionId]: current, [other.connectionId]: other };
+            case CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead: {
+              const { connectionId } = input as { connectionId: string };
+              scopedReads.push(connectionId);
+              if (connectionId === other.connectionId) await otherRead;
+              const selected = connectionId === other.connectionId ? other : current;
+              return { [connectionId]: selected };
+            }
+            case CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport:
+              return { kind: 'recorded' };
+            case DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID:
+              admissionAttempts.push(current.connectionId);
+              if (admissionAttempts.length === 1) {
+                throw new PluginError({ code: 'network_error', retryable: true });
+              }
+              await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+              return;
+            default:
+              throw new Error(`Unexpected action ${action.localId}`);
+          }
+        },
+      },
+    }, generation.signal));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admissionAttempts).toEqual([current.connectionId]);
+      supervisor.invalidateConnections(other.connectionId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scopedReads).toEqual([other.connectionId]);
+      current = snapshot({ enabled });
+      await vi.advanceTimersByTimeAsync(101);
+      expect(admissionAttempts).toEqual([current.connectionId]);
+      releaseOther();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scopedReads).toEqual([other.connectionId, current.connectionId]);
+      expect(admissionAttempts).toHaveLength(enabled ? 2 : 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(scopedReads).toEqual([other.connectionId, current.connectionId]);
+      expect(admissionAttempts).toHaveLength(enabled ? 2 : 1);
+    } finally {
+      releaseOther();
+      generation.abort();
+      await running;
+      await supervisor.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('parks a configured connection census and wakes on Channels invalidation without losing an in-read change', async () => {
     vi.useFakeTimers();
     const generation = new AbortController();

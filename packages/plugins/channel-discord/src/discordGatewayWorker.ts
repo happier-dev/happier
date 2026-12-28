@@ -31,7 +31,7 @@ import type {
   DiscordIdentifyConcurrency,
   DiscordIdentifyPermit,
 } from './discordGatewayIdentifyConcurrency.js';
-import { parseDiscordMessageDispatch } from './discordMessage.js';
+import { isDirectDiscordIntegrationMention, parseDiscordMessageDispatch } from './discordMessage.js';
 import { mapDiscordMessageToSocketIngress } from './discordObservation.js';
 import type { DiscordKnownChannel } from './discordEndpointResolution.js';
 import { createDiscordAutomationEventCandidate } from './discordAutomationEvent.js';
@@ -437,6 +437,7 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
             throw new DiscordGatewayLookupFailure(channel);
           }
           const roleMentionGuildId = messageGuildId && hasRoleMention(effect.payload)
+            && !isDirectDiscordIntegrationMention(effect.payload, input.connection.botUserId)
             ? messageGuildId
             : null;
           const member = roleMentionGuildId !== null
