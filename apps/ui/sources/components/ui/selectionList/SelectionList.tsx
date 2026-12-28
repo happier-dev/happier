@@ -752,7 +752,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         flatVisibleOptionIds,
         ...(virtualizedOptionSource === undefined ? {} : { virtualizedOptionSource }),
         preferredFocusedOptionId,
-        autoFocusFirstOption: showSearchHeader && inputValue === '' && !opensOnUsableRow ? false : currentStep.autoFocusFirstOption,
+        autoFocusFirstOption: !showSearchHeader || (currentStep.autoFocusFirstOption !== false && (inputValue !== '' || opensOnUsableRow)),
         togglesInPlace: selection.kind === 'multiple',
         inputValue,
         inputMode,

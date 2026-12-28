@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWorkBoardItemKeyV1, createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
@@ -18,8 +19,11 @@ import { useDispatchWorkBoardIntent, useWorkBoardSaveState } from '../model/useW
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
+const platform = Platform.OS;
+
 afterEach(() => {
     standardCleanup();
+    Platform.OS = platform;
     vi.useRealTimers();
 });
 
@@ -178,7 +182,26 @@ describe('Board settings picked items', () => {
         expect(onOpenChange).toHaveBeenCalledWith(false);
     });
 
+    it('keeps Add keyboard-reachable on a Board with no picked items', async () => {
+        Platform.OS = 'web';
+        const addByHand = vi.fn();
+        const screen = await renderScreen(<BoardSettingsButton
+            board={createWorkBoardV1({ id: 'empty-board', name: 'Board' })}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={async () => ({ status: 'applied', boards: { v: 1, boards: [] } })}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={() => {}} onAddByHand={addByHand}
+        />, layout);
+        expect(screen.findHostByTestId('board-settings.picks:settings:option:picks')?.props.tabIndex).toBe(-1);
+        const addButton = screen.findHostByTestId('board-settings.add');
+        expect(addButton).toBeTruthy();
+        expect(addButton?.props.disabled).not.toBe(true);
+        expect(addButton?.props.tabIndex).not.toBe(-1);
+        await screen.pressByTestIdAsync('board-settings.add');
+        expect(addByHand).toHaveBeenCalledOnce();
+    });
+
     it('keeps settings short and removes picks through a separate navigable list', async () => {
+        Platform.OS = 'web';
         const cards: BoardCard[] = Array.from({ length: 40 }, (_, index) => {
             const ref = { kind: 'workflow' as const, qualifiedId: { serverId: 'home', id: `w${index}` } };
             return { key: buildWorkBoardItemKeyV1(ref), ref, picked: true, availability: 'ready', title: `Workflow ${index}`,
@@ -195,7 +218,7 @@ describe('Board settings picked items', () => {
         />, layout);
         expect(Boolean(screen.findHostByTestId('board-settings.name'))).toBe(true);
         const summary = screen.findHostByTestId('board-settings.picks:settings:option:picks');
-        expect(Boolean(summary)).toBe(true);
+        expect(summary?.props.tabIndex).toBe(0);
         expect(screen.findHostByTestId(`board-settings.remove.${cards[0]!.key}`)).toBeNull();
         // Advance the real Deferred clock boundary before inspecting its switches.
         await flushHookEffects({ cycles: 1, runOnlyPendingTimers: true });
