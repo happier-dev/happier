@@ -32,7 +32,7 @@ import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js'
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
 import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
-import { copyDesignFrames } from '../artifacts/designFrameCopy.js';
+import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
@@ -589,16 +589,20 @@ const putDesignFrameInput = z.strictObject({
     parentId: z.union([designId, z.null()]).optional(),
 });
 
+/** Preserve the existing linked frames' base widths before the first fixed size is stored. */
+async function inheritedViewportsBeforeFixedFrame(context: PluginAccountActionContext, basis: WorkMutationBasis) {
+    const { work } = basis;
+    if (work.viewports.length || !Object.values(work.frames).some(frame => frame.viewportId === undefined)) return work.viewports;
+    const { breakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
+    return [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
+}
+
 export async function writeDesignFrame(input: z.output<typeof putDesignFrameInput>, context: PluginAccountActionContext) {
     const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
     const work = structuredClone(basis.work);
     if (input.viewport) {
         if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');
-        // Linked frames in a Work that inherited its sizes retain those sizes before the first fixed format is added.
-        if (!work.viewports.length && Object.values(work.frames).some(frame => frame.viewportId === undefined)) {
-            const { breakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
-            work.viewports = [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
-        }
+        work.viewports = await inheritedViewportsBeforeFixedFrame(context, basis);
         const previousViewport = work.viewports.find(viewport => viewport.id === input.viewport?.id);
         if (previousViewport && !pluginJsonValuesEqual(designViewportSize(previousViewport), designViewportSize(input.viewport))) {
             fail('design_invalid_edit', 'This viewport already has a different size or name.');
@@ -856,9 +860,11 @@ export const designActions = {
         if (!('fromWork' in input)) return writeDesignFrame(input, context);
         const basis = await readMutation(context, input, { verifyAllObserved: true });
         const source = await openWork(context, input.fromWork.ref);
-        const copied = editDesignWithLinkedTokens(basis.work, linkedTokenModes(basis), work => copyDesignFrames(work, {
+        const insert = prepareDesignFrameCopy({
             ...source, work: designWorkWithEffectiveTokens(source.work, linkedTokenModes(source)),
-        }, { frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis) }));
+        }, { frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis) });
+        const viewports = insert.hasFixedViewport ? await inheritedViewportsBeforeFixedFrame(context, basis) : basis.work.viewports;
+        const copied = editDesignWithLinkedTokens({ ...basis.work, viewports }, linkedTokenModes(basis), insert.copyTo);
         return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
     }, { invokingUi: true, settings: true, checkoutDestination: 'ref' }),
     [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
