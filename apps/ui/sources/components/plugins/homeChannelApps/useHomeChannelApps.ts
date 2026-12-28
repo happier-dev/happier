@@ -84,6 +84,9 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
     const pathname = usePathname();
     const [progress, setProgress] = React.useState<Progress>(IDLE);
     const attempt = React.useRef(0);
+    // A retry finishes on the computer selected when it is pressed.
+    const selectedMachineId = React.useRef(machineId);
+    React.useEffect(() => { selectedMachineId.current = machineId; }, [machineId]);
     const returned = React.useSyncExternalStore(subscribeHomeChannelAppReturn, readHomeChannelAppReturn, readHomeChannelAppReturn);
 
     const run = React.useCallback((pluginId: string, steps: (show: (next: Progress) => void) => Promise<void>, retry?: (code: string) => void) => {
@@ -124,7 +127,8 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
         recordHomeChannelAppReturn(null);
         let installation: SlackInstallation | undefined;
         const finish = () => {
-            if (!lifetime.isCurrent()) return;
+            const targetMachineId = selectedMachineId.current;
+            if (!lifetime.isCurrent() || !targetMachineId) return;
             run(pluginId, async (show) => {
                 if ('error' in returned) throw homeAppRefusal(returned.error);
                 show({ kind: 'finishing', pluginId });
@@ -135,7 +139,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
                 // The Home issues this result once. A failed computer step resumes with these bytes.
                 installation ??= SlackHomeAppInstallationCompletedV1Schema.parse(
                     await postToHome(lifetime, SLACK_HOME_APP_INSTALLATION_V1.completePath, { pending: returned.installation }));
-                show({ kind: 'added', pluginId, ...await finishSlackInstallation(lifetime, machineId, installation) });
+                show({ kind: 'added', pluginId, ...await finishSlackInstallation(lifetime, targetMachineId, installation) });
             }, pluginId === SLACK && !('error' in returned) ? code => {
                 if (!installation && code === 'installation_conflict') add(SLACK);
                 else finish();

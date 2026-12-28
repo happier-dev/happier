@@ -9,6 +9,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -529,5 +530,53 @@ describe('connected-account daemon machine RPC', () => {
         answers.push({ status: 'outcomeUnknown', account, diagnostic: 'must-not-pass' });
         await expect(runConnectedAccountControlCommand({ serverId, machineId: 'machine-1',
             command: { operation: 'revokeAccount', account, cleanupGroupReferences: true } })).rejects.toThrow();
+    });
+    it('finishes an approved Slack app on the computer selected when Retry is pressed', async () => {
+        const [{ useHomeChannelApps }, { recordHomeChannelAppReturn }, { captureActiveServerAccountScopeLifetime }, { SLACK_HOME_APP_INSTALLATION_V1 }] = await Promise.all([
+            import('@/components/plugins/homeChannelApps/useHomeChannelApps'),
+            import('@/components/plugins/homeChannelApps/homeChannelAppReturn'),
+            import('@/sync/domains/scope/activeServerAccountScope'),
+            import('@happier-dev/protocol/plugins/contributions/webhooks'),
+        ]);
+        const pluginId = 'happier.channel.slack';
+        homes.answer(serverId, '/v1/machines/machine-2', { body: { machine: createPlainMachineRowFixture({ id: 'machine-2', accountId: 'account-a' }) } });
+        homes.answer(serverId, SLACK_HOME_APP_INSTALLATION_V1.completePath, {
+            body: { botToken: 'bot-token', installationAuthorizationRef: 'approved-once' } });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('missing_account_lifetime');
+        const account = { service: { pluginId, localId: SLACK_HOME_APP_INSTALLATION_V1.account.localId }, accountId: 'slack-account' };
+        const hook = await renderHook((machineId: string | null) => useHomeChannelApps(lifetime, machineId), { initialProps: 'machine-1' as string | null });
+        const failure = () => {
+            const { progress } = hook.getCurrent();
+            if (progress.kind !== 'failed' || !progress.retry) throw new Error(`expected a failure with Retry, got ${JSON.stringify(progress)}`);
+            return progress.retry;
+        };
+        try {
+            answers.push({ status: 'rejected', attemptId: 'attempt-1', code: 'connected_account_unavailable' });
+            await act(async () => { recordHomeChannelAppReturn({ pluginId, installation: 'pending-approval',
+                requestedBy: { serverId, accountId: 'account-a' } }); });
+            await vi.waitFor(() => expect(hook.getCurrent().progress).toMatchObject({ kind: 'failed', code: 'connected_account_unavailable' }));
+            // While no computer is selected, the approval waits with its Retry.
+            await hook.rerender(null);
+            await act(async () => { failure()(); });
+            failure();
+            await hook.rerender('machine-2');
+            const { service: slackService } = account;
+            homes.answer(serverId, '/v2/connect/connected-account-attempt-transactions/attempt-2', { body: {
+                kind: 'manual', revision: 1, content: { t: 'plain', v: {} }, expiresAtMs: Date.now() + 60_000,
+                scope: { machineId: 'machine-2', service: slackService, modeId: SLACK_HOME_APP_INSTALLATION_V1.account.modeId,
+                    intent: 'connect', phase: 'awaitingManual', createdAtMs: Date.now() } } });
+            answers.push({ status: 'awaitingManual', attemptId: 'attempt-2' }, { status: 'connected', attemptId: 'attempt-2', account });
+            await act(async () => { failure()(); });
+            await vi.waitFor(() => expect(hook.getCurrent().progress).toEqual({ pluginId,
+                kind: 'added', setupInput: { credentialRef: account, transport: 'durablePush' }, installationAuthorizationRef: 'approved-once' }));
+            const method = (machineId: string) => `${machineId}:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`;
+            expect(outgoing.map(request => request.method).filter(name => name.endsWith(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD)))
+                .toEqual([method('machine-1'), method('machine-2'), method('machine-2')]);
+            expect(homes.requestsFor(SLACK_HOME_APP_INSTALLATION_V1.completePath)).toHaveLength(1);
+        } finally {
+            recordHomeChannelAppReturn(null);
+            await hook.unmount();
+        }
     });
 });
