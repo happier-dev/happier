@@ -76,6 +76,7 @@ type MemoryFactDetailProps = Readonly<{
   viewerAccountId: string | null;
   /** The fact sits in the archive: it is history already and agents never load it. */
   archived: boolean;
+  topic: string | undefined;
   onOpenSession?: (
     ref: Readonly<{ serverId: string; sessionId: string; messageId?: string }>,
   ) => void;
@@ -121,7 +122,7 @@ export function MemoryFactDetailSections(props: MemoryFactDetailProps & Readonly
   const now = Date.now();
   const expired = fact.expiresAtMs !== undefined && fact.expiresAtMs <= now;
   // The exact line agents load, from the same renderer that prepares their context.
-  const agentLine = props.archived
+  const agentLine = props.archived || props.topic !== undefined
     ? ''
     : renderMemoryDocV1({ body: { v: 1, index: [fact], topics: [] }, nowMs: now }).markdown.trim();
   const agentEntry = React.useMemo(() => readAgentLine(agentLine), [agentLine]);

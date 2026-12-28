@@ -44,7 +44,7 @@ it('loads a Discussion source title from the shared authorized Discussion reader
     homes.answer(serverId, '/v1/discussions/source-discussion/messages', { body: { messages: [], hasMoreOlder: false, messageSeq: 1 } });
     const fact = discussionDecision();
     let opened: DiscussionMessageRefV1 | null = null;
-    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false}
+    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} topic={undefined}
         onOpenDiscussion={ref => { opened = ref; }} />);
     await waitForHomeGovernance(() => expect(sourceTitle(screen)).toBe('Decision discussion'));
     await screen.pressByTestIdAsync('fact.source');
@@ -62,7 +62,7 @@ it('masks a recording-private fact source title while preserving its exact messa
         } });
     const opened = vi.fn();
     const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={decision()} documentRef={null} serverId={serverId}
-        viewerAccountId="alice" archived={false} onOpenSession={opened} />);
+        viewerAccountId="alice" archived={false} topic={undefined} onOpenSession={opened} />);
     await waitForHomeGovernance(() => expect(sourceTitle(screen)).toBe('Confidential decision source'));
     await act(async () => setScreenSharingPrivacyActive(true));
     expect(sourceTitle(screen)).not.toBe('Confidential decision source');
@@ -101,7 +101,7 @@ function sourceTitle(screen: Awaited<ReturnType<typeof renderScreen>>): string |
 it('loads the exact decision Session title without loading its transcript or a Machine', async () => {
     const session = createSessionFixture({ id: 'source-session', metadata: { path: '/project', host: 'host', summary: { text: 'Scoped source title', updatedAt: 1 } } });
     homes.answer(serverId, '/v2/sessions/source-session', { body: createPlainSessionByIdResponseFixture(session) });
-    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={decision()} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} />);
+    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={decision()} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} topic={undefined} />);
     await waitForHomeGovernance(() => expect(sourceTitle(screen)).toBe('Scoped source title'));
     expect(homes.requests.some(request => request.path.includes('/messages') || request.path.startsWith('/v1/machines'))).toBe(false);
 });
@@ -114,14 +114,14 @@ it('opens distinct committed decision messages in the same Session while retaini
         if (!fact.decision || fact.decision.sourceMessageRef.kind !== 'session') throw new Error('Expected Session source');
         fact.decision.sourceMessageRef.messageId = messageId;
         const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId}
-            viewerAccountId="alice" archived={false} onOpenSession={opened} />);
+            viewerAccountId="alice" archived={false} topic={undefined} onOpenSession={opened} />);
         await screen.pressByTestIdAsync('fact.source');
         expect(opened).toHaveBeenLastCalledWith({ serverId, sessionId: 'source-session', messageId });
         await screen.unmount();
     }
     const fact = { ...decision(), decision: undefined, sourceSessionRef: { serverId, sessionId: 'source-session' } };
     const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId}
-        viewerAccountId="alice" archived={false} onOpenSession={opened} />);
+        viewerAccountId="alice" archived={false} topic={undefined} onOpenSession={opened} />);
     await screen.pressByTestIdAsync('fact.source');
     expect(opened).toHaveBeenLastCalledWith({ serverId, sessionId: 'source-session' });
 });
@@ -131,7 +131,7 @@ it('does not use a different legacy Session as the decision source when the real
     getStorage().getState().applySessions([legacy]);
     homes.answer(serverId, '/v2/sessions/source-session', { status: 403, body: { error: 'forbidden' } });
     const fact = { ...decision(), sourceSessionRef: { serverId, sessionId: legacy.id } };
-    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} />);
+    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} topic={undefined} />);
     await waitForHomeGovernance(() => expect(homes.requests.some(request => request.path.startsWith('/v2/sessions/source-session'))).toBe(true));
     expect(sourceTitle(screen)).not.toBe('Unrelated legacy title');
 });
@@ -142,7 +142,7 @@ it('keeps a retained title for the exact source private after the current source
     getStorage().getState().applySessions([session]);
     homes.answer(serverId, '/v2/sessions/source-session', { status: 403, body: { error: 'forbidden' } });
     const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={decision()} documentRef={null}
-        serverId={serverId} viewerAccountId="alice" archived={false} />);
+        serverId={serverId} viewerAccountId="alice" archived={false} topic={undefined} />);
     await waitForHomeGovernance(() => expect(homes.requests.some(request => request.path.startsWith('/v2/sessions/source-session'))).toBe(true));
     await flushHookEffects();
     expect(sourceTitle(screen)).not.toBe('Retained private source title');
@@ -158,7 +158,7 @@ it('discards an in-flight source title when the admitting Account retires', asyn
         entered.resolve();
         return { body: createPlainSessionByIdResponseFixture(session), respondAfter: release.promise };
     } });
-    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={decision()} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} />);
+    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={decision()} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} topic={undefined} />);
     await entered.promise;
     await act(async () => { await TokenStorage.removeCredentialsForServerUrl('https://memory-source.test', { serverId }); });
     await act(async () => { release.resolve(); });
@@ -171,7 +171,7 @@ it('keeps an unknown source Home generic without borrowing the focused Home cred
     const fact = decision();
     if (!fact.decision || fact.decision.sourceMessageRef.kind !== 'session') throw new Error('Expected Session decision');
     fact.decision.sourceMessageRef.session.serverId = 'unknown-source-home';
-    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} />);
+    const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={fact} documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} topic={undefined} />);
     await flushHookEffects();
     expect(sourceTitle(screen)).toBeTruthy();
     expect(homes.requests.some(request => request.path.includes('/sessions/source-session'))).toBe(false);
@@ -191,7 +191,7 @@ it.each(['session', 'discussion'] as const)('rechecks an admitted %s title on it
             : { body: kind === 'session' ? createPlainSessionByIdResponseFixture(session) : { discussion: sourceDiscussion() } };
     } });
     const screen = await renderScreen(<MemoryFactDetail testID="fact" fact={kind === 'session' ? decision() : discussionDecision()}
-        documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} />);
+        documentRef={null} serverId={serverId} viewerAccountId="alice" archived={false} topic={undefined} />);
     await waitForHomeGovernance(() => expect(sourceTitle(screen)).toBe(initialTitle));
     const admittedReads = reads;
     await act(async () => {

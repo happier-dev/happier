@@ -361,6 +361,7 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
                     source.target?.accountId ?? scope?.accountId ?? null
                   }
                   archived={archive}
+                  topic={props.topic}
                   onOpenSession={openSession}
                   onOpenDiscussion={openDiscussion}
                   // Beside the list the form opens in place; a phone's fact page returns to the list to edit.

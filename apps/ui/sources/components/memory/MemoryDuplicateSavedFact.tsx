@@ -81,6 +81,7 @@ export function MemoryDuplicateSavedFact(
           serverId={props.serverId}
           viewerAccountId={props.viewerAccountId}
           archived={false}
+          topic={candidate?.topic}
           onOpenSession={props.onOpenSession}
           onOpenDiscussion={props.onOpenDiscussion}
         />

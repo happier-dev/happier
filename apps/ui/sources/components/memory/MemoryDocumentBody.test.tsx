@@ -3334,6 +3334,7 @@ describe('MemoryDocumentBody', () => {
       );
       await settled(() => expect(detail.findByType(MemoryDocumentBody).props.source.status).toBe('ready'));
       // Direct edit links and the detail's Edit/Expires actions share the row's eligibility.
+      expect(detail.findByTestId('memory-document.factDetail.agentLine')).toBeNull();
       expect(Boolean(detail.findByTestId('memory-document.factDetail.edit'))).toBe(eligible);
       expect(detail.findAllByTestId('memory-document.factDetail.expires').some(node => typeof node.props.onPress === 'function')).toBe(eligible);
       await settled(() => expect(Boolean(detail.findByTestId('memory-document.draft'))).toBe(eligible));
@@ -3384,13 +3385,27 @@ describe('MemoryDocumentBody', () => {
     expect(after.index[0]!.expiresAtMs).toBeUndefined();
   });
 
-  it('opens a duplicate candidate’s saved fact and source in the same form, then Back keeps the draft and effect', async () => {
+  it.each([undefined, 'Storage'])('shows agent context only for index facts in both detail views (topic: %s)', async (topic) => {
     const saved: MemoryFactV1 = {
       ...fact('existing', 'Use PostgreSQL for storage'),
       createdAtMs: Date.now() - 86_400_000,
     };
-    const ref = await seedDocument({ v: 1, index: [saved], topics: [] });
-    const screen = await renderDocument(ref, { composing: true });
+    const ref = await seedDocument({
+      v: 1,
+      index: topic ? [] : [saved],
+      topics: topic ? [{ title: topic, summary: 'Storage decisions', facts: [saved] }] : [],
+    });
+    if (!connection) throw new Error('Missing admitted Account fixture');
+    const detail = await renderScreen(
+      <InjectedAuthProvider credentials={connection.credentials}>
+        <MemoryDocumentScreen artifactId={ref.artifactId} serverId={serverId} topic={topic} factId={saved.id} />
+      </InjectedAuthProvider>,
+    );
+    await settled(() => expect(detail.findByTestId('memory-document.factDetail.saved')).toBeTruthy());
+    expect.soft(Boolean(detail.findByTestId('memory-document.factDetail.agentLine'))).toBe(topic === undefined);
+    await detail.unmount();
+
+    const screen = await renderDocument(ref, { composing: true, topic });
     await React.act(async () => {
       screen.changeTextByTestId(
         'memory.draft',
@@ -3417,6 +3432,7 @@ describe('MemoryDocumentBody', () => {
     );
     // The comparison steps aside while the saved fact is open; its state stays mounted for Back.
     expect(screen.findByTestId('memory.draft.savedFact')).toBeTruthy();
+    expect(Boolean(screen.findByTestId('memory.draft.savedFact.agentLine'))).toBe(topic === undefined);
     await screen.pressByTestIdAsync('memory.draft.savedFact.back');
     expect(screen.findByTestId('memory.draft')?.props.value).toBe(
       'Prefer PostgreSQL for storage',
@@ -3426,7 +3442,9 @@ describe('MemoryDocumentBody', () => {
     ).toBe(true);
     await screen.pressByTestIdAsync('memory.draft.save');
     await savedDraft(screen);
-    expect(storedBody(ref).index[0]).toMatchObject({
+    const updated = storedBody(ref);
+    const facts = topic ? updated.topics.find((section) => section.title === topic)?.facts : updated.index;
+    expect(facts?.[0]).toMatchObject({
       text: 'Prefer PostgreSQL for storage',
       supersedes: 'existing',
     });
