@@ -43,7 +43,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { auth } from '@/app/auth/auth';
-import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { normalizeSocketHandshakeClientType } from '@/app/api/socket';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';

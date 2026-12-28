@@ -1,7 +1,7 @@
 import type { Socket } from 'socket.io';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
-import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readCurrentSocketCredential } from '../socketCredentialCurrentness';
 import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from './_types';
 

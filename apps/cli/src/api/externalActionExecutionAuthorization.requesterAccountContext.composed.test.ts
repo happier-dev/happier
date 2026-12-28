@@ -133,7 +133,7 @@ import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/manage
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { resolveEffectiveCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { narrowCredentialAuthority } from '../../../server/sources/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AgentsModelsListInputSchema } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { createDaemonControlApp } from '@/daemon/controlServer';

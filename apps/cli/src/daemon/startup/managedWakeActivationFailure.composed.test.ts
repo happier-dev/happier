@@ -59,7 +59,7 @@ import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contribut
 import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { registerPluginAvailabilityRoutes } from '../../../../server/sources/app/plugins/availability/routes';
 import { registerSocketRpcHandlers } from '../../../../server/sources/app/api/socket/rpc/registerSocketRpcHandlers';
-import { narrowCredentialAuthority } from '../../../../server/sources/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAccountProfileRoute } from '../../../../server/sources/app/api/routes/account/registerAccountProfileRoute';

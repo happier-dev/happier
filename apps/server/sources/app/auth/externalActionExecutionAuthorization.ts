@@ -256,7 +256,7 @@ import { readManagedCredentialDeliveryAuthorityInTx, readManagedCredentialDelive
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { enforceLoginEligibility } from "./enforceLoginEligibility";
 import { hasOtherComputerSignIn, readRestrictedSessionSignInInTx } from "./accountSignIns";
-import { narrowCredentialAuthority } from './effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 export { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { hasCurrentSessionActionRpcSourceBindingInTx,

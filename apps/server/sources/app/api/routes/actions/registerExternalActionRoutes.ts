@@ -100,7 +100,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { isPlainDeploymentReadInvocationTransportV1, isRestrictedDeploymentCarrierCodecV1, projectManagedCreationContinuationV1, SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
-import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';

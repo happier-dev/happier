@@ -56,7 +56,7 @@ import {
     decodeDeploymentChildExecutionV1,
     decodeReviewedActionChildHttpProofV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { narrowCredentialAuthority } from "@/app/auth/effectiveCredentialAuthority";
+import { narrowCredentialAuthority } from "@happier-dev/protocol/actions/invocationAuthority";
 import { ExternalActionAuthorizationRefusalPhaseSchema, projectExternalActionHttpError, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {

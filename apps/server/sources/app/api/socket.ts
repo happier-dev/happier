@@ -25,7 +25,7 @@ import { Server, Socket } from "socket.io";
 import { log, warn } from "@/utils/logging/log";
 import { auth } from "@/app/auth/auth";
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
-import { narrowCredentialAuthority } from "@/app/auth/effectiveCredentialAuthority";
+import { narrowCredentialAuthority } from "@happier-dev/protocol/actions/invocationAuthority";
 import { admitApiTokenSessionOperation, isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
 import { isApiTokenRequestOriginAllowed } from "./utils/isApiTokenRequestOriginAllowed";
 import { readHomeConfigEnv, readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
