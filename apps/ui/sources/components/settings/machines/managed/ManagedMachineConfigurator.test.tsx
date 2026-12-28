@@ -111,6 +111,33 @@ describe('ManagedMachineConfigurator on a phone', () => {
   });
 });
 
+describe('ManagedMachineConfigurator in a pane of a wide window', () => {
+  it('pins the summary bar with the one primary whenever the receipt is not beside the form', async () => {
+    const onCreate = vi.fn();
+    const screen = await renderConfigurator(onCreate, 'Save', 'cfg.save', 0, undefined, { compact: false });
+    const paneWidth = async (width: number) => {
+      let columns = screen.findByTestId('cfg.receipt-aside')!;
+      while (typeof columns.props.onLayout !== 'function') columns = columns.parent!;
+      await act(async () => { columns.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 1080 } } }); });
+    };
+    const saves = () => screen.tree.findAll(node => node.props.testID === 'cfg.save' && typeof node.props.title === 'string');
+    await paneWidth(1080);
+    expect(screen.findByTestId('cfg.summary.frame')).toBeNull();
+    expect(saves()).toHaveLength(1);
+    await paneWidth(552);
+    expect(screen.findByTestId('cfg.summary.frame')).not.toBeNull();
+    expect(screen.findByTestId('cfg.receipt')).not.toBeNull();
+    expect(saves()).toHaveLength(1);
+    await act(async () => screen.pressByTestId('cfg.save'));
+    expect(onCreate).toHaveBeenCalledTimes(1);
+    await act(async () => screen.pressByTestId('cfg.summary'));
+    expect(modal.show).toHaveBeenCalledTimes(1);
+    await paneWidth(1080);
+    expect(screen.findByTestId('cfg.summary.frame')).toBeNull();
+    await screen.unmount();
+  });
+});
+
 describe('ManagedMachineConfigurator with a blocker (R8-9)', () => {
   for (const compact of [true, false]) {
     it(`draws the blocker and its one action in the form column instead of choices that cannot be used (${compact ? 'phone' : 'wide'})`, async () => {
