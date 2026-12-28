@@ -2,7 +2,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -74,6 +74,69 @@ describe('Gemini native runtime migration', () => {
     } finally { await session.dispose(); }
     if (systemSettingsPath) expect(existsSync(systemSettingsPath)).toBe(false);
   });
+  it.each([
+    { noTools: true, nativeSandbox: undefined, explicitDefaults: false },
+    { noTools: true, nativeSandbox: 'off', explicitDefaults: false },
+    { noTools: false, nativeSandbox: 'off', explicitDefaults: false },
+    { noTools: false, nativeSandbox: 'off', explicitDefaults: true },
+  ] as const)('preserves the System files selected for a child ($noTools, $nativeSandbox, $explicitDefaults)', async ({
+    noTools, nativeSandbox, explicitDefaults,
+  }) => {
+    const home = mkdtempSync(join(tmpdir(), 'gemini-system-settings-'));
+    const systemPath = join(home, 'system.json');
+    const defaultsPath = join(home, explicitDefaults ? 'selected-defaults.json' : 'system-defaults.json');
+    const settings = { general: { vimMode: true }, tools: { sandbox: true },
+      security: { toolSandboxing: true, auth: { selectedType: 'oauth-personal' } } };
+    const defaults = { general: { preferredEditor: 'vim' } };
+    try {
+      writeFileSync(systemPath, JSON.stringify(settings));
+      writeFileSync(defaultsPath, JSON.stringify(defaults));
+      const runtime = await createGeminiRuntime();
+      const run = vi.fn(async () => ({
+        termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } },
+        stdout: new TextEncoder().encode('--acp'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+      }));
+      const open = vi.fn(async (_request: AgentSessionOpenRequest) => ({
+        send: vi.fn(), stop: vi.fn(), watch: () => ({ dispose() {} }), dispose: vi.fn(),
+      }));
+      const session = await runtime.sessions.open({
+        kind: 'create', sessionId: 'native-settings', cwd: home,
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {},
+          ...(noTools ? { allowedTools: [], unlistedTools: 'deny' } : {}),
+          ...(nativeSandbox ? { nativeSandbox } : {}),
+        },
+        launchEnvironment: { values: { HOME: home, GEMINI_API_KEY: 'fixture-key', GEMINI_CLI_SYSTEM_SETTINGS_PATH: systemPath,
+          ...(explicitDefaults ? { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: defaultsPath } : {}) }, unset: [] },
+      }, {
+        signal: new AbortController().signal,
+        services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts: disconnectedConnectedAccounts() },
+        protocols: { acp: { open } },
+      } as unknown as AgentSessionRuntimeContext);
+      try {
+        const env = open.mock.lastCall?.[0].launchEnvironment?.values;
+        const childSystemPath = env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+        const childDefaultsPath = env?.GEMINI_CLI_SYSTEM_DEFAULTS_PATH;
+        if (!childSystemPath) throw new Error('Gemini child has no System settings');
+        expect(childSystemPath).not.toBe(systemPath);
+        expect(JSON.parse(readFileSync(childSystemPath, 'utf8'))).toEqual({
+          ...settings, tools: { sandbox: nativeSandbox === undefined, ...(noTools ? { core: [] } : {}) },
+          security: { ...settings.security, toolSandboxing: nativeSandbox === undefined },
+          ...(noTools ? { admin: { mcp: { enabled: false }, extensions: { enabled: false } } } : {}),
+        });
+        expect(childDefaultsPath).toBe(defaultsPath);
+        expect(JSON.parse(readFileSync(childDefaultsPath!, 'utf8'))).toEqual(defaults);
+        expect(env?.GEMINI_SANDBOX).toBe(nativeSandbox === 'off' ? 'false' : undefined);
+        expect(JSON.parse(readFileSync(systemPath, 'utf8'))).toEqual(settings);
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('reexports the activation compiled by its canonical public plugin definition', async () => {
     expect(Object.keys(PLUGIN_MANIFEST.contributes).sort()).toEqual([
       'agents',

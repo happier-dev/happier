@@ -1484,6 +1484,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             const { context } = await createContext({ ...probeParams, probeKind: 'resume_reachability', cleanupScope });
             return await inspect(Object.freeze({
                 cwd: probeParams.cwd,
+                runDeclaredSystemToolCommand: context.runDeclaredSystemToolCommand,
                 withDeclaredJsonRpcClient: context.withDeclaredJsonRpcClient,
             }));
         } finally {

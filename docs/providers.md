@@ -5229,7 +5229,9 @@ field. The daemon and Claude plugin load together for this change.
 
 In development 0.3, that continuity hook can also inspect a native Session through
 `nativeInspection.withDeclaredJsonRpcClient`, using the already-prepared launch
-environment and existing probe lifetime. Returning `{ ok: true, proof: 'native_session' }`
+environment and existing probe lifetime. Gemini uses the declared command runner
+in that same environment to select its ACP flag from CLI help before requesting
+`session/load`. Returning `{ ok: true, proof: 'native_session' }`
 proves resume reachability only. It supplies no file path or import authority;
 the file-copy path omits native inspection and requires a host-verified declared
 path for the legacy `{ ok: true }` result. Muse uses this protocol path to read
