@@ -181,6 +181,7 @@ async function renderEditor(params?: Readonly<{
     section?: 'access' | 'request_policy' | 'limits';
     roster?: readonly ReturnType<typeof teamMembershipFixture>[];
     groups?: readonly ReturnType<typeof teamGroupFixture>[];
+    beforeMount?: (serverId: string) => void;
     sourceReadFails?: boolean;
     limitsRefusal?: Readonly<{ status: number; error: string }>;
     usageLimits?: readonly TeamCredentialUsageLimitV1[];
@@ -342,6 +343,7 @@ async function renderEditor(params?: Readonly<{
         await harness.requireUiApproval(serverId, 'teams.credentials.update');
     }
     const { TeamCredentialEditScreen } = await import('./TeamCredentialEditScreen');
+    params?.beforeMount?.(serverId);
     const mount = () => renderScreen(
         <TeamCredentialEditScreen
             serverId={serverId}
@@ -1313,6 +1315,37 @@ describe('TeamCredentialEditScreen with a name this Account cannot open', () => 
 });
 
 describe('TeamCredentialEditScreen disclosure narrowing', () => {
+    it.each(['group', 'member'] as const)('waits for Retry after the saved %s grant roster page fails', async (kind) => {
+        const group = kind === 'group';
+        const path = `/v1/teams/${group ? 'groups' : 'members'}/list`;
+        const id = 'on-second-page';
+        const resolvedName = 'Production';
+        const first = group ? teamGroupFixture() : teamMembershipFixture();
+        const second = group ? teamGroupFixture({ id, name: resolvedName }) : teamMembershipFixture({
+            id, accountId: 'account-production', account: accountDisplayProfileFixture(resolvedName),
+        });
+        let pageAttempts = 0;
+        const { screen } = await renderEditor({
+            section: 'access',
+            resourceOverrides: group
+                ? { groupGrants: [{ teamGroupId: id, allowedRoutes: ['brokered'] }] }
+                : { memberGrants: [{ teamMembershipId: id, allowedRoutes: ['brokered'] }] },
+            beforeMount: (serverId) => harness.answer(serverId, path, {
+                body: { items: [first], nextCursor: 'second' },
+                select: (input) => (input as { cursor?: string }).cursor === 'second'
+                    ? (++pageAttempts === 1 ? { status: 503 } : { body: { items: [second], nextCursor: null } })
+                    : undefined,
+            }),
+        });
+        const retry = `team-credential-audience-${kind}s-retry`;
+        const row = `team-credential-audience-${kind}:${id}`;
+        await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(pageAttempts).toBe(1);
+        expect(findDeclaredRow(screen, row)?.props.title).toBe(t('teams.credentials.limits.unknownSubject'));
+        await screen.pressByTestIdAsync(retry);
+        await vi.waitFor(() => expect(findDeclaredRow(screen, row)?.props.title).toContain(resolvedName));
+    });
+
     it('identifies a locked Group on a saved Access grant', async () => {
         const { screen } = await renderEditor({
             section: 'access',

@@ -121,22 +121,14 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     // A saved grant can point past the roster's first page. Continue the same
     // canonical paged directory until every selected subject has a display row,
     // preserving the grant while the next page is loading.
+    const missingGroups = selectedGroupIds.some((groupId) => !groups.rows.some((row) => row.id === groupId));
+    const missingMembers = selectedMemberIds.some((membershipId) => !members.rows.some((row) => row.id === membershipId));
     React.useEffect(() => {
-        if (groups.status !== 'loading_more'
-            && groups.hasMore
-            && selectedGroupIds.some((groupId) => !groups.rows.some((row) => row.id === groupId))) {
-            void groups.loadMore();
-        }
-    }, [groups.hasMore, groups.loadMore, groups.rows, groups.status, selectedGroupIds]);
+        if (missingGroups && groups.status === 'ready' && groups.hasMore) void groups.loadMore();
+    }, [missingGroups, groups.status, groups.hasMore, groups.loadMore, groups.rows]);
     React.useEffect(() => {
-        if (members.status !== 'loading_more'
-            && members.hasMore
-            && selectedMemberIds.some((membershipId) => !members.rows.some((row) => row.id === membershipId))) {
-            void members.loadMore();
-        }
-    }, [members.hasMore, members.loadMore, members.rows, members.status, selectedMemberIds]);
-    const groupPrincipals = selectedGroupIds;
-    const memberPrincipals = selectedMemberIds;
+        if (missingMembers && members.status === 'ready' && members.hasMore) void members.loadMore();
+    }, [missingMembers, members.status, members.hasMore, members.loadMore, members.rows]);
 
     const requestAudienceChange = (audience: TeamCredentialResourceDraft['audience']) => {
         onRequestDraftChange({ ...draft, audience });
@@ -236,9 +228,9 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                 )}
             </ItemGroup>
 
-            {groupPrincipals.length > 0 ? (
+            {selectedGroupIds.length > 0 ? (
                 <ItemGroup title={t('teams.credentials.audience.groupsSection')}>
-                    {groupPrincipals.map((groupId) => {
+                    {selectedGroupIds.map((groupId) => {
                         const mode = draft.audience.groups.get(groupId) ?? null;
                         const group = groups.rows.find((row) => row.id === groupId);
                         const key = `group:${groupId}`;
@@ -262,12 +254,14 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                             </React.Fragment>
                         );
                     })}
+                    {missingGroups && groups.error ? <Item testID="team-credential-audience-groups-retry"
+                        title={t('common.retry')} onPress={() => { void groups.reload(); }} showChevron={false} /> : null}
                 </ItemGroup>
             ) : null}
 
-            {memberPrincipals.length > 0 ? (
+            {selectedMemberIds.length > 0 ? (
                 <ItemGroup title={t('teams.credentials.audience.membersSection')}>
-                    {memberPrincipals.map((membershipId) => {
+                    {selectedMemberIds.map((membershipId) => {
                         const mode = draft.audience.members.get(membershipId) ?? null;
                         const membership = members.rows.find((row) => row.id === membershipId);
                         const key = `member:${membershipId}`;
@@ -293,6 +287,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                             </React.Fragment>
                         );
                     })}
+                    {missingMembers && members.error ? <Item testID="team-credential-audience-members-retry"
+                        title={t('common.retry')} onPress={() => { void members.reload(); }} showChevron={false} /> : null}
                 </ItemGroup>
             ) : null}
 
@@ -301,8 +297,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     testID="team-credential-audience-add"
                     scope={context.scope}
                     address={context.address}
-                    excludedGroupIds={groupPrincipals}
-                    excludedMemberIds={memberPrincipals}
+                    excludedGroupIds={selectedGroupIds}
+                    excludedMemberIds={selectedMemberIds}
                     disabled={busy || modes.length === 0 || draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native')}
                     onChoose={(principal) => {
                         setPickedNames((names) => new Map(names).set(`${principal.kind}:${principal.id}`, principal.name));
