@@ -270,14 +270,15 @@ export function runSshExec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse
     return withInvocationSshAndTool(context, SSH_CLIENT_TOOL_ID, remoteHostId, async (connection, executable, fingerprint) => {
         const scopeKey = remoteHostId ?? `${connection.target}:${connection.port ?? 22}`;
         const control = await acquireControlMaster(scopeKey, connection, fingerprint, { context, sshExecutable: executable });
-        const executeOnce = async (controlPath: string | undefined) => !probing && context.services.exec.spawn
+        // A guest can exit 255 after making changes. Only inspectSsh can retry its harmless probe.
+        const result = !probing && context.services.exec.spawn
             ? await runMachineProvisionerPosixCommandWithEofLifetime({
                 spawn: context.services.exec.spawn,
                 requestForArgv: wrappedArgv => {
                     const invocation = buildOpenSshCommand({
                         ...connection, sshBin: 'ssh', tty: false, remoteCommand: [wrappedArgv.map(quote).join(' ')],
                     });
-                    return { executable, args: withControlMasterArgs(invocation.args, controlPath), env: invocationEnv(invocation.env) };
+                    return { executable, args: withControlMasterArgs(invocation.args, control?.socketPath), env: invocationEnv(invocation.env) };
                 },
                 argv: value.argv,
                 stdin,
@@ -295,15 +296,9 @@ export function runSshExec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse
                 return runOpenSshExecutable(context, executable, invocation, {
                     ...(stdin === undefined ? {} : { stdin }),
                     ...(value.timeoutMs == null ? {} : { timeoutMs: value.timeoutMs }),
-                    controlPath,
+                    controlPath: control?.socketPath,
                 });
             })();
-        let result = await executeOnce(control?.socketPath);
-        if (!context.signal.aborted && control && isControlMasterUnsupportedFailure(result.termination, result.stderr)) {
-            unsupportedControlFingerprints.add(fingerprint);
-            await disposeControlEntry(scopeKey, control, { context, sshExecutable: executable });
-            result = await executeOnce(undefined);
-        }
         let stdout = Buffer.from(result.stdout);
         let termination = result.termination;
         if (context.signal.aborted && termination.requestedBy.kind === 'abort'
