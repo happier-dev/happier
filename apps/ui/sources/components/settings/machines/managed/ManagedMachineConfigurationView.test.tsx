@@ -14,10 +14,10 @@ import {
 import * as React from 'react';
 import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -114,29 +114,31 @@ vi.mock(
     return createServerScopedMachineRpcBoundaryMock(nativeBoundary.rpc);
   },
 );
-installApprovalCommonModuleMocks({
-  reactNative: async () => {
-    const [{ createCapturingFlatListMock }, { createReactNativeWebMock, createMeasuredViewMock }] = await Promise.all([
-      import('@/dev/testkit/mocks/virtualizedList'),
-      import('@/dev/testkit/mocks/reactNative'),
-    ]);
-    // Size choices use the native list boundary; its cells must mount to exercise selection.
-    return createReactNativeWebMock({
-      ...createCapturingFlatListMock({ renderItems: true }).module,
-      View: createMeasuredViewMock({ width: 960, height: 600 }, testID => testID.endsWith(':stage')),
-    });
-  },
-  router: async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-      router: route,
-      navigation: route,
-      params: () => route.params,
-    }).module,
+await vi.hoisted(async () => {
+  const { installApprovalCommonModuleMocks } = await import('@/components/approvals/approvalsTestHelpers');
+  installApprovalCommonModuleMocks({
+    text: () => vi.importActual<typeof import('@/text')>('@/text'),
+    reactNative: async () => {
+      const [{ createCapturingFlatListMock }, { createReactNativeWebMock, createMeasuredViewMock }] = await Promise.all([
+        import('@/dev/testkit/mocks/virtualizedList'),
+        import('@/dev/testkit/mocks/reactNative'),
+      ]);
+      // Size choices use the native list boundary; its cells must mount to exercise selection.
+      return createReactNativeWebMock({
+        ...createCapturingFlatListMock({ renderItems: true }).module,
+        View: createMeasuredViewMock({ width: 960, height: 600 }, testID => testID.endsWith(':stage')),
+      });
+    },
+    router: async () =>
+      (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        router: route,
+        navigation: route,
+        params: () => route.params,
+      }).module,
+  });
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-// Install configurable platform boundaries before these modules capture them.
-vi.doUnmock('@/text');
 const { t } = await import('@/text');
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
@@ -1613,7 +1615,7 @@ describe('mounted managed configurator', () => {
             purpose: { consumer: { pluginId: manifest.id, localId }, purpose: 'cloud-api' }, target: { kind: 'account' as const, account },
         })) } },
         { key: 'configurations', value: { v: 1, entries: [] } },
-    ] as const) {
+    ] satisfies ConnectedAccountCatalogRecordV1[]) {
         harness.answer(serverId, '/v1/account/entity-rows/connected-accounts/' + record.key, { body: {
             status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({
                 writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee',
@@ -3233,14 +3235,14 @@ describe('mounted managed configurator', () => {
       ] as const) await answerExternalActionAccountForHome(harness, serverId, {
         ...controller, additionalMachines, actionId, tokenEpoch: 0,
         execute: (_input, context) => actionId === 'machines.provisioners.list'
-          ? { ...result, controller: context.envelope.target.kind === 'machine' && context.envelope.target.machineId === second.machineId
+          ? { ...result, controller: context.envelope.target?.kind === 'machine' && context.envelope.target.machineId === second.machineId
             && additionalMachines.length ? second : controller }
           : result,
       });
       await answerExternalActionAccountForHome(harness, serverId, {
         ...controller, additionalMachines, actionId: 'machines.provisioners.options', tokenEpoch: 0,
         execute: (_input, context) => {
-          const newer = controller === second || context.envelope.target.kind === 'machine' && additionalMachines.length > 0
+          const newer = controller === second || context.envelope.target?.kind === 'machine' && additionalMachines.length > 0
             && context.envelope.target.machineId === second.machineId;
           return createManagedCpuOptionsFixture([{ id: newer ? 'new' : 'old', title: newer ? 'New machine size' : 'Old machine size', cpu: newer ? 8 : 2 }]);
         },
@@ -3253,12 +3255,12 @@ describe('mounted managed configurator', () => {
     const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
     const { HappierChoiceField } = await import('@happier-dev/plugin-ui/components');
     const onUse = vi.fn();
-    const size = () => screen.tree.findAllByType(HappierChoiceField).find(node => node.props.options.some(option => option.value === 'old' || option.value === 'new'));
+    const size = () => screen.tree.findAllByType<typeof HappierChoiceField>(HappierChoiceField).find(node => node.props.options.some(option => option.value === 'old' || option.value === 'new'));
     let goBack: (() => void) | undefined;
     const screen = await renderScreen(<ModalChromeHost onChrome={chrome => {
       if (chrome?.kind === 'card') goBack = chrome.back?.onPress;
     }}>
-      {setChrome => <ManagedOneOffMachineFlow serverId={serverId} preset={null} accountId="owner"
+      {setChrome => <ManagedOneOffMachineFlow serverId={serverId} preset={null} accountId="owner" startsSession={false}
         onUse={onUse} setChrome={setChrome} onClose={() => {}}
         initialConfiguration={{ serverId, provisioner: buildQualifiedPluginContributionKey(provisioner.contribution), controller: first }} />}
     </ModalChromeHost>);
@@ -3275,7 +3277,7 @@ describe('mounted managed configurator', () => {
         await answer(second);
         await act(async () => publish([second]));
       }
-      const picker = () => screen.tree.findAllByType(MachineAdministrationTargetSelector)
+      const picker = () => screen.tree.findAllByType<typeof MachineAdministrationTargetSelector>(MachineAdministrationTargetSelector)
         .find(node => node.props.testIDPrefix === 'managed-picker.controller');
       const selectController = async (machineId: string) => {
         const target = () => picker()?.props.selection?.candidates.find(candidate => candidate.target.machineId === machineId)?.target;
@@ -4309,8 +4311,9 @@ describe('mounted managed configurator', () => {
         const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 5, setup: script('echo peer edit'),
           ...(creation ? { controllerDisplayName: peerControllerName } : {}) });
         if (peer.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
+        const peerContent = ManagedMachinePresetContentV1Schema.parse(peer.content.v);
         const newerPeer: ManagedMachinePresetV1 = { ...peer, revision: 6,
-          content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...peer.content.v,
+          content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...peerContent,
             projectFiles: peerFiles, credentialBroker: true }) } };
         const review = () => refresh(() => screen.pressByTestId('managed-config.error-action'));
         const expectConflict = async (row: ManagedMachinePresetV1) => {

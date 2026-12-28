@@ -59,7 +59,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
-import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -3534,7 +3534,7 @@ describe('reachable preset detail', () => {
     const focusedId = getActiveServerSnapshot().serverId;
     storage.setState({ profile: focused, profileScope: { serverId: focusedId, accountId: 'other' } });
     expect(storage.getState().profile.connectedAccountsV4).toEqual([expect.objectContaining({ ref: unrelated.ref })]);
-    let stored = createPlainManagedMachinePresetFixture({ ...preset, projectFiles: { kind: 'git_clone', ...(kind === 'reconnect' ? { gitAccount: mine.ref } : {}) } });
+    let stored: ManagedMachinePresetV1 = createPlainManagedMachinePresetFixture({ ...preset, projectFiles: { kind: 'git_clone', ...(kind === 'reconnect' ? { gitAccount: mine.ref } : {}) } });
     harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
     harness.answer(serverId, '/v1/machines/presets/update', { select: input => {
       stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(input));
@@ -3544,7 +3544,7 @@ describe('reachable preset detail', () => {
     const scope = { serverId: scopeId, accountId: 'owner' };
     const testID = 'machine-preset.project-files.git-account';
     const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
-    const menu = (mounted: typeof screen) => mounted.findAllByType(DropdownMenu)
+    const menu = (mounted: typeof screen) => mounted.findAllByType<typeof DropdownMenu>(DropdownMenu)
       .find(node => node.props.testID === `${testID}:menu`);
     try {
       if (kind === 'first') {
@@ -4829,7 +4829,7 @@ describe('reachable preset detail', () => {
     const initial = { ...preset, simultaneousLimit: before === undefined ? undefined : { maximum: before },
       ...(pooled ? { controller: undefined, controllerPoolId: '6be84651-2df7-4125-aac4-0d093217b198' } : {}),
     };
-    let stored = createPlainManagedMachinePresetFixture(initial);
+    let stored: ManagedMachinePresetV1 = createPlainManagedMachinePresetFixture(initial);
     harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
     let release!: () => void;
     const respondAfter = new Promise<void>(resolve => { release = resolve; });
