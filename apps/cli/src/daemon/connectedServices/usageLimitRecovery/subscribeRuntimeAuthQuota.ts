@@ -23,7 +23,7 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
     if (input.isQuiescing()) return;
     const trigger = readQuotaRecoveryTrigger(previous, snapshot, input.now());
     if (!trigger) return;
-    const { creditOnly, matchesAllowance } = trigger;
+    const { creditRecovered, matchesAllowance } = trigger;
     const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
     // Every matched Session uses this store's Account, so one read per pool serves them all.
     const usableMembersByPool = new Map<string, Promise<readonly string[]>>();
@@ -49,7 +49,7 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
         const serviceId = buildQualifiedPluginContributionKey(service);
         const allowanceRecovered = matchesAllowance(failure.providerLimitId ?? null);
         if (failure.groupId) {
-          if ((!creditOnly && !allowanceRecovered)
+          if ((!creditRecovered && !allowanceRecovered)
             || (snapshot.providerId !== serviceId && !bindings.includesService(serviceId))) return false;
           // This only wakes a check. Selection decides whether the Session can continue.
           return (await readUsablePoolMembers(serviceId, failure.groupId, sessionId)).length > 0;

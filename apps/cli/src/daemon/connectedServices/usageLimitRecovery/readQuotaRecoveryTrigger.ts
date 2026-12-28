@@ -79,12 +79,12 @@ export function readQuotaRecoveryTrigger(
     const prior = priorById.get(meter.meterId);
     return !prior || readConnectedServiceQuotaMeterHeadroom(prior) !== true;
   });
-  const creditOnly = recovered.length === 0;
-  if (creditOnly && (previous?.state !== 'loaded_data'
-    || previous.meters.some(hasConnectedServiceQuotaCreditHeadroom)
-    || !snapshot.meters.some(hasConnectedServiceQuotaCreditHeadroom))) return null;
+  const creditRecovered = previous?.state === 'loaded_data'
+    && !previous.meters.some(hasConnectedServiceQuotaCreditHeadroom)
+    && snapshot.meters.some(hasConnectedServiceQuotaCreditHeadroom);
+  if (!creditRecovered && recovered.length === 0) return null;
   return {
-    creditOnly,
+    creditRecovered,
     matchesAllowance: (limit: string | null) => recovered.some(meter =>
       limit === null || meter.providerLimitId === limit || meter.meterId === limit),
   };

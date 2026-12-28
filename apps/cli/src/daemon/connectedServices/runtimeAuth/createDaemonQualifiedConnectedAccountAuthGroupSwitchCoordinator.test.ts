@@ -20,6 +20,11 @@ import { applyConnectedAccountRequestAuthRecovery } from '../requestAuth/Connect
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from './createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { createProviderAccountUsageStore } from '../accountUsage/store';
+import { normalizeAcquiredProviderAccountUsageSnapshot } from '../accountUsage/acquiredSnapshot';
+import { recordProviderAccountUsageSnapshotForSession } from '../accountUsage/recordProviderAccountUsageSnapshotForSession';
+import { canonicalizeAgentAccountUsageSnapshot } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
+import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../../../../../packages/plugins/claude/src/agent/runtime/accountUsage';
+import { parseClaudeSubscriptionUsageMeters } from '../../../../../../packages/plugins/claude/src/agent/auth/services/quota/subscriptionFetcher';
 import { readQuotaRecoveryTrigger } from '../usageLimitRecovery/readQuotaRecoveryTrigger';
 import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { readRuntimeAuthUsageLimitFailureAtMs, RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
@@ -656,6 +661,11 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         { member: 'other', provider: 'Codex', change: 'credit' },
         { member: 'current', provider: 'Claude', change: 'credit after stored headroom' },
         { member: 'current', provider: 'Claude', change: 'credit during refusal cooldown' },
+        { member: 'current', provider: 'Claude', change: 'credit after refusal recording' },
+        { member: 'other', provider: 'Claude', change: 'credit after refusal recording' },
+        { member: 'current', provider: 'Claude', change: 'credit already present at refusal' },
+        { member: 'other', provider: 'Claude', change: 'credit after only vendor readings' },
+        { member: 'current', provider: 'Claude', change: 'credit after Stop' },
         { member: 'other', provider: 'Codex', change: 'unrelated window' },
         { member: 'other', provider: 'Codex', change: 'unrelated model allowance' },
     ] as const;
@@ -668,7 +678,11 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         const change = poolWake?.change;
         const creditDuringCooldown = change === 'credit during refusal cooldown';
         const hadStoredHeadroom = change === 'credit after stored headroom' || creditDuringCooldown;
-        const creditOnly = change === 'credit' || hadStoredHeadroom;
+        const hadCreditAtRefusal = change === 'credit already present at refusal';
+        const vendorReadingsOnly = change === 'credit after only vendor readings';
+        const stopBeforeCredit = change === 'credit after Stop';
+        const recordClaudeUsage = change === 'credit after refusal recording' || hadCreditAtRefusal || vendorReadingsOnly || stopBeforeCredit;
+        const creditOnly = change === 'credit' || hadStoredHeadroom || recordClaudeUsage;
         const unrelatedAllowance = change === 'unrelated window' || change === 'unrelated model allowance';
         const recoveredProfileId = poolWake?.member === 'other' ? 'primary' : 'backup';
         const currentAccount = poolWake ? currentAccountRecovery[poolWake.provider] : null;
@@ -687,6 +701,10 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         const interruptedMessage = 'Explain the change in this file';
         const vendorRequests: Array<{ profileId: string; message: string }> = [];
         const notices: string[] = [];
+        const continuations: string[] = [];
+        const tracked = { trackingKey: legacyPidSessionTrackingKey(112), pid: 112, startedBy: 'daemon', happySessionId: sessionId,
+            spawnOptions: { directory: '/repo' } };
+        const credentialRevision = (profileId: string) => profileId === 'primary' ? primaryCredentialRevision : backupCredentialRevision;
         const vendorResetAtMs = Date.now() + 60_000;
         let creditRestored = false;
         const datedReset = wake === 'dated reset' || wake === 'dated reset with readable usage';
@@ -703,6 +721,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             return {
                 kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, groupId, profileId,
                 ...(currentAccount ? { groupGeneration: currentGroup.generation } : {}),
+                ...(recordClaudeUsage ? { expectedCredentialRevision: credentialRevision(profileId) } : {}),
                 ...(currentAccount && change !== 'unnamed vendor account' ? {
                     sourceProviderAccountId: `vendor-${profileId}`,
                     sourceProviderOrganizationId: currentAccount.organization,
@@ -714,36 +733,60 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             };
         };
         const recoveryTrace: { status: string; quotaRecovery: boolean }[] = [];
+        const continueRequest = (profileId: string) => {
+            continuations.push(profileId);
+            // The continuation request crosses the vendor boundary after the daemon adopts the target.
+            setTimeout(async () => {
+                const refusal = request(profileId, interruptedMessage);
+                if (refusal) {
+                    await recoverAfterRequest(refusal, true);
+                } else {
+                    providerProof = scheduler.markProviderOutcomeProofByIdentity({
+                        sessionId, serviceId, groupId, profileId, groupGeneration: currentGroup.generation,
+                        credentialRevision: credentialRevision(profileId), proofKind: 'provider_activity', observedAtMs: Date.now(),
+                    });
+                    await providerProof;
+                }
+            }, 1);
+        };
         const recover = async (failure: ConnectedServiceRuntimeFailureClassification, retry = false) => {
-            const result = await coordinator.switchAfterClassifiedFailure({
-                serviceId: poolService, groupId, sessionId, reason: failure.kind, observedProfileId: failure.profileId,
-                providerLimitId: failure.providerLimitId, quotaScope: failure.quotaScope, resetsAtMs: failure.resetsAtMs,
-                replayedFailureObservedAtMs: failure.replayedFailureObservedAtMs, allowCurrentProfileRetry: retry,
-                usageLimitRecoveryStartedAtMs: failure.usageLimitRecoveryStartedAtMs,
-                allowUnprovenUsageLimitRetry: failure.allowUnprovenUsageLimitRetry,
-            });
+            const settled = recordClaudeUsage
+                ? await handleConnectedServiceRuntimeAuthFailureForSession({
+                    getChildren: () => [tracked], sessionId, classification: failure,
+                    recoveryInvocationSource: retry ? 'scheduler_retry' : 'daemon_report',
+                    resolveRegisteredRuntimeAuthFailureSource: async () => {
+                        const profileId = currentGroup.activeConnectedAccountId;
+                        return profileId ? { serviceId, groupId, profileId, generation: currentGroup.generation,
+                            credentialRevision: credentialRevision(profileId) } : null;
+                    },
+                    switchCoordinator: {
+                        switchAfterClassifiedFailure: input => coordinator.switchAfterClassifiedFailure({ ...input, serviceId: poolService }),
+                    },
+                    continueAfterRuntimeAuthSwitch: ({ activeProfileId }) => {
+                        if (!activeProfileId) throw new Error('Expected the pool to adopt an account');
+                        continueRequest(activeProfileId);
+                    },
+                })
+                : { status: 'switch_attempted' as const, result: await coordinator.switchAfterClassifiedFailure({
+                    serviceId: poolService, groupId, sessionId, reason: failure.kind, observedProfileId: failure.profileId,
+                    providerLimitId: failure.providerLimitId, quotaScope: failure.quotaScope, resetsAtMs: failure.resetsAtMs,
+                    replayedFailureObservedAtMs: failure.replayedFailureObservedAtMs, allowCurrentProfileRetry: retry,
+                    usageLimitRecoveryStartedAtMs: failure.usageLimitRecoveryStartedAtMs,
+                    allowUnprovenUsageLimitRetry: failure.allowUnprovenUsageLimitRetry,
+                }) };
+            if (settled.status !== 'switch_attempted') throw new Error(`Unexpected recovery result: ${settled.status}`);
+            const { result } = settled;
             recoveryTrace.push({ status: result.status, quotaRecovery: 'quotaRecovery' in result && result.quotaRecovery !== undefined });
-            if (result.status === 'switched' || result.status === 'observed_generation') {
-                const profileId = result.activeProfileId;
-                if (!profileId) throw new Error('Expected the pool to adopt an account');
-                // The continuation request crosses the vendor boundary after the daemon adopts the target.
-                setTimeout(async () => {
-                    const refusal = request(profileId, interruptedMessage);
-                    if (refusal) {
-                        await recoverAfterRequest(refusal, true);
-                    } else {
-                        providerProof = scheduler.markProviderOutcomeProofByIdentity({
-                            sessionId, serviceId, groupId, profileId, groupGeneration: currentGroup.generation,
-                            credentialRevision: profileId === 'primary' ? primaryCredentialRevision : backupCredentialRevision,
-                            proofKind: 'provider_activity', observedAtMs: Date.now(),
-                        });
-                        await providerProof;
-                    }
-                }, 1);
+            if (!recordClaudeUsage && (result.status === 'switched' || result.status === 'observed_generation')) {
+                if (!result.activeProfileId) throw new Error('Expected the pool to adopt an account');
+                continueRequest(result.activeProfileId);
             }
-            return { status: 'switch_attempted', result };
+            return settled;
         };
         const recoverAfterRequest = async (failure: ConnectedServiceRuntimeFailureClassification, usageLimitContinuation = false) => {
+            if (recordClaudeUsage && !(vendorReadingsOnly && failure.profileId === recoveredProfileId)) {
+                await recordRefusalUsage(failure);
+            }
             const intake = await scheduler.beginClassifiedFailure({
                 reportId: `pool-report-${attempts.length}`, sessionId, classification: failure, resumePromptMode: 'standard',
                 usageLimitContinuation,
@@ -763,6 +806,45 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         const scheduler = new RuntimeAuthRecoveryScheduler({
             nowMs: Date.now, recover: ({ classification }) => recover(classification, true),
         });
+        const recordRefusalUsage = async (failure: ConnectedServiceRuntimeFailureClassification) => {
+            const profileId = failure.profileId;
+            if (!profileId) throw new Error('Expected the refusing account in this journey');
+            const source = { serviceId, profileId, bindingKind: 'group_member' as const, groupId, groupGeneration: currentGroup.generation };
+            const records: Promise<unknown>[] = [];
+            await recordClaudeRuntimeProviderAccountUsageSnapshot({
+                ctx: {
+                    agentRuntime: {
+                        nativeHome: { async readFiles() { return {
+                            '.claude.json': new TextEncoder().encode(JSON.stringify({ oauthAccount: {
+                                accountUuid: `vendor-${profileId}`, organizationUuid: currentAccount?.organization,
+                            } })),
+                        }; } },
+                        accountUsage: {
+                            async resolveSourceContext() { return { ...source, serviceId: 'claude-subscription' }; },
+                            async recordSnapshot({ snapshot }) {
+                                const canonical = canonicalizeAgentAccountUsageSnapshot(snapshot);
+                                if (!canonical) throw new Error('Expected Claude to report a usable snapshot shape');
+                                const recording = recordProviderAccountUsageSnapshotForSession({
+                                    getChildren: () => [{ happySessionId: sessionId }], store: accountUsageStore,
+                                    persistence: null, observation: { sources: [source] }, sessionId,
+                                    snapshot: normalizeAcquiredProviderAccountUsageSnapshot(canonical, { kind: 'acquired', acquiredAtMs: Date.now() }),
+                                    resolveAuthoritativeSource: async () => source,
+                                });
+                                records.push(recording);
+                                await recording;
+                                return { status: 'recorded' };
+                            },
+                        },
+                    },
+                    logger: { debug() {}, warn() {} },
+                },
+                sessionId, policyDisposition: 'evidence_only',
+                evidence: { type: 'rate_limit_event', rate_limit_info: {
+                    status: 'rejected', rateLimitType: 'five_hour', utilization: 1, resetsAt: (failure.resetsAtMs ?? 0) / 1000,
+                } },
+            });
+            expect(await Promise.all(records)).toEqual([expect.objectContaining({ status: 'snapshot_advanced' })]);
+        };
         const observeUsage = (profileId: string, remainingPct: number, resetsAt: number, creditRemaining = 0) => {
             if (!currentAccount) throw new Error('Expected an account for the usage observation');
             const unrelated = unrelatedAllowance && remainingPct > 0;
@@ -778,7 +860,11 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 providerId: currentAccount.providerId, accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
                 observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 120_000,
                 source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
-                meters: [{ meterId, label: meterId, used: 100 - remainingPct, limit: 100, unit: 'unknown',
+                meters: recordClaudeUsage ? parseClaudeSubscriptionUsageMeters({
+                    five_hour: { utilization: 100 - remainingPct, resets_at: new Date(resetsAt).toISOString() },
+                    seven_day: { utilization: 40, resets_at: new Date(resetsAt + 60 * 60_000).toISOString() },
+                    extra_usage: { is_enabled: true, utilization: 100 - creditRemaining, used_credits: 100 - creditRemaining, monthly_limit: 100 },
+                }) : [{ meterId, label: meterId, used: 100 - remainingPct, limit: 100, unit: 'unknown',
                     utilizationPct: 100 - remainingPct, remainingPct, resetsAt, status: 'ok',
                     ...(unrelated && change === 'unrelated model allowance' ? { modelFamilies: ['unrelated-model'] } : {}),
                     details: { limitCategory: 'usage_limit', providerLimitId: meterId } },
@@ -791,6 +877,11 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         };
         try {
             if (hadStoredHeadroom) observeUsage('backup', 95, Date.now() + 2 * 60 * 60_000);
+            if (recordClaudeUsage) {
+                observeUsage('primary', 95, Date.now() + 3 * 60 * 60_000, hadCreditAtRefusal ? 30 : 0);
+                observeUsage('backup', 95, Date.now() + 2 * 60 * 60_000, hadCreditAtRefusal ? 30 : 0);
+                await vi.advanceTimersByTimeAsync(1);
+            }
             const initialRefusal = request('primary', interruptedMessage);
             if (!initialRefusal) throw new Error('Expected the initial request to be refused');
             await recoverAfterRequest(initialRefusal);
@@ -829,20 +920,34 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 try {
                     const primaryReset = Date.now() + 3 * 60 * 60_000;
                     const backupReset = Date.now() + 2 * 60 * 60_000;
-                    observeUsage('primary', 0, primaryReset);
-                    if (!hadStoredHeadroom) observeUsage('backup', 0, backupReset);
+                    if (!recordClaudeUsage) {
+                        observeUsage('primary', 0, primaryReset);
+                        if (!hadStoredHeadroom) observeUsage('backup', 0, backupReset);
+                    }
                     if (creditDuringCooldown) await vi.advanceTimersByTimeAsync(1);
                     else await vi.advanceTimersByTimeAsync(60_000);
                     expect(attempts).toEqual(['primary', 'backup']);
                     if (change === 'new generation') {
                         currentGroup = { ...currentGroup, generation: currentGroup.generation + 1 };
                     }
-                    creditRestored = !unrelatedAllowance && recoveredProfileId === 'primary';
-                    backupHasCredit = !unrelatedAllowance && recoveredProfileId === 'backup';
+                    creditRestored = !unrelatedAllowance && !hadCreditAtRefusal && recoveredProfileId === 'primary';
+                    backupHasCredit = !unrelatedAllowance && !hadCreditAtRefusal && recoveredProfileId === 'backup';
+                    if (recordClaudeUsage) {
+                        const previous = accountUsageStore.resolveBySource({ serviceId, profileId: recoveredProfileId, bindingKind: 'profile' });
+                        expect(previous).toMatchObject({
+                            source: vendorReadingsOnly ? 'providerHttp' : 'runtimeSignal', state: 'loaded_data',
+                            meters: expect.arrayContaining([
+                                expect.objectContaining({ meterId: 'five_hour', utilizationPct: vendorReadingsOnly ? 5 : 100 }),
+                                expect.objectContaining({ meterId: 'extra_usage', utilizationPct: hadCreditAtRefusal ? 70 : 100 }),
+                            ]),
+                        });
+                    }
                     const reset = recoveredProfileId === 'primary' ? primaryReset : backupReset;
                     const remainingPct = creditDuringCooldown ? 95 : creditOnly ? 0 : 50;
                     const publishRecoveredUsage = () => observeUsage(recoveredProfileId, remainingPct, reset, creditOnly ? 30 : 0);
                     const traceStart = recoveryTrace.length;
+                    const firstContinuation = continuations.length;
+                    if (stopBeforeCredit) await scheduler.cancel({ sessionId });
                     publishRecoveredUsage();
                     await Promise.all(quotaChecks);
                     if (creditDuringCooldown) {
@@ -855,6 +960,15 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                         return;
                     }
                     await vi.advanceTimersByTimeAsync(60_000);
+                    if (stopBeforeCredit || hadCreditAtRefusal) {
+                        publishRecoveredUsage();
+                        await Promise.all(quotaChecks);
+                        await vi.advanceTimersByTimeAsync(1);
+                        expect(scheduler.read(sessionId)?.status).toBe(stopBeforeCredit ? 'cancelled' : 'waiting');
+                        expect(continuations.slice(firstContinuation)).toEqual([]);
+                        expect(vendorRequests.slice(2)).toEqual([]);
+                        return;
+                    }
                     if (unrelatedAllowance) {
                         expect({ matches, switches: recoveryTrace.slice(traceStart) }).toEqual({ matches: [false], switches: [] });
                         expect(scheduler.read(sessionId)?.status).toBe('waiting');
@@ -870,6 +984,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     await Promise.all(quotaChecks);
                     await vi.advanceTimersByTimeAsync(1);
                     expect(attempts).toEqual(['primary', 'backup', recoveredProfileId]);
+                    expect(continuations.slice(firstContinuation)).toEqual([recoveredProfileId]);
                     expect(vendorRequests.slice(2)).toEqual([{ profileId: recoveredProfileId, message: interruptedMessage }]);
                     expect(scheduler.read(sessionId)?.status).toBe('recovered');
                 } finally {

@@ -2884,7 +2884,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     { scenario: 'backup is still rate limited', previousCredit: 0, currentCredit: 5, rateLimited: true, wakes: false },
     { scenario: 'the refused account becomes usable on credit', previousCredit: 0, currentCredit: 5, refusedAccount: true, wakes: true },
     { scenario: 'a single-account wait adds credit', previousCredit: 0, currentCredit: 5, single: true, wakes: false },
-    { scenario: 'backup was already usable on allowance', previousCredit: 0, currentCredit: 5, hasAllowance: true, wakes: false },
+    { scenario: 'backup has allowance and gains credit', previousCredit: 0, currentCredit: 5, hasAllowance: true, wakes: true },
   ])('wakes on an advanced quota observation only when $scenario', async ({
     previousCredit, currentCredit, rateLimited, refusedAccount, single, hasAllowance, wakes,
   }) => {
