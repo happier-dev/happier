@@ -262,6 +262,7 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   models: RuntimeProviderServices['models'];
   summary: RuntimeProviderServices['summary'];
   resolveCatalogContext: RuntimeProviderServices['resolveCatalogContext'];
+  allowsServerOriginSourceRead: TeamCredentialShareAdmission['allowsSourceRead'];
   projectModels(
     request: DaemonProviderModelProjectionRequestV1,
     signal?: AbortSignal,
@@ -358,7 +359,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   getAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   teamCredentialNativeSource?: TeamCredentialNativeSourceContext;
   /** Absent only where no Home can name one of this Account's shares. */
-  teamCredentialShareAdmission?: Pick<TeamCredentialShareAdmission, 'admit'>;
+  teamCredentialShareAdmission?: Pick<TeamCredentialShareAdmission, 'admit'>
+    & Partial<Pick<TeamCredentialShareAdmission, 'allowsSourceRead'>>;
   runtimeStore?: ProviderRuntimeStateStore;
   resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
   localCandidateUrlsByConnectionId?: Parameters<typeof createRuntimeProviderServices>[0]['localCandidateUrlsByConnectionId'];
@@ -2259,6 +2261,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     models: sharedRuntime.models,
     summary: sharedRuntime.summary,
     resolveCatalogContext: sharedRuntime.resolveCatalogContext,
+    allowsServerOriginSourceRead: async selector => await input.teamCredentialShareAdmission?.allowsSourceRead?.(selector) ?? false,
     projectModels: (request: DaemonProviderModelProjectionRequestV1, signal?: AbortSignal, context?: Pick<RpcHandlerContext, 'machineAdmission' | 'callerInputAuthorization' | 'localActionContext'>) =>
       projectModels(request, undefined, signal, undefined, context),
     projectModelsForAccount,

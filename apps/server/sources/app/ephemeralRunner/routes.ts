@@ -338,7 +338,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
             }),
             readPoolSourceEligibility: createTeamCredentialPoolSourceEligibilityReader(app.forwardRpcForUser),
             readProviderProjection: async ({ custodianAccountId, brokerMachineId, source, request: selectionRequest }) => {
-                const sourceQuery = projectTeamCredentialSourceCatalogQuery(source);
+                const sourceQuery = projectTeamCredentialSourceCatalogQuery(source, selectionRequest.selection);
                 const result = await app.forwardRpcForUser({
                     userId: custodianAccountId,
                     method: `${brokerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,

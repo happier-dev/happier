@@ -1,5 +1,6 @@
 import { admitTeamCredentialShareV1, teamCredentialShareNamesAccountV1, type TeamCredentialShareRefusalV1,
-  type TeamCredentialSharesV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
+  type TeamCredentialSharesV1, type TeamCredentialShareSourceV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
@@ -100,7 +101,14 @@ export function readTeamCredentialShareProviderError(error: unknown) {
     ? { ...createProviderErrorV1(error.code), code: error.code } as const : null;
 }
 
+export type TeamCredentialSourceReadSelector =
+  | Readonly<{ kind: 'provider_connection'; connectionId: string }>
+  | Extract<TeamCredentialShareSourceV1, { kind: 'connected_account' }>
+  | Pick<Extract<TeamCredentialShareSourceV1, { kind: 'connected_pool' }>, 'kind' | 'pool'>;
+
 export type TeamCredentialShareAdmission = Readonly<{
+  /** A Home catalog read names one source. Brokered pool member selection uses its resource share. */
+  allowsSourceRead(selector: TeamCredentialSourceReadSelector | null): Promise<boolean>;
   admit<T extends TeamCredentialSourceBindingV1>(request: TeamCredentialShareRequest<T>): Promise<AdmittedTeamCredentialSource<T>>;
   /** The Account change signal for the record, or a reconnect that may have missed one. */
   invalidate(): void;
@@ -132,10 +140,26 @@ export function createTeamCredentialShareAdmission(input: Readonly<{
     reading.catch(() => { if (current === reading) current = null; });
     return reading;
   };
+  const readRecord = () => readCurrent().catch(error => { throw new TeamCredentialShareRecordUnavailableError(error); });
   return Object.freeze({
     invalidate() { current = null; },
+    async allowsSourceRead(selector: TeamCredentialSourceReadSelector | null) {
+      const record = await readRecord();
+      if (record.mode === 'plain') return true;
+      if (!selector) return false;
+      return record.shares.shares.some(({ source }) => {
+        switch (selector.kind) {
+          case 'provider_connection':
+            return source.kind === selector.kind && source.connectionId === selector.connectionId;
+          case 'connected_pool':
+            return source.kind === selector.kind && sameStrictJsonValue(source.pool, selector.pool);
+          case 'connected_account':
+            return sameStrictJsonValue(source, selector);
+        }
+      });
+    },
     async admit<T extends TeamCredentialSourceBindingV1>(request: TeamCredentialShareRequest<T>) {
-      const record = await readCurrent().catch(error => { throw new TeamCredentialShareRecordUnavailableError(error); });
+      const record = await readRecord();
       const admitted = record.mode === 'plain' ? null : admitTeamCredentialShareV1(record.shares, request);
       if (admitted && !admitted.ok) throw new TeamCredentialShareRefusedError(request.resourceId, admitted.reason);
       const names = (account: QualifiedConnectedAccountRef) => !admitted || teamCredentialShareNamesAccountV1(admitted.share, account);
