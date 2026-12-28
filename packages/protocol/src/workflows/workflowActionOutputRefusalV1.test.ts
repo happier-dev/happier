@@ -40,6 +40,16 @@ describe('a SQL statement the database refused', () => {
     expect(readWorkflowActionOutputRefusalV1(ACTION_INVOKE_ACTION_ID_V1, plan, invocation)).toBeNull();
   });
 
+  it('retains the unknown outcome of a dispatched SQL write', () => {
+    const input = { mode: 'write', statement: { sql: 'DELETE FROM items' } };
+    const output = { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' };
+    const expected = { lifecycle: 'outcome_uncertain', code: 'outcome_unknown', message: 'outcome_unknown' };
+    expect.soft(readWorkflowActionOutputRefusalV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1, output, input)).toEqual(expected);
+    expect(readWorkflowActionOutputRefusalV1(ACTION_INVOKE_ACTION_ID_V1, output, {
+      action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1), input,
+    })).toEqual(expected);
+  });
+
   it('fails an edit where the database reports the row changed', () => {
     expect(readWorkflowActionOutputRefusalV1(DATABASE_EDITS_APPLY_ACTION_ID_V1,
       { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'row_changed' }))

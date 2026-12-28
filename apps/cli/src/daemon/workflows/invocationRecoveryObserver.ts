@@ -937,7 +937,12 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         const usage = completion.usage ? { usage: completion.usage } : {};
         if (completion.kind === 'completed') {
           const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, completion.value, execution.input);
-          if (refusal) return { kind: 'failed', ...refusal, result: completion.value, ...usage };
+          if (refusal) {
+            const { lifecycle, code, message, failureCause } = refusal;
+            const reason = { code, ...(failureCause ? { failureCause } : {}), ...usage };
+            if (lifecycle === 'outcome_uncertain') return { kind: lifecycle, ...reason };
+            return { kind: 'failed', ...reason, ...(message === undefined ? {} : { message }), result: completion.value };
+          }
         }
         return completion.kind === 'completed' ? { kind: 'completed', result: completion.value, ...usage }
           : { kind: completion.kind, code: completion.errorCode, ...usage,

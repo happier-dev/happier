@@ -14,6 +14,7 @@ import {
 export const PAID_AUTOMATIC_WORK_REQUIRES_PERSON = 'paid_automatic_work_requires_person';
 import {
   ActionFailureCauseV1Schema,
+  isActionOutcomeUnknownErrorCodeV1,
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
@@ -22,6 +23,7 @@ import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from '
 export type WorkflowActionOutputRefusalV1 = Readonly<{
   code: string;
   failureCause?: ActionFailureCauseV1;
+  lifecycle?: 'outcome_uncertain';
   message?: string;
 }>;
 
@@ -71,9 +73,9 @@ function readUncheckedRestoreRefusal(output: Readonly<Record<string, unknown>>, 
 }
 
 /**
- * A validated successful Action output that is its owner's definitive refusal.
- * Callers such as Agents and plugins keep reading it as data; a Workflow step
- * settles failed with the owner's code and cause instead of succeeding.
+ * A validated Action output carrying its owner's refusal or unknown outcome.
+ * Agents and plugins keep reading it as data. A Workflow step settles with
+ * the owner's code, cause and outcome.
  */
 export function readWorkflowActionOutputRefusalV1(
   actionId: string,
@@ -117,7 +119,10 @@ export function readWorkflowActionOutputRefusalV1(
     const invocation = readWorkflowActionInvocationEffect({ kind: 'action', actionId, input });
     if (invocation) {
       const databaseFailure = projectReturnedDatabaseFailureV1(invocation.actionId, invocation.input, record);
-      if (databaseFailure) return { code: databaseFailure.errorCode, message: databaseFailure.error };
+      if (databaseFailure) return {
+        code: databaseFailure.errorCode, message: databaseFailure.error,
+        ...(isActionOutcomeUnknownErrorCodeV1(databaseFailure.errorCode) ? { lifecycle: 'outcome_uncertain' } : {}),
+      };
 
       const effect = readWorkflowPaidWorkAction(invocation.actionId, invocation.input);
       if (record.cost === undefined && (effect?.kind === 'view' || effect?.kind === 'view_series')) {

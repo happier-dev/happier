@@ -58,7 +58,11 @@ const outputSchema = { type: 'object', properties: { kind: { const: 'accepted' }
   required: ['kind', 'custodyId'], additionalProperties: false };
 
 describe('workflow contributed Action leaves', () => {
-  it.each(['single', 'batch'] as const)('dispatches %s SQL after resolving a write mode loop item', async form => {
+  it.each([
+    { form: 'single', outcome: 'succeeded' },
+    { form: 'batch', outcome: 'succeeded' },
+    { form: 'single', outcome: 'outcome_uncertain' },
+  ] as const)('settles $form SQL as $outcome after resolving a write mode loop item', async ({ form, outcome }) => {
     const sqlActionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
     const action = databaseWorkbench.contributes.actions.find(candidate => candidate.id === databaseActionLocalIdV1(sqlActionId));
     if (!action?.inputSchema || !action.resultSchema) throw new Error('Expected the Workbench SQL Action contract');
@@ -96,6 +100,9 @@ describe('workflow contributed Action leaves', () => {
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
       invokeContributedAction: async ({ input }) => {
         submitted.push(input);
+        if (outcome === 'outcome_uncertain') {
+          return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' } };
+        }
         return { ok: true, result: { ok: true, operation: 'statement.run',
           results: [{ command: 'DELETE', columns: [], rows: [], affectedRows: '1', completeness: { complete: true } }] } };
       },
@@ -107,9 +114,14 @@ describe('workflow contributed Action leaves', () => {
       action: { executor, buildContext: async params => buildWorkflowActionContext(params),
         observeRun: async () => { throw new Error('No child Run in this Workflow'); } },
     });
-    const result = await coordinator.run({ ...accepted.snapshot, runId: 'sql-loop-run' });
+    const run = { ...accepted.snapshot, runId: 'sql-loop-run' };
+    const result = await coordinator.run(run);
     const row = store.list().find(row => row.blockId === 'sql');
-    expect(result, JSON.stringify({ reason: row?.reason, issues: row?.validationIssues })).toMatchObject({ state: 'succeeded' });
+    expect(result, JSON.stringify({ reason: row?.reason, issues: row?.validationIssues })).toMatchObject({ state: outcome });
+    if (outcome === 'outcome_uncertain') {
+      expect(row).toMatchObject({ lifecycle: 'outcome_uncertain', reason: 'outcome_unknown' });
+      await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'outcome_uncertain' });
+    }
     expect(submitted).toEqual([{ operation: 'statement.run', mode: 'write', target,
       ...(form === 'single' ? { statement } : { executionMode: 'transaction', statements }),
     }]);
