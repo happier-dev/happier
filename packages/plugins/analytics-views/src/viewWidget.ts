@@ -200,14 +200,21 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         about.push(...openView);
         const mapping = 'chartSeries' in value ? value.chartSeries as AnalyticsViewSeriesMappingV1 : undefined;
         if (mapping && observedAtMs !== undefined) {
-            const chart = 'chart' in value ? value.chart as AnalyticsViewChart
+            const projection = 'chart' in value ? { chart: value.chart as AnalyticsViewChart }
+                : 'chartUnavailable' in value ? { chartUnavailable: value.chartUnavailable }
                 : result && projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
-            if (chart) {
-                const document = renderChart(title, about, mapping.measureColumn, chart, 'period');
+            if (projection) {
+                const canEditChart = 'canEditChart' in value && value.canEditChart === true;
+                const document = projection.chart ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period')
+                    : definePluginDeclarativeDocumentV1(widgetDocument([
+                        title, { kind: 'status', label: 'Unavailable', value: 'Some results are unavailable.', tone: 'warning' },
+                        ...about,
+                    ]));
                 return resourceContent(document, {
                     sourceKind: 'database-query', dimensions: ['period'], period: input.range,
-                    chartSelection: { style: chart.style, measure: mapping.measureColumn }, ...observation,
-                }, 'canEditChart' in value && value.canEditChart === true);
+                    ...(projection.chart || canEditChart ? { chartSelection: { style: 'line', measure: mapping.measureColumn } } : {}),
+                    ...observation,
+                }, canEditChart);
             }
         }
         if (!result) throw new PluginError({ code: 'analytics_view_invalid_source_result' });

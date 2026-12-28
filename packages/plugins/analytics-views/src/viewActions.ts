@@ -48,6 +48,7 @@ const statementFields = {
     canEditChart: defineProtocolLiteral(true).optional(),
 };
 const chartFields = { ...observedView, chart: AnalyticsViewReadChartV1Schema };
+const chartUnavailableFields = { ...observedView, chartUnavailable: text };
 const unavailableFields = { ...viewResult, unavailable: defineProtocolLiteral(collectorViewUnavailable) };
 const failureFields = { ok: defineProtocolLiteral(false), code: text, status: text };
 
@@ -58,6 +59,7 @@ type ReadObjectSchema<
 
 const statementResult: ReadObjectSchema<typeof statementFields, typeof preserve> = defineProtocolObject(statementFields, preserve);
 const chartResult: ReadObjectSchema<typeof chartFields, typeof preserve> = defineProtocolObject(chartFields, preserve);
+const chartUnavailableResult: ReadObjectSchema<typeof chartUnavailableFields, typeof preserve> = defineProtocolObject(chartUnavailableFields, preserve);
 const unavailableResult: ReadObjectSchema<typeof unavailableFields, typeof closed> = defineProtocolObject(unavailableFields, closed);
 // Keep Workbench's typed failure and its optional private input until Workflow settlement.
 const failureResult: ReadObjectSchema<typeof failureFields, typeof preserve> = defineProtocolObject(failureFields, preserve);
@@ -67,6 +69,7 @@ type ReadResultMembers = readonly [
     typeof AnalyticsViewSourceEstimateV1Schema,
     typeof statementResult,
     typeof chartResult,
+    typeof chartUnavailableResult,
     typeof unavailableResult,
     typeof failureResult,
 ];
@@ -76,6 +79,7 @@ const readResult: ReadResultSchema = defineProtocolUnion([
     AnalyticsViewSourceEstimateV1Schema,
     statementResult,
     chartResult,
+    chartUnavailableResult,
     unavailableResult,
     failureResult,
 ]);
@@ -148,9 +152,15 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
             };
             const chartAccess = 'access' in view && canEditAnalyticsViewChartV1(view.access) ? { canEditChart: true } : {};
             if (view.presentation.kind === 'chart' && (preview || chartRange)) {
+                const projection = projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result });
+                if (preview && projection.chartUnavailable) {
+                    const reason = projection.chartUnavailable;
+                    throw new PluginError({ code: 'analytics_view_invalid_source_result',
+                        ...(reason === 'invalid_statement_count' ? {} : { details: { reason } }),
+                    });
+                }
                 return projectReadResult({
-                    ...data,
-                    chart: projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result }),
+                    ...data, ...projection,
                     ...(!preview ? { chartSeries: view.presentation.series, sourceRevision: result.provenance?.savedQuery.revision, ...chartAccess } : {}),
                     ...(result.completeness === undefined ? {} : { completeness: result.completeness }),
                     ...(result.cost === undefined ? {} : { sourceCost: result.cost }),

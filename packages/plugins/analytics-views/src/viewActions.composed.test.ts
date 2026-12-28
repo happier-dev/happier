@@ -438,6 +438,77 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         }
     });
 
+    it('opens a saved chart with missing mapped columns on the Board and in detail', async () => {
+        const kit = await createPluginTestkit({ manifest: registeredPlugin.manifest, module: registeredPlugin });
+        const workbench = await createRegisteredWorkbenchFixture([savedQuery], {
+            queryViewers: ['chart-editor', 'chart-viewer'], connectionViewers: ['chart-editor', 'chart-viewer'],
+        }, [{ period: '2026-12-09', total: 4 }]);
+        const series = { periodColumn: 'period', measureColumn: 'renamed_total', granularity: 'day' } as const;
+        const definition = { title: 'Recent orders', source, presentation: { kind: 'chart', series } } as const;
+        function requester(access: 'edit' | 'view') {
+            const accountId = access === 'edit' ? 'chart-editor' : 'chart-viewer';
+            const execute = async (action: string | PluginContributionRef, input: JsonValue) => {
+                if (typeof action === 'object') return workbench.invoke(action, input, accountId);
+                if (action !== 'artifact.get') throw new Error('Expected the addressed View');
+                return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
+                    artifactId, revision, ownerAccountId: surface.accountId, access, publicAudience: 'none',
+                    seq: 1, createdAt: 1, updatedAt: 1,
+                    header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: definition.title },
+                    body: JSON.stringify({ v: 1, source, presentation: definition.presentation }),
+                } });
+            };
+            const unused = () => { throw new Error('Only the read Actions are used'); };
+            return { requesterAccount: { accountId }, services: { actions: {
+                execute: execute as ActionsService['execute'],
+                observe: unused, executeAdmittedTargetedOperation: unused, observeAdmittedTargetedOperation: unused,
+                executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+            } } };
+        }
+        try {
+            const editor = requester('edit');
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, {
+                definition: { ...definition, presentation: { kind: 'chart', series: { ...series, measureColumn: 'total' } } },
+            }, editor)).resolves.toMatchObject({ chart: { rows: [{ value: 4 }] } });
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { definition }, editor))
+                .rejects.toMatchObject({ code: 'analytics_view_invalid_source_result', details: { reason: 'mapped_columns_missing' } });
+
+            const board = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID)!;
+            const detail = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID)!;
+            const read = async (resource: typeof board, launchInput: JsonValue, access: 'edit' | 'view') =>
+                JSON.parse(String(await resource.read(createTestResourceInvocationContext({
+                    context: { kind: 'surface', mountInstanceKey: 'broken-chart', launchInput },
+                    readAction: async (ref, input) => ({
+                        ok: true, result: await kit.invokeAction(ref.localId, input, requester(access)),
+                    }),
+                }))));
+            const range = { from: Date.parse('2026-12-09T00:00:00Z'), to: Date.parse('2026-12-10T00:00:00Z') };
+            const launchInputs: Array<Record<string, JsonValue>> = [{ artifactId }, { artifactId, range }];
+            for (const launchInput of launchInputs) {
+                const opened = await Promise.allSettled([
+                    read(board, launchInput, 'edit'), read(detail, launchInput, 'edit'), read(detail, launchInput, 'view'),
+                ]);
+                const unavailable = expect.objectContaining({ kind: 'status', label: 'Unavailable', tone: 'warning' });
+                const unavailableDocument = { root: { children: expect.arrayContaining([unavailable]) } };
+                expect(opened).toMatchObject([
+                    { status: 'fulfilled', value: { root: { children: expect.arrayContaining([
+                        unavailable, expect.objectContaining({ kind: 'action', input: expect.objectContaining(launchInput) }),
+                    ]) } } },
+                    { status: 'fulfilled', value: { document: unavailableDocument, canEditChart: true, detail: {
+                        sourceKind: 'database-query', chartSelection: { style: 'line', measure: series.measureColumn },
+                    } } },
+                    { status: 'fulfilled', value: { document: unavailableDocument, detail: { sourceKind: 'database-query' } } },
+                ]);
+                const viewer = opened[2];
+                if (viewer?.status !== 'fulfilled') throw new Error('The read-only View did not open');
+                expect(viewer.value).not.toHaveProperty('canEditChart');
+                expect(viewer.value.detail).not.toHaveProperty('chartSelection');
+            }
+        } finally {
+            try { await kit.dispose(); }
+            finally { await workbench.dispose(); }
+        }
+    });
+
     it('creates a Home-backed Saved View without a Machine and reads it under the viewer’s identity', async () => {
         const boardBoundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: surface.owner.boardId, name: 'Product' })]);
         const boardStore = createWorkBoardArtifactPortV1({ ...boardBoundary.transport, ...boardBoundary.forAccount(surface.accountId) });
