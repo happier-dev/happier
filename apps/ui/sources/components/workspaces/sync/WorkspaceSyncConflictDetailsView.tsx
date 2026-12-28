@@ -125,7 +125,10 @@ export function useSelectedPreview(input: Readonly<{
     path: string | null;
     workspaceRefId: string | null;
     entry: WorkspaceSyncEntryExpectationV1 | null;
+    inspection?: WorkspaceSyncConflictInspectRpcResultV1 | null;
 }>): SelectedPreview {
+    const retry = React.useRef<(() => void) | null>(null);
+    const previousInspection = React.useRef(input.inspection);
     const [state, setState] = React.useState<(SelectedPreview & Readonly<{ key: string; identity: string }>) | null>(null);
     const identity = input.path && input.workspaceRefId
         ? JSON.stringify([input.controllerMachineId, input.serverId, input.path, input.workspaceRefId]) : null;
@@ -134,36 +137,46 @@ export function useSelectedPreview(input: Readonly<{
         : null;
     React.useEffect(() => {
         if (!key || !identity || !input.path || !input.workspaceRefId || !input.entry) return;
+        const { path, workspaceRefId, entry } = input;
         const controller = new AbortController();
         let current = true;
-        setState((previous) => ({ key, identity,
-            phase: previous?.identity === identity && previous.value ? 'refreshing' : 'loading',
-            value: previous?.identity === identity ? previous.value : null,
-        }));
-        void inspectWorkspaceSyncConflict({
-            controllerMachineId: input.controllerMachineId,
-            serverId: input.serverId,
-            signal: controller.signal,
-            request: {
-                workspaceRefId: input.workspaceRefId,
-                path: input.path,
-                preview: { workspaceRefId: input.workspaceRefId, expected: input.entry },
-            },
-        }).then((result) => {
-            if (!current) return;
-            const preview = result.versions.find((version) => version.preview?.workspaceRefId === input.workspaceRefId)?.preview?.preview ?? null;
-            setState((previous) => ({ key, identity, phase: preview ? 'ready' : 'error',
-                value: preview ?? (previous?.identity === identity ? previous.value : null) }));
-        }, (error: unknown) => {
-            if (!current) return;
-            const failure = presentWorkspaceSyncFailure(error);
-            setState((previous) => ({ key, identity, phase: 'error',
+        const load = () => {
+            setState((previous) => ({ key, identity,
+                phase: previous?.identity === identity && previous.value ? 'refreshing' : 'loading',
                 value: previous?.identity === identity ? previous.value : null,
-                ...(failure ? { failure } : {}),
             }));
-        });
-        return () => { current = false; controller.abort(); };
+            void inspectWorkspaceSyncConflict({
+                controllerMachineId: input.controllerMachineId,
+                serverId: input.serverId,
+                signal: controller.signal,
+                request: {
+                    workspaceRefId,
+                    path,
+                    preview: { workspaceRefId, expected: entry },
+                },
+            }).then((result) => {
+                if (!current) return;
+                const preview = result.versions.find((version) => version.preview?.workspaceRefId === workspaceRefId)?.preview?.preview ?? null;
+                setState((previous) => ({ key, identity, phase: preview ? 'ready' : 'error',
+                    value: preview ?? (previous?.identity === identity ? previous.value : null) }));
+            }, (error: unknown) => {
+                if (!current) return;
+                const failure = presentWorkspaceSyncFailure(error);
+                setState((previous) => ({ key, identity, phase: 'error',
+                    value: previous?.identity === identity ? previous.value : null,
+                    ...(failure ? { failure } : {}),
+                }));
+            });
+        };
+        retry.current = load;
+        load();
+        return () => { retry.current = null; current = false; controller.abort(); };
     }, [input.controllerMachineId, input.path, input.serverId, input.workspaceRefId, identity, key]);
+    React.useEffect(() => {
+        if (previousInspection.current === input.inspection) return;
+        previousInspection.current = input.inspection;
+        if (input.inspection && state?.key === key && state.phase === 'error') retry.current?.();
+    }, [input.inspection, key, state]);
     if (!key) return { phase: 'idle', value: null };
     if (state?.key === key) return state;
     return state?.identity === identity && state.value
@@ -404,11 +417,11 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         ?? (currentInspection?.endpoints.length === 2 && eligibleTargetIds.length === 1 ? eligibleTargetIds : []);
     const sourcePreview = useSelectedPreview({
         controllerMachineId: currentControllerMachineId, serverId: currentServerId,
-        path: selectedPath, workspaceRefId: sourceId, entry: sourceVersion?.entry ?? null,
+        path: selectedPath, workspaceRefId: sourceId, entry: sourceVersion?.entry ?? null, inspection: currentInspection,
     });
     const comparePreview = useSelectedPreview({
         controllerMachineId: currentControllerMachineId, serverId: currentServerId,
-        path: selectedPath, workspaceRefId: compareId, entry: compareVersion?.entry ?? null,
+        path: selectedPath, workspaceRefId: compareId, entry: compareVersion?.entry ?? null, inspection: currentInspection,
     });
 
     const endpointFor = (workspaceRefId: string) => summaries.flatMap((summary) => [summary.alpha, summary.beta])

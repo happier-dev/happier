@@ -190,6 +190,61 @@ describe('workspace sync selected previews', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('refreshes only the failed preview when the file versions are unchanged', async () => {
+        const path = 'src/recovery';
+        const inspection = WorkspaceSyncConflictInspectRpcResultV1Schema.parse({
+            controllerMachineId: 'machine-a', hubWorkspaceRefId: 'hub', path,
+            endpoints: [
+                { workspaceRefId: 'hub', outcome: 'observed', observation: a, selections: [] },
+                { workspaceRefId: 'spoke', outcome: 'observed', observation: b, selections: [] },
+            ],
+            versions: [
+                { endpointWorkspaceRefIds: ['hub'], entry: a },
+                { endpointWorkspaceRefIds: ['spoke'], entry: b },
+            ],
+            coverage: { complete: true },
+        });
+        let recovered = false;
+        const previews: string[] = [];
+        machineRpc.mockImplementation(async ({ method, payload }: { method: string; payload: unknown }) => {
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return {
+                status: 'page', relationshipId: 'link-1', totalCount: 1, nextCursor: null,
+                conflicts: [{ relationshipId: 'link-1', path, alpha: a, beta: b }],
+            };
+            if (method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) return {};
+            const { preview } = WorkspaceSyncConflictInspectRpcRequestV1Schema.parse(payload);
+            if (!preview) return inspection;
+            previews.push(preview.workspaceRefId);
+            if (preview.workspaceRefId === 'hub' && !recovered) {
+                return { error: 'Refused', errorCode: 'credential_scope_denied',
+                    failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } };
+            }
+            const entry = preview.workspaceRefId === 'hub' ? a : b;
+            return { ...inspection, versions: inspection.versions.map(version => version.endpointWorkspaceRefIds.includes(preview.workspaceRefId)
+                ? { ...version, preview: { workspaceRefId: preview.workspaceRefId, preview: { status: 'text',
+                    text: preview.workspaceRefId === 'hub' ? 'one' : 'two', digest: entry.digest, size: entry.size } } }
+                : version) };
+        });
+        const { WorkspaceSyncConflictDetailsView } = await import('./WorkspaceSyncConflictDetailsView');
+        const { IconButton } = await import('@/components/ui/buttons/IconButton');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(React.createElement(WorkspaceSyncConflictDetailsView, { resource: {
+            kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+            controllerMachineId: 'machine-a', serverId: workspace.serverId, initialPath: path,
+        } }));
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workspaceSync.error.manageRequired')));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workspaceSync.fileState.text')));
+            expect([...previews].sort()).toEqual(['hub', 'spoke']);
+            recovered = true;
+            const refresh = screen.findAllByType(IconButton).find(button => button.props.accessibilityLabel === t('workspaceSync.actions.refresh'));
+            expect(refresh).toBeDefined();
+            await act(async () => { refresh!.props.onPress(); });
+            await vi.waitFor(() => expect(previews.slice(2)).toEqual(['hub']));
+            await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(t('workspaceSync.error.manageRequired')));
+        } finally { await screen.unmount(); }
+    });
+
     it('reads only the selected two versions and keeps one useful when the other endpoint fails', async () => {
         machineRpc.mockImplementation(async (input: { payload: { preview: { workspaceRefId: string } } }) => {
             const id = input.payload.preview.workspaceRefId;
