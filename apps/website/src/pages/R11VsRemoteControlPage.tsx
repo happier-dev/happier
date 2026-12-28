@@ -34,7 +34,7 @@ const FAQ_ITEMS = [
     },
     {
         q: 'Can I switch between the terminal TUI and the Happier app mid-session?',
-        a: 'Yes. Start a session in the app from your phone and run `happier attach` on that computer to enter Claude Code’s real TUI with the history already there, or start in the terminal with `happier claude` and continue from the app on the same session.',
+        a: 'Yes. For an app-started session, select a supported managed terminal host before starting, or use a supported session whose PTY is held by Happier. Run `happier attach <session-id>` on the computer running the session, with the same Happier account and server profile. If you start with `happier claude` in your terminal, you can continue the same session in the app.',
     },
     {
         q: 'What does Happier cost?',

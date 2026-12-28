@@ -59,9 +59,8 @@ export const CODEX_SECTION = {
     /**
      * What Codex's own remote does well, on the record.
      *
-     * Every entry survives a read of the source page, including the one that
-     * costs us something: Codex cloud is a real product with a real advantage
-     * Happier does not have, and saying so is the reason the rest is credible.
+     * Codex Cloud is separate from OpenAI’s Remote Control. Happier support
+     * for starting Cloud sessions depends on the Happier release.
      */
     strengths: [
         {
@@ -88,14 +87,8 @@ export const CODEX_SECTION = {
         },
         {
             id: 'cloud',
-            // The old title was about Happier's shortfall, on a card whose job
-            // is to say what Codex cloud does. The concession still stands in
-            // the body, where it is argued rather than asserted in a heading.
-            // Its replacement, "with no computer of your own", fixed the subject
-            // but kept defining the capability by what the reader lacks. This
-            // one states the thing itself, in OpenAI's own terms.
             title: 'Codex cloud runs tasks in parallel, in isolated environments',
-            body: 'Separately from Remote, Codex runs tasks in isolated cloud environments, in parallel, with per-repository setup steps, dependencies and variables — started from the web, from GitHub, from Linear or from Slack. Happier has no equivalent and is not going to pretend otherwise: every Happier session runs on a computer you own. Work on a repository you have not cloned anywhere is what a cloud environment is for.',
+            body: 'Codex Cloud runs tasks in parallel in isolated environments with per-repository setup steps, dependencies and variables. Happier 0.2 starts Codex sessions on your own machines. In Happier 0.3, you can also start a Codex Cloud session from a GitHub.com checkout or a saved Codex environment. OpenAI runs the work and your paired machine relays messages and live output using your eligible Codex sign-in.',
         },
         {
             id: 'plan',
@@ -169,7 +162,7 @@ export const CODEX_SECTION = {
             // 'supported' for claude (:55) and opencode (:195), 'experimental'
             // for codex (:139).
             happier:
-                'Happier has no cloud environments to hand off to. What it moves is a live session between computers you own, keeping the same session id — which works for Claude Code and OpenCode, and is experimental on Codex.',
+                'Happier 0.3 starts new Codex Cloud sessions. A running session stays in its current environment. Between computers you own, Happier can move live Claude Code and OpenCode sessions while keeping their session IDs. This is experimental for Codex.',
         },
     ],
 
@@ -320,7 +313,7 @@ export const CODEX_COMPARISON_ROWS: ReadonlyArray<CodexComparisonRow> = [
         id: 'cloud',
         capability: 'Running work in a hosted environment',
         codex: 'Codex cloud: isolated cloud environments (per OpenAI docs)',
-        happier: 'Not offered — every session runs on a computer you own',
+        happier: 'Happier 0.3 starts sessions in Codex Cloud using your eligible Codex sign-in. Happier 0.2 starts Codex sessions on your own machines.',
     },
     {
         id: 'workspace',

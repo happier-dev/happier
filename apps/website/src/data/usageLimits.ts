@@ -216,14 +216,13 @@ export const SERVICE_SUPPORT: ReadonlyArray<ServiceSupportRow> = [
 /**
  * The two things the table cannot say in a cell.
  *
- * The first is the distinction the third column is making: OpenCode and Pi
- * can hold and use a pool, they just cannot change account inside a
- * running turn. The second answers the question the table provokes — GitHub is
+ * The first explains when OpenCode and Pi use a newly selected account.
+ * The second explains why GitHub is
  * in the connected-services enum and is not in the table, and a reader who
  * knows that will want to know why.
  */
 export const USAGE_LIMITS_SUPPORT_NOTES: ReadonlyArray<string> = [
-    'OpenCode and Pi can all be pointed at a pooled account and can move between its members, but not without the session restarting — so for those you are choosing the account before the session starts rather than during it. The Gemini service supplies account quota snapshots.',
+    'OpenCode switches pooled accounts on restart. In Pi, ChatGPT and supported Claude subscription profiles can switch between turns. Claude setup tokens are loaded when Pi starts. Gemini provides account quota snapshots.',
     'GitHub is a connected account too, and it is the one that is not here: no agent runs on a GitHub token. Happier uses it to publish a repository or open a pull request, so it has neither a pool nor a quota meter.',
 ];
 
@@ -266,4 +265,4 @@ export const USAGE_LIMITS_SETUP: ReadonlyArray<string> = [
 ];
 
 /** The one link this page makes into the docs, labelled as a configuration reference. */
-export const USAGE_LIMITS_DOCS_URL = 'https://docs.happier.dev/features/connected-services';
+export const USAGE_LIMITS_DOCS_URL = 'https://docs.happier.dev/accounts/connected-services';

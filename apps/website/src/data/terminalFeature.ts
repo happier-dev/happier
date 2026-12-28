@@ -149,4 +149,4 @@ export const TERMINAL_CATCH: ReadonlyArray<string> = [
 ];
 
 /** The one link this page makes into the docs, labelled as a configuration reference. */
-export const TERMINAL_DOCS_URL = 'https://docs.happier.dev/features/attach-to-session';
+export const TERMINAL_DOCS_URL = 'https://docs.happier.dev/sessions/attach-to-session';

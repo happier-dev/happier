@@ -197,7 +197,7 @@ function TerminalBlock({
                     style={{ color: 'var(--fg)' }}
                     aria-label={PAGE_PROSE.selfHost.p2}
                 >
-                    {copied ? 'Copied!' : 'Copy'}
+                    {copied ? PAGE_PROSE.selfHost.copied : PAGE_PROSE.selfHost.copy}
                 </button>
             </div>
             <div className="px-4 py-4">

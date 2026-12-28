@@ -159,7 +159,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
          */
         a: [
             'No. Your agent talks straight to its own provider: Claude Code, Codex, Antigravity and the rest run on your computer, with their own auth and their own harness, exactly as they do in your terminal. Happier is the client around that, so a prompt costs what it cost before.',
-            'Happier does add a small amount of instruction of its own, and two pieces of it are yours to switch off under Settings → Sessions → Prompt personalization. “Session title updates” asks the agent to name the session, and you can set it to never, to session start only, or to update again when the task changes. “Ask the agent to suggest reply options” asks it to offer tappable answers when it puts a question to you, and it is a single switch. Turn both off and what is left is two short paragraphs telling the agent how file attachments and `@path` references arrive.',
+            'In Settings → Sessions → Prompt personalization, you can turn off “Session title updates” and “Ask the agent to suggest reply options”. Happier still explains how file attachments and `@path` references arrive. With Happier tools enabled, it also gives status and decision guidance by default.',
             'One feature does spend tokens of its own: memory summarises your sessions on a credential you have already connected, on idle, up to twelve times an hour. It is off until you turn it on.',
         ],
     },

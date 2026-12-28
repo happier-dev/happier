@@ -196,7 +196,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
     headline: 'Oh My Pi',
     card: {
       vendor: 'can1357',
-      command: 'happier ohMyPi',
+      command: 'happier ohmypi',
       standfirst:
         'The standalone omp coding CLI with its own release line. Run it on your machine with connected accounts and live session sync.',
       tags: ['pool'],
