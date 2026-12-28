@@ -286,6 +286,8 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
     focusedTestId?: string;
     /** A key pressed once the control holds focus, as a reader does while a landing still holds it. */
     keyAfterFocus?: string;
+    /** Scroll a vertically user-scrollable element to its end before measuring. */
+    scrollToEndTestId?: string;
     /** Tab presses from the page's start (or the focused control); `tabStops` names what each one reached. */
     tabPresses?: number;
     /** Test ids whose box sides are hit-tested too (`receivesPointerAtEdges`). */
@@ -387,6 +389,12 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
         if (options.textBaselines !== undefined) await page.evaluate(() => document.fonts.ready.then(() => undefined));
         if (options.focusedTestId) await page.getByTestId(options.focusedTestId).focus();
         if (options.keyAfterFocus) await page.keyboard.press(options.keyAfterFocus);
+        if (options.scrollToEndTestId) {
+            await page.getByTestId(options.scrollToEndTestId).evaluate(element => {
+                const { overflowY } = getComputedStyle(element);
+                if (overflowY === 'auto' || overflowY === 'scroll') element.scrollTop = element.scrollHeight;
+            });
+        }
         const tabStops: (string | null)[] = [];
         for (let press = 0; press < (options.tabPresses ?? 0); press += 1) {
             await page.keyboard.press('Tab');
