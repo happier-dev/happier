@@ -24,6 +24,26 @@ import { buildRepositoryFileDragItem, resolveWorkspaceDestinationEntityItem } fr
 import { resolveHref } from 'expo-router/build/link/href';
 import { buildWorkspaceFileLink, readFileTargetAnchorResource, type FileTargetAnchor } from '@/utils/url/sessionFileDeepLink';
 
+const nativeRoute = vi.hoisted(() => ({
+    routes: [] as { key: string; name: string; params: Record<string, string> }[],
+    index: 0,
+    setParams: vi.fn(),
+    resetParams: () => {},
+}));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    const expo = createExpoRouterMock({
+        params: () => nativeRoute.routes[nativeRoute.index]?.params ?? {},
+        navigation: {
+            isFocused: () => true,
+            getState: () => nativeRoute,
+            goBack: () => { nativeRoute.index -= 1; },
+        },
+        router: { setParams: nativeRoute.setParams },
+    });
+    nativeRoute.resetParams = expo.resetParams;
+    return expo.module;
+});
 installAppPaneScopeHostCommonModuleMocks();
 const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -36,6 +56,7 @@ function ProjectResourceProbe(_props: Readonly<{
     scopeId: string;
     tabs: NonNullable<AppPaneScopeApi['scopeState']>['details']['tabs'];
     detailsIsOpen: boolean;
+    activeFile: string | null;
     tabState: NonNullable<AppPaneScopeApi['scopeState']>['details']['tabState'];
     selectDefaultViewer: () => void;
     hide: () => void;
@@ -43,6 +64,7 @@ function ProjectResourceProbe(_props: Readonly<{
     bottom: NonNullable<AppPaneScopeApi['scopeState']>['bottom'] | undefined;
     initialFile: string | undefined;
     close: (path?: string) => void;
+    openStash: () => void;
     selectFile: () => void;
     selectAnchoredFile: () => void;
     pinPdf: () => void;
@@ -64,6 +86,7 @@ function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: Workspace
     const params = useDestinationParams<{ initialFile?: string }>();
     return React.createElement(ProjectResourceProbe, { scopeId: pane.scopeId, tabs: pane.scopeState?.details.tabs ?? [],
         detailsIsOpen: pane.scopeState?.details.isOpen ?? false, hide: pane.closeDetails,
+        activeFile: pane.scopeState?.details.activeTabKey ?? null,
         tabState: pane.scopeState?.details.tabState ?? {},
         selectDefaultViewer: () => {
             const key = pane.scopeState?.details.activeTabKey;
@@ -72,6 +95,7 @@ function Body(props: Readonly<{ onDismiss?: () => void; workspaceRef?: Workspace
         right: pane.scopeState?.right,
         bottom: pane.scopeState?.bottom,
         initialFile: params.initialFile, close: (path = 'src/index.ts') => pane.closeDetailsTab(`file:${path}`),
+        openStash: () => pane.openDetailsTab({ key: 'scmStash', kind: 'scmStash', title: 'Stash', resource: { kind: 'scmStash' } }, { intent: 'pinned' }),
         selectFile: () => pane.openDetailsTab(createWorkspaceFileDetailsTab('src/current.ts'), { intent: 'pinned' }),
         selectAnchoredFile: () => pane.openDetailsTab(createWorkspaceFileDetailsTab('src/current.ts',
             { kind: 'range', filePath: 'src/current.ts', startLine: 3, endLine: 5 }, 'file', { view: 'view', blame: false }), { intent: 'pinned' }),
@@ -112,6 +136,118 @@ function ReopenHarness(props: Readonly<{ raw?: boolean }> = {}) {
 }
 
 describe('project initial resource admission', () => {
+    it.each(['close Details', 'native stack pop'] as const)('restores file A and then its folder after a %s from file B', async back => {
+        installAppPaneScopeHostCommonModuleMocks({ getPlatformOS: () => 'android', getDimensions: () => ({ width: 393, height: 873 }) });
+        onTestFinished(() => {
+            nativeRoute.routes = [];
+            nativeRoute.index = 0;
+            nativeRoute.resetParams();
+            nativeRoute.setParams.mockClear();
+            installAppPaneScopeHostCommonModuleMocks();
+        });
+        const address = { workspaceRefId: 'project-a', serverId: 'home-a' };
+        const folder = { key: 'folder', name: 'code', params: { ...address, codeKind: 'folder', codePath: 'docs' } };
+        const fileA = { key: 'a', name: 'code', params: { ...address, initialFile: 'docs/a.ts', __projectFileBackTo: folder.key, fileOpenAs: 'preview' } };
+        const fileB = { key: 'b', name: 'code', params: { ...address, initialFile: 'docs/b.ts', __projectFileBackTo: fileA.key, fileOpenAs: 'preview' } };
+        const view = () => <AppPaneProvider>{nativeRoute.routes.map((route, index) =>
+            <DestinationInstanceHost key={route.key} tabId={route.key} stackOwned
+                ref={{ kind: 'project', params: route.params }} pathname="/projects/project-a/code"
+                focused={nativeRoute.index === index} visible={nativeRoute.index === index}>
+                <Body />
+            </DestinationInstanceHost>,
+        )}</AppPaneProvider>;
+        nativeRoute.routes = [folder];
+        const screen = await renderScreen(view());
+        const probe = () => screen.root.findAllByType(ProjectResourceProbe)[nativeRoute.index]!.props;
+        const push = async (route: typeof fileA) => {
+            nativeRoute.routes.push(route);
+            nativeRoute.index += 1;
+            await screen.update(view());
+        };
+        const goBack = async () => {
+            if (back === 'close Details') {
+                await act(async () => { probe().hide(); });
+            } else {
+                nativeRoute.index -= 1;
+            }
+            nativeRoute.routes = nativeRoute.routes.slice(0, nativeRoute.index + 1);
+            await screen.update(view());
+        };
+        await push(fileA);
+        expect(probe()).toMatchObject({ activeFile: 'file:docs/a.ts', detailsIsOpen: true });
+        await push(fileB);
+        expect(probe()).toMatchObject({ activeFile: 'file:docs/b.ts', detailsIsOpen: true });
+        await goBack();
+        expect(nativeRoute.routes[nativeRoute.index]).toBe(fileA);
+        expect(probe()).toMatchObject({ activeFile: 'file:docs/a.ts', detailsIsOpen: true });
+        await goBack();
+        expect(nativeRoute.routes[nativeRoute.index]).toBe(folder);
+        expect(probe().detailsIsOpen).toBe(false);
+        expect(nativeRoute.setParams).not.toHaveBeenCalled();
+    });
+
+    it('keeps a stash open while another screen covers the native Project, and closes it for a new Project page', async () => {
+        installAppPaneScopeHostCommonModuleMocks({ getPlatformOS: () => 'android', getDimensions: () => ({ width: 393, height: 873 }) });
+        onTestFinished(() => {
+            nativeRoute.routes = [];
+            nativeRoute.index = 0;
+            nativeRoute.resetParams();
+            nativeRoute.setParams.mockClear();
+            installAppPaneScopeHostCommonModuleMocks();
+        });
+        const changes = { key: 'changes', name: 'changes', params: { workspaceRefId: 'project-a', serverId: 'home-a' } };
+        const code = { ...changes, key: 'code', name: 'code' };
+        nativeRoute.routes = [changes];
+        const view = (focused: string, pages: string[]) => <AppPaneProvider>{pages.map(key =>
+            <DestinationInstanceHost key={key} tabId={key} stackOwned ref={{ kind: 'project', params: changes.params }}
+                pathname={`/projects/project-a/${key}`} focused={focused === key} visible={focused === key}>
+                <Body />
+            </DestinationInstanceHost>)}</AppPaneProvider>;
+        const screen = await renderScreen(view('changes', ['changes']));
+        const probe = () => screen.root.findAllByType(ProjectResourceProbe)[0]!.props;
+        await act(async () => { probe().openStash(); });
+        await screen.update(view('session', ['changes']));
+        await screen.update(view('changes', ['changes']));
+        expect(probe()).toMatchObject({ activeFile: 'scmStash', detailsIsOpen: true });
+        nativeRoute.routes = [changes, code];
+        nativeRoute.index = 1;
+        await screen.update(view('code', ['changes', 'code']));
+        expect(probe().detailsIsOpen).toBe(false);
+    });
+
+    it.each(['same checkout', 'another checkout', 'another Project', 'another screen', 'same-screen replacement', 'superseded predecessor', 'no previous page'] as const)(
+        'dismisses a native Code file with %s', async origin => {
+        installAppPaneScopeHostCommonModuleMocks({ getPlatformOS: () => 'android', getDimensions: () => ({ width: 393, height: 873 }) });
+        onTestFinished(() => {
+            nativeRoute.routes = [];
+            nativeRoute.index = 0;
+            nativeRoute.resetParams();
+            nativeRoute.setParams.mockClear();
+            installAppPaneScopeHostCommonModuleMocks();
+        });
+        const address = { workspaceRefId: 'project-a', serverId: 'home-a' };
+        const shouldPop = origin !== 'same-screen replacement' && origin !== 'superseded predecessor' && origin !== 'no previous page';
+        const folder = { key: 'source', name: origin === 'another screen' ? 'changes' : 'code',
+            params: { ...address, ...origin === 'another Project' && { workspaceRefId: 'another-project' }, codeKind: 'folder', codePath: 'docs',
+                ...(origin === 'another checkout' ? { worktreeId: 'other-checkout' } : {}) } };
+        const file = { key: 'file', name: 'code', params: { ...address, initialFile: 'docs/guide.ts',
+            ...(shouldPop ? { __projectFileBackTo: folder.key }
+                : origin === 'superseded predecessor' ? { __projectFileBackTo: 'old-source' } : {}) } };
+        nativeRoute.routes = origin === 'no previous page' ? [file] : [folder, file];
+        nativeRoute.index = nativeRoute.routes.length - 1;
+        const screen = await renderScreen(<AppPaneProvider><Body /></AppPaneProvider>);
+        const probe = () => screen.root.findByType(ProjectResourceProbe).props;
+        expect(probe().detailsIsOpen).toBe(true);
+        await act(async () => { probe().hide(); });
+        expect(probe().detailsIsOpen).toBe(false);
+        if (shouldPop) {
+            expect(nativeRoute.routes[nativeRoute.index]).toBe(folder);
+            expect(nativeRoute.setParams).not.toHaveBeenCalled();
+        } else {
+            expect(nativeRoute.routes[nativeRoute.index]).toBe(file);
+            expect(nativeRoute.setParams).toHaveBeenCalledWith(expect.objectContaining({ initialFile: undefined }));
+        }
+    });
     it('opens the dropped guest file in the moved Project pane beside a Session', async () => {
         const scope = { serverId: 'home-a', accountId: 'account-a' };
         const guest = { v: 2, kind: 'managed', id: 'guest-checkout', serverId: scope.serverId, managedId: 'guest',

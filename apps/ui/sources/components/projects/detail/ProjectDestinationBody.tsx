@@ -8,7 +8,7 @@ import { ProjectDetailScreen } from '@/components/projects/ProjectDetailScreen';
 import { buildProjectPaneScopeId } from './projectPaneScope';
 import { useProjectInitialResource } from './useProjectInitialResource';
 import { useProjectRouteActions } from './useProjectRouteActions';
-import { ProjectPageBackProvider } from './projectPageBack';
+import { ProjectPageBackProvider, useProjectPageBackRegistration } from './projectPageBack';
 import { useProjectRouteHeaderOptions } from './useProjectRouteHeaderOptions';
 import { PROJECT_ROUTE_ROOT_SENTINEL, readProjectAttachedDashboardSelection, readProjectRouteCheckoutRootPath, readProjectRouteStringParam, readProjectRouteWorktreeSelection, readProjectSelectedRouteResource, replaceProjectRouteSelection } from './projectRouteState';
 import { useAddressedWorkspaceRefResolutionById } from './useWorkspaceRefById';
@@ -107,9 +107,7 @@ export const ProjectDestinationBody = React.memo(() => {
     const setShowWorktrees = React.useCallback((value: boolean) => replaceSelection(activeRootPath, activeWorktreeId, value),
         [activeRootPath, activeWorktreeId, replaceSelection]);
     const actions = useProjectRouteActions({ workspaceRef, activeRootPath, activeWorktreeId, showWorktrees, pane });
-    // A page's pushed detail (a phone Service) takes the bar's Back while it is open; otherwise Back leaves the Project.
-    const [pageBack, setPageBack] = React.useState<(() => void) | null>(null);
-    const registerPageBack = React.useCallback((back: (() => void) | null) => setPageBack(() => back), []);
+    const { onBack: pageBack, register: registerPageBack } = useProjectPageBackRegistration();
     // A page's own surface (not a file or detail pushed inside it) leads with the Project's name under the bar.
     const pageHead = surface === page && workspaceRef !== null;
     const { navigateToSegment } = actions;

@@ -1,7 +1,18 @@
 import * as React from 'react';
 
-/** Takes the way back out of an open page (a pushed detail), or null once the page has closed it. */
-type RegisterProjectPageBack = (back: (() => void) | null) => void;
+type ProjectBackLayer = 'page' | 'details';
+type ProjectBack = (() => void) | null;
+type RegisterProjectPageBack = (back: ProjectBack, layer?: ProjectBackLayer) => void;
+
+export function useProjectPageBackRegistration(): Readonly<{ onBack: ProjectBack; register: RegisterProjectPageBack }> {
+    const [page, setPage] = React.useState<ProjectBack>(null);
+    const [details, setDetails] = React.useState<ProjectBack>(null);
+    const register = React.useCallback<RegisterProjectPageBack>((back, layer = 'page') => {
+        const set = layer === 'details' ? setDetails : setPage;
+        set(() => back);
+    }, []);
+    return { onBack: details ?? page, register };
+}
 
 const ProjectPageBackContext = React.createContext<RegisterProjectPageBack | null>(null);
 
@@ -16,14 +27,14 @@ export const ProjectPageBackProvider = ProjectPageBackContext.Provider;
  * While `active`, hands `back` to the hosting Project bar. Returns whether a bar hosts the page: when it
  * does, the page draws no Back of its own; elsewhere (a Session's panel) it keeps its own.
  */
-export function useProjectPageBack(active: boolean, back: () => void): boolean {
+export function useProjectPageBack(active: boolean, back: () => void, layer?: ProjectBackLayer): boolean {
     const register = React.useContext(ProjectPageBackContext);
     const backRef = React.useRef(back);
     backRef.current = back;
     React.useEffect(() => {
         if (!active || !register) return;
-        register(() => backRef.current());
-        return () => register(null);
-    }, [active, register]);
+        register(() => backRef.current(), layer);
+        return () => register(null, layer);
+    }, [active, layer, register]);
     return register !== null;
 }

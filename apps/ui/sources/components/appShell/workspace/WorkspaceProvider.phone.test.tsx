@@ -25,6 +25,7 @@ const boundary = vi.hoisted(() => ({
     layouts: {} as Record<string, unknown>,
     pathname: '/session/A1',
     params: { serverId: 'home-a', mobileSurface: 'git' } as Record<string, string>,
+    nativeRouteKey: null as string | null,
     pushes: [] as string[],
     replaces: [] as string[],
     /** Navigations that move an existing screen: the href and the screen's singular id. */
@@ -65,6 +66,13 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('expo-router/build/hooks/useNavigationContainerRef', () => ({
+    useNavigationContainerRef: () => nativeNavigationRef,
+}));
+const nativeNavigationRef = {
+    isReady: () => boundary.nativeRouteKey !== null,
+    getCurrentRoute: () => boundary.nativeRouteKey ? { key: boundary.nativeRouteKey } : undefined,
+};
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => boundary.pathname, params: () => boundary.params, router: {
@@ -130,6 +138,7 @@ describe('workspace owner on a phone', () => {
         standardCleanup();
         setScreenSharingPrivacyActive(false);
         boundary.layouts = {}; boundary.pathname = '/session/A1'; boundary.params = { serverId: 'home-a', mobileSurface: 'git' };
+        boundary.nativeRouteKey = null;
         boundary.pushes = []; boundary.replaces = []; boundary.singularNavigations = [];
         clearActiveUnsavedChangesGuard();
         clearSessionNavigationCursor();
@@ -571,6 +580,37 @@ describe('workspace owner on a phone', () => {
         expect(boundary.pushes).toEqual([studio]);
         expect(boundary.replaces).toHaveLength(1);
         expect(boundary.replaces[0]).toContain(pathname);
+    });
+
+    it('gives a pushed Project file its actual source screen without carrying the key into a replacement', async () => {
+        boundary.pathname = '/projects/source/code';
+        boundary.params = { serverId: 'home-a' };
+        boundary.nativeRouteKey = 'source-screen-key';
+        const screen = await render();
+        const href = '/projects/target/code?serverId=home-a&initialFile=sample.ts';
+        const { openWorkspaceHrefOrElse } = await import('./workspaceActionRuntime');
+        const { PROJECT_FILE_BACK_TO_ROUTE_PARAM } = await import('@/components/projects/detail/projectRouteState');
+
+        await act(async () => { await openWorkspaceHrefOrElse(href, () => { throw new Error('Expected the mounted workspace to open the file'); }); });
+        const pushed = new URL(boundary.pushes.at(-1)!, 'https://phone-navigation.test');
+        expect(pushed.pathname).toBe('/projects/target/code');
+        expect(pushed.searchParams.get('initialFile')).toBe('sample.ts');
+        expect(pushed.searchParams.get(PROJECT_FILE_BACK_TO_ROUTE_PARAM)).toBe('source-screen-key');
+
+        boundary.pathname = pushed.pathname;
+        boundary.params = Object.fromEntries(pushed.searchParams);
+        boundary.nativeRouteKey = 'file-screen-key';
+        await screen.update(<WorkspaceProvider enabled={false} phone catalog={catalog}><Probe /></WorkspaceProvider>);
+        const { workspace } = read(screen);
+        const tabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
+        expect(workspace.state.tabs[tabId].target.params).not.toHaveProperty(PROJECT_FILE_BACK_TO_ROUTE_PARAM);
+        await act(async () => {
+            workspace.navigationForTab(tabId).replace('/projects/target/code?serverId=home-a&initialFile=other.ts');
+        });
+        const replacement = new URL(boundary.replaces.at(-1)!, 'https://phone-navigation.test');
+        expect(replacement.pathname).toBe(pushed.pathname);
+        expect(replacement.searchParams.get('initialFile')).toBe('other.ts');
+        expect(replacement.searchParams.has(PROJECT_FILE_BACK_TO_ROUTE_PARAM)).toBe(false);
     });
 
     it('offers a session row exactly "Open in new tab" on a phone (splits need a canvas the phone does not have)', async () => {

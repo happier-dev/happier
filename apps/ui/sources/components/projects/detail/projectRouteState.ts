@@ -30,6 +30,8 @@ import {
 } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { buildPluginProjectPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 
+export const PROJECT_FILE_BACK_TO_ROUTE_PARAM = '__projectFileBackTo';
+
 export type ProjectFileRouteTarget = Extract<SessionPaneUrlDetailsTarget, { kind: 'file' }>;
 type ProjectInitialResource = Extract<SessionPaneUrlDetailsTarget, { kind: 'file' | 'commit' | 'terminal' }>;
 

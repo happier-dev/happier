@@ -106,6 +106,7 @@ export type MultiPaneHostProps = Readonly<{
      * the context, so main is only quieted, not shaded (details lab 2, Q1).
      */
     detailsScrim?: 'standard' | 'soft';
+    detailsArePage?: boolean;
     /** The details overlay floats over a page that stays live: no scrim, and the page keeps focus and presses. */
     detailsOverPage?: boolean;
     /** Details is a companion beside the page's own content (Workflow settings): closing it never leaves that content. */
@@ -163,6 +164,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
             content: detailsPane,
             widthPx: detailsDockWidthPx,
             overPage: props.detailsOverPage === true,
+            isPage: props.detailsArePage === true,
             fillsRegion: props.overlayFillsRegion === true,
         },
         overlay: layout.details === 'overlay',
@@ -186,7 +188,9 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const rightPresentation = rightPresence.closing ? 'overlay' : layout.right;
     const detailsWidthPx = detailsPresence.node?.widthPx ?? detailsDockWidthPx;
     const rightWidthPx = rightPresence.node?.widthPx ?? rightDockWidthPx;
+    const detailsFillsRegion = detailsPresence.node?.fillsRegion ?? props.overlayFillsRegion === true;
     const detailsOverPage = detailsPresence.node?.overPage ?? props.detailsOverPage === true;
+    const detailsArePage = detailsPresence.node?.isPage ?? props.detailsArePage === true;
     const rightInMain = rightPresence.node?.inMain ?? props.rightInMain === true;
     const hasMainSurface = props.rightSurfaces?.some(surface => surface.placement === 'main') === true;
     const sharedMainModal = mainModalActive && hasMainSurface;
@@ -432,7 +436,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                             </PaneMainComposerReporterContext.Provider>
                         </PluginSurfaceFocusEligibilityProvider>
                     </ModalPaneBoundaryView>
-                    {!mirrored && detailsModalActive ? (
+                    {!mirrored && detailsModalActive && !detailsArePage ? (
                         <PaneAnimatedScrimPressable
                             testID="multi-pane-details-scrim"
                             accessibilityRole="button"
@@ -472,7 +476,8 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     mirrored={mirrored}
                     flexible={mirrored}
                     presentation={detailsPresentation}
-                    fillsRegion={detailsPresence.node?.fillsRegion ?? props.overlayFillsRegion === true}
+                    fillsRegion={detailsFillsRegion}
+                    pagePaint={detailsArePage}
                     modalActive={detailsModalActive}
                     progress={detailsPresence.progress}
                     open={Boolean(detailsPane)}
@@ -649,6 +654,7 @@ function PaneColumn(props: Readonly<{
     presentation: ResolvedPaneLayout['details'] | 'main';
     /** An overlay that fills its whole region is the page: page material, square edges, no rim (`overlayFillsRegion`). */
     fillsRegion?: boolean;
+    pagePaint?: boolean;
     mainBottomInsetPx?: number;
     /** `main`, or details over the page: starts under the column's top chrome (its header and page tabs). */
     mainTopInsetPx?: number;
@@ -680,7 +686,6 @@ function PaneColumn(props: Readonly<{
     const { theme } = useUnistyles();
     const docked = props.presentation === 'docked';
     const overlay = props.presentation === 'overlay';
-    // Over the page it floats; filling the region there is no page beside it to float over.
     const floating = overlay && props.fillsRegion !== true;
     const hidden = props.presentation === 'hidden';
     const inMain = props.presentation === 'main';
@@ -829,7 +834,7 @@ function PaneColumn(props: Readonly<{
                         {/* A canvas panel stands beside the page coat; a joined panel inherits it. Both use the
                             existing content material, including the user's chosen opacity and blur. */}
                         <GlassSurface {...resolvePaneSurfaceMaterial(floating, theme.colors)}
-                            finishRole={floating ? 'floating' : null} nested={inMain || (docked && !props.onCanvas)} style={{
+                            enabled={!(overlay && props.pagePaint)} finishRole={floating ? 'floating' : null} nested={inMain || (docked && !props.onCanvas)} style={{
                             flex: 1, minHeight: 0, minWidth: 0,
                             ...(props.onCanvas ? CANVAS_PANEL_SHEET_STYLE : null),
                             ...(floating ? (props.mirrored

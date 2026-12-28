@@ -10,7 +10,7 @@ import { parseQueryParams } from 'expo-router/build/fork/getStateFromPath-forks'
 import { useOpenAppSection } from '@/components/appShell/workspace/destinationRoute';
 import { normalizeProjectPage, resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
-import { readProjectRouteWorktreeSelection, resolveProjectRouteHeaderTitle } from '@/components/projects/detail/projectRouteState';
+import { PROJECT_FILE_BACK_TO_ROUTE_PARAM, readProjectRouteWorktreeSelection, resolveProjectRouteHeaderTitle } from '@/components/projects/detail/projectRouteState';
 import { projectPageLabel } from '@/components/projects/navigation/projectPageDisplay';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -1080,6 +1080,8 @@ export function resolveDestinationRefFromHref(
         if (!route) return null;
         if (route.routeKey.startsWith('projects/[workspaceRefId]')) {
             if (!resolveProjectCockpitRouteFromPathname(path)) return null;
+            // A native stack route key only applies to the push that carried it.
+            delete query[PROJECT_FILE_BACK_TO_ROUTE_PARAM];
             return {
                 kind: 'project',
                 params: { ...query, ...route.params, ...(third ? { pageId: [third, ...rest].join('/') } : {}), workspaceRefId: second },

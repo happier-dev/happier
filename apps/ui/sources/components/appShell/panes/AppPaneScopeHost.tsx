@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { followSignal, PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
@@ -22,6 +22,7 @@ import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/P
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { ModalPaneBoundaryView } from '@/components/ui/panels/ModalPaneBoundary';
+import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -326,6 +327,8 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     const arrangement = arrangementHonoured ? preference.arrangement : 'session';
     const destinationDetails = props.destinationDetails;
     const destinationOwnsDetails = destinationDetails !== undefined;
+    // Native phones show an opened Project resource in place of its list.
+    const projectDetailsArePage = !besidePage && Platform.OS !== 'web' && paneAdapter?.surfaceScope?.targetKind === 'project';
     const presentDetailsOverlay = detailsPaneEnabled && detailsOverlayOpen;
     const keepDetailsMounted = props.selectedPaneTabKey === undefined && (arrangement === 'editor' || presentDetailsOverlay || (destinationOwnsDetails
         ? destinationDetails !== null
@@ -743,6 +746,8 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         pane.closeDetails();
     }, [closeDestinationDetails, destinationOwnsDetails, pane.closeDetails, pane.closeDetailsOverlay, presentDetailsOverlay]);
 
+    useProjectPageBack(projectDetailsArePage && !destinationOwnsDetails && effectiveDetailsOpen && detailsPane !== null, onCloseDetails, 'details');
+
     const onCloseBottom = React.useCallback(() => {
         pane.closeBottom();
     }, [pane.closeBottom]);
@@ -800,7 +805,10 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             rightOpen={presentedRightOpen}
             rightPlacement={rightOpen ? rightPlacement : 'side'}
             detailsOpen={effectiveDetailsOpen}
-            destinationOwnsDetails={destinationOwnsDetails && destinationDetails?.companion !== true && destinationDetails?.overPage !== true}
+            destinationOwnsDetails={destinationOwnsDetails
+                ? destinationDetails?.companion !== true && destinationDetails?.overPage !== true
+                : projectDetailsArePage}
+            detailsArePage={projectDetailsArePage && destinationDetails?.companion !== true && destinationDetails?.overPage !== true}
             detailsOverPage={destinationDetails?.overPage}
             detailsCompanion={destinationDetails?.companion}
             detailsHostPluginNavigation={destinationDetails?.hostsPluginNavigation}

@@ -61,6 +61,7 @@ export type PaneColumnsHostProps = Readonly<{
     detailsOpen?: boolean;
     /** A destination's selected content survives losing the optional side-panel presentation. */
     destinationOwnsDetails?: boolean;
+    detailsArePage?: boolean;
     /** The open details float over a page that keeps its width, position and presses. */
     detailsOverPage?: boolean;
     /** Details is a companion beside the page's own content (Workflow settings): closing it never leaves that content. */
@@ -670,6 +671,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 // A drawer beside the docked side column only quiets main (lab FB1), however Details was opened
                 // (the side list, a cold file link); a drawer alone over main shades it.
                 detailsScrim={!mirrored && resolvedLayout.right === 'docked' ? 'soft' : 'standard'}
+                detailsArePage={props.detailsArePage}
                 detailsOverPage={props.detailsOverPage}
                 detailsCompanion={props.detailsCompanion}
                 // A phone's overlay pane takes the whole region, as a details-only destination does (`dockSizing`).
