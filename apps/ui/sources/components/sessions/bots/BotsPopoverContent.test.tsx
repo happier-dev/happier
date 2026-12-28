@@ -433,36 +433,66 @@ describe('Bots roster', () => {
     expect(JSON.stringify(navigate.mock.calls[0]?.[0])).toContain('active-bot');
   });
 
-  it('picks the Bot that wears a pet: Bot rows only, no roster actions, and the chosen Bot takes the pet', async () => {
+  it.each(['collapsed', 'expanded'] as const)('picks a reporting Bot exactly once with its parent %s', async (fold) => {
     const serverId = connection!.home.id;
     const now = Date.now();
+    replaceCollapsedGroupKeys({});
     storage.getState().applyServerScopedSessionListRows(serverId, [
-      createSessionListRenderableSessionFixture({ id: 'wearing-bot', active: true, activeAt: now, updatedAt: now,
-        metadata: { path: '/project', bot: { kind: 'bot' } } }),
+      createSessionListRenderableSessionFixture({ id: 'lead-bot', active: true, activeAt: now, updatedAt: now,
+        metadata: { path: '/project', bot: { kind: 'bot' } },
+        managedSessions: { total: 2, working: 0, stalled: 0, needsYou: 0, finished: 0, attentionPrimary: null } }),
+      createSessionListRenderableSessionFixture({ id: 'wearing-bot',
+        metadata: { path: '/project', bot: { kind: 'bot' } }, manager: { sessionId: 'lead-bot' } }),
+      createSessionListRenderableSessionFixture({ id: 'ordinary-report',
+        metadata: { path: '/project' }, manager: { sessionId: 'lead-bot' } }),
     ], { source: 'ordinary', mode: 'replace' });
     const close = vi.fn();
     const pet = { kind: 'builtIn' as const, petId: 'milo' };
     const { BotsPopoverContent } = await import('./BotsPopoverContent');
     const { useBotFaceWearRequest } = await import('./botFaceWearIntent');
-    const taken: unknown[] = [];
-    function WearingHeader() {
-      useBotFaceWearRequest('wearing-bot', (wear) => { taken.push(wear); });
+    const leadTakesPet = vi.fn();
+    const reportTakesPet = vi.fn();
+    function WearingHeaders() {
+      useBotFaceWearRequest('lead-bot', leadTakesPet);
+      useBotFaceWearRequest('wearing-bot', reportTakesPet);
       return null;
     }
-    const screen = await renderScreen(
+    const roster = await renderScreen(
       <InjectedAuthProvider credentials={null}>
-        <BotsPopoverContent close={close} maxHeight={520} wearPet={{ pet, name: 'Milo' }} />
-        <WearingHeader />
+        <BotsPopoverContent close={close} maxHeight={520} />
       </InjectedAuthProvider>,
     );
     await flushHookEffects({ cycles: 3 });
-    expect(screen.findByTestId('session-list-item-wearing-bot')).not.toBeNull();
+    expect(roster.findByTestId('session-list-item-wearing-bot')).toBeNull();
+    if (fold === 'expanded') {
+      await pressNativeBoundary(roster, 'session-row-reports-disclosure:lead-bot');
+      await flushHookEffects({ cycles: 3 });
+      expect(roster.findByTestId('session-list-item-reports-gutter-wearing-bot')).not.toBeNull();
+      expect(roster.findByTestId('session-list-item-reports-gutter-ordinary-report')).not.toBeNull();
+    }
+    await roster.unmount();
+
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={null}>
+        <BotsPopoverContent close={close} maxHeight={520} wearPet={{ pet, name: 'Milo' }} />
+        <WearingHeaders />
+      </InjectedAuthProvider>,
+    );
+    await flushHookEffects({ cycles: 3 });
+    for (const id of ['lead-bot', 'wearing-bot']) {
+      const row = screen.findAllHostsByTestId(`session-list-item-${id}`);
+      expect(row, id).toHaveLength(1);
+    }
+    expect(screen.findByTestId('session-list-item-ordinary-report')).toBeNull();
+    expect(screen.findByTestId('session-list-item-reports-gutter-wearing-bot')).toBeNull();
     expect(screen.findByTestId('bots-roster.new-bot')).toBeNull();
     expect(screen.findByTestId('bots-roster.ask-happier')).toBeNull();
     expect(screen.getTextContent()).toContain('Milo');
     await pressNativeBoundary(screen, 'session-list-item-wearing-bot');
-    expect(close).toHaveBeenCalled();
-    expect(taken).toEqual([pet]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(reportTakesPet).toHaveBeenCalledTimes(1);
+    expect(reportTakesPet).toHaveBeenCalledWith(pet);
+    expect(leadTakesPet).not.toHaveBeenCalled();
   });
 
   it('does not rescan expanded roster membership for hydrated message arrivals or unrelated publications', async () => {

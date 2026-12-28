@@ -388,7 +388,9 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   // A roster still arriving says so beneath the Bots it already has: on a cold load they come in over
   // several pages, and without the line the partial roster reads as the whole one.
   const loading = pane.showLoading || presentation?.kind === 'initial_loading' || paging;
-  const empty = rows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error'
+  const wearing = props.wearPet;
+  const displayedRows = wearing ? botRows : rows;
+  const empty = displayedRows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error'
     && identityConflictHomeIds.length === 0;
 
   const offerVisible = useAskHappierOfferVisible();
@@ -586,7 +588,6 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     .filter(Boolean)
     .join(' · ');
 
-  const wearing = props.wearPet;
   return (
     <RailPopoverRoster
       testID="bots-roster"
@@ -613,12 +614,12 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
             testID="bots-roster.offline"
             // With nothing retained there is no "last known" roster to promise.
             reason={
-              rows.length > 0
+              displayedRows.length > 0
                 ? t('bots.offline', { home: offlineHomeLabel })
                 : t('bots.offlineEmpty', { home: offlineHomeLabel })
             }
             action={
-              rows.length > 0
+              displayedRows.length > 0
                 ? undefined
                 : { label: t('common.retry'), onPress: retry }
             }
@@ -626,20 +627,16 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
         </View>
       ) : null}
       <RailPopoverRosterList testID="bots-roster.list">
-        {rows.map((row, index) => {
-          const readinessBinding = !items[index]!.reportsDepth
-            && row.botActivity === 'quiet'
-            ? readinessBindings.get(items[index]!.serverId ?? '') ?? null : null;
-          const readinessLifetime = readinessDemanded ? readinessBinding : null;
+        {displayedRows.map((row, index) => {
           if (wearing) {
-            // Choosing a Bot: its row opens it, where its own face chooser takes the pet. Reports are not Bots.
+            const item = botItems[index]!;
             const session = row.session;
-            return session && !items[index]!.reportsDepth ? (
+            return session ? (
               <SessionItem
-                key={row.sessionKey ?? items[index]!.sessionId}
+                key={row.sessionKey ?? item.sessionId}
                 rowViewModel={row}
                 session={session}
-                serverId={items[index]!.serverId ?? undefined}
+                serverId={item.serverId}
                 rowLayout={lanes} sidebarRow={false} statusWords={words}
                 tagsEnabled={tagsEnabled}
                 embedded
@@ -649,6 +646,10 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
               />
             ) : null;
           }
+          const readinessBinding = !items[index]!.reportsDepth
+            && row.botActivity === 'quiet'
+            ? readinessBindings.get(items[index]!.serverId ?? '') ?? null : null;
+          const readinessLifetime = readinessDemanded ? readinessBinding : null;
           return row.session ? (
             <React.Fragment key={row.sessionKey ?? items[index]!.sessionId}>
             <SessionItem
