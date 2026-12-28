@@ -10,7 +10,7 @@ import { findLast } from '@/utils/findLast';
 /** An unfinished default belongs to the editor buffer until it parses into its declared type. */
 export type WorkflowEditorInput = WorkflowInputDefinition & Readonly<{ unresolvedDefaultText?: string }>;
 
-export type WorkflowEditorDraft = WorkflowDefinitionDraftV1 & Readonly<{
+export type WorkflowEditorDraft = Omit<WorkflowDefinitionDraftV1, 'inputs'> & Readonly<{
   draftId: string;
   inputs: readonly WorkflowEditorInput[];
   editability?: WorkflowDefinitionEditabilityV1;
