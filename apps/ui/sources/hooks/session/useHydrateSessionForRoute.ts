@@ -335,7 +335,7 @@ export function useReadSessionRouteHydration(
     sessionId: string,
     tag: string,
     options?: Parameters<typeof useHydrateSession>[2],
-): SessionRouteHydrationState {
+) {
     // An opened transcript needs the bounded turn facts for grouping and workflow folds.
     // Detail-only/background readers keep using the same hydration owner without that demand.
     const result = useSessionHydration(sessionId, tag, {
@@ -345,9 +345,9 @@ export function useReadSessionRouteHydration(
     // The route read owns absence; a loaded list/cache alone cannot establish it.
     const blocked = resolveSessionLinkBlockedSurfaceState(result);
     useDestinationPageTitle(result.kind !== 'missing' ? undefined
-        : blocked?.kind === 'client_e2ee_required'
-            ? projectSessionBlockedSurfacePresentation(blocked, { collaborationAvailable: false }).title
-            : t(blocked?.kind === 'team_sign_in_required' ? 'teams.entry.ssoRequiredTitle' : 'errors.sessionDeleted'));
+        : blocked?.kind === 'team_sign_in_required' ? t('teams.entry.ssoRequiredTitle')
+        : blocked ? projectSessionBlockedSurfacePresentation(blocked, { collaborationAvailable: false }).title
+        : t('errors.sessionDeleted'));
     return result;
 }
 
@@ -365,7 +365,7 @@ export function useHydrateSessionForRoute(
     sessionId: string,
     tag: string,
     options?: Parameters<typeof useHydrateSession>[2],
-): SessionRouteHydrationState {
+) {
     const hydration = useReadSessionRouteHydration(sessionId, tag, options);
     usePublishSessionRouteHydration(hydration);
     return hydration;

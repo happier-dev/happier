@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
@@ -67,6 +67,7 @@ vi.mock('react-native-safe-area-context', async () => ({
 const reads: string[] = [];
 const httpRequests: string[] = [];
 const pendingReadPaths: string[] = [];
+let recoveringDetails: { id: string; readable: boolean } | null = null;
 let sentPendingInput = false;
 let pendingRecoveryPhase: 'partial' | 'unavailable' | 'ready' = 'ready';
 let coldOpenId = 'cold-open-settled-turn';
@@ -216,6 +217,13 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 }] });
             }
         }
+        if (recoveringDetails && url.pathname === `/v2/sessions/${recoveringDetails.id}`) {
+            const response = createPlainSessionByIdResponseFixture(createSessionFixture({ id: recoveringDetails.id, seq: 3 }));
+            const { ownerMetadata: _ownerMetadata, ...legacy } = response.session;
+            return Response.json(recoveringDetails.readable ? response : {
+                session: { ...legacy, metadataLayoutVersion: 0, metadata: 'null', metadataVersion: 2 },
+            });
+        }
         if (url.pathname === `/v2/sessions/${linkedOpenId}`) {
             return Response.json({ session: {
                 ...createPlainSessionWithDisplayRecordFixture({ id: linkedOpenId, metadata: linkedOpenMetadata }),
@@ -310,6 +318,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (/^\/v1\/sessions\/[^/]+\/turns$/.test(url.pathname)) {
             const sessionId = url.pathname.split('/')[3]!;
+            if (sessionId === recoveringDetails?.id) {
+                return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: 1, turns: [] }));
+            }
             // Reproduce the live ordering: the retained Session can open before
             // its bounded turn projection finishes. Finishing hydration must
             // consume that transcript rather than request another tail page.
@@ -318,6 +329,45 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         return null;
     },
+});
+
+it.each([
+    { page: 'message', suffix: '/message/message-1', leaf: { messageId: 'message-1' },
+        load: async () => (await import('@/app/(app)/session/[id]/message/[messageId]')).WorkspaceRouteBody },
+    { page: 'run', suffix: '/runs/run-1', leaf: { runId: 'run-1' },
+        load: async () => (await import('@/app/(app)/session/[id]/runs/[runId]')).WorkspaceRouteBody },
+    { page: 'details', suffix: '/details', leaf: { details: 'scmReview' },
+        load: async () => (await import('./SessionDetailsDestinationBody')).SessionDetailsDestinationBody },
+])('recovers the $page link in place when Session details become readable', async ({ page, suffix, leaf, load }) => {
+    const Body = await load();
+    const id = `unreadable-link-${page}`;
+    const details = { id, readable: false };
+    recoveringDetails = details;
+    const replace = vi.fn();
+    const screen = await renderScreen(
+        <DestinationInstanceHost tabId={id} ref={{ kind: page === 'details' ? 'sessionDetails' : 'session',
+            params: { id, serverId: runtime.serverId, ...leaf } }}
+            pathname={`/session/${id}${suffix}`} focused visible navigation={{ push() {}, replace, back() {} }}>
+            <Body />
+        </DestinationInstanceHost>, { wrapper: runtime.Wrapper });
+    try {
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('session-details-unreadable') ?? screen.findByTestId('session-invalid-link')).toBeTruthy();
+        });
+        expect(screen.findByTestId('session-details-unreadable')).toBeTruthy();
+        expect(storage.getState().sessions[id]).toBeUndefined();
+        details.readable = true;
+        await screen.pressByTestIdAsync('session-details-unreadable-action');
+        await waitForHomeGovernance(() => {
+            expect(storage.getState().sessions[id]?.metadata).toBeTruthy();
+            expect(screen.findByTestId('session-details-unreadable')).toBeNull();
+            expect(screen.findByTestId('session-invalid-link')).toBeNull();
+        });
+        expect(replace).not.toHaveBeenCalled();
+    } finally {
+        await screen.unmount();
+        recoveringDetails = null;
+    }
 });
 
 it.each([

@@ -78,7 +78,8 @@ export function resolveSessionLinkBlockedSurfaceState(hydration: SessionRouteHyd
     const state = resolveSessionBlockedSurfaceState({
         authSurfaceState: null, routeHydrationState: hydration, sessionPresent: false,
     });
-    return state?.kind === 'team_sign_in_required' || state?.kind === 'client_e2ee_required' ? state : null;
+    return state?.kind === 'team_sign_in_required' || state?.kind === 'client_e2ee_required' || state?.kind === 'details_unreadable'
+        ? state : null;
 }
 
 /** What the person can actually do next; the shell owns how each intent is performed. */

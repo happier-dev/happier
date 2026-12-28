@@ -122,7 +122,7 @@ export function SessionInvalidLinkFallback(props: Readonly<{
     sessionId?: string;
     candidateServerIds?: readonly string[];
     homeChoice?: 'unknown';
-    hydration?: SessionRouteHydrationState;
+    hydration?: SessionRouteHydrationState & { retry?: () => void };
 }> = {}) {
     const blockedState = resolveSessionLinkBlockedSurfaceState(props.hydration);
     if (blockedState) {
@@ -132,6 +132,7 @@ export function SessionInvalidLinkFallback(props: Readonly<{
                     state={blockedState}
                     collaborationAvailable={false}
                     serverId={props.hydration?.serverId ?? null}
+                    onAction={props.hydration?.retry}
                 />
             </View>
         );
