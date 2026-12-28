@@ -2,7 +2,6 @@ import { CLOUD_COMPUTER_OFFER_PATH_V1, CloudComputerOfferV1Schema, HomeComputeSi
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Fastify } from '@/app/api/types';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { readEncryptedHomeComputerStartReadiness } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { readHostedMachineProvisionerSizes, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
@@ -109,8 +108,7 @@ export function registerCloudComputerOfferRoute(app: Fastify): void {
                 const encryptedProvisioners = account?.encryptionMode === 'e2ee' ? provisioners : undefined;
                 const offer = await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existingManagedId, encryptedProvisioners);
                 return encryptedProvisioners
-                    ? { ...offer, encryptedStartReady: readEncryptedHomeComputerStartReadiness()
-                        && (offer.sizes.length > 0 || offer.sources.some(source => source.directTeamProviderSizes?.length)) }
+                    ? { ...offer, encryptedStartReady: offer.sizes.length > 0 || offer.sources.some(source => source.directTeamProviderSizes?.length) }
                     : offer;
             });
         });

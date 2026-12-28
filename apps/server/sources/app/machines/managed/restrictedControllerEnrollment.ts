@@ -16,11 +16,6 @@ import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissi
 import { isHomeProvidedMachine, isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 
-/** Foreground encrypted starts require Restricted enrollment and the sealed first start. */
-export function readEncryptedHomeComputerStartReadiness(): boolean {
-    return true;
-}
-
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
 type EnrolledInstallation = MachineInstallationPublicFactsV1 & Readonly<{ machineId: string }>;
 

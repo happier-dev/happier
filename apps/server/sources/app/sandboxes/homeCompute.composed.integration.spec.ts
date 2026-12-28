@@ -29,7 +29,6 @@ import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { readHostedForegroundPairingBinding } from '@/app/machines/managed/hostedForegroundPairing';
-import { readEncryptedHomeComputerStartReadiness } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { getPlanQuotaSnapshot } from '@/app/plans/planQuotaSnapshot';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -621,22 +620,15 @@ it.each(['Home native fallback', 'Team native', 'Team native fallback'] as const
 
     const inputs = { selection: { kind: 'preset' as const, homeId, id: presetId, revision: preset.revision },
         homeFunding: { kind: 'home' as const, size: 'small' as const, teamId: team.id } };
-    const ready = readEncryptedHomeComputerStartReadiness();
     const offerPath = CLOUD_COMPUTER_OFFER_PATH_V1 + '?funding=direct';
     expect(await offer(offerPath)).not.toHaveProperty('encryptedStartReady');
     expect(await offer(offerPath + '&encryptedStartReadiness=1')).toMatchObject({
         sizes: teamOnly ? [] : expect.arrayContaining(['small']),
-        encryptedStartReady: ready,
+        encryptedStartReady: true,
         ...(teamNative ? { sources: expect.arrayContaining([expect.objectContaining({
             team: { id: team.id, name: team.name }, directTeamProviderSizes: expect.arrayContaining(['small']),
         })]) } : {}),
     });
-    if (!ready) {
-        expect(await pressAtHome(inputs)).toMatchObject({ status: 409, body: { code: 'acquisition_disabled' } });
-        expect(await db.hostedSandboxLease.count()).toBe(0);
-        expect(web.calls).toEqual([]);
-        return;
-    }
     const expectedProvider = {
         'Home native fallback': 'fallback',
         'Team native': 'team-native',
@@ -952,10 +944,9 @@ it('answers whether the Home is ready for an encrypted cloud computer when asked
     await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
     configure([ssh, e2b, boat]);
     expect(await offer()).not.toHaveProperty('encryptedStartReady');
-    const ready = readEncryptedHomeComputerStartReadiness();
-    expect(await offer(readinessPath)).toMatchObject({ sizes: expect.arrayContaining(['small']), encryptedStartReady: ready });
+    expect(await offer(readinessPath)).toMatchObject({ sizes: expect.arrayContaining(['small']), encryptedStartReady: true });
     configure([boat]);
-    expect(await offer(readinessPath)).toMatchObject({ sizes: expect.arrayContaining(['small']), encryptedStartReady: ready });
+    expect(await offer(readinessPath)).toMatchObject({ sizes: expect.arrayContaining(['small']), encryptedStartReady: true });
     configure([ssh]);
     expect(await offer()).toMatchObject({ sizes: ['small'] });
     expect(await offer(readinessPath)).toEqual({ sizes: [], sources: [], encryptedStartReady: false });

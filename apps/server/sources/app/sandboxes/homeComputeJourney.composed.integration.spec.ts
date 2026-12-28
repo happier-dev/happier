@@ -12,7 +12,6 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerTerminalAuthRequestRoutes } from '@/app/api/routes/auth/registerTerminalAuthRequestRoutes';
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { withAuthenticatedTestApp, type createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { readEncryptedHomeComputerStartReadiness } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
@@ -73,7 +72,7 @@ const funding = { kind: 'home', size: 'small' } as const;
 type App = ReturnType<typeof createAuthenticatedTestApp>;
 type Runtime = Awaited<ReturnType<typeof createHomeComputeJourneyRuntime>>;
 
-it.skipIf(!readEncryptedHomeComputerStartReadiness())('starts an encrypted Home computer, then a second device reads while it is stopped and wakes the same Session by replying', async () => {
+it('starts an encrypted Home computer, then a second device reads while it is stopped and wakes the same Session by replying', async () => {
     const savedEnv = snapshotEnv();
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'home-compute-journey-', initAuth: true, initEncrypt: true,
         env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',

@@ -75,7 +75,7 @@ import { consumeUnclaimedTerminalAuthRequestInTx } from '@/app/api/routes/auth/t
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, issueRestrictedPlainMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx, readEncryptedHomeComputerStartReadiness } from './restrictedControllerEnrollment';
+import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, issueRestrictedPlainMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { MANAGED_HOSTED_SSH_PATH_V1, ManagedHostedSshInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -821,7 +821,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const pressed = ownPress && !request.body.presetPolicy && request.body.originalActionEnvelope?.v === 1
             ? ManagedAcquireInputV1Schema.parse(request.body.originalActionEnvelope.input) : undefined;
         if ('homeFunding' in request.body.input && request.body.input.homeFunding
-            && (!pressed || !readEncryptedHomeComputerStartReadiness())) {
+            && !pressed) {
             throw new ManagedMachineError('acquisition_disabled');
         }
         return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId,
