@@ -11,6 +11,8 @@ import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol/crypto/publicSha
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
 import { createPublicShareReviewClient, type PublicShareGuestComment, type PublicShareReviewClient } from "./publicShareReviewClient";
 import { mountPublicShareReviewPanel } from "./publicShareReviewPanel";
+import { encodeMarkdownTextQuoteAnchor } from "@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1";
+import { disposePublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
 
 it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker and private pack label in %s review", async mode => {
   const origin = "https://viewer.example.test";
@@ -936,12 +938,11 @@ it.each([
     field()!.dispatchEvent(new Event("input", { bubbles: true }));
 
     if (change === "narrowed") review = narrowed;
+    if (change === "removed") earlier = [];
+    const readsBeforeRefresh = fetch.mock.calls.length;
     returnToTab();
-    await vi.waitFor(() => expect(thread()).toBeNull());
-    if (change !== "narrowed") {
-      if (change === "removed") earlier = [];
-      clickButton(panel, "Load earlier comments");
-    }
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(readsBeforeRefresh));
+    if (change !== "unchanged") await vi.waitFor(() => expect(thread()).toBeNull());
 
     if (change === "unchanged") {
       await vi.waitFor(() => expect(thread()).not.toBeNull());
@@ -1441,6 +1442,340 @@ it("keeps a confirmed edit when paging restarts the newest read under a changed 
     await vi.waitFor(() => expect(panel.querySelector("[data-comments-mode-short]")?.textContent).toBe("Yours + replies"));
   } finally {
     controller.abort();
+  }
+});
+
+it.each(["page", "tab refresh", "unchanged tab refresh"] as const)(
+  "keeps the admitted rows and pins when %s cannot complete",
+  async path => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const pin = { frameId: "frame", nodeId: "node", x: 0.25, y: 0.5 };
+    const pinned = (id: string, createdAt: number, mine: boolean) => {
+      const row = plainComment(id, id, createdAt);
+      return { ...row, mine, content: { ...row.content, v: {
+        ...row.content.v, publicReview: { name: "Guest", pin },
+      } } };
+    };
+    const theirs = pinned("other-guest", 31, false);
+    const mine = pinned("my-earlier-pin", 1, true);
+    const reply = { ...plainComment("my-earlier-reply", "My earlier reply", 2), replyTo: theirs.id };
+    const recent = [...Array.from({ length: 29 }, (_, index) =>
+      plainComment(`recent-${index}`, `Recent ${index}`, index + 3)), theirs];
+    const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
+    let failed = false;
+    let active = false;
+    const fetch: typeof globalThis.fetch = async url => {
+      const earlier = new URL(String(url)).searchParams.has("beforeSeq");
+      if (!active) return Response.json({ ...openReview, comments: earlier ? [reply, mine] : recent, nextBeforeSeq: earlier ? null : 3 });
+      if (path === "unchanged tab refresh" ? earlier : failed) {
+        failed = true;
+        return new Response(null, { status: 504 });
+      }
+      if (!earlier) return Response.json({ ...openReview, comments: recent, nextBeforeSeq: path === "page" ? 33 : 3 });
+      failed = true;
+      return Response.json({ ...narrowed, comments: [reply, mine], nextBeforeSeq: null });
+    };
+    // A held earlier page lets its response report a narrower policy before the restart fails.
+    const manualPage = createDeferred<Response>();
+    const resumedFetch: typeof globalThis.fetch = (url, init) => path === "page" && active
+      && new URL(String(url)).searchParams.has("beforeSeq") ? manualPage.promise : fetch(url, init);
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(resumedFetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    let pins: readonly { id: string; selected: boolean }[] = [];
+    layer.observePins(value => { pins = value; });
+    const row = (id: string) => panel.querySelector<HTMLElement>(`[data-comment-thread="${id}"]`);
+    try {
+      await vi.waitFor(() => expect(row(theirs.id)).not.toBeNull());
+      if (path !== "page") {
+        clickButton(panel, "Load earlier comments");
+        await vi.waitFor(() => expect(row(mine.id)).not.toBeNull());
+      }
+      row(theirs.id)!.click();
+      expect(pins.find(pin => pin.id === theirs.id)?.selected).toBe(true);
+      active = true;
+      if (path === "page") {
+        clickButton(panel, "Load earlier comments");
+        manualPage.resolve(Response.json({ ...narrowed, comments: [reply, mine], nextBeforeSeq: null }));
+        failed = true;
+      } else {
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      await vi.waitFor(() => expect(failed).toBe(true));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(row(mine.id)).not.toBeNull();
+      expect(panel.textContent).toContain("My earlier reply");
+      expect(pins.some(pin => pin.id === mine.id)).toBe(true);
+      if (path === "unchanged tab refresh") {
+        expect(row(theirs.id)).not.toBeNull();
+        expect(pins.find(pin => pin.id === theirs.id)?.selected).toBe(true);
+      } else {
+        expect(row(theirs.id)).toBeNull();
+        expect(panel.textContent).toContain("Yours + replies");
+        expect(pins.some(pin => pin.selected || pin.id === theirs.id)).toBe(false);
+      }
+    } finally {
+      controller.abort();
+    }
+  },
+);
+
+it("keeps reading comments when a refused post overtook the first read", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const first = createDeferred<Response>();
+  const theirs = { ...plainComment("theirs", "Another guest", 1), mine: false };
+  const viewOnly = { ...openReview, commentMode: "view_only" as const };
+  let reads = 0;
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    if (init?.method === "POST") return Response.json({ error: "public_share_comments_disabled" }, { status: 403 });
+    reads += 1;
+    if (reads === 1) return first.promise;
+    return Response.json(reads === 2 ? { ...viewOnly, nextBeforeSeq: null, comments: [theirs] }
+      : { ...viewOnly, commentVisibility: "own_and_replies", nextBeforeSeq: null, comments: [] });
+  };
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    const form = panel.querySelector("form")!;
+    form.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    form.querySelector("textarea")!.value = "Too late";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(panel.textContent).toContain("Another guest"));
+    first.resolve(Response.json({ ...openReview, nextBeforeSeq: null, comments: [theirs] }));
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-list]")?.getAttribute("aria-busy")).toBe("false"));
+
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.textContent).not.toContain("Another guest"));
+  } finally {
+    controller.abort();
+  }
+});
+
+it.each(["narrowed on tab return", "narrowed while paging", "closed"] as const)(
+  "closes the open list of reactors when the link is %s", async change => {
+  const { showModal, close } = HTMLDialogElement.prototype;
+  HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.dispatchEvent(new Event("close")); };
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  const theirs = { ...plainComment("theirs", "Another guest", 2), mine: false, reactions: [{
+    targetKind: "discussion_message", targetId: "theirs", author: "owner", actorId: "owner", mine: false,
+    encryptedPayload: { t: "plain", v: { kind: "unicode", emoji: "👍" } },
+  }] };
+  const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
+  let changed = false;
+  const fetch: typeof globalThis.fetch = async () => !changed
+    ? Response.json({ ...openReview, nextBeforeSeq: 2, comments: [theirs] })
+    : change === "closed" ? new Response(null, { status: 404 })
+    : Response.json({ ...narrowed, nextBeforeSeq: null, comments: [] });
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Another guest"));
+    clickButton(panel, "Reactions");
+    expect(panel.querySelector("dialog[open] [data-reactor]")).not.toBeNull();
+    changed = true;
+    if (change === "narrowed while paging") clickButton(panel, "Load earlier comments");
+    else document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.textContent).not.toContain("Another guest"));
+    expect(panel.querySelector("dialog")).toBeNull();
+  } finally {
+    controller.abort();
+    panel.remove();
+    Object.assign(HTMLDialogElement.prototype, { showModal, close });
+  }
+});
+
+it("keeps a confirmed post when the first comments read arrives later", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const first = createDeferred<Response>();
+  const earlier = plainComment("existing", "Earlier comment", 1);
+  const posted = plainComment("posted", "Comment just posted", 2);
+  let reads = 0;
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      return Response.json({ comment: { ...posted, content: body.content } });
+    }
+    if (++reads === 1) return first.promise;
+    return Response.json({ ...openReview, nextBeforeSeq: null, comments: [posted, earlier] });
+  };
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    const form = panel.querySelector("form")!;
+    form.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    const text = form.querySelector("textarea")!;
+    text.value = "Comment just posted";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(text.value).toBe(""));
+    first.resolve(Response.json({ ...openReview, nextBeforeSeq: null, comments: [earlier] }));
+    await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
+    expect(panel.querySelectorAll('[data-comment-thread="posted"]')).toHaveLength(1);
+  } finally {
+    controller.abort();
+  }
+});
+
+it("keeps an unsaved edit when another edit is opened in between", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const fetch: typeof globalThis.fetch = async () => Response.json({ ...openReview, nextBeforeSeq: null,
+    comments: [plainComment("a", "First row", 1), plainComment("b", "Second row", 2)] });
+  const row = (id: string) => panel.querySelector<HTMLElement>(`[data-comment-thread="${id}"]`)!;
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(row("a")).not.toBeNull());
+    clickButton(row("a"), "Edit");
+    const area = row("a").querySelector("textarea")!;
+    area.value = "Keep this unfinished edit";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    clickButton(row("b"), "Edit");
+    clickButton(row("a"), "Edit");
+    expect(row("a").querySelector("textarea")?.value).toBe("Keep this unfinished edit");
+    clickButton(row("a"), "Cancel");
+    clickButton(row("a"), "Edit");
+    expect(row("a").querySelector("textarea")?.value).toBe("First row");
+  } finally {
+    controller.abort();
+  }
+});
+
+it("keeps a reply draft on its target when the earlier parent joins the thread", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const parent = plainComment("parent", "Earlier parent", 1);
+  const target = { ...plainComment("target", "Visible reply", 2), replyTo: parent.id };
+  let replyTo: string | undefined;
+  let stored: unknown;
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    if (init?.method === "POST") {
+      const request = JSON.parse(String(init.body));
+      replyTo = request.replyTo;
+      stored = { ...plainComment("follow-up", "My draft to the reply", 32), content: request.content, replyTo };
+      return Response.json({ comment: stored });
+    }
+    const earlier = new URL(String(url)).searchParams.has("beforeSeq");
+    const recent = Array.from({ length: 29 }, (_, index) => plainComment(`new-${index}`, "Newer", index + 3));
+    return Response.json({ ...openReview, nextBeforeSeq: earlier ? null : stored ? 3 : 2,
+      comments: earlier ? (stored ? [target, parent] : [parent]) : stored ? [stored, ...recent] : [...recent, target] });
+  };
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Visible reply"));
+    panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    clickButton(threadFor(panel, "Visible reply"), "Reply");
+    const area = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
+    area.value = "My draft to the reply";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(panel.textContent).toContain("Earlier parent"));
+    const joined = threadFor(panel, "Earlier parent");
+    expect(joined.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.value).toBe("My draft to the reply");
+    joined.querySelector<HTMLButtonElement>("[data-primary]")!.click();
+    await vi.waitFor(() => expect(joined.isConnected ? joined.textContent : threadFor(panel, "Earlier parent").textContent)
+      .toContain("My draft to the reply"));
+    expect(replyTo).toBe(target.id);
+  } finally {
+    controller.abort();
+  }
+});
+
+it("keeps focus and caret in the comment composer through a tab refresh", async () => {
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  let reads = 0;
+  const fetch: typeof globalThis.fetch = async () => Response.json({ ...openReview, nextBeforeSeq: null,
+    comments: [plainComment("root", ++reads === 1 ? "Before refresh" : "After refresh", 1)] });
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Before refresh"));
+    const field = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    field.value = "Keep this draft";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.focus();
+    field.setSelectionRange(2, 5, "backward");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.textContent).toContain("After refresh"));
+    expect(document.activeElement).toBe(field);
+    expect([field.value, field.selectionStart, field.selectionEnd, field.selectionDirection])
+      .toEqual(["Keep this draft", 2, 5, "backward"]);
+  } finally {
+    controller.abort();
+    panel.remove();
+  }
+});
+
+it("keeps the earlier pin on tab return when only own comments overlap", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const oldest = plainComment("oldest", "Earlier pin", 1);
+  const pin = { frameId: "frame", nodeId: "node", x: 0.25, y: 0.5 };
+  const earlier = { ...oldest, content: { ...oldest.content, v: { ...oldest.content.v, publicReview: { name: "Guest", pin } } } };
+  const recent = Array.from({ length: 30 }, (_, index) => plainComment(`recent-${index}`, "Recent", index + 2));
+  let reads = 0;
+  const fetch: typeof globalThis.fetch = async url => {
+    if (new URL(String(url)).searchParams.has("beforeSeq")) {
+      return Response.json({ ...openReview, nextBeforeSeq: null, comments: [earlier] });
+    }
+    const latest = ++reads === 1 ? recent : [...recent.slice(1), plainComment("newest", "Newest comment", 32)];
+    return Response.json({ ...openReview, nextBeforeSeq: reads === 1 ? 2 : 3, comments: latest });
+  };
+  try {
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    let pins: readonly { id: string }[] = [];
+    layer.observePins(value => { pins = value; });
+    await vi.waitFor(() => expect(panel.querySelectorAll("[data-comment-thread]")).toHaveLength(30));
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(pins.map(pin => pin.id)).toEqual([earlier.id]));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.textContent).toContain("Newest comment"));
+    expect(panel.textContent).toContain("Earlier pin");
+    expect(pins.map(pin => pin.id)).toEqual([earlier.id]);
+  } finally {
+    controller.abort();
+  }
+});
+
+it("removes a revealed Markdown highlight as soon as paging narrows the audience", async () => {
+  const root = document.body.appendChild(document.createElement("main"));
+  const text = "These words were selected.";
+  const pin = encodeMarkdownTextQuoteAnchor({ kind: "text_quote", exact: "words were selected" });
+  const row = plainComment("theirs", "Their selection", 2);
+  const theirs = { ...row, mine: false, content: { ...row.content, v: {
+    ...row.content.v, publicReview: { ...row.content.v.publicReview, pin },
+  } } };
+  const mine = plainComment("mine", "My earlier comment", 1);
+  const earlier = createDeferred<Response>();
+  const restart = createDeferred<Response>();
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ ...openReview, comments: [theirs], nextBeforeSeq: 2 }))
+    .mockReturnValueOnce(earlier.promise)
+    .mockReturnValueOnce(restart.promise);
+  try {
+    renderPublicShareViewer(root, { status: "ready", title: "Markdown", text, nextBeforeSeq: null,
+      messagesAccessToken: null, review: { open: openReview, lookupId: "link", fragmentSecret: "",
+        guestSecret: "guest-secret", consent: false },
+    }, undefined, { review: { origin: "https://viewer.example.test", fetch, storage: null,
+      randomBytes: length => new Uint8Array(length) } });
+    await vi.waitFor(() => expect(root.querySelector("[data-comment-thread=theirs]")).not.toBeNull());
+    threadFor(root, "Their selection").click();
+    expect(root.querySelector("mark[data-markdown-review-highlight]")?.textContent).toBe("words were selected");
+    clickButton(root, "Load earlier comments");
+    earlier.resolve(Response.json({ ...openReview, commentVisibility: "own_and_replies", comments: [mine], nextBeforeSeq: null }));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(root.querySelector("mark[data-markdown-review-highlight]")).toBeNull();
+    expect(root.querySelector("[data-comment-thread=mine]")).not.toBeNull();
+    restart.resolve(new Response(null, { status: 504 }));
+  } finally {
+    disposePublicShareViewerContent(root);
+    root.remove();
   }
 });
 

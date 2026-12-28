@@ -788,7 +788,13 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
                 signal: controller.signal,
             });
             review?.connect(anchors);
-            presentation.dispose = () => anchors.dispose();
+            const unobserve = review?.observePins(pins => {
+                if (!pins.some(pin => pin.selected)) anchors.clearHighlight();
+            });
+            presentation.dispose = () => {
+                unobserve?.();
+                anchors.dispose();
+            };
             return;
         }
     } else {

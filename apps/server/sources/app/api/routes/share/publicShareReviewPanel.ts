@@ -55,7 +55,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let anchors: ArtifactReviewAnchorsV1 | null = null;
     let selected: string | null = null;
     let picked: Readonly<{ pin: PublicShareReviewPin; label: string }> | null = null;
-    let editing: Readonly<{ id: string; text: string }> | null = null;
+    let editing: string | null = null;
+    const editDrafts = new Map<string, Readonly<{ text: string }>>();
     let replying: string | null = null;
     const replyDrafts = new Map<string, Readonly<{ text: string }>>();
     let deleting: string | null = null;
@@ -193,15 +194,20 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             ? [{ id: root.id, label: String(number), anchor: root.opened.pin, selected: root.id === selected }] : []);
         for (const listener of pinListeners) listener(pins);
     }
+    function closeReactorList() {
+        panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.close();
+    }
     function fail(failure: PublicShareReviewFailure) {
         notice = FAILURE_COPY[failure];
         if (failure !== 'comments_disabled' && failure !== 'unavailable') return;
+        closeReactorList();
         review = null;
         comments = [];
         nextBeforeSeq = null;
         selected = null;
         picked = null;
         editing = null;
+        editDrafts.clear();
         if (replying !== null) discardReply(replying);
         replyDrafts.clear();
         deleting = null;
@@ -227,11 +233,12 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     async function act(work: () => Promise<boolean>, refreshAfterSuccess = false) {
         if (writing) return;
         const readWasPending = refreshing !== null;
+        const commentsBeforeWrite = comments;
         notice = null;
         writing = work();
         try {
             render();
-            if (await writing && (refreshAfterSuccess || readWasPending || refreshing)) void refresh(true);
+            if (await writing && (refreshAfterSuccess || readWasPending || refreshing)) void refresh(true, commentsBeforeWrite);
         } finally {
             writing = null;
             if (!signal.aborted) render();
@@ -365,24 +372,25 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!root && comment.mine) top.append(element('span', { 'data-guest-badge': '' }, 'You'));
         top.append(element('time', { datetime: new Date(comment.createdAt).toISOString() }, ago(comment.createdAt, now)));
         node.append(top);
-        if (editing?.id === comment.id) {
+        const editDraft = editDrafts.get(comment.id);
+        if (editing === comment.id && editDraft) {
             const area = element('textarea', { rows: '2', 'aria-label': 'Edit comment' });
-            area.value = editing.text;
-            onList(area, 'input', () => { editing = { id: comment.id, text: area.value }; });
+            area.value = editDraft.text;
+            onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
             const row = element('div', { 'data-comment-actions': '' });
             if (canPost()) row.append(listButton('Save', () => {
                 const next = area.value.trim();
                 if (!next) return;
-                const submittedEdit = editing;
+                const submittedEdit = editDrafts.get(comment.id);
                 void act(async () => {
                     const result = await client.edit(comment, next);
                     if (!result.ok) { await failWrite(result.failure); return false; }
                     comments = comments.map(entry => entry.id === comment.id ? result.value : entry);
-                    if (editing === submittedEdit) editing = null;
+                    if (editDrafts.get(comment.id) === submittedEdit) discardEdit(comment.id);
                     return true;
                 });
             }, { 'data-primary': '' }));
-            row.append(listButton('Cancel', () => { editing = null; render(); }));
+            row.append(listButton('Cancel', () => { discardEdit(comment.id); render(); }));
             node.append(area, row);
             return node;
         }
@@ -401,7 +409,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     const result = await client.remove(comment.id);
                     if (!result.ok) { await failWrite(result.failure); return false; }
                     comments = comments.filter(entry => entry.id !== comment.id);
-                    if (editing?.id === comment.id) editing = null;
+                    discardEdit(comment.id);
                     discardReply(comment.id);
                     deleting = null;
                     return true;
@@ -418,7 +426,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 const people = listButton('Reactions', () => showReactors(comment, people), { 'aria-haspopup': 'dialog' });
                 row.append(people);
             }
-            if (root) row.append(listButton('Reply', () => {
+            if (root || replyDrafts.has(comment.id)) row.append(listButton('Reply', () => {
                 if (replying !== comment.id) {
                     replying = comment.id;
                     render();
@@ -426,11 +434,48 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 list.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.focus();
             }));
             if (comment.mine && comment.opened) {
-                row.append(listButton('Edit', () => { editing = { id: comment.id, text: comment.opened?.text ?? '' }; render(); }),
+                row.append(listButton('Edit', () => {
+                    if (!editDrafts.has(comment.id)) editDrafts.set(comment.id, { text: comment.opened?.text ?? '' });
+                    editing = comment.id;
+                    render();
+                }),
                     listButton('Delete', () => { deleting = comment.id; render(); }));
             }
         }
+        if (!root) renderReply(comment, node);
         return node;
+    }
+    function renderReply(comment: PublicShareGuestComment, target: HTMLElement) {
+        if (replying !== comment.id) return;
+        const area = element('textarea', { rows: '2', 'aria-label': 'Reply', placeholder: 'Reply…' });
+        area.value = replyDrafts.get(comment.id)?.text ?? '';
+        onList(area, 'input', () => {
+            client.discardPostDraft(comment.id);
+            replyDrafts.set(comment.id, { text: area.value });
+        });
+        const row = element('div', { 'data-comment-actions': '' });
+        if (canPost()) row.append(listButton('Reply', () => {
+            const reply = area.value.trim();
+            if (!reply || !guestName()) { if (!guestName()) { notice = 'Add your name below to reply.'; render(); } return; }
+            rememberName();
+            const submittedReply = replyDrafts.get(comment.id);
+            void act(async () => {
+                const result = await client.post({ text: reply, name: guestName(), replyTo: comment.id });
+                if (!result.ok) { await failWrite(result.failure); return false; }
+                showPostedComment(result.value);
+                if (replyDrafts.get(comment.id) === submittedReply) {
+                    replyDrafts.delete(comment.id);
+                    if (replying === comment.id) replying = null;
+                }
+                return true;
+            }, true);
+        }, { 'data-primary': '' }));
+        row.append(listButton('Cancel', () => { discardReply(comment.id); render(); }));
+        target.append(area, row);
+    }
+    function discardEdit(id: string) {
+        editDrafts.delete(id);
+        if (editing === id) editing = null;
     }
     function discardReply(id: string) {
         replyDrafts.delete(id);
@@ -438,11 +483,14 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (replying === id) replying = null;
     }
     function discardMissingDrafts() {
-        if (editing && !comments.some(comment => comment.id === editing?.id)) editing = null;
-        for (const id of replyDrafts.keys()) {
-            if (!comments.some(comment => comment.id === id)) discardReply(id);
+        const admitted = new Set(comments.map(comment => comment.id));
+        for (const id of editDrafts.keys()) {
+            if (!admitted.has(id)) discardEdit(id);
         }
-        if (replying !== null && !comments.some(comment => comment.id === replying)) discardReply(replying);
+        for (const id of replyDrafts.keys()) {
+            if (!admitted.has(id)) discardReply(id);
+        }
+        if (replying !== null && !admitted.has(replying)) discardReply(replying);
     }
     function render() {
         const activeDraft = editing || replying ? list.querySelector<HTMLTextAreaElement>('textarea:focus') : null;
@@ -455,7 +503,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         mode.textContent = review ? modeLine(review) : '';
         shortMode.textContent = review ? modeLabel(review) : '';
         list.setAttribute('aria-busy', String(!loaded));
-        list.replaceChildren(...(!loaded ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
+        list.replaceChildren(...(!loaded && all.length === 0 ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
             : all.length === 0 ? [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
             : all.map(({ root, number, replies }) => {
                 const item = element('div', { role: 'listitem', 'data-comment-thread': root.id, tabindex: '0' });
@@ -469,33 +517,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     nested.setAttribute('data-comment-reply', '');
                     item.append(nested);
                 }
-                if (replying === root.id) {
-                    const area = element('textarea', { rows: '2', 'aria-label': 'Reply', placeholder: 'Reply…' });
-                    area.value = replyDrafts.get(root.id)?.text ?? '';
-                    onList(area, 'input', () => {
-                        client.discardPostDraft(root.id);
-                        replyDrafts.set(root.id, { text: area.value });
-                    });
-                    const row = element('div', { 'data-comment-actions': '' });
-                    if (canPost()) row.append(listButton('Reply', () => {
-                        const reply = area.value.trim();
-                        if (!reply || !guestName()) { if (!guestName()) { notice = 'Add your name below to reply.'; render(); } return; }
-                        rememberName();
-                        const submittedReply = replyDrafts.get(root.id);
-                        void act(async () => {
-                            const result = await client.post({ text: reply, name: guestName(), replyTo: root.id });
-                            if (!result.ok) { await failWrite(result.failure); return false; }
-                            showPostedComment(result.value);
-                            if (replyDrafts.get(root.id) === submittedReply) {
-                                replyDrafts.delete(root.id);
-                                if (replying === root.id) replying = null;
-                            }
-                            return true;
-                        }, true);
-                    }, { 'data-primary': '' }));
-                    row.append(listButton('Cancel', () => { discardReply(root.id); render(); }));
-                    item.append(area, row);
-                }
+                renderReply(root, item);
                 onList(item, 'click', () => select(root, item));
                 onList(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root, item); });
                 return item;
@@ -511,7 +533,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
         if (!client.readable) footer.replaceChildren(element('p', { 'data-comments-note': '' }, 'Comments on this link can’t be opened with this key.'));
         else if (review?.commentMode === 'open') {
-            footer.replaceChildren(composer);
+            if (composer.parentNode !== footer) footer.replaceChildren(composer);
             context.hidden = !picked;
             contextText.textContent = picked ? (picked.label.startsWith('On ') ? picked.label : `Pinned to ${picked.label}`) : '';
             emailField.hidden = review.email.mode === 'hidden';
@@ -545,6 +567,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             nextBeforeSeq = result.value.nextBeforeSeq;
             if (nextBeforeSeq === null) discardMissingDrafts();
         } else {
+            applyNarrowerAudience(result.value);
             // Start from the first page Home admits under the changed policy.
             await refresh(true);
             return;
@@ -559,27 +582,56 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             && previous.email.mode === incoming.email.mode;
     }
 
+    function applyNarrowerAudience(page: PublicShareReviewPage) {
+        if (review?.commentVisibility !== 'everyone' || page.review.commentVisibility !== 'own_and_replies') return;
+        // Home admits each row in this response. Of the cached rows, only our own are known to stay visible.
+        const admitted = new Map(comments.filter(comment => comment.mine).map(comment => [comment.id, comment]));
+        for (const comment of page.comments) admitted.set(comment.id, comment);
+        comments = [...admitted.values()];
+        review = page.review;
+        nextBeforeSeq = page.nextBeforeSeq;
+        if (!admitted.has(selected ?? '')) selected = null;
+        if (!admitted.has(deleting ?? '')) deleting = null;
+        if (!admitted.has(reacting ?? '')) reacting = null;
+        closeReactorList();
+        discardMissingDrafts();
+        render();
+    }
+
     function acceptNewest(newest: PublicShareReviewPage, previous: PublicShareReviewOpenV1 | null) {
-        comments = [...newest.comments];
+        // The first GET can have been taken before an acknowledged POST.
+        const acknowledged = loaded ? [] : comments.filter(comment => !newest.comments.some(row => row.id === comment.id));
+        comments = [...newest.comments, ...acknowledged];
+        // A refused write can read the comments before the first GET answers.
+        loaded = true;
+        if (previous?.commentVisibility !== newest.review.commentVisibility) closeReactorList();
         nextBeforeSeq = newest.nextBeforeSeq;
         // Under the same audience an omitted target may still be on a page we have not read.
-        if (previous?.commentVisibility !== newest.review.commentVisibility || nextBeforeSeq === null) discardMissingDrafts();
+        if (previous?.commentVisibility !== newest.review.commentVisibility || nextBeforeSeq === null) {
+            discardMissingDrafts();
+            if (!comments.some(comment => comment.id === selected)) selected = null;
+        }
         review = newest.review;
         if (notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
     }
 
     /** Refresh the loaded range after a tab return, a write that superseded a read, or a paging policy change. */
-    function refresh(replacePending = false) {
+    function refresh(replacePending = false, overlappingRows = comments) {
         const pending = refreshing;
         if (!loaded || signal.aborted || (!replacePending && (pending || writing))) return;
         // Let pending work settle before reading again. Its superseded response cannot replace the panel.
         const current = Promise.allSettled([pending, writing]).then(async () => {
             if (signal.aborted || writing || refreshing !== current) return;
-            const previous = review;
+            let previous = review;
             const isCurrent = () => !signal.aborted && !writing && review === previous && refreshing === current;
+            const restart = (page: PublicShareReviewPage) => {
+                applyNarrowerAudience(page);
+                previous = review;
+                return client.list();
+            };
             const first = await client.list();
             if (!isCurrent()) return;
-            const result = first.ok ? await readLoadedRange(first.value, previous, isCurrent) : first;
+            const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {
                 if (result.failure !== 'unavailable' && result.failure !== 'comments_disabled') return;
@@ -595,23 +647,26 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         return current;
     }
 
-    async function readLoadedRange(newest: PublicShareReviewPage, previous: PublicShareReviewOpenV1 | null, isCurrent: () => boolean) {
+    async function readLoadedRange(
+        newest: PublicShareReviewPage,
+        previous: PublicShareReviewOpenV1 | null,
+        overlappingRows: readonly PublicShareGuestComment[],
+        isCurrent: () => boolean,
+        restart: (page: PublicShareReviewPage) => ReturnType<typeof client.list>,
+    ) {
         const newestIds = new Set(newest.comments.map(comment => comment.id));
         let cursor = newest.nextBeforeSeq;
-        // A shared row shows that the pages join. A guest's own new comment cannot show that.
+        // A shared row shows that the pages join, including a row written by this guest.
         if (previous?.commentVisibility !== newest.review.commentVisibility
-            || !comments.some(comment => !comment.mine && newestIds.has(comment.id))) return { ok: true as const, value: newest };
+            || !overlappingRows.some(comment => newestIds.has(comment.id))) return { ok: true as const, value: newest };
 
         const admitted = [...newest.comments];
         // Home orders by sequence. Re-read through the previous cursor, taking the entire last page Home admits.
         while (cursor !== null && (nextBeforeSeq === null || cursor > nextBeforeSeq)) {
             const earlier = await client.list(cursor);
             if (!isCurrent()) return null;
-            if (!earlier.ok) {
-                if (earlier.failure === 'unavailable' || earlier.failure === 'comments_disabled') return earlier;
-                break;
-            }
-            if (!sameReviewPolicy(newest.review, earlier.value.review)) return client.list();
+            if (!earlier.ok) return earlier;
+            if (!sameReviewPolicy(newest.review, earlier.value.review)) return restart(earlier.value);
             admitted.push(...earlier.value.comments);
             cursor = earlier.value.nextBeforeSeq;
         }
