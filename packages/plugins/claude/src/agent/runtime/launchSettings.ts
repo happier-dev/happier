@@ -1,4 +1,5 @@
 import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { CLAUDE_CLOUD_SWITCH_NAME, readClaudeSettingSourcesV2 } from '@happier-dev/plugin-sdk/agents';
 import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
@@ -42,6 +43,8 @@ const CLAUDE_LOCAL_AUTH_USER_ENV_KEY = 'USER';
 const CLAUDE_EXTERNAL_SANDBOX_ENV_KEY = 'IS_SANDBOX';
 const CLAUDE_NATIVE_INHERITED_ENV_KEYS = [
   ...CLAUDE_CONFIG_DIR_ENV_KEYS,
+  'HOME',
+  'USERPROFILE',
   CLAUDE_LOCAL_AUTH_USER_ENV_KEY,
   CLAUDE_EXTERNAL_SANDBOX_ENV_KEY,
   CLAUDE_MCP_DIRECT_HTTP_ENV_KEY,
@@ -419,7 +422,9 @@ export function resolveClaudeNativeBaseLaunchEnvironment(input: Readonly<{
       [nativeConfigKey]: processEnv[nativeConfigKey],
       [happierConfigKey]: unset.includes(happierConfigKey) ? undefined : processEnv[happierConfigKey],
     });
-    if (configDir) values[nativeConfigKey] = configDir;
+    if (configDir) {
+      values[nativeConfigKey] = expandHomePath(configDir, resolveHomeDirFromEnvironment({ ...processEnv, ...values }));
+    }
   }
   if (
     values[CLAUDE_LOCAL_AUTH_USER_ENV_KEY] === undefined
