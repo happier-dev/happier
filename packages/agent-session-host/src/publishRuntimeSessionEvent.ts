@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import type { TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
+import type { SessionTranscriptObservationProvenanceV1, TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 import type { AgentTranscriptSessionEventPublicationResult } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
 
@@ -27,6 +27,7 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
   createdAt?: number;
   updatedAt?: number;
   meta?: Record<string, unknown>;
+  provenance?: SessionTranscriptObservationProvenanceV1;
   admission?: CommittedTranscriptAdmission;
   awaitDelivery?: boolean;
   retainOnPersistenceFailure?: false;
@@ -43,7 +44,7 @@ export async function commitRuntimeSessionEvent(params: Readonly<{
       type: 'event',
       data: event,
     },
-    provenance: { kind: 'non_dependent', source: 'external' },
+    provenance: params.provenance ?? { kind: 'non_dependent', source: 'external' },
     eventKind: event.type,
     ...(params.createdAt === undefined ? {} : { createdAt: params.createdAt }),
     ...(params.updatedAt === undefined ? {} : { updatedAt: params.updatedAt }),

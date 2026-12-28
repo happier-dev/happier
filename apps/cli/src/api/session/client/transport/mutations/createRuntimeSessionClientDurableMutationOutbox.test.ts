@@ -52,6 +52,8 @@ import {
     saveSessionClientDurableMutationOutbox,
 } from './sessionClientDurableMutationPersistence';
 
+import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+
 function serverContract(mode: 'session_sync_v2_pending_input_v1' | 'released_server_v0_2_1') {
     return {
         mode,
@@ -257,6 +259,52 @@ describe('runtime session client durable mutation outbox', () => {
     afterEach(async () => {
         await resetSessionClientDurableMutationOutboxStateForTests();
         await rm(configurationMock.activeServerDir, { recursive: true, force: true });
+    });
+
+    it('keeps a recovered compaction and the next historical row while Home has yet to acknowledge either', async () => {
+        const sessionId = 'claude-compaction-history';
+        const firstAck = createDeferred<unknown>();
+        const attempted = createDeferred();
+        const socket = { connected: true, emit() {}, emitWithAck: async () => {
+            attempted.resolve();
+            return await firstAck.promise;
+        } };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId,
+            flushOnReady: false, getSocket: () => socket, requestReconnect() {} });
+        await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+        const session = {
+            sessionId,
+            enqueueAgentMessageCommitted: (_provider, body, options) => outbox.enqueueTranscriptMessage(
+                createTranscriptMessageAppendMutation({
+                    sessionId, content: { t: 'plain', v: body }, localId: options.localId,
+                    createdAt: options.createdAt ?? 100, provenance: options.provenance,
+                }), options),
+        } satisfies RuntimeTranscriptProjectionSession;
+        const recover = async () => {
+            await projectRuntimeTranscriptEvent({ session, provider: 'claude', historicalSource: true, event: {
+                kind: 'context-compaction', sessionId, compactionId: 'claude-history-compaction',
+                phase: 'completed', trigger: 'automatic', sequence: 1, emittedAtMs: 100,
+            } });
+            await projectRuntimeTranscriptEvent({ session, provider: 'claude', historicalSource: true, event: {
+                kind: 'transcript-message-committed', sessionId, role: 'assistant', messageId: 'next-claude-row',
+                text: 'Recovered answer', sequence: 2, emittedAtMs: 101,
+            } });
+        };
+        const recovery = recover();
+        void recovery.catch(() => undefined);
+        try {
+            await attempted.promise;
+            await expect.poll(() => loadSessionClientDurableMutationOutbox(sessionId)).toMatchObject([
+                { payload: { provenance: { kind: 'non_dependent', source: 'history' },
+                    content: { t: 'plain', v: { type: 'event', data: { type: 'context-compaction', phase: 'completed' } } } } },
+                { payload: { localId: 'next-claude-row', provenance: { kind: 'non_dependent', source: 'history' } } },
+            ]);
+            await recovery;
+        } finally {
+            firstAck.resolve(null);
+            await outbox.close();
+            await recovery.catch(() => undefined);
+        }
     });
 
     it.each(['exact', 'mismatched', 'offline'] as const)('reports only the exact transcript ACK sequence (%s)', async (ackMode) => {
