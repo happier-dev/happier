@@ -1,4 +1,6 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -456,6 +458,50 @@ it.each(['running', 'failed'] as const)(
     publishRunningReviewAndConverge('unrelated-run');
     await screen.update(fold);
     expect(commits).toBe(settled);
+  } finally { await screen.unmount(); }
+});
+
+it('shows a Stop reviewing refusal on the transcript card and allows another attempt', async () => {
+  const runId = 'hunt-run';
+  publishRunningReviewAndConverge(runId);
+  let stopAttempt = 0;
+  homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
+    select: (input) => {
+      const request = input as { operation?: string; runId?: string };
+      if (request.operation === 'invocations.list') return { body: { parentRevision: 1, invocations: [] } };
+      if (request.operation !== 'cancel') return { status: 404, body: { error: 'not_found' } };
+      expect(request.runId).toBe(runId);
+      stopAttempt += 1;
+      if (stopAttempt === 1) return { status: 409, body: { error: 'currentness_conflict' } };
+      const run = createWorkflowRunSummaryFixture({ id: runId, origin: { kind: 'direct' }, revision: 2 });
+      return { body: { run, intent: 'cancel_requested' } };
+    },
+  });
+  const source = { ...createTestSessionTranscriptSource({ serverId, navigate: vi.fn() }), kind: 'app' as const };
+  const screen = await renderWithSessionTranscriptSource(
+    <WorkflowRunFold turnId="review-turn" run={{ runId, turnCount: 0 }} serverId={serverId}>{null}</WorkflowRunFold>, source);
+  const stop = `workflow-review-round:${runId}-stop`;
+  const error = `${stop}-control-error`;
+  try {
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(stop)).not.toBeNull());
+    await screen.pressByTestIdAsync(stop);
+    await waitForHomeGovernance(() => expect(stopAttempt).toBe(1));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(error)).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('workflows.problem.runMovedOn'));
+
+    await homes.requireUiApproval(serverId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1);
+    const confirmation = holdNativeConfirmation();
+    await screen.pressByTestIdAsync(stop);
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+    await act(async () => { confirmation.settle(false); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId(stop)?.props.disabled).toBe(false));
+    expect(screen.findHostByTestId(error)).toBeNull();
+    expect(stopAttempt).toBe(1);
+
+    await homes.setActionPolicy(serverId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'ui', 'allowed');
+    await screen.pressByTestIdAsync(stop);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(stop)).toBeNull());
+    expect(stopAttempt).toBe(2);
   } finally { await screen.unmount(); }
 });
 

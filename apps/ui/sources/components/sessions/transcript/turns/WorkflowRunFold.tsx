@@ -413,9 +413,16 @@ function StopReviewingAction(props: Readonly<{
   });
   if (controls.cancelRequested) return null;
   return (
-    <RoundButton testID={props.testID} size="small" display="inverted" title={t('workflows.transcriptCard.stopReviewing')}
-      loading={controls.pendingControl === 'cancel'} disabled={controls.pendingControl !== null}
-      onPress={() => void controls.submitControl('cancel')} />
+    <>
+      <RoundButton testID={props.testID} size="small" display="inverted" title={t('workflows.transcriptCard.stopReviewing')}
+        loading={controls.pendingControl === 'cancel'} disabled={controls.pendingControl !== null}
+        onPress={() => void controls.submitControl('cancel')} />
+      {controls.controlError ? <SurfaceStateCard
+        testID={`${props.testID}-control-error`} size="line" kind="error"
+        accessibilitySemantics={controls.controlError.accessibilitySemantics}
+        title={controls.controlError.title} reason={controls.controlError.message}
+      /> : null}
+    </>
   );
 }
 

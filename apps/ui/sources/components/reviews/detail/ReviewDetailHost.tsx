@@ -1315,7 +1315,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {scope && newRound.approval.approvalPending && newRound.approval.approvalId ? <ActionApprovalPendingNotice
         testID="review-detail:new-round-approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
-        {peopleApprovalNotice}</>}
+        {peopleApprovalNotice}
+        {stopTargetKey && runningWorkflowRunId
+          ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
+            // Only the first round is surely its requester's own, so only there does an unknown Workflow run mean there is none.
+            ownRun={round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
+            round={record && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
+          : stopTargetKey && stoppableDirectRun && binding
+            ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
+            : stopTargetKey && roundAbandoned && binding && record && round
+              ? <ReviewRoundClose key={stopTargetKey} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
+                scope={binding.scope} onAction={setStopAction} />
+              : null}</>}
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
@@ -1380,17 +1391,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
-    {stopTargetKey && runningWorkflowRunId
-      ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
-        // Only the first round is surely its requester's own, so only there does an unknown Workflow run mean there is none.
-        ownRun={round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
-        round={record && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
-      : stopTargetKey && stoppableDirectRun && binding
-        ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
-        : stopTargetKey && roundAbandoned && binding && record && round
-          ? <ReviewRoundClose key={stopTargetKey} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
-            scope={binding.scope} onAction={setStopAction} />
-          : null}
     {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
         lifetime={binding} onSteps={setReviewerSteps} /> : null}
@@ -1694,7 +1694,11 @@ function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifet
       testID: 'review-detail:stop', loading: pending === 'cancel', disabled: pending !== null,
       onPress: () => { void submit('cancel'); } } : null);
   }, [onAction, pending, stoppable, submit]);
-  return null;
+  return controls.controlError ? <SurfaceStateCard
+    testID="review-detail:stop-control-error" size="line" kind="error"
+    accessibilitySemantics={controls.controlError.accessibilitySemantics}
+    title={controls.controlError.title} reason={controls.controlError.message}
+  /> : null;
 }
 
 function ReviewExecutionRunStop(props: Readonly<{
