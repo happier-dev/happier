@@ -3185,7 +3185,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
     this.inputRefusalWaiters.add(onRefused);
     try {
-      const priorRefusal = this.readRefusedInputCode(runId, localInputId).then(
+      const priorRefusal = this.readRefusedInputCode(runId, localInputId).then<ExecutionRunInputTurnWaitResult, ExecutionRunInputTurnWaitResult>(
         code => code ? { refusedCode: code } : refused,
         () => {
           const current = readLocalTurn();

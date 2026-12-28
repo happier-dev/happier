@@ -37,6 +37,11 @@ export async function fetchForkChildSessionOrThrow(params: Readonly<{
     throw lastError instanceof Error ? lastError : new Error(`Failed to load forked child session ${params.sessionId}`);
 }
 
+/** A bare boolean says only that a stop was asked for, not that the child is gone. */
+function readStopResult(result: Awaited<ReturnType<ForkStopSession>>): StopSessionResult | undefined {
+    return typeof result === 'boolean' ? undefined : result;
+}
+
 export async function cleanupForkChildBestEffort(
     params: Readonly<{
         credentials: StoredCredentials;
@@ -49,13 +54,13 @@ export async function cleanupForkChildBestEffort(
     // express it, and a later Session-wide fallback could select a replacement.
     if (params.expectedTrackedRunner) {
         try {
-            return await params.fallbackStopSession(params.sessionId, {
+            return readStopResult(await params.fallbackStopSession(params.sessionId, {
                 expectedTrackedRunner: params.expectedTrackedRunner,
-            });
+            }));
         } catch {
             // Preserve the initiating refusal even if exact retirement fails.
+            return undefined;
         }
-        return;
     }
     const rawSession = await fetchSessionByIdCompat({
         reason: 'manual-recovery',
@@ -91,9 +96,10 @@ export async function cleanupForkChildBestEffort(
         }
     }
     try {
-        return await params.fallbackStopSession(params.sessionId);
+        return readStopResult(await params.fallbackStopSession(params.sessionId));
     } catch {
         // Best-effort only: the important part is surfacing the original fork failure.
+        return undefined;
     }
 }
 
