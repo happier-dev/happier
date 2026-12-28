@@ -264,6 +264,22 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       { tag: 'ConnectedServices.openNpmProfiles' });
   };
 
+  const gateways = index.gatewaySectionVisible ? (
+    <ConnectedServicesGatewaysGroup
+      gateways={index.gateways ?? []}
+      loading={index.gatewaysLoading}
+      unavailable={gatewaysUnavailable}
+      onOpen={(gateway) => navigate(gateway.detailRoute as never)}
+      onAdd={addGateway ? () => {
+        // Opening the shared draft is read-only; Create owns approval and persistence.
+        fireAndForget(addGateway().then((route) => {
+          if (route) navigate(route as never);
+        }), { tag: 'ConnectedServices.addGateway' });
+      } : undefined}
+    />
+  ) : null;
+  const secrets = <CredentialsSecretsGroup onOpen={(href) => navigate(href as never)} />;
+
   if (firstRun) {
     // First run (P0): no rail, the promise and the set-up blocks; nothing to add says why.
     const canAdd = projectionLoading || indexModel.connectable.some((service) => service.section === 'agents');
@@ -281,9 +297,11 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
             <ConnectedServicesEmptyState navigate={navigate} />
           </View>
         ) : null}
+        {compact ? gateways : null}
         {compact ? <ItemGroup title={t('connectedServicesSettings.codeAndToolsTitle')} surface="none">
           <ConnectedServicesNpmProfilesEntry onPress={openNpmProfiles} />
         </ItemGroup> : null}
+        {compact ? secrets : null}
       </ItemList>
     );
   }
@@ -318,25 +336,10 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
         {banner}
       </>}
       connectMore={connectMore}
-      // One presentation (crHome A): the overview lists gateways like every other section, beside the rail's.
-      // D19: the place stays whenever gateways are on, saying why when they cannot be read.
-      gateways={index.gatewaySectionVisible ? (
-        <ConnectedServicesGatewaysGroup
-          gateways={index.gateways ?? []}
-          loading={index.gatewaysLoading}
-          unavailable={gatewaysUnavailable}
-          onOpen={(gateway) => navigate(gateway.detailRoute as never)}
-          onAdd={addGateway ? () => {
-            // Opening the shared draft is read-only; Create owns approval and persistence.
-            fireAndForget(addGateway().then((route) => {
-              if (route) navigate(route as never);
-            }), { tag: 'ConnectedServices.addGateway' });
-          } : undefined}
-        />
-      ) : null}
+      gateways={gateways}
       // Composer gauge preferences live once, with the other usage-limit settings; Credentials leads there.
       composer={<CredentialsComposerGaugesGroup onOpen={() => navigate('/(app)/settings/session/provider-limits' as never)} />}
-      secrets={<CredentialsSecretsGroup onOpen={(href) => navigate(href as never)} />}
+      secrets={secrets}
       onOpenNpmProfiles={openNpmProfiles}
       renderAddAccount={(section) => (
         <ConnectedServicesAddMenu
