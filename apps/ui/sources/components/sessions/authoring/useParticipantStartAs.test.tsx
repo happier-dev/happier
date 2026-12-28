@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -70,6 +71,71 @@ afterEach(async () => {
     storage.getState().clearProfileScope();
     storage.setState(previousState, true);
     publishAppliedActiveServerSnapshot(previousSnapshot, previousAvailable);
+});
+
+it('shows each preferred Agent’s saved permission in both Start as details', async () => {
+    const { renderScreen } = await import('@/dev/testkit');
+    const { renderSelectionListAccessory } = await import('@/components/ui/selectionList');
+    const { NewSessionStartAsContent } = await import('@/components/sessions/new/startAs/NewSessionStartAsContent');
+    const { HappierMetadata } = await import('@happier-dev/plugin-ui/presentation');
+    const { getPermissionModeLabel } = await import('@/sync/domains/permissions/permissionModeOptions');
+    const { useHomeAiLaunchProfiles } = await import('@/sync/store/useAiLaunchProfiles');
+    const { projectAiLaunchProfileForLegacyUi } = await import('@/sync/domains/profiles/aiLaunchProfileCollection');
+    const { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
+    const claudeKey = buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude });
+    const cases = [
+        { id: 'readonly-preset', name: 'Claude inspection', target: claudeKey, expected: 'read-only' },
+        { id: 'fullaccess-preset', name: 'Codex implementation', target: codexKey, expected: 'yolo' },
+    ] as const;
+    const records = cases.map(({ id, name, target }) => ({ revision: 1, record: ProfileRecordV1Schema.parse({
+        v: 1, id, enabled: true, definition: { kind: 'inline', profile: {
+            v: SESSION_PRESET_BODY_VERSION, id, name, preferredAgentTargetKey: target, createdAt: 1, updatedAt: 1,
+            extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: { [claudeKey]: 'read-only', [codexKey]: 'yolo' },
+        } }, promptStack: [], secretBindings: {},
+    }) }));
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    applyProfileCatalogSnapshot(lifetime.scope, {
+        status: 'ready', source: 'destination', authority: 'active', records, diagnostics: [], referenceGuardRevision: 1,
+        control: null, controlRevision: 'absent',
+    }, true);
+    onTestFinished(resetProfileCatalogSnapshotsForTests);
+    function SessionStartAs() {
+        const customProfiles = useHomeAiLaunchProfiles(lifetime.scope).map(projectAiLaunchProfileForLegacyUi);
+        return <NewSessionStartAsContent maxHeight={640} presentation="sheet" requestClose={() => {}}
+            serverId={lifetime.scope.serverId} profilesListProps={{
+                customProfiles, favoriteProfileIds: [], onFavoriteProfileIdsChange: () => {},
+                selectedProfileId: null, machineId: 'review-machine',
+            }} />;
+    }
+    const session = await renderScreen(<SessionStartAs />);
+    const placement = { executionTarget: { serverId: lifetime.scope.serverId, machineId: 'review-machine' },
+        directory: { kind: 'path', path: '/project' } } as const;
+    const participant = await renderHook(() => {
+        const sources = useParticipantStartAsSources(lifetime, placement.executionTarget.machineId);
+        return useParticipantStartAsSections({ sources, kinds: ['preset'], placement }, '', [], () => {})[0]?.section;
+    });
+    const metadata = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+        screen.root.findAllByType(HappierMetadata).flatMap(node => node.props.entries ?? []);
+    const expected = cases.map(({ expected }) => getPermissionModeLabel(expected));
+    const permissionLabel = t('newSession.startAs.permission');
+    const sessionPermissions: unknown[] = [];
+    const participantPermissions: unknown[] = [];
+    for (const { id } of cases) {
+        await session.pressByTestIdAsync(`start-as-row:preset:${id}:details`);
+        sessionPermissions.push(metadata(session).find(entry => entry.label === permissionLabel)?.value);
+        await session.pressByTestIdAsync('start-as-details.back');
+        const section = participant.getCurrent();
+        if (section?.kind !== 'static') throw new Error('Expected the participant Preset list');
+        const option = section.options.find(row => row.id === `preset:${id}`);
+        if (!option || !('detailContent' in option) || !option.detailContent) throw new Error('Expected Preset details');
+        const details = await renderScreen(<>{renderSelectionListAccessory(option.detailContent)}</>);
+        participantPermissions.push(metadata(details).find(entry => entry.label === permissionLabel)?.value);
+        await details.unmount();
+    }
+    expect({ session: sessionPermissions, participant: participantPermissions })
+        .toEqual({ session: expected, participant: expected });
+    await participant.unmount();
+    await session.unmount();
 });
 
 it('names a Preset without its own Agent by the Agent and model its start takes: the ones used last, an own default model first', async () => {

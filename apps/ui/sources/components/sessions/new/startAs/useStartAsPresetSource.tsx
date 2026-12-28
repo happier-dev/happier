@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
@@ -77,18 +79,21 @@ export function useStartAsPresetSource(
       const isDefault = profile.id === defaultPresetId;
       const reason = describeUnavailable?.(profile) ?? null;
       const tag = isDefault ? t('newSession.startAs.default') : describeTeam?.(profile);
+      const target = getProfileDefaultBackendTarget(profile);
+      const targetPermission = target ? profile.defaultPermissionModeByTargetKey?.[buildBackendTargetKeyV2(target)] : undefined;
+      const permission = targetPermission ?? profile.defaultPermissionMode;
       const sets: StartAsFact[] = [
         {
           id: 'agent',
           label: t('newSession.startAs.agent'),
           value: describeProfileFacts(profile),
         },
-        ...(profile.defaultPermissionMode
+        ...(permission
           ? [
               {
                 id: 'permission',
                 label: t('newSession.startAs.permission'),
-                value: getPermissionModeLabel(profile.defaultPermissionMode),
+                value: getPermissionModeLabel(permission),
               },
             ]
           : []),
