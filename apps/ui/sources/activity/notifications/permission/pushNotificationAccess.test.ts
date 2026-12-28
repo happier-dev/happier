@@ -95,11 +95,11 @@ describe('requestPushPermission', () => {
         });
     });
 
-    it('reports runtime_timeout instead of stalling on the OS prompt', async () => {
+    it('reports runtime_timeout when the module cannot load before prompting', async () => {
         vi.useFakeTimers();
         try {
             const settled = requestPushPermission({
-                loadModule: moduleWith({ requestPermissionsAsync: () => new Promise(() => {}) }),
+                loadModule: () => new Promise(() => {}),
                 timeoutMs: 4_000,
             });
             await vi.advanceTimersByTimeAsync(4_000);

@@ -132,7 +132,8 @@ export async function runPushNotificationPermissionPriming(
     clearDeclinedPushPermissionPriming();
 
     const requested = await requestPushPermission();
-    const granted = requested.ok && requested.permission.granted;
+    if (!requested.ok) return { decision: 'skip_runtime_unavailable', granted: false };
+    const { granted } = requested.permission;
     if (granted) {
         await opts.onGranted?.();
     }

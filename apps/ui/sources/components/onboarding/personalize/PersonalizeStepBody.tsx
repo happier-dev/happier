@@ -437,7 +437,7 @@ function useDeviceNotificationPermission(): DeviceNotificationPermission {
                 throw new Error(result.error);
             }
             const outcome = NotificationConfigurationActionOutputSchemas['notifications.push.permission.request'].parse(result.result);
-            setNativeStatus(outcome.granted ? 'granted' : 'notGranted');
+            setNativeStatus(outcome.decision === 'skip_runtime_unavailable' ? 'error' : outcome.granted ? 'granted' : 'notGranted');
         } catch (error) {
             if (execution.isCurrent()) Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
         }
