@@ -11,7 +11,7 @@ import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { detectCliSnapshotOnDaemonPath } from '@/capabilities/snapshots/cliSnapshot';
-import { requireAgentCliLaunchSpec } from './requireAgentCliLaunchSpec';
+import { requireAgentCliLaunchSpec, resolveAgentCliLaunchSpecForSession } from './requireAgentCliLaunchSpec';
 
 const tempDirs = new Set<string>();
 const envScope = createEnvKeyScope(['PATH']);
@@ -70,6 +70,14 @@ describe('requireAgentCliLaunchSpec external Agent metadata', () => {
     await publishAgents([agent]);
     expect(() => requireAgentCliLaunchSpec(agent.id, { processEnv: { PATH: '' } }))
       .toThrow(`Missing agent CLI runtime metadata for '${agent.id}'`);
+  });
+
+  it('lets a Session of an Agent without its own CLI start without one', async () => {
+    const agent = externalAgent();
+    await publishAgents([agent]);
+    await expect(resolveAgentCliLaunchSpecForSession(agent.id, {
+      options: { directory: process.cwd() }, processEnv: { PATH: '' },
+    })).resolves.toBeNull();
   });
 
   it('detects an external Agent added after the catalog was primed and follows its replacement', async () => {

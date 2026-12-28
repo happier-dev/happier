@@ -28,6 +28,7 @@ import { buildPluginProjectionV2 } from '@/plugins/projection/registry/projectio
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { projectAgentCliAuthCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { writeKimiFixture } from '@/plugins/runtime/exec/system/tools/kimiReadiness.testkit';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveForegroundProfileSavedSecretEnvironment } from '@/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
@@ -386,8 +387,8 @@ describe('daemon Agent preconditions', () => {
   it('counts a name of the Agent\'s sign-in as picked when a Saved Secret fills it, not when a plain variable does', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.kimi'] } });
     onTestFinished(async () => await fixture.dispose());
-    const cli = writeExecutableShimSync({ dir: fixture.happyHomeDir, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
-      contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+    const cli = await writeKimiFixture({ dir: fixture.happyHomeDir, acpMode: 'current', surface: 'supported', version: '1.0.0',
+      invocationLog: join(fixture.happyHomeDir, 'kimi-probes.jsonl') });
     const readUnset = async (savedSecretEnvironmentNames: readonly string[]) => {
       const resolved = await resolveSpawnChildEnvironment({
         happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'kimi',

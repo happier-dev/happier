@@ -1,16 +1,20 @@
-import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { readAgentCliOverrideForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { access, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import type {
   ExecSystemToolServiceV1,
   SystemToolLaunchGrantV1,
   SystemToolResolveRequestV1,
 } from '@/plugins/runtime/exec/privateContract';
+import { collectAgentCliSystemCandidatesForRuntime } from '@happier-dev/cli-common/agents/runtimeResolution';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import {
+  buildAgentCliLaunchSpecFromResolution,
   resolveAgentCliLaunchSpecForRuntime,
   type AgentCliLaunchSpec,
   type BoundAgentCliLaunchSpec,
@@ -21,7 +25,7 @@ import { readMissingChosenAgentProgramMessage } from '@/packagedRuntime/managedT
 
 import type { PluginExecSystemToolDefinition } from './definitions';
 import { createSystemToolDiagnostic } from './diagnostics';
-import { issueAdmittedPluginExecSystemToolGrant } from './resolveGrant';
+import { issueAdmittedPluginExecSystemToolGrant, resolveReadySystemToolLaunch } from './resolveGrant';
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from './memberAgentCliLaunch';
 export { createMemberAgentCliLaunchContext, readMemberAgentCliLaunchContext, resolveMemberRunnableAgentCliLaunch,
     type MemberAgentCliLaunchContext } from './memberAgentCliLaunch';
@@ -164,6 +168,54 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
     });
 }
 
+/** Selects a new launch through the Agent's declared tool when it requires readiness. */
+export async function resolveDeclaredAgentCliLaunch(params: Readonly<{
+    runtimeSpec: AgentCliRuntimeDescriptor;
+    definition?: PluginExecSystemToolDefinition;
+    processEnv?: NodeJS.ProcessEnv;
+    preferredPath?: string;
+    cwd?: string;
+    signal?: AbortSignal;
+}>): Promise<AgentCliLaunchSpec | null> {
+    const baseEnv = params.processEnv ?? sessionProcessEnvironment();
+    const processEnv = params.preferredPath ? {
+        ...baseEnv, [resolveAgentCliOverrideEnvKey(params.runtimeSpec.id)]: params.preferredPath,
+    } : baseEnv;
+    const cwd = params.cwd ?? sessionWorkingDirectory();
+    const launch = resolveAgentCliLaunchSpecForRuntime(params.runtimeSpec, { processEnv, cwd });
+    const definition = params.definition;
+    if (!definition?.readiness) return launch;
+
+    const explicit = Boolean(readAgentCliOverrideForRuntime(params.runtimeSpec, processEnv));
+    // Missing chosen programs use the existing Agent program diagnostics.
+    if (explicit && !launch) return null;
+    const selected = await resolveReadySystemToolLaunch({
+        definition: { ...definition, readiness: definition.readiness },
+        request: { toolId: definition.toolId, purpose: 'agent-cli-launch', cwd, signal: params.signal,
+            ...(explicit && launch ? { preferredPath: launch.resolvedPath } : {}) },
+        processEnv,
+        firstCandidate: launch?.resolvedPath,
+        fallbackCandidates: explicit ? undefined : collectAgentCliSystemCandidatesForRuntime(
+            params.runtimeSpec, processEnv, { cwd, currentExecPath: process.execPath },
+        ),
+        async resolveRunnableLaunch(candidate) {
+            if (candidate === launch?.resolvedPath) return launch;
+            try {
+                if (!(await stat(candidate)).isFile()) return null;
+                await access(candidate, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+            } catch {
+                return null;
+            }
+            return buildAgentCliLaunchSpecFromResolution({ command: candidate, source: 'system' }, { processEnv, cwd });
+        },
+    });
+    if (selected) return selected.launch;
+    throw new PluginError({
+        code: 'plugin_exec_system_tool_unavailable',
+        message: definition.readiness.unidentifiedGuidance,
+    });
+}
+
 /**
  * Binds one explicitly declared system tool to the canonical Agent CLI
  * resolver without exposing the host-resolved path through the public SDK.
@@ -185,13 +237,10 @@ export function createAgentCliSystemToolService(params: Readonly<{
         resolveLaunch: (request) => params.memberLaunch ? resolveMemberRunnableAgentCliLaunch({
             agentId: params.agentId, runtimeSpec: params.runtimeSpec, processEnv: params.processEnv,
             memberLaunch: { ...params.memberLaunch, signal: request.signal ?? params.memberLaunch.signal },
-        }) : resolveAgentCliLaunchSpecForRuntime(
-            params.runtimeSpec,
-            { processEnv: request.preferredPath ? {
-                ...params.processEnv,
-                [resolveAgentCliOverrideEnvKey(params.runtimeSpec.id)]: request.preferredPath,
-            } : params.processEnv },
-        ),
+        }) : resolveDeclaredAgentCliLaunch({
+            runtimeSpec: params.runtimeSpec, definition: params.definition, processEnv: params.processEnv,
+            preferredPath: request.preferredPath, cwd: params.definition.readiness ? request.cwd : undefined, signal: request.signal,
+        }),
         // A separated member of this computer never uses the program its owner chose.
         describeMissing: () => params.memberLaunch ? null : readMissingChosenAgentProgramMessage(params.runtimeSpec, params.processEnv),
         delegate: params.delegate,

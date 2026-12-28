@@ -1482,6 +1482,7 @@ export async function executeSpawnSessionRequest(
                 // The daemon cannot establish presence in that member's private HOME.
                 if (!admittedAgentCliLaunch && catalogAgentId && !preparedAgentIsolationIdentity.memberIdentity) {
                     const executable = await validateSpawnAgentCliLaunch({
+                        signal: params.signal,
                         agentId: catalogAgentId, options: optionsWithProviderIsolation,
                         happyHomeDir: configuration.happyHomeDir,
                         processEnv: params.processEnv ?? process.env,
@@ -2048,6 +2049,7 @@ export async function executeSpawnSessionRequest(
                 signal: params.signal,
             });
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
+                signal: params.signal,
                 admittedAgentCliLaunch: cloudAgentCliAdmission ?? (memberAgentCliLaunch ? undefined : admittedAgentCliLaunch),
                 providerToolPrerequisitesAdmitted: daemonProviderLaunch.providerToolPrerequisitesAdmitted,
                 memberAgentCliLaunch,

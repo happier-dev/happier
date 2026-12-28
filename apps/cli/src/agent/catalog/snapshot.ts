@@ -39,7 +39,7 @@ export function readCurrentContributionRegistry(pluginId?: string): ResolvedCont
  */
 export function readAgentCatalogSnapshot(selection?: Readonly<{ agentId: string } | { pluginId: string }>): Pick<
   ResolvedContributionRegistry,
-  'agentDefinitionsById' | 'catalogEntriesById' | 'executionRunProfiles' | 'pluginEnablementById'
+  'agentDefinitionsById' | 'catalogEntriesById' | 'executionRunProfiles' | 'pluginEnablementById' | 'systemToolsById'
 > {
   const pluginId = selection && ('pluginId' in selection ? selection.pluginId
     : isBundledAgentId(selection.agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[selection.agentId].pluginId : undefined);

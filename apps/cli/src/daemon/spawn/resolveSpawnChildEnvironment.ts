@@ -144,6 +144,7 @@ export type AdmittedSpawnAgentCliLaunch = Readonly<{ ok: true; launchSpec?: Agen
 /** Select the executable in the admitted launch scope. */
 export async function validateSpawnAgentCliLaunch(input: Readonly<{
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
+  signal?: AbortSignal;
   agentId: string;
   options: SpawnSessionOptions;
   processEnv: NodeJS.ProcessEnv;
@@ -189,11 +190,16 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
       processEnv: resolutionOptions.processEnv, memberLaunch: input.memberAgentCliLaunch,
     }) : await resolveAgentCliLaunchSpecForSession(input.agentId, {
       ...resolutionOptions, options: input.options, savedSecretOperationContext: input.savedSecretOperationContext,
-      suppliedDefinition: input.suppliedDefinition,
+      suppliedDefinition: input.suppliedDefinition, signal: input.signal,
     });
   } catch (error) {
-    if (!isPluginError(error) || error.code !== 'agent_cli_not_runnable') throw error;
-    const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure(error.code);
+    if (!isPluginError(error)) throw error;
+    const { code } = error;
+    if (code !== 'agent_cli_not_runnable' && code !== 'plugin_exec_system_tool_legacy'
+      && code !== 'plugin_exec_system_tool_unidentified' && code !== 'plugin_exec_system_tool_unavailable') throw error;
+    const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure(
+      code, code === 'agent_cli_not_runnable' ? undefined : projectPluginFailureMessage(error.message),
+    );
     return { ok: false, errorCode, errorMessage, errorDetail };
   }
   if (launchSpec !== null) return { ok: true, launchSpec };
@@ -298,6 +304,7 @@ function chainCleanupCallbacks(
 export async function resolveSpawnChildEnvironment(params: {
   agentIsolation?: HostAgentIsolationLaunchContext;
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
+  signal?: AbortSignal;
   admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
@@ -356,6 +363,7 @@ export async function resolveSpawnChildEnvironment(params: {
 async function resolveSpawnChildEnvironmentImpl(params: {
   agentIsolation?: HostAgentIsolationLaunchContext;
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
+  signal?: AbortSignal;
   admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
@@ -671,7 +679,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
 
   function validateAgentCliLaunch(agentId: string, processEnv: NodeJS.ProcessEnv) {
     return validateSpawnAgentCliLaunch({ agentId, processEnv, options: params.options,
-      memberAgentCliLaunch: params.memberAgentCliLaunch,
+      memberAgentCliLaunch: params.memberAgentCliLaunch, signal: params.signal,
       pluginRuntimeRegistry: params.pluginRuntimeRegistry,
       savedSecretOperationContext: params.savedSecretOperationContext });
   }

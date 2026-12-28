@@ -55,6 +55,12 @@ import { configuration } from '@/configuration';
 import { ApiClient } from '@/api/api';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { LEGACY_CAPABILITIES, writeKimiFixture } from '@/plugins/runtime/exec/system/tools/kimiReadiness.testkit';
+import { createDeclaredAgentCliSystemToolService } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
+import { DefaultTransport } from '@/agent/transport/DefaultTransport';
+import { probeAcpAgentCapabilities } from '@/capabilities/probes/acpProbe';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { createDeferred } from '@/testkit/async/deferred';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -486,7 +492,7 @@ beforeAll(async () => {
   runtime = await createAuthoredAdmittedPluginRuntimeFixture({
     happyHomeDir: configuration.happyHomeDir,
     controller: pluginReloadController,
-    runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.provider.openrouter', 'happier.scm.backend.git', observerId] },
+    runtimeOptions: { pluginIds: ['happier.agent.custom-acp', 'happier.agent.claude', 'happier.agent.codex', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.agent.kimi', 'happier.provider.openrouter', 'happier.scm.backend.git', observerId] },
     plugins: [{
       manifest: createPluginManifestV2Fixture({
         id: observerId, version: '1.0.0', displayName: 'Session Start Observer', entrypoints: { daemon: './daemon.mjs' },
@@ -510,6 +516,7 @@ beforeAll(async () => {
     { pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' },
     { pluginId: 'happier.agent.codex', family: 'agents', localId: 'codex' },
     { pluginId: 'happier.agent.opencode', family: 'agents', localId: 'opencode' },
+    { pluginId: 'happier.agent.kimi', family: 'agents', localId: 'kimi' },
     { pluginId: 'happier.scm.backend.git', family: 'scmBackends', localId: 'git' },
   ]);
   api = await ApiClient.create(storage.credentials);
@@ -920,6 +927,102 @@ function recordSessionBirths() {
 function readSessionBirths(marker: string): Promise<unknown[]> {
   return readFile(marker, 'utf8').then(jsonl => jsonl.trim().split('\n').map(line => JSON.parse(line)));
 }
+
+describe.skipIf(process.platform === 'win32')('Kimi Session CLI selection at daemon start', () => {
+  it.each([
+    { mode: 'mixed' },
+    { mode: 'explicit legacy', code: 'plugin_exec_system_tool_legacy',
+      guidance: 'Install the current Kimi Code CLI, then run `kimi migrate` manually' },
+    { mode: 'legacy', code: 'plugin_exec_system_tool_legacy',
+      guidance: 'Install the current Kimi Code CLI, then run `kimi migrate` manually' },
+    { mode: 'unidentified', code: 'plugin_exec_system_tool_unidentified',
+      guidance: 'Install the current Kimi Code CLI and retry.' },
+  ] as const)('handles a $mode Kimi installation', async scenario => {
+    installPlainLaunchHomeBoundary();
+    const first = join(storage.home, 'first');
+    const later = join(storage.home, 'later');
+    await Promise.all([mkdir(first), mkdir(later)]);
+    const invocationLog = join(first, 'kimi-probes.jsonl');
+    const currentLog = join(later, 'kimi-probes.jsonl');
+    const firstCandidate = await writeKimiFixture({ dir: first, acpMode: scenario.mode === 'unidentified' ? 'exit' : 'legacy',
+      surface: 'unsupported', version: '1.49.0', capabilities: LEGACY_CAPABILITIES, invocationLog });
+    const current = scenario.mode === 'mixed' || scenario.mode === 'explicit legacy'
+      ? await writeKimiFixture({ dir: later, acpMode: 'current',
+      surface: 'supported', version: '0.1.1', invocationLog: currentLog }) : undefined;
+    const input = {
+      ...params('alpha', async () => true),
+      deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile }),
+    };
+    input.processEnv = { ...input.processEnv, HOME: storage.home, USERPROFILE: storage.home, PATH: [first, later].join(delimiter),
+      [resolveAgentCliOverrideEnvKey('kimi')]: scenario.mode === 'explicit legacy' ? firstCandidate : undefined };
+    const admitted = vi.fn(async () => scenario.mode === 'mixed');
+    const registered = Promise.withResolvers<void>();
+    let runner: ChildProcess | undefined;
+    storage.runnerWrapperPid = process.pid;
+    storage.runnerSpawn = () => {
+      runner = new ChildProcess();
+      return runner;
+    };
+    const sessionHost = createDaemonSessionHost({ processEnv: input.processEnv, directory: storage.home, logDebug: () => {} });
+    const request = executeSpawnSessionRequest({
+      ...input, sessionHost, onTrackedSessionRegistered: registered.resolve,
+      options: { ...input.options, spawnNonce: `kimi-${scenario.mode}`, terminal: { mode: 'plain' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.kimi', localId: 'kimi' } },
+        beforeSessionRunnerLaunch: admitted },
+    });
+    try {
+      if (scenario.mode !== 'mixed') {
+        await expect(request).resolves.toMatchObject({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+          errorMessage: expect.stringContaining(scenario.guidance), errorDetail: { kind: 'launch_error', code: scenario.code } });
+        if (scenario.mode === 'explicit legacy') {
+          await expect(readFile(currentLog, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+        expect(admitted).not.toHaveBeenCalled();
+        expect(input.trackedSessionsByKey.size).toBe(0);
+        return;
+      }
+      await Promise.race([registered.promise, request.then(result => {
+        throw new Error(`Start settled before Kimi runner registration: ${JSON.stringify(result)}`);
+      })]);
+      const [tracked] = input.trackedSessionsByKey.values();
+      const sessionId = 'cplaincommand00000000001';
+      const report = createOnHappySessionWebhook({ trackedSessionsByKey: input.trackedSessionsByKey,
+        spawnAwaiterByKey: input.spawnAwaiterByKey, deviceLocalSecretStorage: input.deviceLocalSecretStorage,
+        readCredentialsFn: async () => null });
+      await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
+        undefined, undefined, tracked.trackingKey);
+      await expect(request).resolves.toMatchObject({ type: 'success', sessionId });
+      const binding = tracked.runnerAgentInvocationContext?.agentCliLaunch;
+      expect(binding?.spec.resolvedPath).toBe(current);
+      const agent = runtime.registry.contributes.agentDefinitionsById.get('kimi');
+      const systemTools = createDeclaredAgentCliSystemToolService({
+        agentId: 'kimi', localAgentId: 'kimi', binding: agent?.catalogEntry?.agentCliSystemTool,
+        agentCliLaunch: binding, runtimeSpec: agent?.runtimeSpec,
+        definitions: projectPluginSystemToolContributions(
+          (runtime.registry.contributes.systemTools ?? []).filter(tool => tool.pluginId === agent?.pluginId)
+            .map(tool => tool.definition),
+        ),
+        processEnv: { ...input.processEnv, PATH: first },
+        delegate: { async resolve() { throw new Error('Expected the Agent CLI binding to handle ACP'); } },
+      });
+      const grant = await systemTools.resolve({ toolId: agent!.catalogEntry!.agentCliSystemTool!.toolId, purpose: 'acp' });
+      const probe = await probeAcpAgentCapabilities({
+        command: grant.launch.executablePath, args: [...grant.launch.args, 'acp'],
+        cwd: storage.home, env: input.processEnv, transport: new DefaultTransport('Kimi'),
+      });
+      expect(probe).toMatchObject({ ok: true, agentCapabilities: { sessionCapabilities: { fork: {} } } });
+      const commands = (data: string) => data.trim().split('\n').map(line => JSON.parse(line)).sort();
+      expect(commands(await readFile(invocationLog, 'utf8'))).toEqual([['acp'], ['migrate', '--help']]);
+      expect(commands(await readFile(currentLog, 'utf8'))).toEqual([['acp'], ['acp'], ['migrate', '--help']]);
+    } finally {
+      runner?.emit('exit', 0, null);
+      await closeFixtureSessionHosts();
+      storage.runnerSpawn = null;
+      storage.runnerWrapperPid = 0;
+      storage.runnerCommand = '';
+    }
+  }, 30_000);
+});
 
 describe('Custom ACP fresh daemon launch composition', () => {
   it.each([

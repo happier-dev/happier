@@ -200,6 +200,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         resolvePrerequisites: async (providerBindingContext) => {
             const providerPrerequisites = await resolveSpawnChildEnvironment({
                 admittedAgentCliLaunch: input.admittedAgentCliLaunch,
+                signal: input.signal,
                 agentIsolation: input.agentIsolation,
                 happyHomeDir: configuration.happyHomeDir,
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
