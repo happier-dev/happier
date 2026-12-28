@@ -1611,6 +1611,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         ['uses the refreshed vault choice to link Saved Secrets', 'link'],
         ['uses the refreshed vault choice to move Saved Secrets', 'move'],
         ['an approved link leaves a replacement Saved Secret editor open', 'replace'],
+        ['does not link a replacement when the manually checked sole Vault item vanishes', 'removedItem'],
     ] as const)('%s', async (_title, operation) => {
         const surface = operation === 'move' ? 'move' : 'link';
         const account = await openAccount('plain', { ask: true });
@@ -1628,6 +1629,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         } });
         if (!vaultSocket) throw new Error('Expected Socket boundary');
         let refresh: ReturnType<typeof createDeferred<unknown>> | undefined;
+        let itemIds = operation === 'removedItem' ? ['first'] : ['first', 'second'];
         vaultRpc = async (event, raw) => {
             if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
             const { params } = raw as { params: { operation: 'list'; source: { account: string; vaultsOnly?: true } } | { operation: 'store' } };
@@ -1639,7 +1641,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             if (params.source.vaultsOnly) {
                 return { ok: true, result: { ok: true, vaults: [{ id: 'private', name: vaultAccount }], fields: [] } };
             }
-            return { ok: true, result: { ok: true, fields: ['first', 'second'].map(id => ({
+            return { ok: true, result: { ok: true, fields: itemIds.map(id => ({
                 account: vaultAccount, reference: `op://private/${id}/password`, vault: { id: 'private', name: vaultAccount },
                 item: { id, title: `${vaultAccount} ${id}` }, field: { id: 'password', title: 'Password', kind: 'password' },
             })) } };
@@ -1698,6 +1700,37 @@ describe('Saved Secret operations through their real Account and Action owners',
             await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-vault-only`)).toBeTruthy());
             await screen.pressByTestIdAsync('saved-secret-create-vault-mode:existing');
             await vi.waitFor(() => expect(screen.findByTestId(firstItem)).toBeTruthy());
+        }
+        if (operation === 'removedItem') {
+            try {
+                const allItems = `${prefix}-items-all`;
+                const secondItem = `${prefix}-items-item:second`;
+                await screen.pressByTestIdAsync(allItems);
+                expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(false);
+                expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+                await screen.pressByTestIdAsync(firstItem);
+                expect(screen.findByTestId(firstItem)?.props.accessibilityState.checked).toBe(true);
+                expect(screen.findByTestId(allItems)?.props.accessibilityState.checked).toBe(true);
+                expect(screen.findByTestId(submit)?.props.disabled).toBe(false);
+
+                itemIds = ['second'];
+                const { invokeTestInstanceHandler } = await import('@/dev/testkit/render/renderScreen');
+                await act(async () => {
+                    invokeTestInstanceHandler(screen.findByTestId(`${prefix}-account`), 'onSubmitEditing');
+                });
+                await vi.waitFor(() => {
+                    expect(screen.findByTestId(firstItem)).toBeNull();
+                    expect(screen.findByTestId(secondItem)).toBeTruthy();
+                });
+                expect(screen.findByTestId(secondItem)?.props.accessibilityState.checked).toBe(false);
+                expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+                expect(account.resources.size).toBe(0);
+                expect(account.writes).toEqual([]);
+            } finally {
+                await screen.unmount();
+                await hook.unmount();
+            }
+            return;
         }
         if (surface === 'link') {
             await screen.pressByTestIdAsync(firstItem);

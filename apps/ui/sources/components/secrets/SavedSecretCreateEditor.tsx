@@ -121,7 +121,11 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         ? JSON.stringify([props.scope.serverId, props.scope.accountId, linkedSource.key, target.account, target.machineId, target.vaultId])
         : null;
     const [chosenItems, setChosenItems] = React.useState<Readonly<{ key: string; selection: SavedSecretVaultItemSelection }> | null>(null);
-    const itemSelection = chosenItems && chosenItems.key === selectionKey ? chosenItems.selection : 'all';
+    const itemSelection = React.useMemo<SavedSecretVaultItemSelection>(() => {
+        if (!chosenItems || chosenItems.key !== selectionKey || chosenItems.selection === 'all') return 'all';
+        const selected = chosenItems.selection;
+        return new Set(vaultChoice.items.map(item => item.id).filter(id => selected.has(id)));
+    }, [chosenItems, selectionKey, vaultChoice.items]);
     const chosenItemCount = itemSelection === 'all' ? vaultChoice.items.length : itemSelection.size;
     const pickedField = vaultMode === 'field' && vaultChoice.state.status === 'ready'
         ? vaultChoice.fields.find(field => field.reference === linkReference) ?? null : null;

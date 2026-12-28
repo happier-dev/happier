@@ -459,7 +459,7 @@ export function SavedSecretVaultItemsField(
     );
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    props.onChange(next.size === items.length ? 'all' : next);
+    props.onChange(next);
   };
   return (
     <FieldItem label={t('secretsSettings.vaultItemsTitle')}>
