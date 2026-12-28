@@ -3088,7 +3088,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: token(), encryption: null },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
     expect(result).toMatchObject({ ok: false, errorCode: scopedControllerMismatch === 'wrong-home' ? 'server_target_mismatch'
-      : scopedControllerMismatch === 'parent' || scopedControllerMismatch === 'account-owned' ? 'controller_retired' : 'admission_unavailable' });
+      : scopedControllerMismatch === 'parent' ? 'controller_retired'
+        : scopedControllerMismatch === 'account-owned' ? 'controller_unavailable' : 'admission_unavailable' });
     expect(events).not.toContain('dispatch');
     if (scopedControllerMismatch === 'resource') expect(events).toEqual(['managed-read', 'home-authorized']);
   });
@@ -3638,9 +3639,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   // The same journey against a real Home and daemon: machines.restrictedAppStart.
   it('asks the Home for nothing that would carry the sign-in to a Machine that runs the requester\'s Sessions without it', async () => {
     const sessionId = 'existing-session';
-    const dispatch = async (actionId: ActionId, input: unknown, sessionsWithoutSignIn: boolean) => {
+    const dispatch = async (actionId: ActionId, input: unknown, sessionsWithoutSignIn: boolean,
+      accessClass: 'full' | 'restricted' = 'full') => {
       const events: string[] = [];
-      const target = await home('plain', events, { originalOwnAction: actionId, sessionsWithoutSignIn });
+      const target = await home('plain', events, { originalOwnAction: actionId, sessionsWithoutSignIn, machineAccessClass: accessClass });
       const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1', input,
         target: { kind: 'machine', machineId: 'alice-machine' },
         credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
@@ -3657,7 +3659,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ['session.message.send', { sessionId, message: 'hello', reply: 'wait', timeoutSeconds: 30 }],
       ['session.history.get', { sessionId }], ['session.goal.set', goal],
       ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }], ['session.fork', { sessionId }],
-      ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }], ['session.delete', { sessionId }],
+      ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }],
       ['review.start', { ...reviewInput, sessionId }],
       ['execution.run.start', { ...detachedRunInput, sessionId }],
     ] as const satisfies readonly (readonly [ActionId, unknown])[]) {
@@ -3666,6 +3668,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
       expect(events, actionId).toEqual([]);
     }
+    // A person can delete their own Session with full access. A restricted Machine receives no sign-in.
+    const fullDelete = await dispatch('session.delete', { sessionId }, true);
+    expect(fullDelete.result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+    expect(fullDelete.events).toEqual(['home-authorized', 'dispatch']);
+    const restrictedDelete = await dispatch('session.delete', { sessionId }, true, 'restricted');
+    expect(restrictedDelete.result).toMatchObject({ ok: false, effectAttempted: false,
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    expect(restrictedDelete.events).toEqual([]);
     // Work on the Machine itself, detached Review/Run starts, reading their own kept Runs, and the same Session Action on any other Machine, still go.
     expect((await dispatch('execution.run.list', { sessionId }, true)).events).toEqual(['home-authorized', 'dispatch']);
     expect((await dispatch('review.start', { ...reviewInput, target: { kind: 'detached' } }, true)).events).toEqual(['home-authorized', 'dispatch']);
@@ -4486,7 +4496,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const result = await dispatchOriginalAccountAction({ actionId: 'settings.list', input: {}, requestId: 'request-1',
       target: { kind: 'machine', machineId: 'alice-machine' }, credentials: { token: token(), encryption: null },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId });
-    expect(result).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'account_storage_currentness_unavailable' });
     expect(events).toEqual([]);
     expect(target.readReceived()).toBeUndefined();
   });
