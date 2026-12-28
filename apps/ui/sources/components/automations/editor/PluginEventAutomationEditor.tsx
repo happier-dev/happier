@@ -237,6 +237,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
         machineId: string;
     }> | null>(null);
     const currentObservation = props.value?.observationTransport ?? currentSeed?.observation ?? null;
+    const followsSelectedWatcher = currentObservation?.kind !== 'durablePush';
     const [catalogRefresh, setCatalogRefresh] = React.useState(0);
     const setup = props.savedSourceSetup ?? props.newSourceSetup;
     const chooseWatcher = props.savedSourceSetup?.chooseWatcher === true;
@@ -254,7 +255,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
         observation: currentObservation,
         authoringMachineId,
         resolvedEndpointMachineId: placement,
-        selectedWatcherMachineId: currentObservation === null || chooseWatcher ? placement : null,
+        selectedWatcherMachineId: followsSelectedWatcher ? placement : null,
     });
     const setupMachineName = useServerScopedMachineLabel(props.serverId, setup ? machineId : null);
     const projection = useDaemonMergedProjectionInputs({
@@ -280,9 +281,8 @@ export function PluginEventAutomationEditor(props: Readonly<{
         defaultWatcherMachineId: authoringMachineId,
     });
     React.useEffect(() => {
-        // A new Event reads the authoring Machine's catalog and follows the selected watcher's Machine
-        // (the composer pre-selects one there). Saved endpoint placement still belongs to the existing endpoint reader.
-        const selectedMachineId = currentObservation === null || (chooseWatcher && currentObservation.kind !== 'durablePush')
+        // Pull and socket use the selected watcher. Push placement comes from the endpoint owner.
+        const selectedMachineId = followsSelectedWatcher
             ? model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null
             : model.seededObservationMachineId;
         setEndpointPlacement((current) => {
@@ -292,7 +292,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
             }
             return { seed: currentSeed, lifetime: accountLifetime, machineId: selectedMachineId };
         });
-    }, [accountLifetime, currentSeed, currentObservation, model.seededObservationMachineId, model.selectedWatcherOrigin, chooseWatcher]);
+    }, [accountLifetime, currentSeed, followsSelectedWatcher, model.seededObservationMachineId, model.selectedWatcherOrigin]);
     const nativeSetupStarted = React.useRef<string | null>(null);
     const nativeWatcherId = model.selectedWatcherOrigin
         ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null;

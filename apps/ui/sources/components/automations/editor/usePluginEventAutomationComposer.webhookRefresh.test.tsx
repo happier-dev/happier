@@ -13,12 +13,17 @@ import {
 import {
     PluginAccountAvailabilityIntentReadResponseV1Schema,
     PluginMachineMaterializationV1Schema} from '@happier-dev/protocol/plugins/availability/v1';
+import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import {
     PluginWebhookEndpointIdV1Schema} from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import {
     getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+
+import type { ActionInputFormModalProps } from '@/components/plugins/actions/ActionInputFormModal';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -26,8 +31,9 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -73,16 +79,20 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
     return { machineRpcWithServerScope: async (request: Readonly<{ method: string; machineId: string }>) => {
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
-            return { ok: true, inputSchema: (setupEvent ?? eligibleEvent()).setupAction.inputSchema };
+            return { ok: true, inputSchema: (watcherEvents.get(request.machineId) ?? setupEvent ?? eligibleEvent()).setupAction.inputSchema };
         }
         if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             return { ok: false, code: 'method_not_found' };
         }
         editorProjectionReads.push(request.machineId);
+        const watcherEvent = watcherEvents.get(request.machineId);
+        if (watcherEvent) return { protocolVersion: 1, projection: setupProjection(watcherEvent), automationEligibleEvents: [watcherEvent] };
         return { protocolVersion: 1, projection: setupEvent ? setupProjection(setupEvent) : PluginProjectionV2Schema.parse({ v: 2, generation: 0 }),
             automationEligibleEvents: [setupEvent ?? eligibleEvent()] };
     } };
 });
+
+const watcherEvents = new Map<string, DaemonContributionRegistryProjectionAutomationEligibleEventV1>();
 
 function endpointReads() {
     return harness.requestsFor(endpointReadPath);
@@ -227,6 +237,7 @@ function setupProjection(event: DaemonContributionRegistryProjectionAutomationEl
             id: PLUGIN_ID, displayName: 'GitHub', version: '1.0.0', enabled: true,
             source: { kind: 'path', locator: '/sources/github' },
             occurrenceId: event.event.occurrenceId, sourceCustody: event.event.sourceCustody,
+            executionOrigin: event.observationBinding?.executionOrigin,
         } },
         actionsById: { [event.setupAction.id]: {
             id: event.setupAction.identity.localId, pluginId: PLUGIN_ID,
@@ -234,6 +245,7 @@ function setupProjection(event: DaemonContributionRegistryProjectionAutomationEl
             scopes: ['settings'], surfaces: ['plugin'], execution: { target: 'daemon' },
             placementBindings: [], priority: 0, dangerLevel: 'safe', available: true,
             inputHints: event.setupAction.inputHints,
+            executionOrigin: event.observationBinding?.executionOrigin,
         } },
     });
 }
@@ -293,10 +305,9 @@ function endpointReadResult(readiness: 'providerConfirmationRequired' | 'ready' 
     };
 }
 
-async function configureSeededComposer(event = eligibleEvent()) {
+async function configureSeededComposer(event = eligibleEvent(), seed = editSeed(event)) {
     harness.answer(serverId, endpointReadPath, { body: endpointReadResult() });
     const inputs = projectionInputs(event);
-    const seed = editSeed(event);
     const hook = await renderHook(
         (machineId: string) => usePluginEventAutomationComposer({
             machineId,
@@ -425,6 +436,29 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(hook.getCurrent()).toMatchObject({ observationTransport: 'durablePush', homeApp: { selected: true } });
         await act(async () => hook.getCurrent().setObservationTransport('durablePush'));
         expect(hook.getCurrent()).toMatchObject({ observationTransport: 'durablePush', homeApp: { selected: false } });
+    });
+
+    it.each(['delivery', 'event', 'watcher'] as const)('keeps a configured draft when reselecting its %s', async (choice) => {
+        const event = eligibleEvent();
+        const hook = await configureSeededComposer(event, { ...editSeed(event),
+            filter: { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'retained' }] },
+        });
+        const before = hook.getCurrent();
+        expect(before.createDraft).not.toBeNull();
+        await act(async () => {
+            if (choice === 'delivery') before.setObservationTransport(before.observationTransport);
+            if (choice === 'event') before.selectEvent(before.selectedEvent!);
+            if (choice === 'watcher') expect(before.selectWatcher(before.watcherCandidates[0]!)).toBe(true);
+        });
+
+        expect(hook.getCurrent().sourceStatus).toBe('configured');
+        expect(hook.getCurrent().createDraft).toEqual(before.createDraft);
+        expect(hook.getCurrent().filterClauses).toEqual(before.filterClauses);
+        expect(hook.getCurrent().webhookEndpoint).toBe(before.webhookEndpoint);
+
+        await act(async () => hook.getCurrent().setObservationTransport('checkpointedPull'));
+        expect(hook.getCurrent().createDraft).toBeNull();
+        expect(hook.getCurrent().webhookEndpoint).toBeNull();
     });
 
     it('keeps the completed source and disclosed webhook when reconfiguration is cancelled', async () => {
@@ -826,13 +860,15 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
 
     beforeEach(async () => {
         editorProjectionReads.length = 0;
+        watcherEvents.clear();
         setupEvent = null;
         await harness.reset();
         await loadSyncSingletonForTests();
         restoreActionLoader = await installRealActionExecutorModuleLoader();
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
         serverId = await harness.addHome({
             name: 'Webhook composer', serverUrl: SERVER_URL,
-            serverIdentityId: SERVER_IDENTITY_ID, accountId: 'account-a',
+            serverIdentityId: SERVER_IDENTITY_ID, accountId: 'account-a', credentials,
         });
         harness.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: WATCHER_MACHINE_ID, accountId: 'account-a' })] });
         // Authentication starts the real Availability queue. Answer its initial
@@ -847,7 +883,14 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 intentReads: [{ pluginId: PLUGIN_ID, response: availabilityResponse }] },
         });
         connection = await restoreServerAccountForTest({ serverUrl: SERVER_URL, serverIdentityId: SERVER_IDENTITY_ID,
-            accountId: 'account-a', request: harness.request, configureSocket: configureConnectedServerSocketBoundary });
+            accountId: 'account-a', credentials, configureSocket: configureConnectedServerSocketBoundary,
+            request: async (url, init) => {
+                const response = await harness.request(url, init);
+                return response.status === 404
+                    ? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response
+                    : response;
+            },
+        });
         const { storage } = await import('@/sync/domains/state/storage');
         const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
         const scope = { serverId: connection.serverId, accountId: 'account-a' };
@@ -1200,6 +1243,139 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(endpointReads()).toHaveLength(0);
     });
 
+    it.each([true, false])('opens the selected Machine catalog for an ordinary saved Event (compatible=%s)', async (compatible) => {
+        const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+        const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const { sync } = await import('@/sync/sync');
+        const secondMachineId = 'watcher-machine-b';
+        const secondMaterialization = { ...stableMaterialization, machineId: secondMachineId, materializationId: 'github-materialization-b' };
+        const materializations = [stableMaterialization, secondMaterialization];
+        harness.answer(serverId, '/v1/machines', { body: materializations.map(({ machineId }) =>
+            createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' })) });
+        for (const { machineId } of materializations) {
+            harness.answer(serverId, `GET /v1/machines/${machineId}`, {
+                body: { machine: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }) },
+            });
+        }
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 2,
+            intentReads: [{ pluginId: PLUGIN_ID, response: availabilityResponse }],
+            materializations,
+            snapshots: materializations.map(materialization => ({ serverIdentityId: SERVER_IDENTITY_ID,
+                machineId: materialization.machineId, materializations: [materialization] })),
+        } });
+        const bindingFor = ({ machineId, materializationId, pluginId }: typeof stableMaterialization) => {
+            const materializationRef = { machineId, materializationId, pluginId };
+            return { executionOrigin: { serverIdentityId: SERVER_IDENTITY_ID, materializationRef }, materializationRef };
+        };
+        const fixture = eligibleEvent();
+        const eventA = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...fixture, observationBinding: bindingFor(stableMaterialization),
+            setupAction: { ...fixture.setupAction,
+                inputSchema: { type: 'object', properties: { repositoryId: { type: 'string' } },
+                    required: ['repositoryId'], additionalProperties: false },
+                inputHints: { fields: [{ path: 'repositoryId', title: 'Repository', widget: 'text', required: true }] },
+            },
+        });
+        const eventB = {
+            ...eventA,
+            observationBinding: bindingFor(secondMaterialization),
+            event: { ...eventA.event, occurrenceId: 'github-generation-b', automation: { ...eventA.event.automation,
+                source: { ...eventA.event.automation.source, sourceContractVersion: compatible ? 3 : 4 } } },
+            setupAction: { ...eventA.setupAction, occurrenceId: 'github-generation-b' },
+        };
+        watcherEvents.set(WATCHER_MACHINE_ID, eventA);
+        watcherEvents.set(secondMachineId, eventB);
+        const seed: PluginEventAutomationEditSeed = {
+            ...editSeed(eventA), observation: { kind: 'checkpointedPull',
+                watcherMaterializationRef: endpointReadResult().targetMaterialization },
+            filter: { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'retained' }] },
+        };
+        const movedSource = { ...seed.source, sourceConfig: { repositoryId: '84' }, displayLabel: 'acme/moved' };
+        const destinations: string[] = [];
+        await answerExternalActionAccountForHome(harness, serverId, {
+            machineId: secondMachineId, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+            execute: (input, { target }) => {
+                expect(ActionInvokeInputSchema.parse(input)).toMatchObject({
+                    action: eventB.setupAction.identity, expectedContributorOccurrenceId: 'github-generation-b',
+                    input: { repositoryId: '42' },
+                });
+                destinations.push(target.machineId);
+                return movedSource;
+            },
+        });
+        await sync.refreshMachines({ serverId });
+        const completed: Array<AutomationPluginEventDefinitionTrigger & { enabled: boolean }> = [];
+        const hook = await renderHook(() => null, { wrapper: ({ children }) => <>{children}
+            <PluginEventAutomationEditor automationId={seed.automationId} clientId="event-row"
+                value={null} seed={seed} authoringMachineId={WATCHER_MACHINE_ID} serverId={serverId}
+                onComplete={value => completed.push({ ...value, enabled: seed.enabled })} onCancel={() => {}} />
+        </> });
+        const model = () => hook.tree.root.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
+        await waitForHomeGovernance(() => expect({
+            reads: editorProjectionReads, catalog: model().eventCatalogStatus,
+            event: model().selectedEvent?.event.occurrenceId, setup: model().sourceStatus, failure: model().sourceFailure,
+        }).toEqual({ reads: expect.arrayContaining([WATCHER_MACHINE_ID]), catalog: 'ready',
+            event: eventA.event.occurrenceId, setup: 'configured', failure: null }));
+        expect(model().createDraft).not.toBeNull();
+        const candidate = model().watcherCandidates.find(value =>
+            getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(value)).machineId === secondMachineId);
+        expect(candidate).toBeDefined();
+        await act(async () => expect(model().selectWatcher(candidate!)).toBe(true));
+        await flushHookEffects({ cycles: 8 });
+        expect(editorProjectionReads).toContain(secondMachineId);
+        await waitForHomeGovernance(() => {
+            expect(model().selectedEvent?.event.occurrenceId ?? null).toBe(compatible ? 'github-generation-b' : null);
+            expect(model().createDraft).toBeNull();
+        });
+        expect(model().filterClauses[0]?.valueText).toBe('retained');
+        expect(model().sourceStatus).toBe(compatible ? 'idle' : 'unavailable');
+        if (!compatible) {
+            await act(async () => model().configureSource());
+            expect(destinations).toEqual([]);
+            return;
+        }
+
+        const { Modal } = await import('@/modal');
+        const submitForm = createDeferred<ActionInputFormModalProps['form']>();
+        vi.mocked(Modal.show).mockImplementationOnce(config => {
+            submitForm.resolve((config.props as Pick<ActionInputFormModalProps, 'form'>).form);
+            return 'watcher-b-setup';
+        });
+        await act(async () => model().configureSource());
+        await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalledWith(
+            expect.objectContaining({ props: expect.objectContaining({ form: expect.any(Object) }) }),
+        ));
+        const form = await submitForm.promise;
+        const firstSetupRequest = harness.requests.length;
+        await act(async () => expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } }));
+        await waitForHomeGovernance(() => expect(model().sourceStatus).not.toBe('settingUp'));
+        expect({ status: model().sourceStatus, failure: model().sourceFailure, destinations },
+            JSON.stringify(harness.requests.slice(firstSetupRequest).map(({ method, path }) => [method, path]))).toEqual({
+            status: 'configured', failure: null, destinations: [secondMachineId],
+        });
+        const { completePluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
+        await act(async () => completePluginEventAutomationEditor(model(), hook.tree.root.findByType(InlinePluginEventEditor).props.onComplete));
+        expect(completed).toHaveLength(1);
+        expect(completed[0]).toMatchObject({ observationTransport: {
+            kind: 'checkpointedPull', watcherMaterializationRef: bindingFor(secondMaterialization).materializationRef,
+        }, sourceConfig: movedSource.sourceConfig, filter: seed.filter });
+
+        await hook.unmount();
+        const reopened = await renderHook(() => null, { wrapper: ({ children }) => <>{children}
+            <PluginEventAutomationEditor automationId={seed.automationId} clientId="event-row"
+                value={completed[0]!} seed={seed} authoringMachineId={WATCHER_MACHINE_ID} serverId={serverId}
+                onComplete={() => {}} onCancel={() => {}} />
+        </> });
+        const reopenedModel = () => reopened.tree.root.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
+        await waitForHomeGovernance(() => expect(reopenedModel()).toMatchObject({
+            sourceStatus: 'configured', selectedEvent: { event: { occurrenceId: 'github-generation-b' } },
+            createDraft: { draft: { source: { sourceConfig: movedSource.sourceConfig } } },
+        }));
+        expect(destinations).toEqual([secondMachineId]);
+    });
+
     it('loads the real editor catalog only after its pending Event watcher is explicitly selected', async () => {
         const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const event = eligibleEvent();
@@ -1327,6 +1503,33 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 identity: { pluginId: PLUGIN_ID, localId: 'repository-picker-hosted' },
             },
         });
+    });
+
+    it('discloses and rechecks an endpoint read after restoring its saved filter', async () => {
+        const read = createDeferred<void>();
+        harness.answer(serverId, endpointReadPath, { body: endpointReadResult(), respondAfter: read.promise });
+        const event = eligibleEvent();
+        const inputs = projectionInputs(event);
+        const seed: PluginEventAutomationEditSeed = {
+            ...editSeed(event),
+            observation: { ...editSeed(event).observation,
+                endpointMaterializationRef: endpointReadResult().targetMaterialization } as PluginEventAutomationEditSeed['observation'],
+            filter: { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'original' }] },
+        };
+        const hook = await renderHook(() => usePluginEventAutomationComposer({
+            machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready', projectionInputs: inputs, initialEditSeed: seed,
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().createDraft).not.toBeNull());
+        expect(hook.getCurrent().webhookEndpoint).toBeNull();
+        await act(async () => hook.getCurrent().setFilterClauseValueText('persisted-0', 'edited'));
+        expect(hook.getCurrent().createDraft?.draft.filter?.all[0]).toMatchObject({ value: 'edited' });
+
+        await act(async () => read.resolve());
+        await waitForHomeGovernance(() => expect(hook.getCurrent().webhookEndpoint?.publicUrl).toBe(endpointReadResult().publicUrl));
+        harness.answer(serverId, endpointReadPath, { body: endpointReadResult('ready') });
+        await act(async () => hook.getCurrent().refreshWebhookEndpoint?.());
+        await waitForHomeGovernance(() => expect(hook.getCurrent().webhookEndpoint?.readiness).toBe('ready'));
+        expect(hook.getCurrent().createDraft?.draft.filter?.all[0]).toMatchObject({ value: 'edited' });
     });
 
     it('does not let stale A clear B or admit a duplicate current reread', async () => {
