@@ -330,7 +330,7 @@
   "plugins.triage.publication.canceled.description": "Nulla è stato inviato a {forge}.",
   "plugins.triage.publication.rejected": "Nulla è stato pubblicato perché la revisione non supera più i controlli preliminari",
   "plugins.triage.publication.rejected.anchor": "{forge} non può collocare in sicurezza uno di questi commenti",
-  "plugins.triage.publication.rejected.changed": "Nulla è stato pubblicato perché il pull request è cambiato",
+  "plugins.triage.publication.rejected.changed": "Questo tentativo è stato saltato perché il pull request è cambiato",
   "plugins.triage.publication.result.published": "Revisione pubblicata",
   "plugins.triage.publication.result.partial": "Revisione parzialmente pubblicata",
   "plugins.triage.publication.result.unknown": "Esito della pubblicazione sconosciuto",

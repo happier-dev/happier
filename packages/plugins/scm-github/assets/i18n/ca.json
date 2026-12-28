@@ -1231,7 +1231,7 @@
   "plugins.triage.publication.canceled.description": "No s’ha enviat res al {forge}.",
   "plugins.triage.publication.rejected": "No s’ha publicat res perquè la revisió ja no passa les comprovacions prèvies",
   "plugins.triage.publication.rejected.anchor": "El {forge} no pot col·locar amb seguretat un d’aquests comentaris",
-  "plugins.triage.publication.rejected.changed": "No s’ha publicat res perquè la pull request ha canviat",
+  "plugins.triage.publication.rejected.changed": "S’ha omès aquest intent perquè la pull request ha canviat",
   "plugins.triage.publication.result.published": "Revisió publicada",
   "plugins.triage.publication.result.partial": "Revisió parcialment publicada",
   "plugins.triage.publication.result.unknown": "Resultat de la publicació desconegut",

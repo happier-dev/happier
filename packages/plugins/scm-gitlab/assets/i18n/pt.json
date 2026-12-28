@@ -400,7 +400,7 @@
   "plugins.triage.publication.canceled.description": "Nada foi enviado ao {forge}.",
   "plugins.triage.publication.rejected": "Nada foi publicado porque a revisão já não passa nas verificações prévias",
   "plugins.triage.publication.rejected.anchor": "O {forge} não consegue colocar um destes comentários em segurança",
-  "plugins.triage.publication.rejected.changed": "Nada foi publicado porque o pull request mudou",
+  "plugins.triage.publication.rejected.changed": "Esta tentativa foi ignorada porque o pull request mudou",
   "plugins.triage.publication.result.published": "Revisão publicada",
   "plugins.triage.publication.result.partial": "Revisão parcialmente publicada",
   "plugins.triage.publication.result.unknown": "Resultado da publicação desconhecido",

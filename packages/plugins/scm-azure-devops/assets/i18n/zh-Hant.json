@@ -330,7 +330,7 @@
   "plugins.triage.publication.canceled.description": "未傳送任何內容至 {forge}。",
   "plugins.triage.publication.rejected": "未發布任何內容，因為該審查不再通過其預先檢查",
   "plugins.triage.publication.rejected.anchor": "{forge} 無法安全地放置其中一則留言",
-  "plugins.triage.publication.rejected.changed": "未發布任何內容，因為拉取請求已變更",
+  "plugins.triage.publication.rejected.changed": "拉取請求已變更，本次發布已略過",
   "plugins.triage.publication.result.published": "審查已發布",
   "plugins.triage.publication.result.partial": "審查已部分發布",
   "plugins.triage.publication.result.unknown": "發布結果未知",

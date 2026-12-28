@@ -330,7 +330,7 @@
   "plugins.triage.publication.canceled.description": "{forge} には何も送信されていません。",
   "plugins.triage.publication.rejected": "レビューが事前チェックを通らなくなったため、何も公開されませんでした",
   "plugins.triage.publication.rejected.anchor": "{forge} はこれらのコメントの 1 つを安全に配置できません",
-  "plugins.triage.publication.rejected.changed": "プルリクエストが変更されたため、何も公開されませんでした",
+  "plugins.triage.publication.rejected.changed": "プルリクエストが変更されたため、今回は公開を見送りました",
   "plugins.triage.publication.result.published": "レビューを公開しました",
   "plugins.triage.publication.result.partial": "レビューは一部だけ公開されました",
   "plugins.triage.publication.result.unknown": "公開結果は不明です",

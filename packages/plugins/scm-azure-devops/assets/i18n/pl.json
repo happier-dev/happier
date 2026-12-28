@@ -330,7 +330,7 @@
   "plugins.triage.publication.canceled.description": "Nic nie wysłano do {forge}.",
   "plugins.triage.publication.rejected": "Nic nie opublikowano, ponieważ przegląd nie przeszedł już kontroli wstępnej",
   "plugins.triage.publication.rejected.anchor": "{forge} nie może bezpiecznie umieścić jednego z tych komentarzy",
-  "plugins.triage.publication.rejected.changed": "Nic nie opublikowano, ponieważ pull request się zmienił",
+  "plugins.triage.publication.rejected.changed": "Tę próbę pominięto, ponieważ pull request się zmienił",
   "plugins.triage.publication.result.published": "Przegląd opublikowany",
   "plugins.triage.publication.result.partial": "Przegląd częściowo opublikowany",
   "plugins.triage.publication.result.unknown": "Wynik publikacji nieznany",

@@ -400,7 +400,7 @@
   "plugins.triage.publication.canceled.description": "В {forge} ничего не отправлено.",
   "plugins.triage.publication.rejected": "Ничего не опубликовано: ревью больше не проходит предварительные проверки",
   "plugins.triage.publication.rejected.anchor": "{forge} не может безопасно разместить один из этих комментариев",
-  "plugins.triage.publication.rejected.changed": "Ничего не опубликовано: pull request изменился",
+  "plugins.triage.publication.rejected.changed": "Эта попытка пропущена, так как pull request изменился",
   "plugins.triage.publication.result.published": "Ревью опубликовано",
   "plugins.triage.publication.result.partial": "Ревью опубликовано частично",
   "plugins.triage.publication.result.unknown": "Результат публикации неизвестен",

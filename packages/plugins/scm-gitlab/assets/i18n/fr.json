@@ -400,7 +400,7 @@
   "plugins.triage.publication.canceled.description": "Rien n’a été envoyé à {forge}.",
   "plugins.triage.publication.rejected": "Rien n’a été publié car la revue ne passe plus ses contrôles préalables",
   "plugins.triage.publication.rejected.anchor": "{forge} ne peut pas placer l’un de ces commentaires sans risque",
-  "plugins.triage.publication.rejected.changed": "Rien n’a été publié car la pull request a changé",
+  "plugins.triage.publication.rejected.changed": "Cette tentative a été ignorée car la pull request a changé",
   "plugins.triage.publication.result.published": "Revue publiée",
   "plugins.triage.publication.result.partial": "Revue partiellement publiée",
   "plugins.triage.publication.result.unknown": "Résultat de publication inconnu",

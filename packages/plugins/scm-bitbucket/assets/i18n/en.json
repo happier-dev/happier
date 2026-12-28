@@ -291,7 +291,7 @@
   "plugins.triage.publication.canceled.description": "Nothing was sent to {forge}.",
   "plugins.triage.publication.rejected": "Nothing was published because the review no longer passed its preflight checks",
   "plugins.triage.publication.rejected.anchor": "{forge} cannot place one of these comments safely",
-  "plugins.triage.publication.rejected.changed": "Nothing was published because the pull request changed",
+  "plugins.triage.publication.rejected.changed": "This attempt was skipped because the pull request changed",
   "plugins.triage.publication.result.published": "Review published",
   "plugins.triage.publication.result.partial": "Review partially published",
   "plugins.triage.publication.result.unknown": "Publication outcome unknown",

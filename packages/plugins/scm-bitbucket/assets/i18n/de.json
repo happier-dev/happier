@@ -291,7 +291,7 @@
   "plugins.triage.publication.canceled.description": "Es wurde nichts an {forge} gesendet.",
   "plugins.triage.publication.rejected": "Es wurde nichts veröffentlicht, weil das Review die Vorabprüfungen nicht mehr bestanden hat",
   "plugins.triage.publication.rejected.anchor": "{forge} kann einen dieser Kommentare nicht sicher platzieren",
-  "plugins.triage.publication.rejected.changed": "Es wurde nichts veröffentlicht, weil sich der Pull Request geändert hat",
+  "plugins.triage.publication.rejected.changed": "Dieser Versuch wurde übersprungen, weil sich der Pull Request geändert hat",
   "plugins.triage.publication.result.published": "Review veröffentlicht",
   "plugins.triage.publication.result.partial": "Review teilweise veröffentlicht",
   "plugins.triage.publication.result.unknown": "Veröffentlichungsergebnis unbekannt",
