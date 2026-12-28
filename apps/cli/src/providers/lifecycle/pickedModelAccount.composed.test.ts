@@ -8,6 +8,10 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataInactiveModel
   V2SessionRecordSchema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY, parseSessionConnectedServicesBindingsJson } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
@@ -38,12 +42,15 @@ const savedAccount = (accountId: string): ConnectedServiceBindingsV2 => ({ v: 2,
 describe('one model on two accounts of the same service', () => {
   it('asks the vendor with the picked account, picked while running or while stopped, and after a later cold start', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'picked-model-account-' }, async ({ homeDir }) => {
-      const vendorSaw: string[] = [];
+      const vendorSaw: { authorization: string; model: string; effort?: string }[] = [];
       let readAuthorization: (capability: unknown) => Promise<string> = async () => 'none';
       // The vendor. It is told who pays by the header the account gateway would send it.
       const vendor = createServer(async (request, response) => {
-        request.resume();
-        vendorSaw.push(await readAuthorization(request.headers['x-fixture-capability']));
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        vendorSaw.push({ authorization: await readAuthorization(request.headers['x-fixture-capability']),
+          model: body.model, effort: body.reasoning?.effort });
         response.writeHead(200).end('answered');
       });
       vendor.listen(0, '127.0.0.1');
@@ -52,7 +59,7 @@ describe('one model on two accounts of the same service', () => {
       if (!address || typeof address === 'string') throw new Error('Expected TCP vendor');
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
         physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1', useSavedAccountToken: true,
-        upstreamUrl: `http://127.0.0.1:${address.port}/responses`, connectedAccountModels: [{ id: 'example', name: 'Example' }] });
+        upstreamUrl: `http://127.0.0.1:${address.port}/responses`, connectedAccountModels: [{ id: 'example', name: 'Example' }, { id: 'other', name: 'Other' }] });
       const gateway = fixture.gateway!;
       const credentials = { token: 'owner-token', encryption: null };
       const getAccountEncryptionMode = async () => 'plain' as const;
@@ -108,7 +115,7 @@ describe('one model on two accounts of the same service', () => {
       const accountAuthority = { readCredentials: async () => credentials, connectedAccountsOwner: accounts,
         operationAuthority: gateway.operationAuthority.forPurposeBindingOwner(accounts) };
       const launch = (connectedServices: ConnectedServiceBindingsV2 | null | undefined, restartOn?: string) => prepareProviderLaunch({
-        selection: { v: 2, updatedAt: 7, ref }, backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+        selection: { v: 2, updatedAt: 7, ref: restartOn ? { ...ref, modelId: 'other' } : ref }, backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
         machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, connectedServices: connectedServices ?? null, featureEnabled: true,
         resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,
         managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
@@ -124,9 +131,11 @@ describe('one model on two accounts of the same service', () => {
         const redaction = createProviderRedactionLease({ values: [] });
         try {
           const backendTarget = { kind: 'backend' as const, backendId: fixture.agentId };
+          const modelSelection = { v: 2 as const, updatedAt: 7, ref: prepared.selection };
+          const favourite = restartOn ? { preparedRestartReasoningEffort: 'high' } : {};
           const replacement = await prepareDaemonProviderLaunch({
             options: { directory: homeDir, backendTarget, machineId: fixture.machineId, existingSessionId: sessionId },
-            effectiveBackendTarget: backendTarget, catalogAgentId: fixture.agentId, modelSelection: { v: 2, updatedAt: 7, ref },
+            effectiveBackendTarget: backendTarget, catalogAgentId: fixture.agentId, modelSelection, ...favourite,
             profileEnvironmentVariables: {}, daemonSpawnHooks: null, persistedProviderBinding: null,
             normalizedExistingSessionId: sessionId, processEnv: {}, accountSettingsSnapshot: fixture.snapshot,
             providerRuntimeHomeDir: homeDir, resolveProvidersFeatureEnabled: () => true,
@@ -135,7 +144,7 @@ describe('one model on two accounts of the same service', () => {
             launchResourceScope: resources, preparedManagedPurpose: prepared });
           if (!replacement.ok || !replacement.managedPurpose) throw new Error('Launch unavailable');
           const child = await prepareDaemonSpawnChildEnvironment({ options: replacement.options,
-            effectiveModelSelection: { v: 2, updatedAt: 7, ref }, terminal: undefined, resolvedAgentId: fixture.agentId,
+            effectiveModelSelection: modelSelection, terminal: undefined, resolvedAgentId: fixture.agentId,
             profileEnvironmentVariables: {}, daemonSpawnHooks: null, pluginRuntimeRegistry: fixture.lease.registry, processEnv: {},
             connectedServiceAuth: null, connectedServiceMaterializationIdentity: null, providerBindingAttempt: null,
             managedPurpose: replacement.managedPurpose, providerAgentTargetKey: replacement.agentTargetKey,
@@ -147,11 +156,26 @@ describe('one model on two accounts of the same service', () => {
               happyHomeDir: homeDir, purposeBindings: accounts, accountAuthority,
               resolveManagedPurposeBindingIntentSelection: accounts.resolveBindingIntentSelection },
           });
+          const startup = createSessionMetadata({ flavor: fixture.agentId, machineId: fixture.machineId, directory: homeDir,
+            modelSelectionIntent: modelSelection,
+            launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: { ...child.extraEnvForChild } }) });
+          const previous = createSessionMetadata({ flavor: fixture.agentId, machineId: fixture.machineId, directory: homeDir,
+            modelSelectionIntent: { v: 2, updatedAt: 5, ref },
+            launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) }).metadata;
+          const metadata = mergeSessionMetadataForStartup({ current: { ...previous, sessionConfigOptionOverridesV1: {
+            v: 1, updatedAt: 6, overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { updatedAt: 6, value: 'high' } },
+          } }, next: startup.metadata, nowMs: 8, modelOverride: modelSelection, mode: 'attach' });
+          const open = projectAgentSessionConfigurationFromMetadataSnapshot({ metadata,
+            modelSelection: { ...modelSelection.ref, providerConnectionId: null },
+            providerModelOptions: prepared.model.modelOptions ?? null,
+            model: { value: modelSelection.ref.modelId, updatedAtMs: modelSelection.updatedAt },
+            mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 0 } });
+          const effort = open.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
           const response = await fetch(`${environment.RUN_PROVIDER_URL}/responses`, { method: 'POST', headers: {
             authorization: `Bearer ${environment.RUN_PROVIDER_TOKEN}`, 'content-type': 'application/json' },
-            body: JSON.stringify({ model: 'example', input: 'hello' }) });
+            body: JSON.stringify({ model: open.model.value, reasoning: { effort }, input: 'hello' }) });
           expect(await response.text()).toBe('answered');
-          return { paidBy: vendorSaw.at(-1), saved: parseSessionConnectedServicesBindingsJson(
+          return { paidBy: vendorSaw.at(-1)?.authorization, prompt: vendorSaw.at(-1), saved: parseSessionConnectedServicesBindingsJson(
             child.extraEnvForChild[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null) };
         } finally { await resources.retire(); redaction.close(); }
       };
@@ -168,7 +192,7 @@ describe('one model on two accounts of the same service', () => {
 
         // Picked while running: the restart opens it, and the next cold start finds it saved.
         const restarted = await startAndAsk(savedAccount(usual), picked);
-        expect(restarted.paidBy).toBe(`Bearer ${picked}`);
+        expect(restarted.prompt).toEqual({ authorization: `Bearer ${picked}`, model: 'other', effort: 'high' });
         expect((await startAndAsk(restarted.saved)).paidBy).toBe(`Bearer ${picked}`);
 
         // Picked while stopped.

@@ -8,6 +8,7 @@ import type { SessionModelSelection } from '@happier-dev/protocol/providers/sele
 export type PreparedConnectedAccountModelRestart = Readonly<{
   purpose: PreparedManagedPurposeLaunch;
   modelSelection: SessionModelSelection;
+  reasoningEffort?: string;
   retain(): () => Promise<void>;
 }>;
 

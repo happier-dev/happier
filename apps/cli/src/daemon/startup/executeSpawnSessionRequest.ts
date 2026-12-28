@@ -1208,7 +1208,10 @@ export async function executeSpawnSessionRequest(
             const providerTeamModelRow = poolTeamLaunch?.teamModelRow ?? teamModelRow;
             launchPhase = 'provider_authorization';
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
-                ...(preparedProviderRestart ? { preparedManagedPurpose: preparedProviderRestart.purpose } : {}),
+                ...(preparedProviderRestart ? {
+                    preparedManagedPurpose: preparedProviderRestart.purpose,
+                    preparedRestartReasoningEffort: preparedProviderRestart.reasoningEffort,
+                } : {}),
                 admittedAgentCliLaunch: cloudAgentCliAdmission,
                 agentIsolation: params.agentIsolation,
                 signal: params.signal,
@@ -1347,7 +1350,7 @@ export async function executeSpawnSessionRequest(
                 // materialization. The child-environment owner prepares and
                 // preserves actual provider unset keys later in this launch.
                 launchEnvironment: { values: selectedLaunchEnvironment, unset: [] },
-                configuration: { options: Object.fromEntries(Object.entries(options.sessionConfigOptionOverrides?.overrides ?? {})
+                configuration: { options: Object.fromEntries(Object.entries(daemonProviderLaunch.options.sessionConfigOptionOverrides?.overrides ?? {})
                     .map(([id, option]) => [id, { value: option.value, updatedAtMs: option.updatedAt }])) },
                 needsManagedServer: Boolean(daemonProviderLaunch.attempt ?? daemonProviderLaunch.managedPurpose ?? poolTeamLaunch)
                     || shouldResolveConnectedServiceAuthForSpawn(options)

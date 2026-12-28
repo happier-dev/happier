@@ -7405,7 +7405,7 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy).not.toHaveBeenCalled();
   });
 
-  it.each(['restart onto another account', 'dismiss another account', 'dismiss another account while waiting', 'same account', 'same pool'] as const)(
+  it.each(['restart onto another account', 'dismiss another account', 'same account', 'same pool'] as const)(
     'applies a saved model and effort from the running Session picker on %s',
     async route => {
       const { ExistingSessionModelPicker } = await import('@/components/sessions/modelPicker/ExistingSessionModelPicker');
@@ -7417,17 +7417,23 @@ describe('SessionView (direct sessions)', () => {
       const current = { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId: 'gpt-5.6-sol' };
       const requested = { ...current, modelId: 'gpt-5.5' };
       const refused = route.includes('another account');
+      const savedEffort = refused ? 'high' : 'medium';
       const pool = { kind: 'group' as const, service, groupId: 'pool' };
       const account = { kind: 'account' as const, account: { service, accountId: 'chat2' } };
       const binding = { purpose, target: route === 'same pool' ? pool : account };
       featureEnabledState.providers = true;
       settingsState.current = { ...settingsState.current, favoriteModelSelectionsV1: [{
-        selection: { v: 2, updatedAt: 1, ref: requested }, modelLabel: 'GPT-5.5', reasoningEffort: 'medium',
+        selection: { v: 2, updatedAt: 1, ref: requested }, modelLabel: 'GPT-5.5', reasoningEffort: savedEffort,
         connectedAccountBinding: binding,
       }] };
       storageState.sessions.s1 = {
         ...storageState.sessions.s1, active: true, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
         metadata: { ...metadata, modelSelectionIntentV2: { v: 2, updatedAt: 17, ref: current },
+          sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 17, currentModelId: current.modelId,
+            availableModels: [{ id: current.modelId, name: 'GPT-5.6-sol', modelOptions: [{
+              id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'high',
+              options: [{ value: 'high', name: 'High' }],
+            }] }] },
           connectedServices: { v: 2, bindingsByServiceId: {
             'acme.gateway/accounts': route === 'same account'
               ? { source: 'connected', selection: 'profile', profileId: 'chat2' }
@@ -7503,11 +7509,11 @@ describe('SessionView (direct sessions)', () => {
       await settleDirectSessionView();
       expect(restartAtDaemon.mock.calls.map(([input]) => input)).toEqual([expect.objectContaining({
         sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
-        connectedAccountModel: { modelRef: requested, binding },
+        connectedAccountModel: { modelRef: requested, binding, reasoningEffort: savedEffort },
       })]);
       expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
         sessionId: 's1', machineId: 'machine-1', mode: 'force_current_cli',
-        connectedAccountModel: { modelRef: requested, binding },
+        connectedAccountModel: { modelRef: requested, binding, reasoningEffort: savedEffort },
       }), expect.objectContaining({ surface: 'ui' }));
       expect(readEffortRequests()).toEqual([]);
       await act(async () => {
@@ -7516,30 +7522,6 @@ describe('SessionView (direct sessions)', () => {
       await settleDirectSessionView();
       expect(readEffortRequests()).toEqual([]);
 
-      const cancelWhileWaiting = route === 'dismiss another account while waiting';
-      if (cancelWhileWaiting) {
-        const waitingStatus = await renderScreen(<SessionInstrumentStrip connectionStatus={findAgentInput(screen).props.connectionStatus} />);
-        await waitingStatus.pressByTestIdAsync('agent-input-connection-secondary');
-        await settleDirectSessionView();
-      }
-      const { storage } = await import('@/sync/domains/state/storage');
-      await act(async () => {
-        const session = storage.getState().sessions.s1;
-        storage.getState().applySessions([{ ...session, metadataVersion: session.metadataVersion + 1,
-          metadata: { ...session.metadata!, sessionModelsV1: {
-            v: 1, agentId: 'codex', updatedAt: 20, currentModelId: requested.modelId,
-            availableModels: [{ id: requested.modelId, name: 'GPT-5.5', modelOptions: [{
-              id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'low',
-              options: [{ value: 'medium', name: 'Medium' }],
-            }] }],
-            activeSelectionV1: { v: 2, source: 'runtime_apply', runner: { pid: 123, processStartTimeMs: 2000 },
-              selection: { agentTargetKey, providerConnectionId: null, modelId: requested.modelId },
-              connectedAccountSelection: requested },
-          } },
-        }]);
-      });
-      await settleDirectSessionView();
-      expect(readEffortRequests()).toEqual(cancelWhileWaiting ? [] : [medium]);
       expect(findAgentInput(screen).props.connectionStatus?.providerBindingAction).toBeFalsy();
     });
 

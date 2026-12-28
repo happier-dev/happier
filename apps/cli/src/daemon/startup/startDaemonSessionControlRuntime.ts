@@ -1,3 +1,4 @@
+import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -13125,9 +13126,16 @@ export async function startDaemonSessionControlRuntime(
           return { signaled: false };
         }
         if (prepared.kind !== 'managedPurpose') return { signaled: false };
+        const { reasoningEffort } = connectedAccountModel;
+        if (reasoningEffort !== undefined && !offersModelReasoningEffort(prepared.model.modelOptions, reasoningEffort)) {
+          const code = 'provider_model_config_option_unsupported';
+          providerRefusal = { ok: false, errorCode: code, error: code };
+          return { signaled: false };
+        }
         return await requestSessionRunnerVersionRuntimeRefresh({ ...planned,
           canSignal: async () => !signal?.aborted && (await planned.canSignal?.() ?? true),
-          preparedProviderRestart: { purpose: prepared, modelSelection: { ...selection, ref: prepared.selection }, retain },
+          preparedProviderRestart: { purpose: prepared, modelSelection: { ...selection, ref: prepared.selection },
+            reasoningEffort, retain },
         });
       });
       return providerRefusal ?? result;

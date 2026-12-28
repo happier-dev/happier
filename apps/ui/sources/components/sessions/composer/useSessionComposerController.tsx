@@ -4,7 +4,7 @@ import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableRea
 import { MachineRowMark } from '@/components/sessions/new/components/machineSelection/MachineSelectionRowAccessory';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { buildExistingSessionModeActionInput, buildExistingSessionConfigOptionActionInput, buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
-import { areConnectedAccountSessionModelRefsEqual, isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { readProjectedConnectedAccountRoute } from '@/providers/session/resolveSessionRoutePresentation';
@@ -505,7 +505,6 @@ function hasCanonicalOutboundHandoffForLocalId(sessionId: string, localId: strin
 /** One press of the model picker: `taken` says whether the Session holds that model once its computer has answered. */
 type ModelChoice = Readonly<{ taken: Promise<boolean>; settle: (taken: boolean) => void }> & {
     carried: boolean;
-    checkRestart?: (cancelled?: true) => void;
 };
 
 function createModelChoice(): ModelChoice {
@@ -1119,7 +1118,6 @@ export function useSessionComposerController({
             scopeKey: string;
             sessionId: string;
             model: NonNullable<SessionRunnerRuntimeRefreshActionInputV1['connectedAccountModel']>;
-            effort?: string;
         }>;
         failureCause?: Extract<SessionModelTransitionResultV1, { status: 'reconciliation_required' }>['failureCause'];
         activeSelection?: ProviderBoundModelRef | null;
@@ -1128,14 +1126,8 @@ export function useSessionComposerController({
     const modelChoiceRef = React.useRef<ModelChoice | null>(null);
     const replaceModelChoice = React.useCallback((next: ModelChoice | null) => {
         modelChoiceRef.current?.settle(false);
-        modelChoiceRef.current?.checkRestart?.(true);
         modelChoiceRef.current = next;
     }, []);
-    const restartObservation = React.useRef({ metadata: ownerMetadata, active: session.active });
-    React.useLayoutEffect(() => {
-        restartObservation.current = { metadata: ownerMetadata, active: session.active };
-        modelChoiceRef.current?.checkRestart?.();
-    }, [ownerMetadata, session.active]);
     // A message that waits for that answer: no message can carry the choice, and the old model must not answer it.
     const [modelChoiceHoldsSend, setModelChoiceHoldsSend] = React.useState(false);
     const [modelTransitionFailure, setModelTransitionFailure] = React.useState<Readonly<{
@@ -4476,7 +4468,9 @@ export function useSessionComposerController({
                 )
             ) {
                 const exactRestart = transition.data.status === 'restart_required' && ref && 'source' in ref && binding
-                    ? { scopeKey: sessionAccountScopeKey, sessionId, model: { modelRef: ref, binding }, effort }
+                    ? { scopeKey: sessionAccountScopeKey, sessionId, model: {
+                        modelRef: ref, binding, ...(effort === undefined ? {} : { reasoningEffort: effort }),
+                    } }
                     : undefined;
                 setModelTransitionActionRequired({
                     status: transition.data.status,
@@ -6823,9 +6817,7 @@ export function useSessionComposerController({
                     return false;
                 }
                 const restartingChoice = exactRestartChoice;
-                if (exactRestart && (!restartingChoice || modelChoiceRef.current !== restartingChoice || restartingChoice.checkRestart)) return false;
-                const previousRunner = exactRestart?.effort === undefined ? undefined
-                    : readSessionModelCatalogV1(restartObservation.current.metadata)?.activeSelectionV1?.runner;
+                if (exactRestart && (!restartingChoice || modelChoiceRef.current !== restartingChoice)) return false;
                 const actionResult = await actionExecutor.execute('session.runtime.refresh', {
                     sessionId, machineId: restartMachineId, mode: 'force_current_cli',
                     ...(exactConnectedAccountRestart ? { connectedAccountModel: exactConnectedAccountRestart } : {}),
@@ -6842,39 +6834,10 @@ export function useSessionComposerController({
                         setModelTransitionActionRequired(null);
                         return true;
                     }
-                    if (!restartingChoice || modelChoiceRef.current !== restartingChoice || restartingChoice.checkRestart) return false;
-                    const effort = exactRestart.effort;
-                    // The replacement runner publishes its model and controls after the daemon can acknowledge the restart.
-                    const ready = effort === undefined || await new Promise<boolean>(resolve => {
-                        let sawRunning = false;
-                        const finish = (ready: boolean) => {
-                            callerSignal.removeEventListener('abort', abort);
-                            delete restartingChoice.checkRestart;
-                            resolve(ready);
-                        };
-                        const abort = () => finish(false);
-                        restartingChoice.checkRestart = cancelled => {
-                            const { metadata, active } = restartObservation.current;
-                            if (cancelled || (sawRunning && !active)) return finish(false);
-                            if (!active) return;
-                            sawRunning = true;
-                            const applied = readSessionModelCatalogV1(metadata)?.activeSelectionV1;
-                            if (!applied || !('connectedAccountSelection' in applied)) return;
-                            if (applied.runner.pid === previousRunner?.pid
-                                && applied.runner.processStartTimeMs === previousRunner.processStartTimeMs) return;
-                            if (result.next?.pid != null && applied.runner.pid !== result.next.pid) return;
-                            if (areConnectedAccountSessionModelRefsEqual(applied.connectedAccountSelection, exactRestart.model.modelRef)) {
-                                finish(true);
-                            }
-                        };
-                        callerSignal.addEventListener('abort', abort, { once: true });
-                        restartingChoice.checkRestart();
-                    });
                     if (modelChoiceRef.current !== restartingChoice) return false;
                     replaceModelChoice(null);
                     setModelTransitionActionRequired(null);
-                    return ready && !callerSignal.aborted && (effort === undefined
-                        || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort));
+                    return true;
                 }
                 if (!presentMachineAgentRefusal(result.diagnostics?.errorCode, restartMachineId)) alertComposerRunnerRestartFailure(result);
                 return false;
@@ -6892,7 +6855,6 @@ export function useSessionComposerController({
             openSessionModelPicker,
             presentMachineAgentRefusal,
             presentUnavailableModelTransition,
-            publishAcpConfigOptionOverride,
             replaceModelChoice,
             sessionRouteServerId,
             sessionViewCaller,

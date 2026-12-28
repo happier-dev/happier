@@ -1,3 +1,4 @@
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { join } from 'node:path';
 
@@ -73,6 +74,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     modelSelection?: SessionModelSelection;
     /** Exact requester-owned Provider launch retained by the planned restart owner. */
     preparedManagedPurpose?: PreparedManagedPurposeLaunch;
+    preparedRestartReasoningEffort?: string;
     /** Exact offered source row resolved by Session launch composition. Not authentication authority. */
     teamModelRow?: TeamCredentialProviderModelCatalogEntryV1;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
@@ -320,6 +322,20 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     }
 
     if (prepared.kind === 'managedPurpose') {
+        const { preparedRestartReasoningEffort, modelSelection } = input;
+        if (input.preparedManagedPurpose && modelSelection && preparedRestartReasoningEffort !== undefined) {
+            const updatedAt = modelSelection.updatedAt;
+            const retained = optionsWithProviderIsolation.sessionConfigOptionOverrides;
+            optionsWithProviderIsolation = {
+                ...optionsWithProviderIsolation,
+                sessionConfigOptionOverrides: {
+                    v: 1,
+                    updatedAt: Math.max(updatedAt, retained?.updatedAt ?? 0),
+                    overrides: { ...retained?.overrides,
+                        [PROVIDER_REASONING_EFFORT_OPTION_ID]: { updatedAt, value: preparedRestartReasoningEffort } },
+                },
+            };
+        }
         return { ok: true, options: optionsWithProviderIsolation, attempt: null, managedPurpose: prepared,
             agentTargetKey: prepared.agentTargetKey, providerSessionId };
     }
