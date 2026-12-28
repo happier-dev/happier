@@ -377,11 +377,11 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
     const source = createSessionFixture({ id: 'foreign-source', serverId, ownerAccountId: 'bob', seq: 1,
         encryptionMode: 'plain', latestTurnStatus: 'completed', access: createSessionAccessFixture('view'), viewer: createSessionViewerFixture({
             follow: { ...ABSENT_SESSION_FOLLOW_FACTS_V1, follows: representation === 'follow' },
-            readState: representation === 'follow' ? { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: 10 } : { state: 'not_started' },
+            readState: represented ? { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: 10 } : { state: 'not_started' },
             ...(representation === 'follow' ? { attention: { needsAttention: true, reasons: ['unread' as const], primary: 'unread' as const,
                 presentation: 'full' as const } } : {}),
             ...(representation === 'rule' ? { ruleReadStates: [{ ruleId: 'receiver-rule', ruleVersion: 0,
-                readState: { state: 'tracking' as const, lastViewedSessionSeq: 0, unreadSince: 1 } }] } : {}),
+                readState: { state: 'tracking' as const, lastViewedSessionSeq: 0, unreadSince: 10 } }] } : {}),
         }) });
     const ownSource = createSessionFixture({ ...source, id: 'own-source', ownerAccountId: 'alice', access: createSessionAccessFixture('owner') });
     const siblings = represented ? [] : Array.from({ length: 5 }, (_, index) => createSessionFixture({
