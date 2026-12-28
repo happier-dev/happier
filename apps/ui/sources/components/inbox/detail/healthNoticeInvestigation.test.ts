@@ -1,6 +1,6 @@
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { act } from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { MachineServiceIdentityV1Schema } from '@happier-dev/protocol';
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
@@ -328,6 +328,46 @@ describe('useHealthNoticeInvestigate', () => {
         target: entry.header.page }, agentChoice: { kind: 'target', targetKey: agentTargetKey },
         evidence: [{ kind: 'alert', notice: { artifactId: artifact.id } }] } });
       expect(hook.getCurrent().outcome).toEqual({ kind: 'started', handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+    } finally { await hook.unmount(); }
+  });
+
+  it.each([
+    { reason: 'controller_required', then: null, delivery: 'send', record: 'investigate' },
+    { reason: 'agent_required', then: null, delivery: 'send', record: 'investigate' },
+    { reason: 'controller_required', then: ['review', undefined], delivery: 'compose', record: 'investigate' },
+    { reason: 'agent_required', then: ['review', undefined], delivery: 'compose', record: 'investigate' },
+    { reason: 'controller_required', then: ['start', 'own-record'], delivery: 'send', record: 'own-record' },
+  ] as const)('carries what the person pressed last through the computer choice ($reason, $then)', async ({ reason, then, delivery, record }) => {
+    const handoffs: Array<{ delivery: string; configuredActionId: string; context: { machine?: unknown } }> = [];
+    const choices = { ...offered, actions: [...offered.actions, { ...offered.actions[0]!, selection: { ...investigate, configuredActionId: 'own-record' } }] };
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+      invokeContributedAction: async request => {
+        if (request.action.localId === 'actions/read-v1') return { ok: true, result: choices };
+        const { handoff } = request.input as { handoff: (typeof handoffs)[number] };
+        handoffs.push(handoff);
+        return { ok: true, result: { v: 1, handoff: handoff.context.machine
+          ? { kind: 'composed', destination: { kind: 'newSessionDraft' } }
+          : { kind: 'placement_choice_required', reason, candidates: [], agents: [] } } };
+      },
+    }));
+    const model = createAccountNoticeInvestigation({ binding: TRIAGE_FAILURE_TEST_BINDING, scope, isCurrent: () => true,
+      execute: createFrontDoorActionExecute(executor) });
+    const artifact = createAccountNoticeArtifactFixture({ header: {
+      source: { kind: 'host', topic: 'service_health', subject: {
+        kind: 'environment', environmentId: 'environment', targetLinkId: 'runtime', condition: 'health',
+      } },
+      page: { kind: 'host', page: 'environment', targetLinkId: 'runtime',
+        environment: { serverId: scope.serverId, projectSourceId: 'project', environmentId: 'environment' } },
+      type: 'blocked', healthPhase: 'open',
+    } });
+    const bound = bindFailureOwner(model, { artifact, header: readAccountNoticeArtifactHeader(artifact, scope.accountId)! });
+    const hook = await renderHook(() => useBoundFailureInvestigation(bound));
+    try {
+      await act(async () => { await hook.getCurrent().launch('start'); });
+      await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ pending: false, showOutcome: true }));
+      if (then) await act(async () => { await hook.getCurrent().launch(then[0], then[1]); });
+      await act(async () => { await hook.getCurrent().investigateWithPlacement({ machine: { serverId: scope.serverId, machineId: 'chosen' } }); });
+      expect(handoffs.at(-1)).toMatchObject({ delivery, configuredActionId: record, context: { machine: { machineId: 'chosen' } } });
     } finally { await hook.unmount(); }
   });
 

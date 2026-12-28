@@ -17,7 +17,6 @@ import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageConfiguredStartRecovery
 import { TriageNativeFailureInputV1Schema, type TriageNativeFailureInputV1 } from './nativeFailureProtocol.js';
 
 type Context = Extract<TriageNativeFailureInputV1, { kind: 'launch' }>['context'];
-type Placement = Extract<TriageNativeFailureInputV1, { kind: 'launch' }>['placement'];
 type Operation = { handoff: TriageSessionHandoffInputV1; recovery?: TriageConfiguredStartRecoveryV1;
   pending?: Promise<ActionExecuteResult>; placementRequired?: true };
 
@@ -80,12 +79,19 @@ export function createTriageNativeFailureOwner() {
     if (!parsed.success) return unavailable('invalid_result');
     return parsed.data.kind === 'unavailable' ? unavailable(parsed.data.reason) : parsed.data;
   }
-  function resume(subject: Context, placement: Placement, context: PluginClientActionContext): Promise<ActionExecuteResult> | null {
+  function resume({ context: subject, placement, delivery, actionId }: Extract<TriageNativeFailureInputV1, { kind: 'launch' }>,
+    context: PluginClientActionContext): Promise<ActionExecuteResult> | null {
     const key = subjectKey(subject);
     const operation = operations.get(key);
     if (!operation) return null;
     if (operation.pending) return operation.pending;
     if (operation.placementRequired) {
+      // Nothing started yet, so what the person presses while the computer is still open counts.
+      if (actionId !== undefined && actionId !== operation.handoff.configuredActionId && operation.recovery === undefined) {
+        operations.delete(key);
+        return null;
+      }
+      if (delivery && operation.recovery === undefined) operation.handoff = TriageSessionHandoffInputV1Schema.parse({ ...operation.handoff, delivery });
       if (placement) {
         const { agentTargetKey, ...where } = placement;
         operation.handoff = TriageSessionHandoffInputV1Schema.parse({ ...operation.handoff,
@@ -132,7 +138,7 @@ export function createTriageNativeFailureOwner() {
       const subject = input.context;
       if (subject.kind === 'entries' || subject.kind === 'repository' || subject.kind === 'databaseFinding')
         return { kind: 'presentation', outcome: unavailable('invalid_input') };
-      const retained = resume(subject, input.placement, context);
+      const retained = resume(input, context);
       if (retained) return { kind: 'presentation', outcome: await openStarted(present(await retained), context) } as const;
       const choices = await readChoices(input.context, context);
       if (choices.kind === 'unavailable') return { kind: 'presentation', outcome: choices } as const;
