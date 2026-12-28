@@ -66,6 +66,9 @@ export function formatCloudMessageRefusalPreview(httpStatus: number | undefined)
   return `The Cloud vendor refused the message${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}.`;
 }
 
+export const GEMINI_ACP_CREDENTIALS_UNAVAILABLE = 'gemini_acp_credentials_unavailable';
+export const GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE = 'gemini_acp_vertex_configuration_incomplete';
+
 /** Closed startup diagnostics shared by Agent adapters and the host issue projector. */
 export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_startup_rpc_rejected: 'Agent startup was rejected by its native API',
@@ -85,6 +88,8 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   codex_continuation_unreachable: 'The saved conversation is unavailable. Continue from this Session’s history.',
   cursor_workspace_trust_required: 'Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and trust it, then start the session again.',
   gemini_workspace_trust_required: 'Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and trust it, then start the session again. Or choose a permission mode that asks first.',
+  [GEMINI_ACP_CREDENTIALS_UNAVAILABLE]: 'Gemini ACP auth requires GEMINI_API_KEY, GOOGLE_API_KEY, or complete Vertex env with GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_CLOUD_PROJECT, and GOOGLE_CLOUD_LOCATION.',
+  [GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE]: 'Gemini Vertex ACP auth requires GOOGLE_GENAI_USE_VERTEXAI with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This cloud Agent cannot follow the permission chosen for this message. Choose another permission and edit the message to send it again, or start a new Session on your own computer.',
   cloud_agent_unreachable: 'This Agent’s cloud can’t be reached, so your message wasn’t sent. Send it again once the cloud can be reached.',

@@ -18,6 +18,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { GEMINI_ACP_CREDENTIALS_UNAVAILABLE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_ROLE_NOT_SAVED_V1 } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
@@ -375,7 +376,12 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('session.agentContinuation.handedOver.unavailableSource');
     }
     // Surfaces that know the Agent and the Machine word this with their names before they ask here.
-    if (isMachineAgentStartRefusalCode(code)) return t('machineAgents.agentNotReady');
+    if (code === GEMINI_ACP_CREDENTIALS_UNAVAILABLE) {
+        return t('session.startFailure.cause.gemini_acp_credentials_unavailable');
+    }
+    if (isMachineAgentStartRefusalCode(code)) {
+        return t('machineAgents.agentNotReady');
+    }
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
     if (code === 'invalid_access_provider_selection' && record.error === 'missing_upstream_url') {

@@ -1,4 +1,5 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
 import {
   resolveGeminiApiKeyFromEnv,
@@ -27,14 +28,6 @@ function readStringRecord(value: unknown): Readonly<Record<string, string | unde
   return entries.length > 0 ? Object.fromEntries(entries) : {};
 }
 
-function denyGeminiSpawn(errorMessage: string): GeminiDaemonSpawnPrerequisiteResult {
-  return {
-    decision: 'deny',
-    reasonCode: 'gemini_acp_credentials_unavailable',
-    errorMessage,
-  };
-}
-
 export async function resolveGeminiDaemonSpawnPrerequisites(
   event: unknown,
   context?: GeminiDaemonSpawnHookContext,
@@ -56,6 +49,7 @@ export async function resolveGeminiDaemonSpawnPrerequisites(
     resolveGeminiAuthConfig(env, resolveGeminiApiKeyFromEnv(env));
     return { decision: 'allow' };
   } catch (error) {
-    return denyGeminiSpawn(error instanceof Error ? error.message : String(error));
+    if (!isPluginError(error)) throw error;
+    return { decision: 'deny', reasonCode: error.code, errorMessage: error.message };
   }
 }

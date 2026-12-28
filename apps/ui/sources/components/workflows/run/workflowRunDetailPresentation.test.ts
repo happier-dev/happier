@@ -261,6 +261,25 @@ describe('managed workflow Run presentation', () => {
         expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(says);
     });
 
+    it('explains how to set up a Gemini key on a refused Agent step', () => {
+        const code = 'gemini_acp_credentials_unavailable';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1',
+            blockKind: 'step',
+            attempt: '0',
+            logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'gemini', scope: [] },
+            reason: { code, message: 'Gemini ACP auth requires GEMINI_API_KEY' },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null });
+        const sentence = failure && formatWorkflowRunFailureCauseLine(failure);
+        expect(sentence).toBe(t('session.startFailure.cause.gemini_acp_credentials_unavailable'));
+        expect(sentence).not.toContain('GEMINI_API_KEY');
+    });
+
     it('shows the attached Run’s Resume instruction when a person stopped its Session', () => {
         const code = 'held_by_person';
         const message = 'A person stopped this Session. Open the Session and choose Resume.';

@@ -1,4 +1,5 @@
-import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
@@ -496,6 +497,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   async function readPluginSpawnDecision(): Promise<Readonly<{
     allowed: boolean;
     errorMessage: string | null;
+    reasonCode?: string;
     agentPluginAllowed?: boolean;
   }>> {
     if (!params.happyHomeDir) {
@@ -557,14 +559,13 @@ async function resolveSpawnChildEnvironmentImpl(params: {
         };
       }
       if (outcome.status === 'fulfilled' && outcome.result && typeof outcome.result === 'object' && !Array.isArray(outcome.result)) {
-        const reason = (outcome.result as Record<string, unknown>).errorMessage
-          ?? (outcome.result as Record<string, unknown>).message
-          ?? (outcome.result as Record<string, unknown>).reason;
-        if (typeof reason === 'string' && reason.trim().length > 0) {
-          return {
-            allowed: false,
-            errorMessage: reason.trim(),
-          };
+        const decision = outcome.result as Record<string, unknown>;
+        if (decision.decision !== 'deny') continue;
+        const reason = decision.errorMessage ?? decision.message ?? decision.reason;
+        const errorMessage = typeof reason === 'string' ? reason.trim() : '';
+        const reasonCode = readAgentStartupFailureCode(decision.reasonCode);
+        if (errorMessage || reasonCode) {
+          return { allowed: false, errorMessage: errorMessage || null, reasonCode: reasonCode ?? undefined };
         }
       }
     }
@@ -774,7 +775,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     const pluginSpawnDecision = await readPluginSpawnDecision();
     if (!pluginSpawnDecision.allowed) {
       const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure(
-        'plugin_spawn_prerequisite_denied',
+        pluginSpawnDecision.reasonCode ?? 'plugin_spawn_prerequisite_denied',
         pluginSpawnDecision.errorMessage ?? 'Plugin spawn prerequisite hook denied daemon spawn.',
       );
       return {

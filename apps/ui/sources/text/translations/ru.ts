@@ -10800,6 +10800,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         cloud_message_refused: "Поставщик облачной службы отклонил сообщение.",
         cursor_workspace_trust_required: "Cursor требует сначала подтвердить доверие к этой папке. На компьютере запустите cursor-agent в этой папке и выберите «Trust this workspace», затем запустите сессию снова.",
         gemini_workspace_trust_required: "Gemini не может сам одобрять изменения в папке, которой вы не доверяете. На компьютере запустите gemini в этой папке и выберите «Trust folder», затем запустите сессию снова. Или выберите режим разрешений, который сначала спрашивает.",
+        gemini_acp_credentials_unavailable: "Добавьте ключ API Gemini, чтобы завершить настройку.",
+        gemini_acp_vertex_configuration_incomplete: "Укажите проект и местоположение Google Cloud, чтобы использовать Gemini с Vertex AI.",
         codex_refresh_free_auth_unsupported: "Codex не удалось войти с подключённым аккаунтом. Проверьте его в настройках Codex и запустите сессию снова.",
         codex_refresh_bridge_unavailable: "Вход агента недоступен на этом компьютере. Переподключите или обновите Happier на компьютере.",
         codex_experimental_api_unavailable: "Эта версия агента не поддерживает необходимый API входа. Обновите агента на компьютере.",

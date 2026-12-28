@@ -10563,6 +10563,8 @@ localTailscale: {
         cloud_message_refused: "クラウドサービスの提供元がメッセージを拒否しました。",
         cursor_workspace_trust_required: "Cursor を使うには、先にこのフォルダーを信頼する必要があります。マシン上のこのフォルダーで cursor-agent を実行し、「Trust this workspace」を選んでから、セッションをもう一度開始してください。",
         gemini_workspace_trust_required: "信頼していないフォルダーでは、Gemini は編集を自動で承認できません。マシン上のこのフォルダーで gemini を実行し、「Trust folder」を選んでから、セッションをもう一度開始してください。または、先に確認する権限モードを選んでください。",
+        gemini_acp_credentials_unavailable: "Gemini の API キーを追加して設定を完了してください。",
+        gemini_acp_vertex_configuration_incomplete: "Gemini で Vertex AI を使うには、Google Cloud のプロジェクトとロケーションを設定してください。",
         codex_refresh_free_auth_unsupported: "Codex が接続済みアカウントでサインインできませんでした。Codex の設定で確認してから、セッションをもう一度開始してください。",
         codex_refresh_bridge_unavailable: "このマシンではエージェントにサインインできません。マシン上の Happier を再接続または更新してください。",
         codex_experimental_api_unavailable: "このバージョンのエージェントは必要なサインイン API に対応していません。マシン上のエージェントを更新してください。",

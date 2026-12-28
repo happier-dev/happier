@@ -3096,16 +3096,17 @@ export function useCreateNewSession(params: Readonly<{
                         current.setIsCreating(false);
                         return;
                     }
-                    const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId : null;
-                    const agentFailureCause = 'launchError' in spawnFailure ? spawnFailure.launchError?.failureCause : undefined;
+                    const agentRefusalCode = isMachineAgentStartRefusalCode(spawnFailure.code) ? spawnFailure.code
+                        : isMachineAgentStartRefusalCode(refusalLaunchError?.code) ? refusalLaunchError.code : null;
+                    const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId
+                        : agentRefusalCode ? staticAgentId ?? current.agentType : null;
                     const installFailureCode = readMachineAgentInstallFailureCode(spawnFailure);
-                    if (embeddedHost?.kind === 'sideChat' && refusedAgentId && selectedMachineId
-                        && isMachineAgentStartRefusalCode(spawnFailure.code)) {
+                    if (embeddedHost?.kind === 'sideChat' && refusedAgentId && selectedMachineId && agentRefusalCode) {
                         const scopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'agent');
                         if (isLaunchScopeStillActive()
                             && scopeKey === buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'agent')) {
                             setLaunchFailure({ kind: 'agent', refusal: {
-                                code: spawnFailure.code, agentId: refusedAgentId, failureCause: agentFailureCause, installFailureCode,
+                                code: agentRefusalCode, agentId: refusedAgentId, failureCause: launchFailureCause, installFailureCode,
                             }, scopeKey });
                         }
                         current.setIsCreating(false);
@@ -3115,8 +3116,8 @@ export function useCreateNewSession(params: Readonly<{
                         refusedAgentId
                         && selectedMachineId
                         && presentMachineAgentStartRefusal({
-                            code: spawnFailure.code,
-                            failureCause: agentFailureCause,
+                            code: agentRefusalCode,
+                            failureCause: launchFailureCause,
                             installFailureCode,
                             agentId: refusedAgentId,
                             agentTitle: resolveAgentCatalogProjection(refusedAgentId, { enabledAgentIds: [] }).title,

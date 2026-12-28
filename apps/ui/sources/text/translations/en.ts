@@ -10930,6 +10930,8 @@ const enSession = {
       cloud_message_refused: "The Cloud vendor refused the message.",
       cursor_workspace_trust_required: "Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and choose “Trust this workspace”, then start the session again.",
       gemini_workspace_trust_required: "Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and choose “Trust folder”, then start the session again. Or choose a permission mode that asks first.",
+      gemini_acp_credentials_unavailable: "Add a Gemini API key to finish setting up Gemini.",
+      gemini_acp_vertex_configuration_incomplete: "Set the Google Cloud project and location for Gemini’s Vertex AI setup.",
       codex_refresh_free_auth_unsupported: "Codex couldn’t sign in with your connected account. Check it in Codex settings, then start the session again.",
       codex_refresh_bridge_unavailable: "Agent sign-in is unavailable on this machine. Reconnect or update Happier on the machine.",
       codex_experimental_api_unavailable: "This Agent version does not support the required sign-in API. Update the Agent on the machine.",

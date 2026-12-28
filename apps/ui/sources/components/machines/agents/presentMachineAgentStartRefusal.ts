@@ -1,7 +1,7 @@
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import type { SessionAgentUpdateNoticeV1, SessionSpawnNewActionResultV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
-import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { GEMINI_ACP_CREDENTIALS_UNAVAILABLE, REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AgentInstallJobFailureCodeSchema, AgentInstallUnavailableReasonSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
@@ -20,6 +20,7 @@ function machineAgentStartRefusalTitle(code: MachineAgentStartRefusalCode, names
     case SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING: return t('machineAgents.spawnCliMissing', names);
     case SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY: return t('machineAgents.spawnCliNotReady', names);
     case SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT: return t('machineAgents.spawnSignedOut', names);
+    case GEMINI_ACP_CREDENTIALS_UNAVAILABLE: return t(`session.startFailure.cause.${code}`);
   }
 }
 

@@ -8654,6 +8654,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               cloud_message_refused: "雲端服務供應商拒絕接收這則訊息。",
               cursor_workspace_trust_required: "Cursor 需要你先信任此資料夾。請在機器上的該資料夾中執行 cursor-agent，選擇「Trust this workspace」，然後重新啟動工作階段。",
               gemini_workspace_trust_required: "在你尚未信任的資料夾中，Gemini 無法自行核准編輯。請在機器上的該資料夾中執行 gemini，選擇「Trust folder」，然後重新啟動工作階段。或者選擇會先詢問的權限模式。",
+              gemini_acp_credentials_unavailable: "新增 Gemini API 金鑰以完成設定。",
+              gemini_acp_vertex_configuration_incomplete: "請設定 Google Cloud 專案和位置，以便 Gemini 使用 Vertex AI。",
               codex_refresh_free_auth_unsupported: "Codex 無法使用你已連結的帳號登入。請在 Codex 設定中檢查，然後重新啟動工作階段。",
               codex_refresh_bridge_unavailable: "此機器上的代理程式登入無法使用。請重新連線或更新機器上的 Happier。",
               codex_experimental_api_unavailable: "此版本的代理程式不支援所需的登入 API。請更新機器上的代理程式。",

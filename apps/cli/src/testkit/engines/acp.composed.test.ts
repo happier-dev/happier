@@ -1,15 +1,46 @@
 import { computeContextPercentUsed } from '@happier-dev/protocol/usage/contextUsage';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { withAntigravityEngine, withCustomAcpEngine, withDroidEngine, withGeminiEngine, withKiloEngine, withQuietAntigravityEngine } from './acp';
 import { expect, it, vi } from 'vitest';
+import { presentExecutionRunFailure } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { describeEngine } from './engineContract';
 import { openSession, startRun, withRuntimeObserver } from './host';
 
 describeEngine('Gemini', withGeminiEngine);
 describeEngine('Kilo', withKiloEngine);
+
+it('keeps the environment guidance at the native Gemini launch boundary', () => withGeminiEngine(async engine => {
+  await expect(openSession({ ...engine, launchSecret: undefined }, null)).rejects.toMatchObject({
+    code: 'gemini_acp_credentials_unavailable',
+    message: expect.stringMatching(/GEMINI_API_KEY.*GOOGLE_API_KEY.*GOOGLE_GENAI_USE_VERTEXAI.*GOOGLE_CLOUD_PROJECT.*GOOGLE_CLOUD_LOCATION/),
+  });
+}));
+
+it('explains missing Gemini credentials in a Run and its Workflow step', () => withGeminiEngine(async engine => {
+  const workflowRunId = 'workflow-gemini-refusal';
+  const run = await startRun({ ...engine, launchSecret: undefined }, 'Say hello.', { workflowRunId });
+  try {
+    await run.waitForRunTerminal();
+    const response = await run.readAppRun();
+    if (!('run' in response)) throw new Error(JSON.stringify(response));
+    expect(response.run.status).toBe('failed');
+    expect(response.run.error?.code).toBe('gemini_acp_credentials_unavailable');
+    const message = presentExecutionRunFailure(response.run.error)?.message;
+    expect(message).toMatch(/Gemini.*API key/);
+    expect(message).not.toContain('GEMINI_API_KEY');
+    const terminalRun = run.readRun()!;
+    const observation = await observeWorkflowDetachedExecutionRunInput({
+      runId: terminalRun.runId, localInputId: terminalRun.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
+    });
+    expect(observation).toMatchObject({ kind: 'failed', code: response.run.error?.code });
+  } finally {
+    await run.dispose();
+  }
+}));
 
 it('withdraws an ACP form and steers the same turn after the provider moves on', () => withAntigravityEngine(async engine => {
   const { vendor } = engine;
