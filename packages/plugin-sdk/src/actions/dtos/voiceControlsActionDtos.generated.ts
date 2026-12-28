@@ -191,6 +191,7 @@ export type VoiceControlsActionResultById = {
         status: 'completed';
         voice: ActionDtoShape_46f76ce8e92d7740;
         notification?: 'already_finished' | 'armed' | 'no_device' | 'notifications_off' | 'notifications_unavailable' | undefined;
+        watchingInCall?: true | undefined;
     } | ActionDtoShape_f652dfdbc9f93d41;
     readonly "ui.voice_global.brief.request": ActionDtoShape_78801074268a4c16;
     readonly "ui.voice_global.brief.retry": ActionDtoShape_78801074268a4c16;

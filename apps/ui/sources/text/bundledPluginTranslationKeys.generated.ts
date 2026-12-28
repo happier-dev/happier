@@ -6732,9 +6732,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.grok.text.signInWithGrok'
     | 'plugins.grok.text.xaiApiKey'
     | 'plugins.inspector.description'
-    | 'plugins.inspector.settings.showDiagnostics'
-    | 'plugins.inspector.settings.showDiagnostics.description'
-    | 'plugins.inspector.surface.changedPlugins'
     | 'plugins.inspector.surface.componentGallery'
     | 'plugins.inspector.surface.componentGalleryDescription'
     | 'plugins.inspector.surface.contextMenu'
@@ -6753,8 +6750,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.inspector.surface.noMatches'
     | 'plugins.inspector.surface.noMatchesDescription'
     | 'plugins.inspector.surface.openContextMenu'
-    | 'plugins.inspector.surface.openDiagnostics'
-    | 'plugins.inspector.surface.openDiagnosticsHint'
     | 'plugins.inspector.surface.openDocumentation'
     | 'plugins.inspector.surface.openInspector'
     | 'plugins.inspector.surface.openPage'
@@ -6771,7 +6766,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.inspector.surface.refreshListRow'
     | 'plugins.inspector.surface.refreshWithAction'
     | 'plugins.inspector.surface.refreshing'
-    | 'plugins.inspector.surface.registryStatus'
     | 'plugins.inspector.surface.reload'
     | 'plugins.inspector.surface.reloadFailed'
     | 'plugins.inspector.surface.reloadSucceeded'
@@ -6791,7 +6785,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.inspector.surface.showActions'
     | 'plugins.inspector.surface.showActionsContext'
     | 'plugins.inspector.surface.surfaceHealth'
-    | 'plugins.inspector.text.localPresentationPreferencesForThePluginInspector'
     | 'plugins.inspector.title'
     | 'plugins.jira.actions.issues.comment'
     | 'plugins.jira.actions.issues.create'
@@ -11751,6 +11744,8 @@ export type BundledPluginTranslationKey =
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.options.terminal_only.title'
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.subtitle'
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.title'
+    | 'settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict'
+    | 'settingsAgents.plugins.claude.sessionRetention.accountWriteFailed'
     | 'settingsAgents.plugins.claude.sessionRetention.applied'
     | 'settingsAgents.plugins.claude.sessionRetention.century'
     | 'settingsAgents.plugins.claude.sessionRetention.confirmAction'
@@ -18562,9 +18557,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.grok.text.signInWithGrok",
   "plugins.grok.text.xaiApiKey",
   "plugins.inspector.description",
-  "plugins.inspector.settings.showDiagnostics",
-  "plugins.inspector.settings.showDiagnostics.description",
-  "plugins.inspector.surface.changedPlugins",
   "plugins.inspector.surface.componentGallery",
   "plugins.inspector.surface.componentGalleryDescription",
   "plugins.inspector.surface.contextMenu",
@@ -18583,8 +18575,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.inspector.surface.noMatches",
   "plugins.inspector.surface.noMatchesDescription",
   "plugins.inspector.surface.openContextMenu",
-  "plugins.inspector.surface.openDiagnostics",
-  "plugins.inspector.surface.openDiagnosticsHint",
   "plugins.inspector.surface.openDocumentation",
   "plugins.inspector.surface.openInspector",
   "plugins.inspector.surface.openPage",
@@ -18601,7 +18591,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.inspector.surface.refreshListRow",
   "plugins.inspector.surface.refreshWithAction",
   "plugins.inspector.surface.refreshing",
-  "plugins.inspector.surface.registryStatus",
   "plugins.inspector.surface.reload",
   "plugins.inspector.surface.reloadFailed",
   "plugins.inspector.surface.reloadSucceeded",
@@ -18621,7 +18610,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.inspector.surface.showActions",
   "plugins.inspector.surface.showActionsContext",
   "plugins.inspector.surface.surfaceHealth",
-  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector",
   "plugins.inspector.title",
   "plugins.jira.actions.issues.comment",
   "plugins.jira.actions.issues.create",
@@ -23581,6 +23569,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.options.terminal_only.title",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.subtitle",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalQuestionResponseLocation.title",
+  "settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict",
+  "settingsAgents.plugins.claude.sessionRetention.accountWriteFailed",
   "settingsAgents.plugins.claude.sessionRetention.applied",
   "settingsAgents.plugins.claude.sessionRetention.century",
   "settingsAgents.plugins.claude.sessionRetention.confirmAction",
