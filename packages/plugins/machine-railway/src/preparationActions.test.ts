@@ -67,9 +67,35 @@ describe('Railway preparation through public Actions', () => {
     try {
       const result = await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' });
       expect(result).toMatchObject({ kind: 'unknown', code: 'railway_preparation_create_unconfirmed', nativeOperationRef: { value: { operationId } } });
+      const lost = MachineProvisionerPreparationBuildResultV1Schema.parse(result);
+      if (lost.kind !== 'unknown') throw new Error('Expected an uncertain create');
+      vendor.disappearGuest();
       expect(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' }))
         .toMatchObject({ kind: 'unknown', code: 'railway_preparation_create_unconfirmed' });
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: lost.nativeOperationRef }, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'unknown', code: 'railway_preparation_create_unconfirmed' });
       expect(vendor.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
+    } finally { await kit.dispose(); vendor.cleanup(); }
+  });
+
+  it('finds and stops the exact paid build guest after the create reply is lost', async () => {
+    const vendor = railwayVendor();
+    vendor.loseCreate();
+    vendor.neighbours.push({ id: 'sandbox-foreign', name: operationId + '-other' }, { id: 'sandbox-unnamed', name: null });
+    const kit = await kitFor(vendor.request);
+    try {
+      const lost = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' }));
+      if (lost.kind !== 'unknown') throw new Error('Expected an uncertain create');
+      expect(lost.nativeOperationRef.value).toEqual({ operationId, environmentId: launch.environmentId });
+      expect(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' })).toMatchObject({
+        kind: 'failed', code: 'railway_preparation_interrupted', nativeOperationRef: { value: { operationId, sandboxId: 'sandbox-one' } },
+      });
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: lost.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(vendor.present).toBe(false);
+      expect(vendor.foreignPresent).toBe(true);
+      expect(vendor.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
+      expect(vendor.calls.filter(call => call.query.includes('sandboxDestroy(')).map(call => call.variables.id)).toEqual(['sandbox-one']);
     } finally { await kit.dispose(); vendor.cleanup(); }
   });
 

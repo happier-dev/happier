@@ -52,6 +52,15 @@ export function createRailwayPreparationClient(request: typeof fetch, signal?: A
     if (!sandboxId.trim() || operation.sandboxId !== undefined && sandboxId !== operation.sandboxId) throw new NativeError('railway_checkpoint_identity_mismatch');
     return { ...operation, sandboxId, checkpointId: checkpoint.id, checkpointKey: checkpoint.key };
   }
+  async function recoverGuest(operation: Operation): Promise<Operation> {
+    if (operation.sandboxId) return operation;
+    const recovered = await native.recoverCorrelation(operation.environmentId, operation.operationId);
+    if (recovered.kind === 'bound') return { ...operation, sandboxId: recovered.resource.value.sandboxId };
+    if (recovered.kind === 'pending' && recovered.nativeOperationRef.value.kind === 'acquire') {
+      return { ...operation, sandboxId: recovered.nativeOperationRef.value.sandboxId };
+    }
+    return operation;
+  }
   function ready(operation: Operation & { checkpointId: string; checkpointKey: string }): Extract<InspectResult, { kind: 'ready' }> {
     return { kind: 'ready', artifact: reference({ operationId: operation.operationId, environmentId: operation.environmentId,
       checkpointId: operation.checkpointId, checkpointKey: operation.checkpointKey,
@@ -131,6 +140,7 @@ export function createRailwayPreparationClient(request: typeof fetch, signal?: A
           ? { kind: 'failed', code: 'railway_preparation_guest_cleanup_required', nativeOperationRef: reference(checkpoint) }
           : unknown(checkpoint, 'railway_preparation_guest_read_unconfirmed');
       }
+      operation = await recoverGuest(operation);
       if (!operation.sandboxId) return unknown(operation, 'railway_preparation_create_unconfirmed');
       const guest = await native.inspect(resource(operation));
       if (guest.availability === 'absent') return { kind: 'absent' };
@@ -152,9 +162,10 @@ export function createRailwayPreparationClient(request: typeof fetch, signal?: A
         operation = checkpoint;
         await native.deleteCheckpoint(checkpoint.environmentId, checkpoint.checkpointId);
       }
-      // A missing named checkpoint does not prove that a lost guest create did
-      // not allocate. Without a native guest identity, keep console recovery.
-      if (!operation.sandboxId && !artifact) return unknown(operation, 'railway_preparation_create_unconfirmed');
+      if (!artifact) {
+        operation = await recoverGuest(operation);
+        if (!operation.sandboxId) return unknown(operation, 'railway_preparation_create_unconfirmed');
+      }
       const guestAbsent = operation.sandboxId ? await removeGuest(operation) : true;
       const checkpointAbsent = await ownedCheckpoint(operation) === null;
       return guestAbsent && checkpointAbsent ? { kind: 'confirmed' } : { kind: 'pending', nativeOperationRef: reference(operation) };
