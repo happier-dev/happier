@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64, sealPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol";
+import type { AccountEncryptionMigrateCollectionRowReplacement } from "@happier-dev/protocol/account/encryptionMigrate";
 import type { Prisma } from "@prisma/client";
 
 import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
@@ -308,7 +309,6 @@ describe("Collection Account-encryption transition inventory", () => {
                     collectionId: COLLECTION_ID,
                     rowId: live.rowId,
                     expectedRevision: 4,
-                    sourceEnvelope: { t: "plain", v: {} },
                     targetEnvelope,
                     schemaVersion: contract.schemaVersion,
                     contractDigest: contract.contractDigest,
@@ -596,18 +596,19 @@ describe("Collection Account-encryption transition with mode-derived identity", 
             ],
         });
         if (inventory.status !== "complete") throw new Error("Expected conversion inventory.");
-        const items = inventory.items.map(({ pluginId, collectionId, rowId, revision, schemaVersion, contractDigest }) => ({
-            pluginId, collectionId, rowId, expectedRevision: revision, schemaVersion, contractDigest,
-            targetEnvelope: rowId === oldDeletedId ? null : targetEnvelope,
-            ...(rowId === live.rowId ? {
-                targetRowId: targetLiveId,
-                targetProjection: { entryTag: targetEntryTag, sessionId: "session-1" },
-            } : rowId === oldDeletedId ? {
-                targetRowId: targetDeletedId,
-            } : {
-                targetProjection: { linkedId: targetLiveId },
-            }),
-        }));
+        const items = inventory.items.map(
+            ({ pluginId, collectionId, rowId, revision, schemaVersion, contractDigest }): AccountEncryptionMigrateCollectionRowReplacement => {
+                const expected = { pluginId, collectionId, rowId, expectedRevision: revision, schemaVersion, contractDigest };
+                if (rowId === live.rowId) {
+                    return { ...expected, targetEnvelope, targetRowId: targetLiveId,
+                        targetProjection: { entryTag: targetEntryTag, sessionId: "session-1" } };
+                }
+                if (rowId === oldDeletedId) {
+                    return { ...expected, targetEnvelope: null, targetRowId: targetDeletedId };
+                }
+                return { ...expected, targetEnvelope, targetProjection: { linkedId: targetLiveId } };
+            },
+        );
         const context = { accountId: ACCOUNT_ID, fromMode: "plain" as const, toMode: "e2ee" as const };
         const apply = (replacements: typeof items) => inTx(tx => applyPluginCollectionAccountEncryptionMigrationInTx({
             tx, ...context, items: replacements,
@@ -647,20 +648,19 @@ describe("Collection Account-encryption transition with mode-derived identity", 
         }))).resolves.toBe(false);
 
         await db.account.update({ where: { id: ACCOUNT_ID }, data: { encryptionMode: "e2ee" } });
-        const reverse = items.map(({ rowId, targetRowId, expectedRevision, ...item }) => ({
-            ...item,
-            rowId: targetRowId ?? rowId,
-            expectedRevision: expectedRevision + 1,
-            targetEnvelope: rowId === oldDeletedId ? null : { t: "plain" as const, v: {} },
-            ...(rowId === live.rowId ? {
-                targetRowId: rowId,
-                targetProjection: { entryTag: PLAIN_MODE_ENTRY_TAG, sessionId: "session-1" },
-            } : rowId === oldDeletedId ? {
-                targetRowId: rowId,
-            } : {
-                targetProjection: { linkedId: live.rowId },
-            }),
-        }));
+        const reverse = items.map(
+            ({ rowId, targetRowId, expectedRevision, ...item }): AccountEncryptionMigrateCollectionRowReplacement => {
+                const expected = { ...item, rowId: targetRowId ?? rowId, expectedRevision: expectedRevision + 1 };
+                if (rowId === live.rowId) {
+                    return { ...expected, targetEnvelope: { t: "plain", v: {} }, targetRowId: rowId,
+                        targetProjection: { entryTag: PLAIN_MODE_ENTRY_TAG, sessionId: "session-1" } };
+                }
+                if (rowId === oldDeletedId) {
+                    return { ...expected, targetEnvelope: null, targetRowId: rowId };
+                }
+                return { ...expected, targetEnvelope: { t: "plain", v: {} }, targetProjection: { linkedId: live.rowId } };
+            },
+        );
         await expect(inTx(tx => applyPluginCollectionAccountEncryptionMigrationInTx({
             tx, accountId: ACCOUNT_ID, fromMode: "e2ee", toMode: "plain", items: reverse,
         }))).resolves.toEqual({ status: "applied" });
@@ -699,7 +699,6 @@ describe("Collection Account-encryption transition with mode-derived identity", 
                     collectionId: IDENTITY_COLLECTION_ID,
                     rowId: seeded.rowId,
                     expectedRevision: 3,
-                    sourceEnvelope: { t: "plain", v: {} },
                     targetEnvelope,
                     schemaVersion: row.schemaVersion,
                     contractDigest: row.contractDigest,

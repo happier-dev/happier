@@ -774,7 +774,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }, serverId);
         if (comment.actionId !== 'discussion.create') throw new Error('Expected to start a Doc Discussion');
         const { creationLocalId, anchor, title, firstMessage } = comment.input;
-        if (!title || !firstMessage.localId) throw new Error('Expected a named Doc Discussion with a first message identity');
+        if (!creationLocalId || !title || !firstMessage.localId) {
+            throw new Error('Expected a named Doc Discussion with creation and first message identities');
+        }
         const retained = await createDiscussion({ authentication, actorAccountId: author.id, request: {
             creationLocalId, anchor, titleContent: { t: 'plain', v: { v: 1, title } },
             firstMessage: { localId: firstMessage.localId, content: { t: 'plain', v: firstMessage.content },

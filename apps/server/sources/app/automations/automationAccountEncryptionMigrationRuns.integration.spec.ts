@@ -945,10 +945,12 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 select: { id: true, revision: true, workflowAcceptedSnapshotEnvelope: true },
             });
             expect(migrated).toHaveLength(count);
-            const targets = new Map(runs.map(run => [run.runId, run]));
+            const targets = new Map<string, (typeof runs)[number]>(runs.map(run => [run.runId, run]));
             for (const row of migrated) {
-                expect(row.revision).toBe(targets.get(row.id)!.expectedRunRevision + 1);
-                expect(row.workflowAcceptedSnapshotEnvelope).toBe(targets.get(row.id)!.workflow.acceptedSnapshotEnvelope);
+                const target = targets.get(row.id);
+                if (!target) throw new Error(`Unexpected migrated Workflow Run: ${row.id}`);
+                expect(row.revision).toBe(target.expectedRunRevision + 1);
+                expect(row.workflowAcceptedSnapshotEnvelope).toBe(target.workflow.acceptedSnapshotEnvelope);
             }
             expect(await db.workflowRunDataKeyEnvelope.count({ where: { recipientAccountId: account.id } })).toBe(0);
             expect(migration.summary?.sqlCount).toBeGreaterThan(0);
