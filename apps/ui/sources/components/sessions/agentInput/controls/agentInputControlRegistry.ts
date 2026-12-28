@@ -18,6 +18,8 @@ type AgentInputCatalogControlDescriptor = AgentInputControlDescriptor & Readonly
  * rest (sharing, shortcuts, ...). Rail 2 starts with machine, folder and Git checkout,
  * then lists the session's space, section and tags, followed by the automation and resume controls.
  */
+export const WORKFLOW_CONTROL_ICON = 'tree-structure';
+
 export const AGENT_INPUT_CONTROL_REGISTRY = [
     { id: 'attachments', line: 'primary', titleKey: 'settings.attachments', icon: 'paperclip', defaultPlacement: 'overflow', menu: { group: 'add' } },
     { id: 'files', line: 'primary', titleKey: 'agentInput.actionMenu.files', icon: 'files', defaultPlacement: 'overflow', allowedPlacements: ['overflow', 'hidden'] },
@@ -31,7 +33,7 @@ export const AGENT_INPUT_CONTROL_REGISTRY = [
     // Stop leads "the rest", so a running turn's stop never hides behind the rail's scroll.
     { id: 'stop', line: 'primary' },
     { id: 'goal', line: 'primary', titleKey: 'session.workState.goal.title', icon: 'target', defaultPlacement: 'overflow' },
-    { id: 'workflow', line: 'primary', titleKey: 'workflows.start.workflow', icon: 'tree-structure', defaultPlacement: 'overflow', menu: { group: 'start' } },
+    { id: 'workflow', line: 'primary', titleKey: 'workflows.start.workflow', icon: WORKFLOW_CONTROL_ICON, defaultPlacement: 'overflow', menu: { group: 'start' } },
     { id: 'workflowInputs', line: 'primary', titleKey: 'workflows.start.inputs', icon: 'sliders-horizontal', defaultPlacement: 'overflow' },
     { id: 'workflowRoles', line: 'primary', titleKey: 'workflows.start.rolesTitle', icon: 'users', defaultPlacement: 'overflow' },
     { id: 'workflowTargets', line: 'primary', titleKey: 'navigationPlacement.workflowStepTargets', icon: 'crosshair', defaultPlacement: 'overflow' },

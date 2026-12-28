@@ -36,6 +36,7 @@ import {
   type ActionInputOptionValue,
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { AgentInput } from '@/components/sessions/agentInput';
+import { WORKFLOW_CONTROL_ICON } from '@/components/sessions/agentInput/controls/agentInputControlRegistry';
 import {
   registerComposerFocusTarget,
   requestRegisteredComposerFocus,
@@ -877,7 +878,7 @@ export function WorkflowRunComposer(
         : [
             createExecutionRunStartContentChip({
               key: 'workflow-start-definition',
-              icon: 'git-branch',
+              icon: WORKFLOW_CONTROL_ICON,
               label: workflowLabel,
               controlId: 'workflow',
               placementId: 'workflow',
