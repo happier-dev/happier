@@ -41,7 +41,7 @@ afterEach(async () => {
   for (const client of clients.splice(0)) await client.dispose();
 });
 
-async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIdentity?: boolean; skipSelect?: boolean; paged?: boolean; onGet?: () => void; closeOnSettle?: boolean }> = {}) {
+async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIdentity?: boolean; skipSelect?: boolean; paged?: boolean; failAppend?: boolean; onGet?: () => void; closeOnSettle?: boolean }> = {}) {
   const native = createTriageSourceV1Fixture();
   const source = native.configuredInstance.instance.source;
   const { collections, control } = createTestkitCorpusCollections();
@@ -62,6 +62,8 @@ async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIden
   const settlements: EphemeralInputSettlement[] = [];
   const getInputs: unknown[] = [];
   const reads = { scans: 0, details: 0, reobserves: 0 };
+  const appendPages: unknown[] = [];
+  let appendFailed = false;
   const sharedScope = createTriageEphemeralSharedScopeFixture();
   let published: PluginUiContextEnrichmentV1 | null = null;
   let closeAuthor = () => {};
@@ -89,24 +91,32 @@ async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIden
         publishCurrentUiContext: ({ enrichment }) => { published = enrichment; },
         executeAction: async ({ action: requested, input, signal }) => {
           if (requested === 'sessions/read-source-links-v1') return await readTestkitSourceSessionLinks(input, { collections, contributions: admitted });
-          if (requested === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listTriageEntries(TriageListEntriesInputV1Schema.parse(input), {
-            sourceInstances: collections.sourceInstances, readSourceSnapshot: async () => ({ contributions: admitted }),
-            executeScan: async (_operation, input) => {
-              reads.scans += 1;
-              if (!options.paged) return native.scanResult;
-              if (native.scanResult.kind === 'failed') throw new Error('Expected scan observations');
-              const observation = native.scanResult.observations.find(item => item.kind === 'present');
-              if (!observation) throw new Error('Expected present observation');
-              return input.page.kind === 'initial'
-                ? { kind: 'page', observations: Array.from({ length: input.page.limit }, (_, index) => ({
-                    ...observation, localRef: { ...observation.localRef, entryId: `first-${index}` },
-                  })), evidence: { kind: 'partial', reason: 'more-pages' }, continuation: { v: 1, token: 'next-page' } }
-                : { kind: 'complete', observations: [{ ...observation,
-                    localRef: { ...observation.localRef, entryId: 'later' },
+          if (requested === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) {
+            const parsed = TriageListEntriesInputV1Schema.parse(input);
+            if (options.failAppend && !appendFailed && reads.scans > 0 && parsed.sources.kind === 'allConfigured' && parsed.limit === 0) {
+              appendFailed = true;
+              throw new Error('The plugin action could not be dispatched: no machine is reachable.');
+            }
+            return await listTriageEntries(parsed, {
+              sourceInstances: collections.sourceInstances, readSourceSnapshot: async () => ({ contributions: admitted }),
+              executeScan: async (_operation, input) => {
+                reads.scans += 1;
+                if (!options.paged) return native.scanResult;
+                if (native.scanResult.kind === 'failed') throw new Error('Expected scan observations');
+                const observation = native.scanResult.observations.find(item => item.kind === 'present');
+                if (!observation) throw new Error('Expected present observation');
+                if (input.page.kind !== 'initial') appendPages.push(input.page);
+                return input.page.kind === 'initial'
+                  ? { kind: 'page', observations: Array.from({ length: input.page.limit }, (_, index) => ({
+                      ...observation, localRef: { ...observation.localRef, entryId: `first-${index}` },
+                    })), evidence: { kind: 'partial', reason: 'more-pages' }, continuation: { v: 1, token: 'next-page' } }
+                  : { kind: 'complete', observations: [{ ...observation,
+                      localRef: { ...observation.localRef, entryId: 'later' },
                     snapshot: { ...observation.snapshot, title: 'Later pull request' },
                   }], evidence: { kind: 'walkFinished' } };
-            }, nowMs: () => Date.now(),
-          });
+              }, nowMs: () => Date.now(),
+            });
+          }
           if (requested === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) { reads.details += 1; return await readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(input), {
             sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
           }); }
@@ -199,7 +209,7 @@ async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIden
     expect(command.action).toBe(TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1);
     return invokeInput(command.input ?? { mountId: readMountId(), operation });
   };
-  return { fixture, sharedScope, settlements, getInputs, native, comparison, invoke, invokeCommand, reads,
+  return { fixture, sharedScope, settlements, getInputs, native, comparison, invoke, invokeCommand, reads, appendPages,
     readCommands: () => published?.commands ?? [] };
 }
 
@@ -234,6 +244,23 @@ describe('mounted Triage comparison picker', () => {
     expect(await fixture.getByRole('button', { name: 'Later pull request' })).toBeDefined();
     expect(readCommands().some(command => command.title === 'Load more')).toBe(false);
     expect(await invoke({ kind: 'loadMore', section: 'entries' })).toEqual({ status: 'unavailable' });
+  });
+  it.each(['person', 'agent'] as const)('retries the same failed append through the %s path', async path => {
+    const { fixture, invoke, invokeCommand, appendPages, native } = await mountPicker({
+      paged: true, failAppend: true, skipSelect: true,
+    });
+    const firstPageRow = { name: native.detailInput.observation.snapshot.title };
+    const firstPageCount = (await fixture.getAllByRole('button', firstPageRow)).length;
+    await invokeCommand('Load more');
+    expect(await fixture.getAllByRole('button', firstPageRow)).toHaveLength(firstPageCount);
+    if (path === 'person') {
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
+    } else {
+      expect(await invokeCommand('Try again')).toEqual({ status: 'applied' });
+    }
+    expect(await invoke({ kind: 'setPickerQuery', query: 'Later pull request' })).toEqual({ status: 'applied' });
+    expect(await fixture.getByRole('button', { name: 'Later pull request' })).toBeDefined();
+    expect(appendPages).toEqual([expect.objectContaining({ continuation: { v: 1, token: 'next-page' } })]);
   });
   it('advertises executable search and refresh controls alongside its current rows', async () => {
     const { fixture, invokeCommand, reads, readCommands, native } = await mountPicker({ skipSelect: true });
