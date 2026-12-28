@@ -77,7 +77,6 @@ export function useWorkspaceFileScmStageActions(input: {
             }
 
             storage.getState().markWorkspaceScmCommitSelectionPaths(scope, [filePath]);
-            storage.getState().removeWorkspaceScmCommitSelectionPatch(scope, filePath);
             reportWorkspaceScmOperation({
                 state: storage.getState(),
                 scope,

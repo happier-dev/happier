@@ -307,7 +307,6 @@ const { projectManager } = await import('@/sync/runtime/orchestration/projectMan
 // Observe the real mutations without replacing the canonical operation/selection owner.
 const markWorkspaceScmCommitSelectionPathsSpy = vi.spyOn(storage.getState(), 'markWorkspaceScmCommitSelectionPaths');
 const unmarkWorkspaceScmCommitSelectionPathsSpy = vi.spyOn(storage.getState(), 'unmarkWorkspaceScmCommitSelectionPaths');
-const removeWorkspaceScmCommitSelectionPatchSpy = vi.spyOn(storage.getState(), 'removeWorkspaceScmCommitSelectionPatch');
 const clearWorkspaceScmCommitSelectionPathsSpy = vi.spyOn(storage.getState(), 'clearWorkspaceScmCommitSelectionPaths');
 const clearWorkspaceScmCommitSelectionPatchesSpy = vi.spyOn(storage.getState(), 'clearWorkspaceScmCommitSelectionPatches');
 
@@ -318,7 +317,6 @@ describe('WorkspaceSourceControlView', () => {
         scrollToIndexSpy.mockClear();
         markWorkspaceScmCommitSelectionPathsSpy.mockClear();
         unmarkWorkspaceScmCommitSelectionPathsSpy.mockClear();
-        removeWorkspaceScmCommitSelectionPatchSpy.mockClear();
         clearWorkspaceScmCommitSelectionPathsSpy.mockClear();
         clearWorkspaceScmCommitSelectionPatchesSpy.mockClear();
         refreshSpy.mockClear();
@@ -649,7 +647,6 @@ describe('WorkspaceSourceControlView', () => {
         const [scopeArg, pathsArg] = markWorkspaceScmCommitSelectionPathsSpy.mock.calls[0]!;
         expect(scopeArg).toMatchObject({ serverId: 'server', machineId: 'm1', rootPath: '/repo' });
         expect(pathsArg).toEqual(['src/a.ts']);
-        expect(removeWorkspaceScmCommitSelectionPatchSpy).toHaveBeenCalledTimes(1);
     });
 
     it.each(['clean', 'unreadable', 'changed'] as const)('keeps a %s folder commit scoped while other changes are pending', async (state) => {
