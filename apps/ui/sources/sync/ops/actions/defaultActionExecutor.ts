@@ -5978,7 +5978,7 @@ function deferActionPort<T>(create: () => T): () => T {
         : fieldId === 'intent.context' ? { updated: true } : { toolCalls: value }), version: result.version };
     },
 
-    sessionPermissionRespond: async ({ sessionId, requestId, turnId, decision, nativeChoice, hasOfferedFollowUp, serverId, mode, reason, allowedTools, updatedPermissions, execPolicyAmendment, signal, context }) => {
+    sessionPermissionRespond: async ({ sessionId, requestId, turnId, requestCreatedAt, decision, nativeChoice, hasOfferedFollowUp, serverId, mode, reason, allowedTools, updatedPermissions, execPolicyAmendment, signal, context }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
@@ -5989,6 +5989,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const request = buildSessionPermissionRespondRpcParamsV1({
         id: reqId, decision, ...(turnId ? { turnId } : {}),
+        ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
         ...(nativeChoice === undefined ? {} : { nativeChoice }),
         ...(mode === undefined ? {} : { mode }),
         ...(reason === undefined ? {} : { reason }),

@@ -600,13 +600,14 @@ export function matchesSessionAttentionTriggerTarget(
   return true;
 }
 
-/** Reuse the admitted question identity when a Workflow answers its triggering request. */
-export function readTriggeredQuestionCreatedAt(
+/** Reuse the admitted occurrence when a Workflow answers its triggering request. */
+export function readTriggeredSessionAttentionCreatedAt(
   actionInput: unknown,
   context: ActionExecutorContext,
+  requestKind: 'permission' | 'user_action',
 ): number | undefined {
   const cause = readSessionAttentionTriggerCause(context);
-  if (cause?.evidence.requestKind !== 'user_action' ||
+  if (cause?.evidence.requestKind !== requestKind ||
       !matchesSessionAttentionTriggerTarget(cause.evidence, actionInput, context)) return undefined;
   return cause.occurredAt;
 }

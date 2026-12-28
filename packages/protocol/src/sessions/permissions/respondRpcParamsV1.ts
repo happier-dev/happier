@@ -16,6 +16,10 @@ export const SessionPermissionAutomationAttributionV1Schema = lazyZodSchema(() =
 }));
 export type SessionPermissionAutomationAttributionV1 = z.infer<typeof SessionPermissionAutomationAttributionV1Schema>;
 
+const requestCreatedAt = z.number();
+/** The displayed creation time selects a question occurrence within the request and turn. */
+export const SessionQuestionRequestCreatedAtSchema = requestCreatedAt;
+
 const common = {
   ...SessionPermissionRespondPayloadV1Schema.shape,
   id: z.string(), turnId: z.optional(z.string()),
@@ -26,9 +30,10 @@ const common = {
 };
 /** Closed mutation carrier; approval authority remains with admission and the runtime. */
 export const SessionPermissionRespondRpcParamsV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...common, approved: z.literal(true) }),
-  z.strictObject({ ...common, approved: z.literal(false) }),
-  z.strictObject({ ...common, approved: z.optional(z.never()), nativeChoice: NativePermissionChoiceAnswerV1Schema }),
+  z.strictObject({ ...common, approved: z.literal(true), requestCreatedAt: z.optional(requestCreatedAt) }),
+  z.strictObject({ ...common, approved: z.literal(false), requestCreatedAt: z.optional(requestCreatedAt) }),
+  z.strictObject({ ...common, approved: z.optional(z.never()), nativeChoice: NativePermissionChoiceAnswerV1Schema,
+    requestCreatedAt: z.optional(z.never()) }),
 ]));
 export type SessionPermissionRespondRpcParamsV1 = z.infer<typeof SessionPermissionRespondRpcParamsV1Schema>;
 
@@ -40,16 +45,12 @@ export const SessionUserActionPassUpRpcParamsV1Schema = lazyZodSchema(() => z.st
 }));
 export type SessionUserActionPassUpRpcParamsV1 = z.infer<typeof SessionUserActionPassUpRpcParamsV1Schema>;
 
-/** The displayed creation time selects a question occurrence within the request and turn. */
-export const SessionQuestionRequestCreatedAtSchema = z.number();
 export const SessionUserActionAnswerRpcParamsV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...common, approved: z.boolean(), nativeChoice: z.optional(z.never()), requestCreatedAt: SessionQuestionRequestCreatedAtSchema }),
   SessionPermissionRespondRpcParamsV1Schema,
   SessionUserActionPassUpRpcParamsV1Schema,
 ]));
 export type SessionUserActionAnswerRpcParamsV1 = z.infer<typeof SessionUserActionAnswerRpcParamsV1Schema>;
-export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionPassUpRpcParamsV1>
-  & Readonly<{ requestCreatedAt?: number }>;
+export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionPassUpRpcParamsV1>;
 
 /** One Action-to-RPC compatibility seam, consumed by both first-party hosts. */
 export function buildSessionPermissionRespondRpcParamsV1(input: Readonly<

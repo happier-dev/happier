@@ -1,5 +1,5 @@
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
-import { readTriggeredQuestionCreatedAt } from '../../actionApprovalPolicy.js';
+import { readTriggeredSessionAttentionCreatedAt } from '../../actionApprovalPolicy.js';
 import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult, isDeferredApprovalResult, normalizeActionExecutorThrownError } from '../resultProjection.js';
 import { normalizeId, readNullableString } from '../inputReading.js';
@@ -296,6 +296,8 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           const occurrence = pending?.find(request => request.requestId === data.requestId
             && (data.turnId === undefined || data.turnId === null || request.turnId === data.turnId));
           const followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices, nativeChoice);
+          const requestCreatedAt = nativeChoice === undefined
+            ? readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'permission') : undefined;
           const res = await deps.sessionPermissionRespond({
             sessionId,
             context: ctx,
@@ -304,6 +306,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             ...(followUp ? { hasOfferedFollowUp: true as const } : {}),
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             turnId: hasOwn(data, 'turnId') ? readNullableString(data.turnId) : null,
+            ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
             ...(data.mode === undefined ? {} : { mode: SessionPermissionRespondPayloadV1Schema.shape.mode.parse(data.mode) }),
             ...(typeof data.reason === 'string' ? { reason: data.reason } : {}),
             ...(Array.isArray(data.allowedTools) ? { allowedTools: data.allowedTools } : {}),
@@ -336,7 +339,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
           const requestCreatedAt = data.disposition === 'pass_up' ? undefined
-            : readTriggeredQuestionCreatedAt(parsed.data, ctx)
+            : readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'user_action')
               ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
           const res = await deps.sessionUserActionAnswer({
             sessionId,

@@ -3486,6 +3486,7 @@ export type ActionExecutorDeps = Readonly<{
     reason?: string;
     requestId?: string | null;
     turnId?: string | null;
+    requestCreatedAt?: SessionPermissionRespondRpcParamsV1['requestCreatedAt'];
     allowedTools?: readonly string[];
     updatedPermissions?: unknown;
     execPolicyAmendment?: SessionPermissionRespondRpcParamsV1['execPolicyAmendment'];

@@ -125,7 +125,7 @@ export interface PermissionResponse {
     id: string;
     /** Exact host-projected turn custody; absent only for released legacy requests. */
     turnId?: string;
-    /** Creation time of the displayed question occurrence. */
+    /** Creation time of the request being answered. */
     requestCreatedAt?: number;
     approved?: boolean;
     nativeChoice?: NativePermissionChoiceAnswerV1;
@@ -3879,6 +3879,7 @@ export abstract class BasePermissionHandler {
                 nativeChoice: native.response.nativeChoice,
                 id: response.id,
                 ...(turnId !== undefined ? { turnId } : {}),
+                ...(response.requestCreatedAt !== undefined ? { requestCreatedAt: response.requestCreatedAt } : {}),
                 ...(response.answeringClientCategory !== undefined ? { answeringClientCategory: response.answeringClientCategory } : {}),
             };
         } else if (response.nativeChoice !== undefined || response.approved === undefined
@@ -4068,10 +4069,10 @@ export abstract class BasePermissionHandler {
         if (responseTurnId !== undefined && responseTurnId !== context.turnId) {
             return { status: 'not_found' };
         }
-        const expectedQuestionOccurrence = isAgentStructuredQuestionRequest(context) ? context : undefined;
-        if (response.requestCreatedAt !== undefined && response.requestCreatedAt !== expectedQuestionOccurrence?.createdAt) {
+        if (response.requestCreatedAt !== undefined && response.requestCreatedAt !== context.createdAt) {
             return { status: 'not_found' };
         }
+        const expectedQuestionOccurrence = isAgentStructuredQuestionRequest(context) ? context : undefined;
         const isCurrent = responseTurnId !== undefined || response.nativeChoice !== undefined
             ? () => {
                 if (options?.isCurrent && !options.isCurrent()) return false;

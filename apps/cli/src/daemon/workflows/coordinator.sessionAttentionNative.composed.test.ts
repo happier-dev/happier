@@ -45,6 +45,13 @@ const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose:
   dataKey: sessionKey, recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(11) }));
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
 
+function permissionChoices(requirementId: string) {
+  return { requirementId, source: 'opencode', choices: [
+    { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+    { id: 'reject', label: 'Reject', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+  ] } as const;
+}
+
 beforeEach(() => {
   setActiveAccountSettingsSnapshot({ scopeKey: 'native-attention', source: 'network', settingsVersion: 1,
     settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [], loadedAtMs: 1,
@@ -84,7 +91,8 @@ async function createPendingNativeRequest(kind: 'user_action' | 'permission', mo
       options: [{ id: yesId, label: 'Yes' }, { id: noId, label: 'No' }] }] }
     : { file_path: '/repo/a.txt', old_string: 'before', new_string: 'after' };
   const nativeResult = handler.handleToolCall('native-request', kind === 'user_action' ? 'AskUserQuestion' : 'Edit', toolInput,
-    { turnId, requireExplicitApproval: true });
+    { turnId, requireExplicitApproval: true,
+      ...(kind === 'permission' ? { nativeChoices: permissionChoices('provider-approval-a') } : {}) });
   void nativeResult.then(() => published.reject(new Error('Native request settled before publication')), error => published.reject(error));
   await published.promise;
   const state = session.getAgentStateSnapshot()!;
@@ -152,7 +160,7 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
   executeStep: Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep'], ownStepWithoutProfile = false) {
   const profile = ApprovalProfileV1Schema.parse({ id: 'native-safe', name: 'Native safe', actions: {
     'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
-    'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: false } },
+    'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: true } },
   } });
   const store = createInMemoryWorkflowCoordinatorStore();
   const coordinator = createTestWorkflowCoordinator({ store, executeStep,
@@ -256,18 +264,77 @@ describe('D3 native request producer → Workflow → registered permission owne
 
   });
 
-  it('applies a profile-authorized safe deny to the real native permission waiter', async () => {
+  function permissionDefinition(decision: 'deny' | 'allow'): WorkflowDefinitionV1 {
+    return { version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
+      defaults: { agentTarget }, blocks: [{ kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
+        sessionId: { kind: 'input', name: 'sourceSessionId' }, requestId: { kind: 'literal', value: 'native-request' },
+        turnId: { kind: 'literal', value: turnId }, decision: { kind: 'literal', value: decision },
+      } }] };
+  }
+
+  it.each([['deny', 'denied'], ['allow', 'approved']] as const)(
+    'applies a profile-authorized %s to the triggering permission occurrence', async (decision, expected) => {
     const native = await createPendingNativeRequest('permission');
     try {
       const workflow = createCoordinator(native, createClassifierTransport('error').executeStep);
-      await expect(workflow.run({ version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }],
-        defaults: { agentTarget }, blocks: [{ kind: 'action', id: 'deny', actionId: 'session.permission.respond', input: {
-          sessionId: { kind: 'input', name: 'sourceSessionId' }, requestId: { kind: 'literal', value: 'native-request' },
-          turnId: { kind: 'literal', value: turnId }, decision: { kind: 'literal', value: 'deny' },
-        } }] })).resolves.toMatchObject({ state: 'succeeded' });
-      await expect(native.nativeResult).resolves.toMatchObject({ decision: 'denied' });
-      expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: 'denied' });
+      await expect(workflow.run(permissionDefinition(decision))).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(native.nativeResult).resolves.toMatchObject({ decision: expected });
+      expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: expected });
     } finally { await native.close(); }
+  });
+
+  it.each([['deny', 'allow', 'approved'], ['allow', 'deny', 'denied']] as const)(
+    'skips a late Workflow %s and leaves the replacement permission open', async (decision, personDecision, expected) => {
+    const native = await createPendingNativeRequest('permission');
+    const rpc = boundary.rpc.getMockImplementation()!;
+    const held = createDeferred();
+    const release = createDeferred();
+    boundary.rpc.mockImplementation(async (call: Parameters<typeof callSessionRpc>[0]) => {
+      if (call.method === `${sessionId}:session.permission.respond`
+        && call.localActionContext?.actionCaller?.kind === 'workflowRun') {
+        held.resolve();
+        await release.promise;
+      }
+      return rpc(call);
+    });
+    const running = createCoordinator(native, createClassifierTransport('error').executeStep).run(permissionDefinition(decision));
+    try {
+      await Promise.race([held.promise, running.then(outcome => {
+        throw new Error(`The Workflow finished before sending its response: ${outcome.state}`);
+      })]);
+      const requestId = 'native-request';
+      const first = native.session.getAgentStateSnapshot()!.requests![requestId]!;
+      const respondByHand = () => native.cli.sessionPermissionRespond!({ sessionId, requestId, turnId, decision: personDecision });
+      await expect(respondByHand()).resolves.toEqual({ ok: true });
+      await expect(native.nativeResult).resolves.toMatchObject({ decision: expected });
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(first.createdAt + 1);
+      const replacement = native.handler.handleToolCall(requestId, 'Edit', {
+        file_path: '/repo/b.txt', old_string: 'before', new_string: 'after',
+      }, { turnId, requireExplicitApproval: true, nativeChoices: permissionChoices('provider-approval-b') });
+      void replacement.catch(() => {});
+      await vi.waitFor(() => expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toMatchObject({
+        createdAt: first.createdAt + 1, turnId, nativeChoices: { requirementId: 'provider-approval-b' },
+      }));
+      vi.useRealTimers();
+
+      release.resolve();
+      const outcome = await running;
+      expect({
+        outcome,
+        pending: native.session.getAgentStateSnapshot()?.requests?.[requestId],
+      }).toMatchObject({
+        outcome: { state: 'skipped', reason: 'stale' },
+        pending: { createdAt: first.createdAt + 1, turnId },
+      });
+      await expect(respondByHand()).resolves.toEqual({ ok: true });
+      await expect(replacement).resolves.toMatchObject({ decision: expected });
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      await native.close();
+    }
   });
 
   it.each(['native-request', 'unrelated-missing'] as const)('distinguishes stale trigger settlement from unrelated response admission for %s', async requestId => {
