@@ -61,17 +61,18 @@ appId: ${HAPPIER_E2E_MOBILE_APP_ID}
     visible:
       id: inspector-plugin-${HAPPIER_E2E_PLUGIN_ID}
     timeout: 120000
-- tapOn:
-    id: inspector-plugin-${HAPPIER_E2E_PLUGIN_ID}
 - extendedWaitUntil:
     visible:
-      id: inspector-reload-selected-${HAPPIER_E2E_PLUGIN_ID}
+      id: inspector-reload-${HAPPIER_E2E_PLUGIN_ID}
     timeout: 120000
 - tapOn:
-    id: inspector-reload-selected-${HAPPIER_E2E_PLUGIN_ID}
+    id: inspector-reload-${HAPPIER_E2E_PLUGIN_ID}
 - extendedWaitUntil:
     visible:
       id: inspector-last-reload
+    timeout: 120000
+- extendedWaitUntil:
+    visible: "(?s).*development_source_required.*"
     timeout: 120000
 - takeScreenshot: plugin-platform-inspector-mounted-${HAPPIER_E2E_MOBILE_PLATFORM}
 
@@ -109,17 +110,18 @@ appId: ${HAPPIER_E2E_MOBILE_APP_ID}
     visible:
       id: inspector-plugin-${HAPPIER_E2E_PLUGIN_ID}
     timeout: 120000
-- tapOn:
-    id: inspector-plugin-${HAPPIER_E2E_PLUGIN_ID}
 - extendedWaitUntil:
     visible:
-      id: inspector-reload-selected-${HAPPIER_E2E_PLUGIN_ID}
+      id: inspector-reload-${HAPPIER_E2E_PLUGIN_ID}
     timeout: 120000
 - tapOn:
-    id: inspector-reload-selected-${HAPPIER_E2E_PLUGIN_ID}
+    id: inspector-reload-${HAPPIER_E2E_PLUGIN_ID}
 - extendedWaitUntil:
     visible:
       id: inspector-last-reload
+    timeout: 120000
+- extendedWaitUntil:
+    visible: "(?s).*development_source_required.*"
     timeout: 120000
 
 - openLink: ${HAPPIER_E2E_MOBILE_APP_SCHEME}:///settings/plugins

@@ -2257,6 +2257,27 @@ test.describe('ui e2e: plugin settings reload', () => {
         expect(await page.locator('body').innerText()).not.toContain('token-a');
         expect(await page.locator('body').innerText()).not.toContain('token-b');
 
+        const reloadFixture = await writeRuntimeProjectionPluginFixture({
+            pluginRoot: join(testDir, 'inspector-reload-fixture'),
+            pluginId: 'acme.inspector-reload-fixture',
+        });
+        const reloadFixtureInstall = await runCliJson({
+            testDir,
+            cliHomeDir,
+            serverUrl: server.baseUrl,
+            webappUrl: uiBaseUrl,
+            env: candidateCliEnv,
+            label: 'inspector-reload-fixture-install',
+            args: ['plugins', 'install', reloadFixture.pluginRoot, '--dev', '--json'],
+            timeoutMs: 240_000,
+            cliLaunchSpec: packedCandidate.cliLaunchSpec,
+        });
+        expect(reloadFixtureInstall).toMatchObject({
+            ok: true,
+            kind: 'plugins_install',
+            data: { outcome: 'applied', change: { pluginId: reloadFixture.pluginId } },
+        });
+
         await gotoDomContentLoadedWithRetries(
             page,
             buildServerScopedUiUrl(uiBaseUrl, server.baseUrl, '/settings/plugins/panels?happier_hmr=0'),
@@ -2283,14 +2304,13 @@ test.describe('ui e2e: plugin settings reload', () => {
         expect(tabBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
         const inspectorSurface = page.getByTestId('inspector-surface');
-        const inspectorPlugin = page.getByTestId('inspector-plugin-happier.inspector');
+        const inspectorPlugin = page.getByTestId(`inspector-plugin-${reloadFixture.pluginId}`);
         await expect(inspectorSurface).toBeVisible();
         await expect(inspectorPlugin).toBeVisible();
-        await inspectorPlugin.click();
-        const reloadSelected = page.getByTestId('inspector-reload-selected-happier.inspector');
-        await expect(reloadSelected).toBeVisible();
-        await reloadSelected.focus();
-        await expect(reloadSelected).toBeFocused();
+        const reloadPlugin = page.getByTestId(`inspector-reload-${reloadFixture.pluginId}`);
+        await expect(reloadPlugin).toBeVisible();
+        await reloadPlugin.focus();
+        await expect(reloadPlugin).toBeFocused();
         await page.keyboard.press('Enter');
         await expect(page.getByTestId('inspector-last-reload')).toContainText(
             'Last reload succeeded',
@@ -2300,7 +2320,7 @@ test.describe('ui e2e: plugin settings reload', () => {
         await expect(inspectorSurface).toBeVisible();
 
         await page.emulateMedia({ reducedMotion: 'reduce' });
-        await reloadSelected.click();
+        await reloadPlugin.click();
         await expect(page.getByTestId('inspector-last-reload')).toBeVisible({
             timeout: 120_000,
         });
