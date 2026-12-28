@@ -18,6 +18,7 @@ import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browser
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -76,6 +77,9 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     });
     const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
     if (!credentials) throw new Error('Expected the Board Home credential');
+    // A filtered Board reads its Sessions only while the Home is connected, so this Home answers the socket too.
+    const socket = alongsideFiltered ? installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary,
+        { serverUrl: home.home.serverUrl, token: credentials.token }) : null;
     // Boards read only for a sign-in the connection has admitted.
     await restoreConnectionToActiveServer(credentials);
     prepare?.(home.home.id);
@@ -106,7 +110,6 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
         ? alongsideFiltered(home.home.id)
         : normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
     const setFocus = (target: 'saved' | 'filtered') => act(async () => {
-        if (alongsideFiltered) storage.getState().setSocketStatus('connected');
         root.render(<InjectedAuthProvider credentials={credentials}>
             <AppPaneProvider>
                 <DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
@@ -128,7 +131,7 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
         const handler = (node as HTMLElement & { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }).__reactLayoutHandler;
         if (handler) await act(async () => handler({ nativeEvent: { layout: { x: 0, y: 0, width: viewport.width, height: viewport.height } } }));
     } };
-    return { serverId: home.home.id, find, expectReady, press, measure, navigation, setFocus, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
+    return { serverId: home.home.id, find, expectReady, press, measure, navigation, setFocus, dispose: async () => { await act(async () => root.unmount()); container.remove(); socket?.dispose(); } };
 }
 
 const sharedTextWidget = () => WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-board-widget', name: 'Shared widget',
