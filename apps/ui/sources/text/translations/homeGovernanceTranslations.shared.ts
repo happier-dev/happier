@@ -530,8 +530,8 @@ export const en = {
         mappingReview: {
             title: 'Review certificate recognition',
             beforeSaving: 'Check that the new identifier is unique and won’t be reassigned. The Home keeps its current rule until you save.',
-            automatic: ({ count }: { count: number }) => `${count} update automatically`,
-            needsAttention: ({ count }: { count: number }) => `${count} need attention`,
+            automatic: ({ count }: { count: number }) => `${count} ${count === 1 ? 'updates' : 'update'} automatically`,
+            needsAttention: ({ count }: { count: number }) => `${count} ${count === 1 ? 'needs' : 'need'} attention`,
             blocked: ({ count }: { count: number }) => `${count} blocked`,
             notReady: ({ count }: { count: number }) => (count === 1 ? 'This can’t be saved yet: 1 person isn’t ready. Nothing has been saved.' : `This can’t be saved yet: ${count} people aren’t ready. Nothing has been saved.`),
             untilThen: 'Until then everyone signs in as today',
