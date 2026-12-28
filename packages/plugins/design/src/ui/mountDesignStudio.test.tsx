@@ -1145,7 +1145,7 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
-  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const touchHistory = recovery === 'undo and redo after Refresh on touch';
@@ -1209,6 +1209,12 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
   const otherPath = fillPhoto ? framePath : join(dirname(manifestPath), manifest.frames[otherFrame]!.file);
   const handWritten = recovery === 'a paragraph put in front of a hand-written one';
   if (handWritten) await writeFile(framePath, '<p>AAA</p><p>BBB</p>');
+  const reviewMarkup = recovery === 'confirm only the reviewed checkout markup';
+  const originalMarkup = '<!-- first reviewer note -->';
+  const replacedMarkup = '<!-- another author’s note -->';
+  if (reviewMarkup) {
+    for (const path of [framePath, otherPath]) await writeFile(path, originalMarkup + await readFile(path, 'utf8'));
+  }
   const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
     worktreeEnvironment: {
       readDotenv: async () => undefined,
@@ -1323,6 +1329,44 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  if (reviewMarkup) {
+    const file = manifest.frames[FRAME]!.file;
+    const siblingFile = manifest.frames[otherFrame]!.file;
+    const confirm = (file: string) => studio.root.querySelector<HTMLButtonElement>(`[aria-label="Edit stripped preview for ${file}"]`);
+    await act(async () => confirm(file)!.click());
+    await act(async () => confirm(siblingFile)!.click());
+    await writeFile(framePath, (await readFile(framePath, 'utf8')).replace(originalMarkup, replacedMarkup).replace('From Git', 'After review'));
+    await act(async () => button(studio.root, 'New page').click());
+    await act(async () => {
+      await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    });
+    await vi.waitFor(() => expect(confirm(file), studio.root.querySelector('#status')?.textContent ?? '').not.toBeNull());
+    expect(confirm(siblingFile)).toBeNull();
+    const pricing = [...studio.root.querySelectorAll<HTMLButtonElement>('.dce-pg')]
+      .find(page => page.querySelector('.t')?.textContent === 'Pricing')!;
+    await act(async () => pricing.click());
+    const headline = () => [...studio.root.querySelectorAll(`[data-dce-placement^="${FRAME}:"]`)]
+      .flatMap(placement => [...(placement.shadowRoot?.querySelectorAll<HTMLElement>('[data-sc-layer]') ?? [])])[0]!;
+    const layer = headline();
+    expect(layer?.textContent).toBe('After review');
+    await act(async () => layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true })));
+    expect(layer.hasAttribute('contenteditable')).toBe(false);
+    expect(await readFile(framePath, 'utf8')).toContain(replacedMarkup);
+    await act(async () => confirm(file)!.click());
+    const addedPage = written;
+    await setRepoLayerText(headline(), 'Reviewed edit');
+    await vi.waitFor(() => expect(written).not.toBe(addedPage));
+    await act(async () => { await expect(written).resolves.toMatchObject({ verdict: 'committed' }); });
+    const savedMarkup = await readFile(framePath, 'utf8');
+    expect(savedMarkup).toContain('Reviewed edit');
+    expect(savedMarkup).not.toContain(replacedMarkup);
+    expect(confirm(file)).toBeNull();
+    const savedLayer = headline();
+    await act(async () => savedLayer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true })));
+    expect(savedLayer.getAttribute('contenteditable')).toBe('plaintext-only');
+    expect(await readFile(otherPath, 'utf8')).toContain(originalMarkup);
+    return;
+  }
   if (fillPhoto) {
     await act(async () => button(studio.root, 'Fill').click());
     const picker = studio.root.querySelector<HTMLInputElement>('input[aria-label="Replace Photo"]')!;
@@ -2262,16 +2306,20 @@ it('edits a clean repo frame and confirms just one affected file in the stripped
   const writes: unknown[] = [];
   const work = repoWork('Safe preview', 19);
   work.frames.checkout!.layerTree = importDesignHtml('<div data-node-id="checkout-title">Checkout</div>');
+  const cleanFile = 'frames/checkout.html';
   const other = 'frames/onboarding.html';
   const head = repoOpen(work, '4', [
     { code: 'unsupported_markup', frameId: FRAME, file: FILE, line: 12, message: 'This element is not supported.' },
     { code: 'unsupported_markup', frameId: 'onboarding', file: other, line: 6, message: 'This element is not supported.' },
   ]);
+  Object.assign(head.repoSaveBasis.files, { [cleanFile]: '1'.repeat(64), [other]: '2'.repeat(64) });
+  const cleanSaved = { ...head.repoSaveBasis, files: { ...head.repoSaveBasis.files, [cleanFile]: '3'.repeat(64) } };
+  const reviewedSaved = { ...cleanSaved, files: { ...cleanSaved.files, [FILE]: '5'.repeat(64) } };
   const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id, value) {
     if (id === DESIGN_ACTION_IDS.read) return head;
     if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
     writes.push(value);
-    return { frameRevision: 32, repoSaveBasis: repoBasis('5'), result: { inverse: [] } };
+    return { frameRevision: 32, repoSaveBasis: writes.length === 1 ? cleanSaved : reviewedSaved, result: { inverse: [] } };
   } });
   expect(studio.root.querySelector('#work [role="alert"]')?.textContent).toContain(`${FILE}:12`);
   const layer = repoHeadline(studio.root);
@@ -2286,12 +2334,12 @@ it('edits a clean repo frame and confirms just one affected file in the stripped
     clean!.textContent = 'Clean edit';
     clean!.dispatchEvent(new FocusEvent('blur'));
   });
-  expect(writes[0]).toMatchObject({ ref: REPO, frameId: 'checkout', repoSaveBasis: repoBasis('4') });
+  expect(writes[0]).toMatchObject({ ref: REPO, frameId: 'checkout', repoSaveBasis: head.repoSaveBasis });
   expect(writes[0]).not.toHaveProperty('confirmUnsupportedMarkup');
   const confirm = (file: string) => studio.root.querySelector<HTMLButtonElement>(`[aria-label="Edit stripped preview for ${file}"]`);
   await act(async () => confirm(FILE)!.click());
   await setRepoHeadline(studio.root, 'Confirmed edit');
-  expect(writes[1]).toMatchObject({ ref: REPO, frameId: FRAME, repoSaveBasis: repoBasis('5'), confirmUnsupportedMarkup: [FILE] });
+  expect(writes[1]).toMatchObject({ ref: REPO, frameId: FRAME, repoSaveBasis: cleanSaved, confirmUnsupportedMarkup: [FILE] });
   expect(confirm(other)).not.toBeNull();
 });
 

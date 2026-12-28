@@ -509,7 +509,8 @@ export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input:
         const entry = manifest.value.frames[id]!;
         for (const file of frameFiles(entry)) files[file] = operands.hashes.get(file)!;
     }
-    return { ...saved, repoSaveBasis: { ...saved.repoSaveBasis, files }, work };
+    const diagnostics = opened.diagnostics.filter(({ file }) => Object.hasOwn(files, file));
+    return { ...saved, repoSaveBasis: { ...saved.repoSaveBasis, files }, work, diagnostics };
 }
 
 export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {

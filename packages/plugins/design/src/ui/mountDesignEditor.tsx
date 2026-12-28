@@ -37,7 +37,7 @@ import type { DesignLibraryContents, DesignLibraryDestination, DesignLibraryDest
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
-import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
+import { DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import { designCommentPerson, isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
@@ -360,7 +360,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     basis: opened.repoSaveBasis,
     revision: undefined as string | undefined,
     diagnostics: opened.diagnostics,
-    confirmedFiles: new Set<string>(),
+    confirmedFiles: new Map<string, string>(),
     failure: undefined as DesignRepoEditorFailure | undefined,
     pendingEdits: new Set<DesignLayerHistoryEntry>(),
     refreshing: false,
@@ -1786,17 +1786,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function mutationBasis(): Record<string, JsonValue> {
     if (repo) return {
       ref: repo.ref, repoSaveBasis: repo.basis,
-      ...(repo.confirmedFiles.size ? { confirmUnsupportedMarkup: [...repo.confirmedFiles] } : {}),
+      ...(repo.confirmedFiles.size ? { confirmUnsupportedMarkup: [...repo.confirmedFiles.keys()] } : {}),
     };
     const { ref, revision } = artifactBasis();
     return { ref, expectedRevision: revision };
   }
 
-  function acceptRepoSave(basis: DesignRepoSaveBasis, workspaceFileWrite: unknown) {
+  function acceptRepoObservations(basis: DesignRepoSaveBasis, diagnostics?: DesignRepoEditorOpened['diagnostics']) {
+    if (!repo) return;
+    for (const [file, hash] of repo.confirmedFiles) {
+      if (basis.files[file] !== hash) repo.confirmedFiles.delete(file);
+    }
+    // A write-only receipt carries no preview for an overwritten or replaced member.
+    repo.diagnostics = diagnostics ?? repo.diagnostics.filter(({ file }) => basis.files[file] === repo.basis.files[file]);
+    repo.basis = basis;
+  }
+
+  function acceptRepoSave(basis: DesignRepoSaveBasis, workspaceFileWrite: unknown, diagnostics?: DesignRepoEditorOpened['diagnostics']) {
     if (!repo) return;
     const receipt = DesignRepoSaveResultSchema.shape.workspaceFileWrite.safeParse(workspaceFileWrite).data;
     if (receipt || basis.manifestHash !== repo.basis.manifestHash) repo.revision = receipt?.hash;
-    repo.basis = basis;
+    acceptRepoObservations(basis, diagnostics);
   }
 
   function acceptRepoMutation(result: unknown) {
@@ -1804,8 +1814,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!isRecord(result)) throw new Error(say('plugins.design.ui.theSavedDesignWorkCould', 'The saved Design work could not be read.'));
     const next = DesignWorkV1Schema.parse(result.work);
     // The saved design also carries what somebody else changed in other frames meanwhile.
+    const diagnostics = DesignRepoReadResultSchema.shape.diagnostics.optional().parse(result.diagnostics);
     layerHistory.invalidate(entry => historyLost(entry, committed, next));
-    acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);
+    acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite, diagnostics);
     committed = next;
   }
 
@@ -2740,6 +2751,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function render() {
     const proposing = isProposing();
     const undoEntry = layerHistory.peek('undo');
+    const markupBasis = repo?.basis.files;
     const unconfirmedMarkup = repo?.diagnostics.filter(item => !repo.confirmedFiles.has(item.file)) ?? [];
     const framesWithMarkup = unconfirmedMarkup.length
       ? new Set(unconfirmedMarkup.flatMap(item => item.frameId === undefined ? [] : [item.frameId])) : undefined;
@@ -2877,7 +2889,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             refreshing={repo.refreshing}
             copying={copyingToHome}
             onRefresh={() => { void refreshRepo(); }}
-            onConfirmMarkup={canEdit && !repo.refreshing ? file => { repo.confirmedFiles.add(file); render(); } : undefined}
+            onConfirmMarkup={canEdit && !repo.refreshing ? file => {
+              const hash = markupBasis?.[file];
+              if (hash === undefined || hash !== repo.basis.files[file]) return;
+              repo.confirmedFiles.set(file, hash);
+              render();
+            } : undefined}
             onCopy={reportOperation(copyRepoToHome)}
           /> } : copyCheckout && copyingToRepo ? { notice: <CopyToRepoForm
             checkout={copyCheckout}
@@ -3129,10 +3146,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ? direction === 'redo'
       : discardingDraft || historyLost(entry, committed, current.work, acceptedFrameId));
     committed = current.work;
-    repo.basis = basis;
+    acceptRepoObservations(basis, current.diagnostics);
     repo.revision = undefined;
-    repo.diagnostics = current.diagnostics;
-    repo.confirmedFiles.clear();
     repo.failure = undefined;
     repo.draft = undefined;
     canEdit = current.canEdit;

@@ -260,7 +260,10 @@ export const DesignRepoPagesInputSchema = z.strictObject({
     ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema,
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(), pages: z.strictObject(designWorkPages),
 });
-export const DesignRepoPagesResultSchema = DesignRepoSaveResultSchema.extend({ work: DesignWorkV1Schema });
+export const DesignRepoPagesResultSchema = DesignRepoSaveResultSchema.extend({
+    work: DesignWorkV1Schema,
+    diagnostics: DesignRepoReadResultSchema.shape.diagnostics.optional(),
+});
 
 export const DesignRepoAddImageInputSchema = z.strictObject({
     ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, image: DesignRepoActionMediaSchema,
