@@ -52,6 +52,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { PluginAccountSettingsRecordAdapter, PluginAccountSettingsRecordRead } from '@/plugins/runtime/invocation/services/settings';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { writeKimiFixture } from '@/plugins/runtime/exec/system/tools/kimiReadiness.testkit';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
@@ -4217,9 +4218,21 @@ describe('executeSpawnSessionRequest', () => {
   it.each(['set', 'unset'])('starts with the exact Preset key when its referenced name is %s', async reference => {
     await setAccountSnapshot({ settings: {} });
     const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('kimi', 'kimi-session');
-    const savedKey = await writeExecutableShim({ dir: input.options.directory,
-      fileName: process.platform === 'win32' ? 'kimi-${SPAWN_REFERENCE}.cmd' : 'kimi-${SPAWN_REFERENCE}',
-      contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+    const executableName = 'kimi-${SPAWN_REFERENCE}';
+    const windows = process.platform === 'win32';
+    const fixturePath = await writeKimiFixture({
+      dir: input.options.directory,
+      name: windows ? 'kimi-readiness.cjs' : executableName,
+      acpMode: 'current',
+      surface: 'supported',
+      version: '0.1.1',
+      invocationLog: join(input.options.directory, 'kimi-probes.jsonl'),
+    });
+    const savedKey = windows ? await writeExecutableShim({
+      dir: input.options.directory,
+      fileName: `${executableName}.cmd`,
+      contents: `@echo off\r\n"${process.execPath}" "${fixturePath}" %*\r\n`,
+    }) : fixturePath;
     const secretRef = 'happier:shared-secret:v1:spawn-fixture';
     profileRows = [{ id: 'saved-key', revision: 1, content: { t: 'plain', v: { v: 1, id: 'saved-key', enabled: true,
       promptStack: [], skillSeeds: [], secretBindings: { KIMI_API_KEY: secretRef, HAPPIER_KIMI_PATH: secretRef },
