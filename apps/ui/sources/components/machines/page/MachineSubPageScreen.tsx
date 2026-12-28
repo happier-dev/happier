@@ -9,6 +9,7 @@ import { MachineOwnWorkflowRunsSection } from '@/components/machines/runs/Machin
 import { MachineRunsSection } from '@/components/machines/runs/MachineRunsSection';
 import { MachineSharedWorkflowRunsSection } from '@/components/machines/runs/MachineSharedWorkflowRunsSection';
 import { MachineRecentSessionsSection } from '@/components/machines/sessions/MachineRecentSessionsSection';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { MachineAgentsSection } from '@/components/machines/agents/MachineAgentsSection';
@@ -187,8 +188,9 @@ function MachineWorkRunsBody(props: Readonly<{ machine: Machine; serverId: strin
             <MachineOwnWorkflowRunsSection machineId={props.machine.id} serverId={props.serverId} lifetime={lifetime} />
             <MachineRunsSection machine={props.machine} serverId={props.serverId} online={props.online}
                 isServerSwitching={props.isServerSwitching} refreshKey={props.refreshKey} />
-            {canManage ? (
-                <MachineSharedWorkflowRunsSection machineId={props.machine.id} lifetime={lifetime} refreshKey={props.refreshKey} />
+            {canManage && lifetime ? (
+                <MachineSharedWorkflowRunsSection key={JSON.stringify([serverAccountScopeKeySuffix(lifetime.scope), props.machine.id])}
+                    machineId={props.machine.id} lifetime={lifetime} refreshKey={props.refreshKey} />
             ) : null}
         </>
     );
