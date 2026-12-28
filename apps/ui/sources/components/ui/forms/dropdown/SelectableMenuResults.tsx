@@ -88,7 +88,9 @@ function installWebTrailingClickBlocker(): void {
         if (safetyTimer !== null) clearTimeout(safetyTimer);
         safetyTimer = null;
     };
-    const blockClick = (event: Event) => {
+    const blockClick = (event: MouseEvent) => {
+        // Only a pointer click belongs to the trailing gesture. An action can click a file input here.
+        if (event.detail === 0) return;
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation?.();
