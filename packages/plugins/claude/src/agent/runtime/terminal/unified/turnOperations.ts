@@ -4778,7 +4778,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         return;
       }
       if (observation.type === 'completion_candidate') {
-        if (observation.source !== 'hook' || isCurrentNativeTurnEnd(observation.acceptanceEvidenceId)) {
+        if (isCurrentNativeTurnEnd(observation.acceptanceEvidenceId)) {
           completeForegroundTurn({ source: observation.source, nativeBoundaryId: observation.turnId });
         }
         return;

@@ -67,7 +67,7 @@ type TerminalVendor = SimulatedVendor & {
   delayNextInterrupt(): void;
   emitInterrupt(promptId: string): Promise<void>;
   queueTerminalPrompt(text: string, busyPromptId: string): Promise<void>;
-  beforeNextPrompt(action: () => Promise<void>): void;
+  beforeNextPrompt(action: (writeRow: (payload: Record<string, unknown>) => Promise<void>) => Promise<void>): void;
   emitStop(promptId: string, lastAssistantMessage?: string): Promise<void>;
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
   readPermissionMode(): string;
@@ -117,7 +117,7 @@ const withTerminal = (
   let running = 0;
   let stops = 0;
   let delayInterrupt = false;
-  let beforeNextPrompt: (() => Promise<void>) | undefined;
+  let beforeNextPrompt: Parameters<TerminalVendor['beforeNextPrompt']>[0] | undefined;
   let lastRowId: string | undefined;
   let draft = '';
   let generating = false;
@@ -320,7 +320,7 @@ const withTerminal = (
       await startup;
       const before = beforeNextPrompt;
       beforeNextPrompt = undefined;
-      await before?.();
+      await before?.(row);
       if (generating) {
         queuedAppPrompt = text;
         await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: prompts.at(-1)!.promptId });
@@ -698,6 +698,58 @@ it.each(['interrupt row', 'Stop hook'] as const)('keeps the next Claude terminal
       await vendor.emitStop(vendor.prompts[2]!.promptId, 'Third answer.');
       await vi.waitFor(() => expect(session.readOutcomes().at(-1)?.status).toBe('completed'));
       expect(session.shown()).toContain('Third answer.');
+    } finally {
+      await session.dispose();
+    }
+  }));
+
+it('ignores a stopped Claude turn’s final transcript row while its successor waits for acceptance', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'First prompt');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      vendor.delayNextInterrupt();
+      await session.stop();
+      expect(await session.outcome()).toMatchObject({ status: 'cancelled' });
+
+      vendor.beforeNextPrompt(writeRow => writeRow({ type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Late first answer.' }], stop_reason: 'end_turn' },
+      }));
+      await session.send('Second prompt');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['cancelled']);
+      expect(session.working).toBe(true);
+
+      await vendor.say('The second answer.');
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      await session.send('Third prompt');
+      await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual([
+        expect.stringContaining('First prompt'),
+        expect.stringContaining('Second prompt'),
+        expect.stringContaining('Third prompt'),
+      ]));
+      await vendor.say('The third answer.');
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally {
+      await session.dispose();
+    }
+  }));
+
+it('settles a Claude prompt typed in the terminal from an untagged final transcript row alone', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'First prompt');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('The first answer.');
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      await vendor.replay([
+        { type: 'user', message: { role: 'user', content: 'Typed in the terminal.' } },
+      ]);
+      await vi.waitFor(() => expect(session.working).toBe(true));
+      await vendor.say('The answer to the terminal input.');
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
     } finally {
       await session.dispose();
     }
