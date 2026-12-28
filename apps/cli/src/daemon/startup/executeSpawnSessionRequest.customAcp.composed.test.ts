@@ -62,7 +62,7 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { readSessionTeamCredentialApplications } from '@/session/services/sessionTeamCredentialProviderCatalog';
-import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
 import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
@@ -5801,12 +5801,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
         // One page for each Provider asked about; only one of them offers the model.
         const { applications } = (typeof request.data === 'string' ? JSON.parse(request.data) : request.data) as { applications?: readonly (typeof application)[] };
-        if (applications && !applications.some(asked => isSameTeamCredentialBrokerApplication(asked, application))) {
+        if (applications && !applications.some(asked => matchesTeamCredentialProviderApplicationV1(asked, application))) {
           throw new Error(`Nobody asked for the Provider of the Team's model: ${JSON.stringify({ application, applications })}`);
         }
         return homeResponse({ nextCursor: null, failures: [], resources: [resource],
           ...(applications ? { applicationPages: applications.map(asked => ({ nextCursor: null,
-            resources: isSameTeamCredentialBrokerApplication(asked, application) ? [resource] : [] })) } : {}) });
+            resources: matchesTeamCredentialProviderApplicationV1(asked, application) ? [resource] : [] })) } : {}) });
       }
       throw new Error(`Unexpected Team Home request: ${path}`);
     });
