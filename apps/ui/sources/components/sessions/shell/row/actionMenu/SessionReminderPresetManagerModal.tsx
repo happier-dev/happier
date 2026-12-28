@@ -12,12 +12,12 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import {
     formatSessionReminderPresetRuleLabel,
-    SessionReminderPresetConflictError,
     sessionReminderPresetRuleKey,
     type SessionReminderPresetV1,
 } from '@/sync/domains/session/organization/sessionReminderPreset';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 
 function moveItem(items: readonly SessionReminderPresetV1[], from: number, to: number): SessionReminderPresetV1[] {
     if (to < 0 || to >= items.length) return [...items];
@@ -51,7 +51,7 @@ export function SessionReminderPresetManagerModal(props: Readonly<{
                 setError(null);
                 void props.onSubmit(drafts).then(() => finish(drafts), (cause: unknown) => {
                     setSaving(false);
-                    setError(cause instanceof SessionReminderPresetConflictError
+                    setError(cause instanceof HappyError && cause.code === 'account_settings_mutation_conflict'
                         ? t('sessionsList.reminders.presetsChanged')
                         : resolveActionExecutionErrorMessage(cause, t('sessionsList.reminders.presetsSaveFailed'), { closedCodesOnly: true }));
                 });

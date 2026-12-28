@@ -11,6 +11,7 @@ import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutpu
 import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
 import { readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
 import { AccountSettingMutationV1Schema, applyAccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
+import { SessionReminderPresetConflictError } from '@happier-dev/protocol/account/settings/sessionReminderPresetsV1';
 import { captureSettingMutationV1, restoreSettingMutationV1 } from '@happier-dev/protocol/actions/settings/settingMutationReversal';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
@@ -844,6 +845,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                     });
                     if (!result || result.status === 'applied') clearAutomaticVoiceMachine(parsedValue.value);
                 } catch (error) {
+                    if (error instanceof SessionReminderPresetConflictError) return refuse('account_settings_mutation_conflict');
                     if (error instanceof RejectedSettingMutation) return refuse('invalid_setting_value');
                     throw error;
                 }

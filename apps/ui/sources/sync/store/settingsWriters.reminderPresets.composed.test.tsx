@@ -132,7 +132,9 @@ describe('reminder preset menu writer through real Settings Action admission', (
         await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings,
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         })); });
-        await expect(hook.getCurrent()({ kind: 'replace', expectedPresets: [preset], presets: [] })).rejects.toThrow();
+        await expect(hook.getCurrent()({ kind: 'replace', expectedPresets: [preset], presets: [] })).rejects.toMatchObject({
+            code: 'account_settings_mutation_conflict',
+        });
         expect(home.persistedSettings.sessionReminderPresetsV1).toEqual([concurrent, preset]);
         await act(async () => { await hook.getCurrent()({ kind: 'replace', expectedPresets: [concurrent, preset], presets: [concurrent] }); });
         expect(home.persistedSettings.sessionReminderPresetsV1).toEqual([concurrent]);

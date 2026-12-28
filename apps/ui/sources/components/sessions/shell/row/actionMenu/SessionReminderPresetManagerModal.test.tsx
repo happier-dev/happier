@@ -37,6 +37,22 @@ describe('SessionReminderPresetManagerModal', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it('asks the user to reopen when the Account preset list has changed', async () => {
+        const { SessionReminderPresetManagerModal } = await import('./SessionReminderPresetManagerModal');
+        const conflict = new HappyError('account_settings_mutation_conflict', false, { code: 'account_settings_mutation_conflict' });
+        const onClose = vi.fn();
+        const onResolve = vi.fn();
+        const screen = await renderScreen(<SessionReminderPresetManagerModal
+            presets={[{ label: 'Morning', rule: { kind: 'relative_day', daysAhead: 1, minuteOfDay: 540 } }]}
+            onSubmit={async () => { throw conflict; }} onClose={onClose} onResolve={onResolve} setChrome={setChrome}
+        />);
+        const footer = await renderScreen(<>{chrome.value?.footer}</>);
+        await act(async () => { footer.findByProps({ title: 'common.save' }).props.onPress(); });
+        expect(screen.getTextContent()).toContain('sessionsList.reminders.presetsChanged');
+        expect(onClose).not.toHaveBeenCalled();
+        expect(onResolve).not.toHaveBeenCalled();
+    });
+
     it('names rename, move, and delete controls with each effective preset label', async () => {
         const { SessionReminderPresetManagerModal } = await import('./SessionReminderPresetManagerModal');
         const screen = await renderScreen(<SessionReminderPresetManagerModal
