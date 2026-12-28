@@ -124,6 +124,22 @@ describe('resolveTranscriptBrowserActionReference', () => {
         expect(unstored?.screenshot).toBeNull();
     });
 
+    it('finds the stored browser screenshot in the same MCP result as its preview', () => {
+        const tool = {
+            toolName: 'mcp__happier__action_execute',
+            state: 'completed',
+            input: { actionId: 'browser.context.captureScreenshot', input: { ...view } },
+        };
+        const preview = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' };
+        expect(resolveTranscriptBrowserActionReference({
+            ...tool,
+            result: { content: [{ type: 'text', text: JSON.stringify({ item: { screenshot } }) }, preview], isError: false },
+        })?.screenshot).toMatchObject({ mediaId: screenshot.mediaId, path: screenshot.file.path });
+        expect(resolveTranscriptBrowserActionReference({
+            ...tool, result: { content: [preview], isError: false },
+        })?.screenshot).toBeNull();
+    });
+
     it('offers to watch exact named views so the host can resolve their admitted daemon stream', () => {
         const opened = resolveTranscriptBrowserActionReference({
             toolName: 'mcp__happier__action_execute',
