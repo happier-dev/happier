@@ -279,12 +279,13 @@ function createConnection(input: Readonly<{
   // operation is in flight.
   const isClosed = (): boolean => currentState === 'closed';
 
-  const close = async (reason: VoiceConnectionCloseReason): Promise<void> => {
+  const close = async (reason: VoiceConnectionCloseReason, pcmFailure?: Error): Promise<void> => {
     if (closePromise) return await closePromise;
     const hostedStop = reason.code === 'remote_close' && isHostedVoiceConversationStopCause(reason.detail)
       ? connectionError(reason.detail)
       : undefined;
-    terminalSendFailure ??= hostedStop ?? (reason.code === 'error' && reason.detail
+    const terminalFailure = pcmFailure ?? hostedStop;
+    terminalSendFailure ??= terminalFailure ?? (reason.code === 'error' && reason.detail
       ? connectionError(reason.detail)
       : reason.code === 'aborted'
         ? abortError()
@@ -292,7 +293,7 @@ function createConnection(input: Readonly<{
     currentState = 'closed';
     lifecycleController.abort();
     // Close discards queued control frames, including a terminal error frame.
-    controlQueue.finish(hostedStop);
+    controlQueue.finish(terminalFailure);
     transportQueue.finish();
     closePromise = (async () => {
       pcmTerminalSubscription?.remove();
@@ -365,8 +366,7 @@ function createConnection(input: Readonly<{
       }
       currentState = 'connecting';
       pcmTerminalSubscription = input.pcm?.subscribeTerminal?.((error) => {
-        terminalSendFailure ??= error;
-        fireAndForget(close({ code: 'error', detail: error.message }), { tag: 'VoiceConnection.close' });
+        fireAndForget(close({ code: 'error', detail: error.message }, error), { tag: 'VoiceConnection.close' });
       }) ?? null;
       const abortLifecycle = (): void => lifecycleController.abort();
       signal.addEventListener('abort', abortLifecycle, { once: true });
@@ -374,19 +374,20 @@ function createConnection(input: Readonly<{
         if (outputFocusState !== 'active' && setOutputFocusState(outputFocusState) === 'unsupported') {
           throw connectionError('voice_output_focus_unsupported');
         }
-        const openDriver = input.driver.open({
-          signal: lifecycleController.signal,
+        const signal = lifecycleController.signal;
+        // A realtime driver can receive greeting audio as soon as the socket opens.
+        if (input.pcm) {
+          await raceWithAbort(input.pcm.start(signal), signal);
+          if (signal.aborted) throw abortError();
+        }
+        await raceWithAbort(input.driver.open({
+          signal,
           onControl: publishControl,
           onTransport: publishTransport,
           onRemoteClose: (reason) => {
             fireAndForget(close({ code: 'remote_close', detail: reason }), { tag: 'VoiceConnection.close' });
           },
-        });
-        const startPcm = input.pcm?.start(lifecycleController.signal) ?? Promise.resolve();
-        await raceWithAbort(
-          Promise.all([openDriver, startPcm]).then(() => undefined),
-          lifecycleController.signal,
-        );
+        }), signal);
         if (lifecycleController.signal.aborted || isClosed()) throw abortError();
         currentState = 'open';
       } catch (error) {

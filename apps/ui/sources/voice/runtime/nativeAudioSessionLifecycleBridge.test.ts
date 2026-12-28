@@ -24,7 +24,7 @@ import { createNativeAudioSessionLifecycleBridge } from './nativeAudioSessionLif
 const ORIGINAL_PLATFORM_OS = Platform.OS;
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
-const vendor = vi.hoisted(() => ({ startSession: vi.fn(), setAudioModeAsync: vi.fn(async () => undefined), requestRecordingPermissionsAsync: vi.fn(async () => ({ granted: true, canAskAgain: true })) }));
+const vendor = vi.hoisted(() => ({ getRecordingPermissionsAsync: vi.fn(), startSession: vi.fn(), setAudioModeAsync: vi.fn(async () => undefined), requestRecordingPermissionsAsync: vi.fn(async () => ({ granted: true, canAskAgain: true })) }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
   Platform: { OS: 'ios' },
   Alert: {
@@ -46,7 +46,7 @@ vi.mock('expo-modules-core', async original => {
 });
 vi.mock('@elevenlabs/client', () => ({ Conversation: { startSession: vendor.startSession } }));
 vi.mock('@elevenlabs/client/internal', () => ({ setSetupStrategy: vi.fn(), createConnection: vi.fn(), setupWebRTCSession: vi.fn() }));
-vi.mock('expo-audio', () => ({ AudioModule: { setAudioModeAsync: vendor.setAudioModeAsync, requestRecordingPermissionsAsync: vendor.requestRecordingPermissionsAsync } }));
+vi.mock('expo-audio', () => ({ AudioModule: { setAudioModeAsync: vendor.setAudioModeAsync, getRecordingPermissionsAsync: vendor.getRecordingPermissionsAsync, requestRecordingPermissionsAsync: vendor.requestRecordingPermissionsAsync } }));
 installDisconnectedServerSocketBoundary();
 
 // Native module discovery is process-scoped and caches an unavailable module.
@@ -71,7 +71,7 @@ const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversa
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
 const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
 const { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } = await import('@/voice/registry/generatedBundledVoiceRuntimeEntries');
-const { getSharedVoiceAudioSessionCoordinator } = await import('@happier-dev/audio-stream-native');
+const { getSharedVoiceAudioSessionCoordinator, getSharedVoicePcmCapture } = await import('@happier-dev/audio-stream-native');
 const { createBundledVoiceRecipientContract } = await import('@/voice/credentials/voiceRecipientContract');
 const { applyAccountVoiceCredentialSourceSelection, saveAndUseAccountVoiceCredential } = await import('@/voice/credentials/accountVoiceCredential');
 const { createAccountVoiceOperationService } = await import('@/voice/credentials/accountVoiceOperationService');
@@ -740,6 +740,23 @@ describe('createNativeAudioSessionLifecycleBridge', () => {
         await focusWork;
         await replacementAssembly.dispose();
       }
+    });
+  });
+
+  it('offers Settings recovery when microphone permission is revoked during a PCM call', async () => {
+    await withNativePcmBridge(async ({ lifecycle }) => {
+      const capture = getSharedVoicePcmCapture()!.getSnapshot();
+      vendor.getRecordingPermissionsAsync.mockResolvedValueOnce({ status: 'denied', granted: false, canAskAgain: false });
+      nativeAudio.emitEvent('captureTerminal', {
+        streamId: capture.streamId!,
+        generation: capture.generation,
+        reason: 'dead_object',
+      });
+      await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({
+        status: 'error',
+        errorCode: 'mic_permission_revoked',
+        errorRecoveryAction: 'open_settings_then_reconnect',
+      }));
     });
   });
 
