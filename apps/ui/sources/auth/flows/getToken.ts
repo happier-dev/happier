@@ -64,6 +64,7 @@ type AuthTokenCoreParams = Readonly<{
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite: KeyChallengeProofSuite | 'discover';
     credentialTarget: AuthCredentialTarget;
+    confirmAlternateAddress?: false;
     request: AuthRequest;
     probe: () => Promise<ServerFeaturesSnapshot>;
     resolveAudience: (features: ServerFeaturesSnapshot & { status: 'ready' }) => Readonly<{
@@ -200,7 +201,8 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         }
         const { origin, serverIdentityId } = issuedChallenge.audience;
         const acceptAlternateOrigin =
-            origin !== null
+            params.confirmAlternateAddress !== false
+            && origin !== null
             && origin !== expectedAudience.origin
             && (origin === confirmedAlternateOrigin || await confirmAlternateIssuedHomeAddress({
                 issued: { origin },
@@ -287,6 +289,8 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
      * response can rewrite it.
      */
     addressAnchorUrl?: string;
+    /** A background lookup may only use its established Home address. */
+    confirmAlternateAddress?: false;
     /** Semantic browser/native carrier for this exact Home request. */
     homeCarrier?: HomeCarrier;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
@@ -412,6 +416,7 @@ export async function authGetTokenAtEndpoint(
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
         proofSuite,
         credentialTarget,
+        confirmAlternateAddress: params.confirmAlternateAddress,
         request,
         probe,
         resolveAudience: (snapshot) => {

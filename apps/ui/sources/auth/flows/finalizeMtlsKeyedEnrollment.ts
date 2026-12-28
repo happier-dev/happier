@@ -8,7 +8,7 @@ import {
 
 import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
-import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
+import { signInWithUnansweredKey, type UnansweredKeySignInEndpoint } from '@/auth/flows/signInWithUnansweredKey';
 import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
@@ -21,27 +21,17 @@ import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { t } from '@/text';
-import { HappyError } from '@/utils/errors/errors';
 
 type ClaimAnswer = Readonly<{ response: Response; json: Awaited<ReturnType<Response['json']>> }>;
 
-/**
- * The Home may have created the Account without its answer arriving. The new key is itself a way to sign in, so ask
- * with it; this never creates an Account. `null` means the Home has none for this key. While the Home cannot be
- * reached the key stays here, and it is shown before the person gives up on it.
- */
-async function signInWithUnansweredKey(input: Readonly<{
-    endpoint: EnrollmentEndpoint;
+async function recoverUnansweredEnrollment(input: Readonly<{
+    endpoint: UnansweredKeySignInEndpoint;
     target: Parameters<typeof discloseProvisionedRecoveryKey>[1];
 }>, secret: Uint8Array): Promise<string | null> {
     for (;;) {
         try {
-            const { token } = await authGetTokenAtEndpoint({
-                ...input.endpoint, secret, proofSuite: 'ed25519', requireExistingAccount: true,
-            });
-            return token;
+            return await signInWithUnansweredKey(input.endpoint, secret);
         } catch (error) {
-            if (error instanceof HappyError && error.code === 'account-not-found') return null;
             const { title, body } = describeSignInError(error);
             if (await Modal.confirm(title, body, { confirmText: t('common.retry'), cancelText: t('common.cancel') })) continue;
             await discloseProvisionedRecoveryKey(secret, input.target, true);
@@ -50,14 +40,12 @@ async function signInWithUnansweredKey(input: Readonly<{
     }
 }
 
-type EnrollmentEndpoint = Omit<AuthGetTokenAtEndpointParams, 'secret' | 'requireExistingAccount' | 'proofSuite' | 'signal'>;
-
 export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     claim: Readonly<{ code: string; proof: string; admissionReference?: string }>;
     home: Readonly<{ canonicalServerUrl: string; audience: Required<KeyChallengeV2Audience> }>;
     target: NonNullable<Parameters<typeof guardAccountEncryptionFirstKeyCredentialMutation>[0]>;
     /** Where this Home's ordinary sign-in is asked, over the same connection as `post`. */
-    endpoint: EnrollmentEndpoint;
+    endpoint: UnansweredKeySignInEndpoint;
     current: () => boolean | Promise<boolean>;
     post: (path: string, body: object, signal?: AbortSignal) => Promise<Response>;
     signal?: AbortSignal;
@@ -127,7 +115,7 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
         const answered = 'response' in answer && (answer.response.ok ? typeof answer.json?.token === 'string'
             : answer.response.status < 500 && !(answer.response.status === 401 && answer.json?.error === 'invalid-code'));
         if (!answered) {
-            const token = await signInWithUnansweredKey(input, secret);
+            const token = await recoverUnansweredEnrollment(input, secret);
             if (token !== null) return { answer: { token }, recoverySecret: secret };
             if ('failure' in answer) throw answer.failure;
         }

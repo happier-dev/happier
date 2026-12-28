@@ -15,14 +15,17 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
     credentialKind: 'account' | 'account_directory';
     bootstrapping: boolean;
     request: ServerFetch;
+    /** Provisioning can commit after the screen closes, so read its answer on a request independent of that screen. */
+    provisioningFinalize?: Readonly<{ request: ServerFetch; onIssued: () => void }>;
     ownsCustody: () => Promise<boolean>;
     signal?: AbortSignal;
 }>): Promise<Response> {
     const operation = createExternalOAuthFinalizeContinuationV1({ providerId: input.providerId, ...input.pending });
-    const post = (path: string, body: object) => input.request(path, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: input.signal,
-    }, { includeAuth: false, retry: 'none' });
+    const post = (path: string, body: object, provisioning?: typeof input.provisioningFinalize) =>
+        (provisioning?.request ?? input.request)(path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body), signal: provisioning ? undefined : input.signal,
+        }, { includeAuth: false, retry: 'none', onIssued: provisioning?.onIssued });
     const requireCustody = async () => {
         input.signal?.throwIfAborted();
         if (!await input.ownsCustody()) throw new DOMException('Authentication cancelled', 'AbortError');
@@ -50,7 +53,8 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
             ...input.pending, challengeId: challenge.challengeId, proofSuite,
             publicKey: encodeBase64(proof.publicKey), signature: encodeBase64(proof.signature),
         };
-        return await post(`/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize`, payload);
+        const path = `/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize`;
+        return await post(path, payload, input.provisioningFinalize);
     };
     if (input.bootstrapping) return await redeem('ed25519');
     const { result } = await discoverAccountProofSuite({
