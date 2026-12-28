@@ -684,8 +684,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {catalogReason ?? t('workflows.triggers.card.pluginTriggersOn', { count: catalog.events.length, machine: catalogMachineName })}
         </Text>
     );
-    const usesAttachedScheduleSettings = props.presentation === 'sentence'
-        && lifetimeSessionId === undefined && props.set?.deploymentEnvironment === undefined;
+    // A new schedule's Settings say where it runs, from the Canvas and from the List (a phone's own view) alike.
+    const scheduleSettingsRunsOn = lifetimeSessionId === undefined && props.set?.deploymentEnvironment === undefined;
+    const usesAttachedScheduleSettings = props.presentation === 'sentence' && scheduleSettingsRunsOn;
     const addStart = (id: string, openSettings?: (key: string) => void) => {
         const when = createWorkflowTriggerStartWhen(id, null, props.startContext);
         if (when === null) return;
@@ -788,7 +789,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         {row.enabled && row.kind === 'saved' && row.trigger.kind === 'schedule' && shownCustody?.savedOlder
                             ? <TriggerSavedOlderLine testID={`${props.testIDPrefix}-trigger:${row.key}-saved-older`} change={shownCustody.savedOlder} /> : null}
                         {blocks[index]}
-                        {when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings
+                        {when?.kind === 'schedule' && row.kind === 'new' && scheduleSettingsRunsOn
                             ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                                 runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                                 copyOnceScheduleWarning

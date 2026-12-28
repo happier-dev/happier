@@ -3,11 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema, getActionSpec } from '@happier-dev/protocol/actions';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { Item } from '@/components/ui/lists/Item';
+import { getStorage } from '@/sync/domains/state/storage';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
 
 import { WorkflowRunComposer } from './WorkflowRunComposer';
@@ -117,4 +120,20 @@ it('says the saved cloud computer in the machine and folder chips, not the own c
     expect(shown('where')).not.toContain('MacBook');
     expect(shown('where')).toContain(t('managedMachines.picker.newMachine'));
     expect(shown('where-folder')).toContain(t('newSession.folder.noFolder'));
+});
+
+it.each([true, false])('names the computer the files are copied from only while it is offline, and still starts (online=%s)', async (online) => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const source = createAnsweredMachineFixture({ id: 'studio', active: online, activeAt: online ? Date.now() : 1,
+        metadata: { host: 'studio', displayName: 'Studio' } as never });
+    getStorage().setState({ machines: { studio: source }, machineListByServerId: { [serverId]: [source] },
+        machineListStatusByServerId: { [serverId]: 'idle' } });
+    const onRun = vi.fn();
+    const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}}
+        startPlacement={{ machineName: null, testID: 'where', testIDPrefix: 'where', target: { directory: '~',
+            sessionPlacement: { kind: 'preset', homeId: 'srv_home', presetId: 'cloud', projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId, machineId: 'studio' }, directory: '/source/app' } } } }} />);
+    expect(screen.getTextContent().includes(t('machineDetailPage.offlineBannerTitle', { machine: 'Studio' }))).toBe(!online);
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    expect(onRun).toHaveBeenCalledTimes(1);
 });

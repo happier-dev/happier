@@ -16,6 +16,8 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
+import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
+import { useScheduledPresetRule } from '@/components/settings/machines/managed/useScheduledPresetRule';
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -24,7 +26,7 @@ import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine
 import { isMachineStartedOnlyByOwnDevices } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
-import { isWorkflowPoolProject, isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowPoolProject, isWorkflowTriggerProject, type WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -137,6 +139,12 @@ function TriggerCopyOnceForeignReceiverWarning(props: Pick<React.ComponentProps<
         title={problem.message} /> : null;
 }
 
+/** Said before the save: a schedule's new computers follow the preset's rule, whatever a start by hand was given. */
+function TriggerScheduledPresetRule(props: Readonly<{ testID: string; placement: WorkflowPresetPlacement }>) {
+    const rule = useScheduledPresetRule(props.placement);
+    return rule === null ? null : <OutcomeRow testID={`${props.testID}-scheduled-rule`} glyph="clock" text={rule} link={null} />;
+}
+
 /** Said before the save: nobody can hand a new machine an encrypted account's keys while the person is away. */
 function TriggerPoolOnEncryptedAccount(props: Pick<React.ComponentProps<typeof TriggerRunsOnRow>, 'testID' | 'accountLifetime'>) {
     const activeLifetime = useActiveServerAccountScopeLifetime(!props.accountLifetime);
@@ -150,13 +158,15 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
     const pool = props.target && isWorkflowPoolProject(props.target) ? props.target : null;
     const target = props.target && !isWorkflowPoolProject(props.target) ? props.target : null;
     const poolNote = pool ? <TriggerPoolOnEncryptedAccount testID={props.testID} accountLifetime={props.accountLifetime} /> : null;
+    const presetRule = props.copyOnceScheduleWarning && target?.sessionPlacement?.kind === 'preset'
+        ? <TriggerScheduledPresetRule testID={props.testID} placement={target.sessionPlacement} /> : null;
     const machineLabel = useServerScopedMachineLabel(
         props.accountLifetime?.scope.serverId,
         props.target?.machineId ?? null,
     );
     if (props.presentation === 'value') return <View style={[workflowEditorStyles.actionFieldRow, styles.valueRow]} testID={props.testID}>
         <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
-            <View style={styles.runsOnColumn}><View style={styles.runsOnValue}>
+            <View style={styles.runsOnColumn}><View><View style={styles.runsOnValue}>
                 <WorkflowProjectTargetControl accountLifetime={props.accountLifetime} purpose="trigger" presentation="value"
                     target={target} pool={pool} onChangePool={props.onChange} machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
                     machineEditable onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}
@@ -164,6 +174,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
                 {props.onUseSame ? <TextLinkButton testID={`${props.testID}-use-same`} tone="quiet"
                     label={t('workflows.triggers.card.useSame')} onPress={props.onUseSame} /> : null}
             </View>
+            {presetRule}</View>
             <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
             <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
             <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}
@@ -190,6 +201,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}
             testIDPrefix={props.testID}
         />
+        {presetRule}
         <WorkflowRequesterDisclosure machineId={props.target?.machineId}
             accountLifetime={props.accountLifetime} retention="trigger" />
         <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />

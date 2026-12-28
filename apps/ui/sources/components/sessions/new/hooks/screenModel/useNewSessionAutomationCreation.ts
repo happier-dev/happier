@@ -45,6 +45,8 @@ export type NewSessionAutomationControls = Readonly<{
     triggers: readonly NewSessionAutomationTriggerDraft[];
     replaceTriggers?: (rows: readonly NewSessionAutomationTriggerDraft[]) => void;
     readPrompt: () => string;
+    /** The saved preset a scheduled new session makes its computer from. */
+    presetPlacement?: NewSessionAutomationPreset['placement'];
     openEditor: (rows: readonly NewSessionAutomationTriggerDraft[]) => NewSessionAutomationIncomplete | null;
 }>;
 
@@ -151,8 +153,9 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const readPrompt = React.useCallback(() => readComposer()?.text ?? '', [readComposer]);
     const controls: NewSessionAutomationControls = React.useMemo(() => ({
         availability, triggers: draft.triggers, readPrompt, openEditor,
+        ...(preset ? { presetPlacement: preset.placement } : {}),
         ...(availability === 'available' || draft.creationMode === 'composer' ? { replaceTriggers } : {}),
-    }), [availability, draft.creationMode, draft.triggers, openEditor, readPrompt, replaceTriggers]);
+    }), [availability, draft.creationMode, draft.triggers, openEditor, preset, readPrompt, replaceTriggers]);
 
     // Read from the same draft Create builds, so the composer says what's missing before the press.
     const composerAutomation = draft.creationMode === 'composer' && draft.triggers.length > 0;

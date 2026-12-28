@@ -11,6 +11,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { Text } from '@/components/ui/text/Text';
+import { useScheduledPresetRule } from '@/components/settings/machines/managed/useScheduledPresetRule';
 import { WorkflowSentenceChip, WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '@/components/workflows/sentence/workflowSentenceStyles';
 import { formatCronSentence, formatTriggerSummary, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -98,6 +99,12 @@ function editorRefusal(result: NewSessionAutomationIncomplete): string {
     return result.reason === 'agent_required' ? word('needsAgent')
         : result.reason === 'placement_required' ? word('needsMachine')
             : result.reason === 'cloud_runs_required' ? word('needsCloudRuns') : word('editorCannotOpen');
+}
+
+/** The rule the scheduled computers follow: the preset's own, whatever this session was given. */
+function ScheduledPresetRule(props: Readonly<{ testID: string; placement: NonNullable<NewSessionAutomationControls['presetPlacement']> }>) {
+    const rule = useScheduledPresetRule(props.placement);
+    return rule === null ? null : <Text testID={props.testID} variant="body" style={styles.summaryRule}>{rule}</Text>;
 }
 
 /** One choice of the sentence and the menu it opens: the shared sentence chip over the app's dropdown. */
@@ -309,8 +316,12 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 description={t('workflows.triggers.editor.runsOnAccountDescription')} /> : null}
             <View style={styles.summary}>
                 <Icon name="lightning" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-                <Text testID={`${testID}-summary`} variant="body" style={styles.summaryText}
-                    accessibilityLiveRegion="polite">{summary}</Text>
+                <View style={styles.summaryText}>
+                    <Text testID={`${testID}-summary`} variant="body" style={styles.summaryRule}
+                        accessibilityLiveRegion="polite">{summary}</Text>
+                    {!here && refusal === null && complete && controls?.presetPlacement
+                        ? <ScheduledPresetRule testID={`${testID}-scheduled-rule`} placement={controls.presetPlacement} /> : null}
+                </View>
             </View>
         </View>
     </FloatingOverlay>;
@@ -336,6 +347,9 @@ const styles = StyleSheet.create((theme) => ({
     },
     summaryText: {
         flex: 1,
+        gap: theme.space.s4,
+    },
+    summaryRule: {
         color: theme.colors.text.secondary,
     },
     foot: {

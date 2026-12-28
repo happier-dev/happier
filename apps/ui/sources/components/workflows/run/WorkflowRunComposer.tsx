@@ -118,9 +118,11 @@ import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
+import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
+import { WorkflowCopySourceOffline } from './WorkflowCopySourceOffline';
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
@@ -448,6 +450,11 @@ export function WorkflowRunComposer(
   const onStartPlacementRecovered = props.onStartPlacementRecovered;
   const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacement?.target,
     machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
+  // The files are read from their own computer when the Run starts, so its being away is said before the press.
+  const copyTarget = startPlacement?.pool ?? startPlacement?.target;
+  const copySource = retained === null && copyTarget && 'sessionPlacement' in copyTarget ? readSessionProjectFilesCopySourceOperandV1({
+    placement: copyTarget.sessionPlacement,
+    projectFiles: startPlace.preset?.projectFiles })?.input : undefined;
   const madeWithoutKey = useStartsWithoutAccountKey(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? null,
     retained === null && startPlace.preset ? managedMachinePresetOrigin(startPlace.preset) : undefined);
   const startRefusal = props.startRefusal ?? (madeWithoutKey ? t('managedMachines.creation.fullAccessAfterCreation') : undefined);
@@ -1362,6 +1369,8 @@ export function WorkflowRunComposer(
               <WorkflowRefusalMachineLink link={props.startProblem.machineLink} onLeave={props.onCancel}
                 testID={`${prefix}-start-problem-machine`} />
             ) : null}
+            {copySource ? <WorkflowCopySourceOffline testID={`${prefix}-copy-source-offline`}
+              serverId={copySource.serverId} machineId={copySource.machineId} /> : null}
             {notice ? (
               <Text style={styles.secondary}>{notice}</Text>
             ) : null}

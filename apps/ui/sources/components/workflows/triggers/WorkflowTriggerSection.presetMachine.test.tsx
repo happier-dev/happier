@@ -8,6 +8,8 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { NewSessionAutomationSentence } from '@/components/sessions/new/components/NewSessionAutomationSentence';
+import { describeScheduledPresetRule } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -15,6 +17,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 
+import { WorkflowBlockActionsMenu } from '../editor/WorkflowBlockActionsMenu';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import { createWorkflowTriggerIncompleteSeed } from './workflowTriggerStarts';
 
@@ -32,6 +35,20 @@ afterEach(async () => {
     resetRuntimeFetch();
     invalidateAccountEncryptionModeCache();
 });
+
+const presetFixture = () => createPlainManagedMachinePresetFixture({ id: 'preset-one', homeId, revision: 1, name: 'B cloud',
+    owner: { kind: 'account', accountId: 'owner' }, launch: { provider, schemaVersion: 1, name: 'B cloud', choices: {} },
+    retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } });
+const placement = { kind: 'preset', homeId, presetId: 'preset-one' } as const;
+/** The Home serves the saved preset, and no computer made from it. */
+async function servePreset() {
+    homes = await serveAccountHomes({
+        homes: [{ key: 'a', serverUrl: 'https://trigger-preset.test', serverIdentityId: homeId, accountId: 'owner' }],
+        route: request => request.path === '/v1/machines/presets/get' ? Response.json({ kind: 'found', preset: presetFixture() })
+            : request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [] }) : undefined,
+    });
+}
+const shows = (screen: Awaited<ReturnType<typeof renderScreen>>, line: string) => waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(line));
 
 const computer = (id: string, state: Readonly<Record<string, unknown>> = {}) => ManagedMachineV1Schema.parse({
     id: `managed-${id}`, homeId, custodianAccountId: 'owner', enrolledMachineId: id,
@@ -120,4 +137,31 @@ it('says that the preset\'s computer is still being made instead of offering ano
     const { screen } = await openOnPreset([making]);
     await waitForHomeGovernance(() => expect(screen.findByTestId('p-triggers-pending-reason-text')?.props.children).toBe(describeManagedCreation(making).line));
     expect(screen.findByTestId('p-triggers-pending-reason-action')).toBeNull();
+});
+
+it.each(['sentence', 'list'] as const)('says where a new schedule runs and the rule its computers follow before it is saved (%s)', async (presentation) => {
+    await servePreset();
+    const draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = { updates: {}, removes: [], adds: [{ clientId: 'once',
+        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 3_600_000 } } }] };
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="p" {...(presentation === 'sentence' ? { presentation } : {})} set={null}
+        accountLifetime={captureActiveServerAccountScopeLifetime()} draft={draft} onChangeDraft={vi.fn()}
+        status="ready" onRetry={vi.fn()} whereSummary={null} inputs={[]} whereTarget={{ directory: '~', sessionPlacement: placement }} />);
+    if (presentation === 'sentence') await screen.pressByTestIdAsync('p-sentence-trigger:new:once-detail');
+    else await act(async () => screen.findAllByType(WorkflowBlockActionsMenu)[0]!.props.actions
+        .find((action: { id: string }) => action.id === 'open').onSelect());
+    expect(screen.findHostByTestId('p-trigger-runs-on')).not.toBeNull();
+    await shows(screen, describeScheduledPresetRule(presetFixture(), ['suspend', 'delete']));
+});
+
+it('says the preset\'s rule in the composer\'s sheet for a scheduled new session, not for this session', async () => {
+    await servePreset();
+    const sheet = () => <NewSessionAutomationSentence maxHeight={640} titled onAddThisSession={vi.fn()} onDone={vi.fn()} onCancel={vi.fn()}
+        newSession={{ availability: 'available', triggers: [], replaceTriggers: vi.fn(), readPrompt: () => 'Check the inbox', openEditor: () => null,
+            presetPlacement: placement }} />;
+    const screen = await renderScreen(sheet());
+    const rule = describeScheduledPresetRule(presetFixture(), ['suspend', 'delete']);
+    await shows(screen, rule);
+    const target = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'new-session-automation-in-menu')!;
+    await act(async () => { target().props.onSelect('thisSession'); });
+    expect(screen.getTextContent()).not.toContain(rule);
 });
