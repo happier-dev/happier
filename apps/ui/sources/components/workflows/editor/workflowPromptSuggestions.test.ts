@@ -57,6 +57,31 @@ describe('workflow prompt picker', () => {
         await existing[0]?.selectionEffect?.();
         expect(change).not.toHaveBeenCalled();
     });
+    it('offers the previous item result only when the loop runs sequentially', async () => {
+        const first: WorkflowStep = { kind: 'step', id: 'review', name: 'Review',
+            document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } };
+        const last: WorkflowStep = { ...first, id: 'summarize', name: 'Summarize' };
+        const draftWith = (execution: 'parallel' | 'sequential', step = first) => createWorkflowEditorDraft({
+            draftId: 'item-loop', name: 'Review items',
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            blocks: [{ kind: 'loop', id: 'items', body: [step, last],
+                repetition: { kind: 'items', items: { kind: 'literal', value: ['a', 'b'] },
+                    execution, failurePolicy: 'fail_stop', ...(execution === 'parallel' ? { maxConcurrent: 1 } : {}) },
+            }],
+        });
+        const change = vi.fn<(input: WorkflowValueReference[]) => void>();
+        const previousResult = (execution: 'parallel' | 'sequential') => createWorkflowPromptSuggestions({
+            draft: draftWith(execution), step: first, query: '@summarize', onChangeInput: change,
+        }).find(row => row.kind === 'composerReference' && row.selectionEffect !== undefined);
+        expect(previousResult('parallel')).toBeUndefined();
+        await expect(previousResult('sequential')?.selectionEffect?.()).resolves.toEqual({ ok: true });
+        expect(change).toHaveBeenCalledWith([{
+            kind: 'result', producer: { blockId: 'summarize', scope: { kind: 'previous_iteration', loopBlockId: 'items' } }, path: [],
+        }]);
+        const saved = draftWith('sequential', { ...first, input: change.mock.calls[0]![0] });
+        expect(resolveWorkflowSaveBlockedReason({ draft: saved, validation: validateWorkflowEditorDraft(saved) })).toBeNull();
+    });
+
     // Insert on a prompt (WF-P2-STEP-1116): a bare '@' leads with the workflow's own values, inputs first.
     it('lists the workflow inputs, then earlier results, for Insert’s empty query', () => {
         const find: WorkflowStep = { kind: 'step', id: 'find', name: 'Find the cause',

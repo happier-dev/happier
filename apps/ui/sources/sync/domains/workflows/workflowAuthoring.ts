@@ -26,7 +26,7 @@ import { resolveWorkflowContextInputDefaultsV1 } from '@happier-dev/protocol/wor
 import { findWorkflowStepRefusingSessionV1 } from '@happier-dev/protocol/workflows/workflowInputSessionV1';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { validateInputFieldSchema } from '@happier-dev/protocol/inputs/runtime';
-import type { WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { workflowBlockReferenceLabel } from './workflowBlockLabel';
 export { bindWorkflowSessionConversation, resolveWorkflowSessionBinding } from './workflowAuthoringSessionBinding';
 import { parseWorkflowInputTextDraft } from './workflowInputText';
@@ -292,12 +292,9 @@ export type WorkflowProducerOption = Readonly<{
  * Selectable candidates are valid enclosing/current/prior scopes. A prompt's
  * discovery menu may also explain unavailable producers as disabled rows.
  */
-type ConsumerScopeLevel = Readonly<{
-  blocks: readonly WorkflowBlock[];
+type ConsumerScopeLevel = WorkflowLexicalScope & Readonly<{
   position: number;
   handlerStart?: number;
-  /** The loop whose body this level is, with whether it iterates an item list. */
-  loop: Readonly<{ blockId: string; hasItems: boolean }> | null;
 }>;
 
 /**
@@ -310,7 +307,12 @@ export type WorkflowReferenceConsumer = Readonly<{ continuation?: boolean }>;
 export type WorkflowReferenceConsumerTarget = string | Readonly<{ kind: 'workflow_observation' }>;
 
 function workflowLoopBodyScope(loop: Extract<WorkflowBlock, { kind: 'loop' }>, position: number): ConsumerScopeLevel {
-  return { blocks: loop.body, position, loop: { blockId: loop.id, hasItems: loop.repetition.kind === 'items' } };
+  const { repetition } = loop;
+  return { blocks: loop.body, position, loop: {
+    blockId: loop.id,
+    kind: repetition.kind,
+    ...(repetition.kind === 'items' ? { execution: repetition.execution } : {}),
+  } };
 }
 
 /** Enclosing invocation lists ordered from the root to the consumer's own list. */
@@ -319,7 +321,7 @@ function locateWorkflowConsumerLevels(
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer: WorkflowReferenceConsumer = {},
 ): readonly ConsumerScopeLevel[] | null {
-  if (typeof consumerBlockId !== 'string') return [{ blocks: draft.blocks, position: draft.blocks.length, loop: null }];
+  if (typeof consumerBlockId !== 'string') return [{ blocks: draft.blocks, position: draft.blocks.length }];
   const index = getWorkflowDraftBlockIndex(draft);
   const block = index.blocksById.get(consumerBlockId);
   if (!block) return null;
@@ -337,17 +339,17 @@ function locateWorkflowConsumerLevels(
     } else if (place.list.kind === 'onRunFailure' || place.list.kind === 'alwaysAtEnd') {
       const handlerStart = workflowRootHandlerStartV1(draft, place.list.kind);
       levels.push({ blocks: workflowDefinitionInvocationBlocksV1(draft),
-        position: handlerStart + place.index, handlerStart, loop: null });
+        position: handlerStart + place.index, handlerStart });
     } else if (place.list.kind === 'groupAlways' && parent?.kind === 'group') {
       const handlerStart = parent.body.length;
       levels.push({ blocks: workflowGroupInvocationBlocksV1(parent),
-        position: handlerStart + place.index, handlerStart, loop: null });
+        position: handlerStart + place.index, handlerStart });
     } else if (place.list.kind === 'loopBody' && parent?.kind === 'loop') {
       levels.push(workflowLoopBodyScope(parent, place.index));
     } else {
       const blocks = getWorkflowBlockList(draft, place.list, ownerId => index.blocksById.get(ownerId));
       if (blocks === null) return null;
-      levels.push({ blocks, position: place.index, loop: null });
+      levels.push({ blocks, position: place.index });
     }
   }
   return levels.reverse();
@@ -377,8 +379,8 @@ export function resolveWorkflowReferenceScopeFacts(
 ): WorkflowReferenceScopeFacts {
   const levels = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer) ?? [];
   return {
-    insideLoop: levels.some((level) => level.loop !== null),
-    insideItemsLoop: levels.some((level) => level.loop?.hasItems === true),
+    insideLoop: levels.some((level) => level.loop !== undefined),
+    insideItemsLoop: levels.some((level) => level.loop?.kind === 'items'),
     // Every level but the consumer's own names an enclosing block.
     insideParallel: levels.slice(0, -1).some((level) => level.blocks[level.position]?.kind === 'parallel'),
   };
@@ -419,12 +421,10 @@ export function listWorkflowProducerOptions(
     );
   }
   for (const level of levels) {
-    if (level.loop !== null) {
-      appendCandidates(
-        level,
-        { kind: 'previous_iteration', loopBlockId: level.loop.blockId },
-        level.blocks.length,
-      );
+    if (level.loop === undefined) continue;
+    const scope = { kind: 'previous_iteration', loopBlockId: level.loop.blockId } as const;
+    if (selectWorkflowLexicalScope(levels, scope).kind === 'previous_iteration') {
+      appendCandidates(level, scope, level.blocks.length);
     }
   }
   if (presentation?.includeUnavailable === true && typeof consumerBlockId === 'string') {
