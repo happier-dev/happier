@@ -30,6 +30,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
@@ -222,6 +223,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   latestPolicy.current = effectiveState.policy;
   const lastTargetKeyRef = React.useRef<string | null>(targetKey);
   const saveAbortRef = React.useRef<AbortController | null>(null);
+  const readingRef = React.useRef(false);
+  const reloadAfterSaveRef = React.useRef(false);
 
   React.useEffect(() => {
     const targetChanged = lastTargetKeyRef.current !== targetKey;
@@ -229,6 +232,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     if (targetChanged) {
       saveAbortRef.current?.abort();
       saveAbortRef.current = null;
+      reloadAfterSaveRef.current = false;
     }
     const activeBinding = bindingRef.current;
     if (!activeBinding || !scopeServerId || !scopeAccountId || !targetKey) {
@@ -240,11 +244,13 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     const controller = new AbortController();
     const retirement = activeBinding.onRetire(() => controller.abort());
     const execute = scopedHomeActionExecutor(activeBinding.scope);
+    readingRef.current = true;
     setState((previous) =>
       !targetChanged && previous.targetKey === targetKey
         ? {
             ...previous,
-            loading: true,
+            // A choice made elsewhere is read quietly; the settings on screen stay usable.
+            loading: previous.policy === null,
             loadFailed: false,
           }
         : {
@@ -280,14 +286,9 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           );
           return;
         }
-        setState({
-          targetKey,
-          policy: parsed.data.policy,
-          loading: false,
-          saving: false,
-          loadFailed: false,
-          saveError: null,
-        });
+        setState((previous) => previous.targetKey === targetKey
+          ? { ...previous, policy: parsed.data.policy, loading: false, loadFailed: false }
+          : previous);
       } catch {
         if (controller.signal.aborted || !activeBinding.isCurrent()) return;
         setState((previous) =>
@@ -299,14 +300,32 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
               }
             : previous,
         );
+      } finally {
+        if (!controller.signal.aborted) readingRef.current = false;
       }
     })();
 
     return () => {
       retirement.dispose();
       controller.abort();
+      readingRef.current = false;
     };
   }, [scopeServerId, scopeAccountId, props.machineId, targetKey, reloadToken]);
+
+  React.useEffect(() => {
+    if (!scopeServerId || !targetKey) return;
+    return subscribeHomeAccountChange((event) => {
+      if (!bindingRef.current?.isCurrent()) return;
+      if (event.changeKinds && !event.changeKinds.includes('machine')) return;
+      if (event.entityIds && !event.entityIds.includes(props.machineId)) return;
+      // Re-read after the save so an older GET cannot replace its response.
+      if (saveAbortRef.current) {
+        reloadAfterSaveRef.current = true;
+      } else {
+        bumpReload();
+      }
+    }, { serverIds: [scopeServerId], includeCatchUpPending: 'recovery' });
+  }, [scopeServerId, targetKey, props.machineId]);
 
   React.useEffect(
     () => () => {
@@ -321,6 +340,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
       saveAbortRef.current?.abort();
       const controller = new AbortController();
       saveAbortRef.current = controller;
+      if (readingRef.current) reloadAfterSaveRef.current = true;
       const retirement = binding.onRetire(() => controller.abort());
       const execute = scopedHomeActionExecutor(binding.scope);
       setState((previous) =>
@@ -390,6 +410,10 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           retirement.dispose();
           if (saveAbortRef.current === controller) {
             saveAbortRef.current = null;
+            if (reloadAfterSaveRef.current && !controller.signal.aborted && binding.isCurrent()) {
+              reloadAfterSaveRef.current = false;
+              bumpReload();
+            }
           }
         }
       })();

@@ -20,6 +20,7 @@ import {
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { storage } from '@/sync/domains/state/storage';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (
@@ -226,6 +227,35 @@ describe('MachineMaintenanceSection', () => {
       });
       expect(updatedOsRow?.props.value).toBe('automatic');
     }, { timeout: 5000 });
+  });
+
+  it('refreshes a grant changed elsewhere while keeping the open window draft', async () => {
+    storedPolicy = { v: 1, grants: { ...DEFAULT_MACHINE_MAINTENANCE_POLICY_V1.grants, reboot: 'automatic' },
+      window: { v: 1, schedule: { kind: 'daily', startTime: '02:00', endTime: '04:00', timeZone: 'UTC' } } };
+    const screen = await renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />,
+    );
+    const reboot = () => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:grant-reboot` });
+    const start = () => findTestInstanceByTypeWithProps(screen, LocalTimeField, { testID: `${prefix}:window-editor-start` });
+    await vi.waitFor(() => expect(reboot()?.props.value).toBe('automatic'), { timeout: 5000 });
+    await screen.pressByTestIdAsync(`${prefix}:window-schedule`);
+    await React.act(async () => start()?.props.onChange('02:30'));
+    expect(start()?.props.value).toBe('02:30');
+
+    await React.act(async () => {
+      publishHomeAccountChange(serverId, ['another-machine'], { changeKinds: ['machine'], feedPageConsumed: true });
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['session'], feedPageConsumed: true });
+    });
+    expect(getCalls).toHaveLength(1);
+
+    storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, reboot: 'ask' } };
+    await React.act(async () => {
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['machine'], feedPageConsumed: true });
+    });
+    await vi.waitFor(() => expect(reboot()?.props.value).toBe('ask'), { timeout: 5000 });
+    expect(start()?.props.value).toBe('02:30');
+    expect(getCalls).toHaveLength(2);
+    expect(setCalls).toHaveLength(0);
   });
 
   it('enables and disables the maintenance window via machines.maintenance.set', async () => {
