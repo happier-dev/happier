@@ -1,30 +1,11 @@
 import { createCursorAcpRuntime } from '@/backends/cursor/acp/runtime';
+import { buildCursorRuntimeEnv } from '@/backends/cursor/utils/cursorRuntimeEnv';
 import type { PermissionMode } from '@/api/types';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import { formatProviderPromptErrorMessage } from '@/agent/runtime/formatProviderPromptErrorMessage';
 import { runStandardAcpProvider, type StandardAcpProviderRunOptions } from '@/agent/runtime/runStandardAcpProvider';
 import type { Credentials } from '@/persistence';
 import { logger } from '@/ui/logger';
-
-function buildCursorRuntimeEnv(params: Readonly<{
-  cursorBinaryPath?: string;
-  cursorAgentFallbackEnabled?: boolean;
-  cursorApiEndpoint?: string;
-}>): NodeJS.ProcessEnv | undefined {
-  const env: NodeJS.ProcessEnv = {};
-  const cursorBinaryPath = typeof params.cursorBinaryPath === 'string' ? params.cursorBinaryPath.trim() : '';
-  if (cursorBinaryPath) {
-    env.HAPPIER_CURSOR_PATH = cursorBinaryPath;
-  }
-  if (params.cursorAgentFallbackEnabled === false) {
-    env.HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED = '0';
-  }
-  const cursorApiEndpoint = typeof params.cursorApiEndpoint === 'string' ? params.cursorApiEndpoint.trim() : '';
-  if (cursorApiEndpoint) {
-    env.HAPPIER_CURSOR_API_ENDPOINT = cursorApiEndpoint;
-  }
-  return Object.keys(env).length > 0 ? env : undefined;
-}
 
 export async function runCursor(opts: StandardAcpProviderRunOptions & {
   credentials: Credentials;
@@ -34,6 +15,7 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
   cursorApiEndpoint?: string;
 }): Promise<void> {
   const runtimeEnv = buildCursorRuntimeEnv(opts);
+  const hasRuntimeEnv = Object.keys(runtimeEnv).length > 0;
 
   await runStandardAcpProvider(opts, {
     flavor: 'cursor',
@@ -58,7 +40,7 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
       onThinkingChange: setThinking,
       memoryRecallGuidanceEnabled,
       getPermissionMode,
-      env: { ...processEnv, ...runtimeEnv },
+      env: hasRuntimeEnv ? { ...processEnv, ...runtimeEnv } : processEnv,
       startupOverrides,
       providerInputConsumer,
     }),

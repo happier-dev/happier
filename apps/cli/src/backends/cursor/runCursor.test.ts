@@ -94,4 +94,34 @@ describe('runCursor', () => {
     const config = runStandardAcpProviderMock.mock.calls[0]?.[1] as StandardAcpProviderConfig | undefined;
     expect(config?.declaredSessionLoadSupport).toBe(true);
   });
+
+  it('passes processEnv through unchanged when no Cursor runtime env overrides are set', async () => {
+    await runCursor({ credentials });
+
+    const config = runStandardAcpProviderMock.mock.calls[0]?.[1] as StandardAcpProviderConfig | undefined;
+    const baseEnv: NodeJS.ProcessEnv = { EXISTING_VAR: '1' };
+
+    config?.createRuntime({
+      directory: '/repo',
+      metadata: { path: '/repo' } as never,
+      machineId: 'machine-1',
+      session: { sessionId: 'session-1', updateMetadata: vi.fn() } as never,
+      messageBuffer: {} as never,
+      mcpServers: {},
+      permissionHandler: { requestPermission: vi.fn() } as never,
+      getPermissionMode: () => 'default',
+      getAbortSignal: () => new AbortController().signal,
+      setThinking: vi.fn(),
+      memoryRecallGuidanceEnabled: false,
+      toolDelivery: 'unsupported',
+      turnAssistantPreviewTracker: {} as never,
+      providerInputConsumer: {} as never,
+      requestRunnerTermination: vi.fn(),
+      processEnv: baseEnv,
+    });
+
+    expect(createCursorAcpRuntimeMock).toHaveBeenCalledWith(expect.objectContaining({
+      env: baseEnv,
+    }));
+  });
 });

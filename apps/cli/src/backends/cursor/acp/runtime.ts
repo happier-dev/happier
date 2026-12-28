@@ -4,10 +4,7 @@ import { createCatalogProviderAcpRuntime } from '@/agent/acp/runtime/createCatal
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
 import type { CursorBackendOptions } from '@/backends/cursor/acp/backend';
-import {
-  resolveCursorSessionConfigOptionUpdate,
-  resolveCursorSessionModelConfigUpdate,
-} from '@/backends/cursor/acp/cursorModelConfig';
+import { cursorAcpRuntimeSessionModelAdapter } from '@/backends/cursor/acp/cursorModelConfig';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 
@@ -45,10 +42,7 @@ export function createCursorAcpRuntime(params: {
     startupOverrides: params.startupOverrides,
     getPermissionMode: params.getPermissionMode,
     providerInputConsumer: params.providerInputConsumer,
-    resolveSessionModelConfigUpdate: resolveCursorSessionModelConfigUpdate,
-    // CursorAcpBackend alone publishes the merged standard/proprietary catalog.
-    deriveSessionModelsFromConfigOptions: () => null,
-    resolveSessionConfigOptionUpdate: resolveCursorSessionConfigOptionUpdate,
+    ...cursorAcpRuntimeSessionModelAdapter,
     sessionMediaProviderRoots: [resolveCursorGeneratedMediaRoot({
       directory: params.directory,
       env: params.env,
