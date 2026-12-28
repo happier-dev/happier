@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ResourceAutomationLinkResult } from './useResourceAutomationsSection';
 import type { TriggerWhenValue } from './sessionTriggerForm';
 import type { ResourceWorkflowTriggerStartOption } from './workflowTriggerStarts';
 
@@ -325,6 +326,39 @@ describe('Link a workflow to a resource', () => {
       expect(submit?.props.disabled).toBe(true);
       await act(async () => submit?.props.onPress());
       expect(link.submit).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([
+    { phase: 'sharing', granted: ['studio'], shown: 'Studio' },
+    { phase: 'link', granted: ['studio', 'operations'], shown: 'Studio, Operations' },
+    { phase: 'link', granted: [], shown: null },
+  ] as const)('reports only acknowledged recipients when linking fails (%s)', async ({ phase, granted, shown }) => {
+    const missingAudience: readonly PrincipalRefV1[] = granted.length === 0 ? [] : [
+      { kind: 'team', teamId: 'studio' }, { kind: 'team', teamId: 'operations' },
+    ];
+    const link: React.ComponentProps<typeof ResourceLinkWorkflowSheet>['link'] = {
+      ...linkFor(missingAudience),
+      draft: { workflow: 'builtin:review-and-converge', trigger: option.trigger },
+      audienceNames: new Map([['team:studio', 'Studio'], ['team:operations', 'Operations']]),
+      submit: vi.fn(async (): Promise<ResourceAutomationLinkResult> => ({
+        ok: false, phase, shared: granted.map(teamId => ({ kind: 'team', teamId })),
+        error: { code: 'artifact_access_forbidden', message: 'Access denied', retryable: false },
+      })),
+    };
+    const screen = await renderScreen(<ResourceLinkWorkflowSheet anchorRef={React.createRef<never>()}
+      resourceName="Production" link={link} serverId={null} machineId={null} accountLifetime={null}
+      onRequestClose={() => undefined} onLinked={() => undefined} />);
+    try {
+      await pickWorkflow(screen, 'builtin:review-and-converge');
+      const when = screen.findAllByType(ValueFieldSelect).find(field => field.props.testID === 'resource-link-when');
+      await act(async () => when!.props.onSelect(option.id));
+      await act(async () => screen.findByTestId('resource-link-submit')!.props.onPress());
+      expect(link.submit).toHaveBeenCalledWith('accept');
+      const feedback = screen.findByTestId('resource-link-failure')?.props.children;
+      expect(String(feedback)).toContain(phase === 'sharing' ? 'workflows.triggers.link.shareFailed' : 'workflows.triggers.link.linkFailed');
+      if (shown === null) expect(String(feedback)).not.toContain('project.sharedWith');
+      else expect(String(feedback)).toContain(`project.sharedWith(team=${shown})`);
     } finally { await screen.unmount(); }
   });
 
