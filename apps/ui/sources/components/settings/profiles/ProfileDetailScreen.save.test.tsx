@@ -935,6 +935,49 @@ describe('Profile editor acknowledged save', () => {
         expect(artifacts.read(stored.id)).toBeNull();
     });
 
+    it('keeps a named requirement after None and removes it after Remove', async () => {
+        const name = 'DEPLOY_TOKEN';
+        const source = {
+            ...createEmptyCustomProfile(), name: 'Release setup',
+            envVarRequirements: [{ name, kind: 'secret' as const, required: true }],
+        };
+        const target = { kind: 'profile', profileId: source.id } as const;
+        const save = await setupAcknowledgedSave({ initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [],
+            secretBindings: { [name]: 'happier:shared-secret:v1:release-token' },
+        } });
+        const first = await renderScreen(<ProfileDetailScreen target={target} />);
+        const row = `profile-requirement-secret-${name}`;
+        await first.pressByTestIdAsync(row);
+        const picker = vi.mocked(Modal.show).mock.lastCall?.[0].props as {
+            onSetDefaultSecretId: (ref: string | null) => void;
+        };
+        await act(async () => picker.onSetDefaultSecretId(null));
+        await first.pressByTestIdAsync('settings.profiles.detail.save');
+        await vi.waitFor(() => expect(save.writtenRecord()).toMatchObject({
+            definition: { profile: { envVarRequirements: source.envVarRequirements } },
+        }));
+        expect(save.writtenRecord()?.secretBindings[name] ?? null).toBeNull();
+        await act(async () => save.acknowledge());
+        await vi.waitFor(() => expect(save.catalog()?.data?.find(entry => entry.record.id === source.id)?.revision).toBe(2));
+        await first.unmount();
+
+        const second = await renderScreen(<ProfileDetailScreen target={target} />);
+        expect(second.findByTestId(row)).not.toBeNull();
+        await second.pressByTestIdAsync(`profile-requirement-remove-${name}`);
+        await second.pressByTestIdAsync('settings.profiles.detail.save');
+        await vi.waitFor(() => expect(save.writtenRecord()).toMatchObject({
+            definition: { profile: { envVarRequirements: [] } },
+        }));
+        await act(async () => save.acknowledge());
+        await vi.waitFor(() => expect(save.catalog()?.data?.find(entry => entry.record.id === source.id)?.revision).toBe(3));
+        await second.unmount();
+
+        const reopened = await renderScreen(<ProfileDetailScreen target={target} />);
+        expect(reopened.findByTestId(row)).toBeNull();
+    });
+
     it('keeps a Team Preset readable and copyable for a member with view access', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
         const artifacts = teamPresetArtifactBoundary(team, []);

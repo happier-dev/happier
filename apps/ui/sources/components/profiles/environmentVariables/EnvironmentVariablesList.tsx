@@ -10,6 +10,7 @@ import { useEnvironmentVariables } from '@/hooks/server/useEnvironmentVariables'
 import { parseEnvVarTemplate } from '@/utils/profiles/envVarTemplate';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { TextInput } from '@/components/ui/text/Text';
 
@@ -313,6 +314,15 @@ export function EnvironmentVariablesList({
                             : requirement.required ? t('profiles.environmentVariables.card.requirementRequiredLabel') : undefined}
                         detail={requirement.useSecretVault ? getDefaultSecretNameForSourceVar(name) ?? t('secrets.noneTitle') : undefined}
                         onPress={requirement.useSecretVault ? () => onPickDefaultSecretForSourceVar(name) : undefined}
+                        rightElementOutsidePressable
+                        rightElement={<RoundButton
+                            size="small"
+                            display="secondary"
+                            testID={`profile-requirement-remove-${name}`}
+                            title={t('common.remove')}
+                            accessibilityLabel={`${t('common.remove')} · ${name}`}
+                            onPress={() => onUpdateSourceRequirement(name, null)}
+                        />}
                     />
                 ))}
             {environmentVariables.length > 0 && (
