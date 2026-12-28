@@ -218,7 +218,7 @@ import { useSessionWorkspaceDisplayPresentation } from "@/sync/domains/session/l
 import { useSessionReachableMachineTarget } from "../model/useSessionMachineReachability";
 import { useSessionMachineControlTarget, useSessionMachineDisplayIdentity } from "../model/useSessionMachineTarget";
 import { resolveSessionAuthSurfaceState, type SessionAuthSurfaceState } from "./sessionAuthSurfaceState";
-import { resolveSessionBlockedSurfaceState, type SessionBlockedSurfaceActionIntent } from "./sessionBlockedSurfaceState";
+import { isSessionWithheldFromViewer, resolveSessionBlockedSurfaceState, type SessionBlockedSurfaceActionIntent } from "./sessionBlockedSurfaceState";
 import { SessionBlockedSurfaceCard } from "./SessionBlockedSurfaceCard";
 import { SETTINGS_ROUTES } from "@/components/settings/catalog/routes";
 import { openRouteWithEstablishedHome } from "@/sync/domains/server/selection/openRouteWithEstablishedHome";
@@ -1308,6 +1308,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const headerBlockedSurface = blockedSurfaceState && blockedSurfaceState.kind !== 'account_recovery'
         ? blockedSurfaceState.kind
         : null;
+    const sessionWithheld = isSessionWithheldFromViewer(headerBlockedSurface);
     const buildCurrentSessionHref = React.useCallback((suffix = '') => {
         return buildScopedSessionRouteHref({
             sessionId,
@@ -1344,9 +1345,9 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const programsMachineIdentity = useSessionMachineDisplayIdentity(sessionId, currentSessionRouteServerId);
     const programsMachineId = currentSessionMachineId ?? programsMachineIdentity.machineId;
     const { localServicesArm } = useLocalServicePresentationFeatures(currentSessionRouteServerId, {
-        enabled: showTopHeader && Boolean(programsMachineId),
+        enabled: showTopHeader && !sessionWithheld && Boolean(programsMachineId),
     });
-    const programsAvailable = showTopHeader && Boolean(session && currentSessionRouteServerId && programsMachineId)
+    const programsAvailable = showTopHeader && !sessionWithheld && Boolean(session && currentSessionRouteServerId && programsMachineId)
         && localServicesArm === 'available';
     const programsKey = JSON.stringify([currentSessionRouteServerId, sessionId, programsMachineId]);
     const programsOverflowAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
@@ -1925,6 +1926,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     // subscribes to the workspace's tab set.
     const openAllTabsRef = React.useRef<(() => void) | null>(null);
     const handlePullAllTabs = React.useCallback(() => { openAllTabsRef.current?.(); }, []);
+    const mayRenameFromHeader = !sessionWithheld && stableSessionForHeader?.access?.capabilities.renameSession === true;
     const sessionHeader = React.useMemo(() => showTopHeader ? (
         <View ref={programsOverflowAnchorRef} collapsable={false} style={{ zIndex: 1000 }} {...pane.overlayFocusReturnCaptureProps}>
             {isTablet ? null : (
@@ -1933,11 +1935,11 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             <SessionViewLiveStatusPaneHeader
                 {...headerProps}
                 rightElement={headerRightElement}
-                rename={stableSessionForHeader?.access?.capabilities.renameSession === true
+                rename={mayRenameFromHeader
                     ? { sessionId, serverId: currentSessionRouteServerId || null,
                         presentation: isTablet && Platform.OS === 'web' ? 'inline' : 'prompt' }
                     : undefined}
-                editBotFace={stableSessionForHeader?.access?.capabilities.renameSession === true
+                editBotFace={mayRenameFromHeader
                     ? { sessionId, serverId: currentSessionRouteServerId || null, accountLifetime: sessionAccountBinding } : undefined}
                 agentIdentity={headerProps.agentId ? (
                     // An accepted Make this a bot / regular session acknowledges itself on the mark (lab `b-promote`).
@@ -1953,9 +1955,11 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 ) : null}
                 // Wide headers show the root-first breadcrumb; a phone header names only who it reports to,
                 // one tappable line, as the desktop peek does (DA3 D15).
-                lineage={<SessionLineageBreadcrumb sessionId={sessionId} serverId={currentSessionRouteServerId || null} presentation={isTablet ? 'breadcrumb' : 'manager'} />}
+                lineage={sessionWithheld ? undefined
+                    : <SessionLineageBreadcrumb sessionId={sessionId} serverId={currentSessionRouteServerId || null} presentation={isTablet ? 'breadcrumb' : 'manager'} />}
                 // A Session that runs in a sandbox names it after the folder and opens its detail (lab firstsend-chip).
-                sandbox={<SessionHeaderSandboxChip sessionId={sessionId} serverId={currentSessionRouteServerId || null} />}
+                sandbox={sessionWithheld ? undefined
+                    : <SessionHeaderSandboxChip sessionId={sessionId} serverId={currentSessionRouteServerId || null} />}
                 onBackPress={handleBackPress}
                 showBackButton={!isTablet}
                 includeTopInset={headerSafeAreaTopMode !== 'external'}
@@ -1963,7 +1967,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             />
             {isTablet ? null : <PhoneOpenTabsRail />}
             {/* The Session's own page tabs touch the content they switch, under the app's open-tabs rail. */}
-            {props.headerAccessory}
+            {sessionWithheld ? null : props.headerAccessory}
         </View>
     ) : null, [
         props.headerAccessory,
@@ -1977,7 +1981,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         headerSafeAreaTopMode,
         isTablet,
         sessionAccountBinding,
-        stableSessionForHeader?.access?.capabilities.renameSession,
+        mayRenameFromHeader,
+        sessionWithheld,
         pane.overlayFocusReturnCaptureProps,
         showTopHeader,
         theme.colors.chrome.header.foreground,

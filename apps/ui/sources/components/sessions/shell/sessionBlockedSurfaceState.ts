@@ -74,6 +74,13 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
     return null;
 }
 
+/** The states in which nothing this device still holds about the Session is the viewer's to see: only the refusal stays. */
+export function isSessionWithheldFromViewer(
+    kind: SessionBlockedSurfaceState['kind'] | null | undefined,
+): kind is 'access_denied' | 'team_sign_in_required' {
+    return kind === 'access_denied' || kind === 'team_sign_in_required';
+}
+
 export function resolveSessionLinkBlockedSurfaceState(hydration: SessionRouteHydrationState | undefined) {
     const state = resolveSessionBlockedSurfaceState({
         authSurfaceState: null, routeHydrationState: hydration, sessionPresent: false,

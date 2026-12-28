@@ -41,7 +41,7 @@ import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfac
 import { createPluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { normalizePluginSurfacePlatform } from '@/components/plugins/surfaces/pluginSurfaceContext';
 
-import type { SessionBlockedSurfaceState } from '../sessionBlockedSurfaceState';
+import { isSessionWithheldFromViewer, type SessionBlockedSurfaceState } from '../sessionBlockedSurfaceState';
 import { resolveSessionViewBadges } from './resolveSessionViewBadges';
 import { resolveSessionViewHeaderActionItems } from './resolveSessionViewHeaderActionItems';
 import type { SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
@@ -234,7 +234,7 @@ const LOADING_HEADER_PROPS: SessionViewHeaderProps = {
 export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPropsInput): SessionViewHeaderProps {
     // Explicit denial outranks hydration progress and the deleted shell: a revoked Session is not
     // missing, and its cached title is no longer ours to display. The same holds until the Team's sign-in.
-    if (input.blockedSurface === 'access_denied' || input.blockedSurface === 'team_sign_in_required') {
+    if (isSessionWithheldFromViewer(input.blockedSurface)) {
         return {
             title: t(input.blockedSurface === 'access_denied' ? 'session.access.removedTitle' : 'teams.entry.ssoRequiredTitle'),
             subtitle: undefined,

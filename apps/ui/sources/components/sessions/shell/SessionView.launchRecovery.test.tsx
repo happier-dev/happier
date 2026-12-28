@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 
@@ -66,6 +67,55 @@ it('shows the addressed Home’s access denial while the focused Home needs sign
     } finally {
         await screen.unmount();
         await credentials.rollback();
+    }
+});
+
+it.each([
+    ['forbidden', 'session.access.removedTitle'],
+    ['team_authentication_required', 'teams.entry.ssoRequiredTitle'],
+] as const)('keeps only the refusal in the header once the Home answers %s', async (cause, refusal) => {
+    const id = `withheld-${cause}`;
+    const { serverId } = runtime;
+    const place = buildSessionCreationCorrespondence({
+        identity: { callerCreationNamespace: 'account', creationKey: id },
+        recipe: {
+            execution: { machineId: 'guest', directory: { kind: 'managed' } },
+            organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'fixture.agent', localId: 'coder' } },
+            managedCreation: { homeId: 'home', managedId: 'node-22', controller: { machineId: 'devbox', installationId: 'devbox-installation' } },
+            managedCreationOrigin: 'machine_policy',
+        },
+    });
+    storage.getState().applySessions([createSessionFixture({ id, serverId, active: true, manager: { sessionId: 'lead' }, metadata: {
+        machineId: 'guest', path: '/repo', host: 'guest', homeDir: '/home/agent', name: 'Quarterly numbers',
+        sessionCreationCorrespondenceV1: place,
+    } as never }), createSessionFixture({ id: 'lead', serverId, manager: null, metadata: { path: '/repo', host: 'guest', name: 'Board meeting' } })]);
+    storage.setState({ isDataReady: true });
+    const tree = (state: SessionRouteHydrationState) => <runtime.Wrapper>
+        <DestinationInstanceHost tabId={id} ref={{ kind: 'session', params: { id, serverId } }}
+            pathname={`/session/${id}`} focused visible
+            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+            <SessionView id={id} routeServerId={serverId} routeHydrationState={state}
+                headerAccessory={React.createElement('View', { testID: 'session-page-tabs' })} />
+        </DestinationInstanceHost>
+    </runtime.Wrapper>;
+    const screen = await renderScreen(tree({ kind: 'available', sessionId: id, serverId }));
+    const renameHint = () => screen.findByTestId('session-header-title')?.props.accessibilityHint;
+    try {
+        expect(screen.getTextContent()).toContain('Board meeting');
+        expect(screen.findByTestId('session-header-sandbox-chip')).not.toBeNull();
+        expect(renameHint()).toBe(t('sessionInfo.renameSession'));
+        expect(screen.findByTestId('session-page-tabs')).not.toBeNull();
+
+        await screen.update(tree({ kind: 'missing', sessionId: id, serverId, cause }));
+        expect(screen.getTextContent()).toContain(t(refusal));
+        expect(screen.getTextContent()).not.toContain('Quarterly numbers');
+        expect(screen.getTextContent()).not.toContain('Board meeting');
+        expect(screen.findByTestId('session-header-sandbox-chip')).toBeNull();
+        expect(renameHint()).toBeUndefined();
+        expect(screen.findByTestId('session-page-tabs')).toBeNull();
+    } finally {
+        await screen.unmount();
     }
 });
 
