@@ -250,7 +250,7 @@ describe('the mounted selected-PR review chooser', () => {
               endpoints: { before: 'd'.repeat(40), after: PENDING.review.observed.headSha },
               pullRequest: { baseOid: PENDING.review.observed.baseSha },
               inventory: { state: 'complete', files: [], reasons: [] }, attributionScope: 'unknown', freshness: 'current',
-            } };
+            }, metadata: { source: PENDING.comparisonSource, sourceKey: 'comparison' } };
             reviewInputs.push(input);
             return TESTKIT_REVIEW_WORKFLOW_RECEIPT;
           },

@@ -416,7 +416,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         prepare: (input: TriagePrepareReviewWorkspaceInputV1) => Promise<TriagePrepareReviewWorkspaceResultV1>;
     }>;
     /** SCM's own answer to the comparison read, in place of the current revision's capture. */
-    captureComparison?: () => unknown;
+    captureComparison?: (input: unknown) => unknown;
     rejectPreparation?: () => TriagePrepareReviewWorkspaceResultV1 | undefined;
     observationFailure?: TriageSourceFailureV1;
     repositoryConnected?: () => boolean;
@@ -575,11 +575,12 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                 }
                 if (actionId === 'scm.diffSummary.capture') {
                     events.push('scm.diffSummary.capture'); captureInputs.push(input);
-                    if (options.captureComparison) return options.captureComparison();
+                    if (options.captureComparison) return options.captureComparison(input);
                     // SCM transport fixture. A retained comparison is read by its id alone.
                     const { source, comparisonId } = input as { source?: typeof comparisonSource; comparisonId?: string };
                     if (source === undefined) return capturedComparison && capturedComparison.id === comparisonId
-                        ? { success: true, comparison: capturedComparison } : { success: false };
+                        ? { success: true, comparison: capturedComparison, metadata: { source: capturedComparison.source, sourceKey: capturedComparison.id } }
+                        : { success: false };
                     const { baseOid, headOid } = source.locator;
                     const revision = headOid === undefined ? undefined : providerRevisions.get(headOid);
                     if (revision === undefined || revision.baseSha !== baseOid || source.locator.number !== currentPullRequestNumber) {
@@ -589,7 +590,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                         repository: { rootPath: preparedWorkspace.repositoryPath },
                         endpoints: { before: 'c'.repeat(40), after: revision.headSha },
                         pullRequest: { baseOid: revision.baseSha }, inventory: TESTKIT_PULL_REQUEST_INVENTORY };
-                    return { success: true, comparison: capturedComparison };
+                    return { success: true, comparison: capturedComparison, metadata: { source, sourceKey: capturedComparison.id } };
                 }
                 if (actionId === 'scm.file.read') {
                     rulesReads.push(input);

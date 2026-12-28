@@ -3,7 +3,8 @@ import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { produceScmPullRequestReviewScope, type ScmPullRequestReviewScopeV1 } from '@happier-dev/plugin-sdk/reviews';
-import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
+import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { readScmHostingRepositoryIdentityFromWebUrl } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { projectTriagePrepareReviewWorkspaceInputV1, projectTriageReviewSkipRulesV1, TriagePullRequestReviewTargetV1Schema, type TriagePrepareReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceResultV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
@@ -154,7 +155,7 @@ export async function verifyTriagePullRequestReviewWorkspace(
     context: PluginInvocationContext,
     captureComparison: boolean,
 ): Promise<
-    | Readonly<{ status: 'verified'; scope: ScmPullRequestReviewScopeV1; comparisonId?: string; inventory?: ScmComparison['inventory'] }>
+    | Readonly<{ status: 'verified'; scope: ScmPullRequestReviewScopeV1; comparisonId?: string; selectedPaths?: readonly string[] }>
     | (Extract<TriageStartPullRequestReviewResultV1, Readonly<{ status: 'refused' }>> & Readonly<{ sourceResult?: TriageVerifyReviewWorkspaceResultV1 }>)
 > {
     if ('source' in input.review.instance.binding && input.review.instance.binding.source === 'accountData') {
@@ -207,6 +208,7 @@ async function captureTriagePullRequestReviewComparison(
     input: Pick<TriageStartPullRequestReviewInputV1, 'sessionId' | 'review'> & Readonly<{ comparisonSource?: ScmComparisonSource }>,
     context: PluginInvocationContext,
     captureComparison: boolean,
+    ignorePaths?: readonly string[],
 ): ReturnType<typeof verifyTriagePullRequestReviewWorkspace> {
     if ('source' in input.review.instance.binding && input.review.instance.binding.source === 'accountData') {
         return { v: 1, status: 'refused', reason: 'scopeRefused' };
@@ -239,25 +241,41 @@ async function captureTriagePullRequestReviewComparison(
             || source.locator.headOid !== scope.scope.observed.headSha) {
             return { v: 1, status: 'refused', reason: 'revisionMismatch' };
         }
-        const captured = await context.services.actions.execute('scm.diffSummary.capture', {
-            sessionId: input.sessionId,
-            cwd: input.review.repositoryPath,
-            source,
-        }, context.signal === undefined ? undefined : { signal: context.signal });
-        const capture = typeof captured === 'object' && captured !== null
-            ? captured as Readonly<{ success?: unknown; comparison?: unknown; failureCause?: unknown }>
-            : undefined;
-        const comparison = ScmComparisonSchema.safeParse(capture?.comparison);
-        if (capture?.success !== true || !comparison.success) {
-            const code = capture?.failureCause === undefined ? null : projectActionFailureCauseV1(capture).errorCode;
-            return { v: 1, status: 'refused', reason: 'sourceUnavailable', ...(code === null ? {} : { failure: { codes: [code] } }) };
+        let comparisonId: string | undefined;
+        let cursor: number | undefined;
+        const selectedPaths: string[] = [];
+        while (true) {
+            const captured = await context.services.actions.execute('scm.diffSummary.capture', {
+                sessionId: input.sessionId,
+                cwd: input.review.repositoryPath,
+                ...(comparisonId === undefined ? { source } : { comparisonId }),
+                projection: { kind: 'index', ...(cursor === undefined ? {} : { cursor }) },
+            }, context.signal === undefined ? undefined : { signal: context.signal });
+            const result = ScmComparisonCaptureOutputSchema.safeParse(captured);
+            if (!result.success || !result.data.success) {
+                const code = typeof captured === 'object' && captured !== null && 'failureCause' in captured
+                    ? projectActionFailureCauseV1(captured).errorCode : null;
+                return { v: 1, status: 'refused', reason: 'sourceUnavailable', ...(code === null ? {} : { failure: { codes: [code] } }) };
+            }
+            const { comparison, page } = result.data;
+            if (!comparison.endpoints.before
+                || comparison.pullRequest?.baseOid !== scope.scope.observed.baseSha
+                || comparison.endpoints.after !== scope.scope.observed.headSha) {
+                return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+            }
+            comparisonId ??= comparison.id;
+            if (!ignorePaths?.length) return { status: 'verified', scope: scope.scope, comparisonId };
+            for (const path of selectPullRequestReviewPaths(comparison.inventory.files.map(file => file.path), ignorePaths)) {
+                selectedPaths.push(path);
+            }
+            cursor = page?.nextCursor ?? undefined;
+            if (cursor === undefined) {
+                if (selectedPaths.length === 0 && comparison.inventory.state !== 'complete') {
+                    return { v: 1, status: 'refused', reason: 'sourceUnavailable' };
+                }
+                return { status: 'verified', scope: scope.scope, comparisonId, selectedPaths };
+            }
         }
-        if (!comparison.data.endpoints.before
-            || comparison.data.pullRequest?.baseOid !== scope.scope.observed.baseSha
-            || comparison.data.endpoints.after !== scope.scope.observed.headSha) {
-            return { v: 1, status: 'refused', reason: 'revisionMismatch' };
-        }
-        return { status: 'verified', scope: scope.scope, comparisonId: comparison.data.id, inventory: comparison.data.inventory };
     }
 
     return { status: 'verified', scope: scope.scope };
@@ -467,15 +485,12 @@ async function settlePreparedPullRequestReview({
             : targetSource.kind === 'pullRequest' ? { ...targetSource,
                 locator: { ...targetSource.locator, baseOid: observed.baseSha, headOid: observed.headSha } } : targetSource);
     if (comparisonSource === undefined) return { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };
-    const verified = await captureTriagePullRequestReviewComparison({ sessionId, review, comparisonSource }, context, true);
+    const rules = resolved?.kind === 'ready' ? resolved.rules : undefined;
+    const verified = await captureTriagePullRequestReviewComparison({ sessionId, review, comparisonSource }, context, true, rules?.ignorePaths);
     if (verified.status !== 'verified') return { ...verified, status: verified.reason === 'sourceUnavailable' ? 'unavailable' : 'refused' };
     if (verified.comparisonId === undefined) return { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };
-    const rules = resolved?.kind === 'ready' ? resolved.rules : undefined;
-    const selectedPaths = rules?.ignorePaths?.length
-        ? selectPullRequestReviewPaths(verified.inventory?.files.map(file => file.path) ?? [], rules.ignorePaths) : undefined;
-    if (rules && selectedPaths?.length === 0) return verified.inventory?.state === 'complete'
-        ? await skip('noReviewablePaths', rules)
-        : { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };
+    const { selectedPaths } = verified;
+    if (rules && selectedPaths?.length === 0) return await skip('noReviewablePaths', rules);
     return { v: 1, status: 'prepared', review: { ...review,
         ...(selectedPaths === undefined ? {} : { selectedPaths }),
         ...(rules?.inlineThreshold === undefined ? {} : { inlineThreshold: rules.inlineThreshold }),

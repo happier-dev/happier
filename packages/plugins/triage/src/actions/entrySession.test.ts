@@ -10,6 +10,8 @@ import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginActionPresentUserGate, PLUGIN_ACTION_INPUT_SCHEMAS, type SessionMessageSendResultV1 } from '@happier-dev/protocol';
 import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, projectTriagePrepareReviewWorkspaceInputV1 } from '@happier-dev/triage-protocol/v1';
+import { projectCapturedComparison } from '../../../../../apps/cli/src/scm/comparisons/projectCapturedComparison';
+import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 import { describe, expect, it } from 'vitest';
 import { dispatchReviewDispatch2 } from '@happier-dev/protocol/actions/executor/review/dispatch';
 import { createInMemoryReviewRecordPortV1 } from '../../../../protocol/src/reviews/reviewArtifactV1.testkit';
@@ -381,6 +383,7 @@ function createFormalReviewContext(input: Readonly<{
                             sessionId: 'session-a',
                             cwd: formalReviewInput().review.repositoryPath,
                             source: input.expectedComparisonSource ?? REVIEW_COMPARISON_SOURCE,
+                            projection: { kind: 'index' },
                         });
                         return input.captureResult;
                     }
@@ -429,6 +432,7 @@ const REVIEW_COMPARISON = {
     pullRequest: { baseOid: TESTKIT_OBSERVED_REVISION.baseSha },
     inventory: TESTKIT_PULL_REQUEST_INVENTORY,
 };
+const REVIEW_COMPARISON_METADATA = { source: REVIEW_COMPARISON.source, sourceKey: REVIEW_COMPARISON.id };
 
 describe('workflow selected-PR preparation without Session creation', () => {
     it('cancels before source reads or workspace effects when the occurrence is already stopped', async () => {
@@ -458,7 +462,7 @@ describe('workflow selected-PR preparation without Session creation', () => {
             expect(kit.prepareInputs.at(-1)).toEqual({ ...kit.savedInput.prepareReviewWorkspaceSelection.input, observed });
             expect(kit.verifyInputs).toEqual([]);
             expect(kit.captureInputs.at(-1)).toEqual({ sessionId: 'session-a', cwd: kit.preparedWorkspace.repositoryPath,
-                source: { ...REVIEW_COMPARISON_SOURCE, locator: { ...REVIEW_COMPARISON_SOURCE.locator,
+                projection: { kind: 'index' }, source: { ...REVIEW_COMPARISON_SOURCE, locator: { ...REVIEW_COMPARISON_SOURCE.locator,
                     baseOid: revision.baseSha, headOid: revision.headSha } } });
             expect(JSON.stringify(kit.savedInput)).toBe(savedBytes);
         }
@@ -1282,7 +1286,7 @@ describe('the registered formal Review transition', () => {
         ['the forge refusal', { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'refused',
             failureCause: { phase: 'scm.comparison.source', errorClass: null, errorCode: 'plugin_connected_account_unavailable', httpStatus: null } },
         'plugin_connected_account_unavailable'],
-        ['a moved head', { success: true, comparison: { ...REVIEW_COMPARISON,
+        ['a moved head', { success: true, metadata: REVIEW_COMPARISON_METADATA, comparison: { ...REVIEW_COMPARISON,
             endpoints: { ...REVIEW_COMPARISON.endpoints, after: '3'.repeat(40) } } }, 'revisionMismatch'],
     ])('names %s when the prepared comparison cannot be verified', async (_label, captured, code) => {
         const h = await createTriagePullRequestReviewActionTestkit({
@@ -1319,6 +1323,64 @@ describe('the registered formal Review transition', () => {
         }
         expect(h.prepareInputs).toHaveLength(2);
     });
+
+    it.each(['manual', 'event', 'direct', 'different endpoint'] as const)(
+        'uses the retained file index for a large pull request (%s)', async mode => {
+            const first = TESTKIT_PULL_REQUEST_INVENTORY.files[0]!;
+            const comparison = { ...REVIEW_COMPARISON, inventory: { state: 'complete' as const, reasons: [], files: [
+                { ...first, path: 'generated/output.txt', evidence: { state: 'available' as const,
+                    unifiedDiff: 'x'.repeat(WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES) } },
+                { ...first, path: 'src/feature.ts' },
+            ] } };
+            const requests: ScmComparisonCaptureInput[] = [];
+            const reviews: unknown[] = [];
+            const h = await createTriagePullRequestReviewActionTestkit({
+                manualCheckout: { repository: 'example/repository' },
+                baseRules: { ignorePaths: ['generated/**'] },
+                captureComparison: raw => {
+                    const request = ScmComparisonCaptureInputSchema.parse(raw);
+                    requests.push(request);
+                    if (requests.length > 1) expect(request.comparisonId).toBe(comparison.id);
+                    const captured = mode === 'different endpoint' && request.comparisonId
+                        ? { ...comparison, endpoints: { ...comparison.endpoints, after: 'd'.repeat(40) } } : comparison;
+                    return projectCapturedComparison({ comparison: captured,
+                        metadata: { source: comparison.source, sourceKey: comparison.id } },
+                    request.projection && { ...request.projection, limit: 1 });
+                },
+                executeReview: async raw => { reviews.push(raw); return TESTKIT_REVIEW_WORKFLOW_RECEIPT; },
+            });
+            const start = (review: import('./entrySessionProtocol.js').TriageStartPullRequestReviewInputV1['review'], comparisonId?: string) =>
+                h.invoke(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, TriageStartPullRequestReviewInputV1Schema.parse({
+                    ...formalReviewInput(), review, comparisonSource: REVIEW_COMPARISON_SOURCE,
+                    ...(comparisonId === undefined ? {} : { comparisonId }),
+                }));
+            if (mode === 'direct') {
+                await expect(start(formalReviewInput().review)).resolves.toMatchObject({ status: 'accepted' });
+            } else {
+                const prepared = TriagePreparePullRequestReviewResultV1Schema.parse(mode === 'manual'
+                    ? await h.invoke('entries/prepare-pull-request-review-v1', await h.resolveManualInput())
+                    : await h.invoke('entries/prepare-pull-request-review-v1', {
+                        ...h.savedInput, expectedHeadSha: TESTKIT_OBSERVED_REVISION.headSha,
+                        ruleOccurrence: { baseRef: 'main', author: { kind: 'human' }, draft: false },
+                    }, {
+                        caller: { kind: 'automationRun', runId: 'run-1', automationId: 'automation-1',
+                            cause: { kind: 'trigger', triggerKind: 'pluginEvent' } } as PluginInvocationContext['caller'],
+                        readAcceptedWorkflowTriggerEventValue: () => h.savedInput.reviewTarget,
+                    }));
+                if (mode === 'different endpoint') {
+                    expect(prepared).toMatchObject({ status: 'refused', reason: 'revisionMismatch' });
+                    expect(reviews).toEqual([]);
+                    return;
+                }
+                expect(prepared).toMatchObject({ status: 'prepared', comparisonId: comparison.id,
+                    review: mode === 'event' ? { selectedPaths: ['src/feature.ts'] } : {} });
+                if (prepared.status !== 'prepared') throw new Error('Expected prepared pull request');
+                await expect(start(prepared.review, prepared.comparisonId)).resolves.toMatchObject({ status: 'accepted' });
+            }
+            expect(reviews).toEqual([expect.objectContaining({ comparisonId: comparison.id })]);
+            expect(requests.map(request => request.projection)).toEqual(mode === 'event'
+                ? [{ kind: 'index' }, { kind: 'index', cursor: 1 }] : [{ kind: 'index' }]);
+        });
 
     it('does not record a Review skip when the saved Prepare source is unavailable', async () => {
         const h = await createTriagePullRequestReviewActionTestkit({ baseRules: { baseRefs: ['release/*'] } });
@@ -1527,7 +1589,7 @@ describe('the registered formal Review transition', () => {
             comparisonSource: REVIEW_COMPARISON_SOURCE,
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
-            captureResult: { success: true, comparison: REVIEW_COMPARISON },
+            captureResult: { success: true, comparison: REVIEW_COMPARISON, metadata: REVIEW_COMPARISON_METADATA },
             expectedReviewInputs: { outputs: ['walkthrough'], narrator, comparisonId: REVIEW_COMPARISON.id, source: REVIEW_COMPARISON_SOURCE },
             events,
         }))).resolves.toMatchObject({ status: 'accepted' });
@@ -1546,7 +1608,7 @@ describe('the registered formal Review transition', () => {
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
             captureResult: {
-                success: true,
+                success: true, metadata: REVIEW_COMPARISON_METADATA,
                 comparison: { ...REVIEW_COMPARISON, endpoints: { ...REVIEW_COMPARISON.endpoints, after: 'd'.repeat(40) } },
             }, events,
         }))).resolves.toEqual({ v: 1, status: 'refused', reason: 'revisionMismatch' });
@@ -1560,7 +1622,7 @@ describe('the registered formal Review transition', () => {
             ...formalReviewInput({ outputs: ['walkthrough'] }), comparisonSource: REVIEW_COMPARISON_SOURCE,
         }, createFormalReviewContext({
             verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
-            captureResult: { success: true, comparison: { ...REVIEW_COMPARISON, pullRequest: { baseOid: 'd'.repeat(40) } } }, events,
+            captureResult: { success: true, metadata: REVIEW_COMPARISON_METADATA, comparison: { ...REVIEW_COMPARISON, pullRequest: { baseOid: 'd'.repeat(40) } } }, events,
         }))).resolves.toEqual({ v: 1, status: 'refused', reason: 'revisionMismatch' });
         expect(events).not.toContain('review.start');
     });
