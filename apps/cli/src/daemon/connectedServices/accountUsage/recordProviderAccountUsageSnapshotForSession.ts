@@ -183,6 +183,11 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
     };
     const previous = input.store.resolveRecordId(snapshot.recordId);
     const subscription = mergeProviderAccountSubscription(previous?.subscription, snapshot.subscription);
+    const planLabel = qualifiedSources?.length
+        && snapshot.source === 'runtimeSignal' && snapshot.state === 'loaded_data'
+        && snapshot.planLabel === undefined
+        ? previous?.planLabel
+        : snapshot.planLabel;
     // A runtime event can report a spent window without measuring credits. Retain the last
     // credit measurement through that partial observation, with its original freshness bound.
     const previousCreditFreshUntil = previous?.state === 'loaded_data'
@@ -196,6 +201,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
     const currentSnapshot = {
         ...snapshot,
         ...(subscription ? { subscription } : {}),
+        ...(planLabel === undefined ? {} : { planLabel }),
         ...(previousCreditFreshUntil !== null && retainedCredits.length > 0 ? {
             meters: [...snapshot.meters, ...retainedCredits],
             staleAfterMs: Math.min(snapshot.staleAfterMs, previousCreditFreshUntil - snapshot.fetchedAtMs),
