@@ -500,7 +500,6 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const sessionReplayEnabled = useSetting('sessionReplayEnabled');
   const voice = useSetting('voice');
   const hasGlobalVoiceAgentConversation = useHasGlobalVoiceAgentConversation();
-  const sessionHandoffEnabled = useFeatureEnabled('sessions.handoff');
   // People is a rail destination; the header's ⋯ carries it (with its conversation attention) only
   // while the rail is not on screen. No named-viewer presence is read for a header entry any more.
   const collaborationAttentionLabel = useSessionPeopleAttentionLabel(
@@ -707,7 +706,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   );
   const { availability: handoffAvailability, run: runHandoff } = useSessionHandoffAction({
     sessionId: props.sessionId, session, serverId: sessionServerId, reachableMachineId,
-    sessionHandoffFeatureEnabled: sessionHandoffEnabled, execute: executor.execute, placement: 'session_action_menu',
+    execute: executor.execute, placement: 'session_action_menu',
   });
   const teleportAvailability = React.useMemo(
     () => getVoiceAgentSessionTeleportAvailability({ voice, sessionId: props.sessionId }),

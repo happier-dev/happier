@@ -25,6 +25,7 @@ const { SessionHandoffPickerModal } = await import('@/components/sessions/handof
 const { storage } = await import('@/sync/domains/state/storage');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { Modal } = await import('@/modal');
+const { useInboxSessionHandoff } = await import('@/hooks/inbox/useInboxSessionHandoff');
 
 describe('useSessionHandoffAction', () => {
     beforeEach(async () => {
@@ -62,21 +63,39 @@ describe('useSessionHandoffAction', () => {
                 { sourceServerId: home.serverId, sourceAccountId: home.accountId },
             );
 
-            const hook = await renderHook(() => useSessionHandoffAction({
-                sessionId: session.id,
-                session,
-                serverId: home.serverId,
-                reachableMachineId: 'machine-a',
-                sessionHandoffFeatureEnabled: true,
-                execute,
-                placement,
-            }));
+            const otherHome = await home.home.addHome({
+                serverUrl: 'https://other-handoff.test', name: 'Other Home', accountId: 'other-account', active: false,
+            });
+            await home.home.selectHomes([home.serverId, otherHome]);
+            primeServerFeaturesSnapshot({ serverId: home.serverId, snapshot: { status: 'ready', features } });
+            const otherFeatures = structuredClone(features);
+            expect(tryWriteServerEnabledBitInPlace(otherFeatures, 'sessions.handoff', false)).toBe(true);
+            primeServerFeaturesSnapshot({ serverId: otherHome, snapshot: { status: 'ready', features: otherFeatures } });
+            const otherSession = { ...session, serverId: otherHome };
 
-            expect(hook.getCurrent().availability).toEqual({ available: true, reason: 'available' });
+            const hook = await renderHook(() => {
+                return {
+                    enabled: useSessionHandoffAction({
+                        sessionId: session.id, session, serverId: home.serverId, reachableMachineId: 'machine-a',
+                        execute, placement,
+                    }),
+                    disabled: useSessionHandoffAction({
+                        sessionId: otherSession.id, session: otherSession, serverId: otherHome, reachableMachineId: 'machine-a',
+                        execute, placement,
+                    }),
+                    inboxEnabled: useInboxSessionHandoff(session),
+                    inboxDisabled: useInboxSessionHandoff(otherSession),
+                };
+            });
+
+            expect(hook.getCurrent().enabled.availability).toEqual({ available: true, reason: 'available' });
+            expect(hook.getCurrent().disabled.availability.available).toBe(false);
+            expect(hook.getCurrent().inboxEnabled.availability.available).toBe(true);
+            expect(hook.getCurrent().inboxDisabled.availability.available).toBe(false);
 
             let run!: ReturnType<ReturnType<typeof useSessionHandoffAction>['run']>;
             await act(async () => {
-                run = hook.getCurrent().run();
+                run = hook.getCurrent().enabled.run();
             });
 
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
@@ -85,6 +104,14 @@ describe('useSessionHandoffAction', () => {
             expect(vi.mocked(Modal.show).mock.calls[0]?.[0].component).toBe(SessionHandoffPickerModal);
 
             vi.mocked(Modal.show).mock.calls[0]?.[0].onRequestClose?.();
+            await expect(run).resolves.toBeNull();
+
+            await act(async () => {
+                run = hook.getCurrent().inboxEnabled.run();
+            });
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(2));
+            expect(vi.mocked(Modal.show).mock.calls[1]?.[0].component).toBe(SessionHandoffPickerModal);
+            vi.mocked(Modal.show).mock.calls[1]?.[0].onRequestClose?.();
             await expect(run).resolves.toBeNull();
             await hook.unmount();
         },

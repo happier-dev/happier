@@ -294,7 +294,6 @@ function SessionInfoContent({
     scopeKind: 'spawn',
     serverId: sessionServerId,
   });
-  const sessionHandoffEnabled = useFeatureEnabled('sessions.handoff');
   // Scoped to THIS Session's server, like the in-Session picker: the child is
   // created on that server, so an unrelated selected server must not decide
   // whether this conversation may continue with another Agent.
@@ -501,7 +500,6 @@ function SessionInfoContent({
     session,
     serverId: sessionServerId,
     reachableMachineId,
-    sessionHandoffFeatureEnabled: sessionHandoffEnabled,
     execute: executor.execute,
     placement: 'session_info',
   });

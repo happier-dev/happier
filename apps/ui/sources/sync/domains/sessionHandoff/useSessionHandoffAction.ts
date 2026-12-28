@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -12,18 +13,20 @@ export function useSessionHandoffAction(input: Readonly<{
     session: Session | null;
     serverId: string | null;
     reachableMachineId: string | null;
-    sessionHandoffFeatureEnabled: boolean;
     execute: Parameters<typeof runSessionHandoffPickerFlow>[0]['execute'];
     placement: Parameters<typeof runSessionHandoffPickerFlow>[0]['placement'];
 }>) {
     const commandBridge = useCurrentUiContextCommandBridge();
+    const handoffDecision = useFeatureDecision(input.serverId ? 'sessions.handoff' : null, {
+        scopeKind: 'spawn', serverId: input.serverId,
+    });
     const ownerMetadata = input.session ? readSessionOwnerMetadataView(input.session) : null;
     const sourceMachineId = React.useMemo(() => resolveSessionHandoffSourceMachineId({
         reachableMachineId: input.reachableMachineId, sessionMetadata: ownerMetadata,
     }), [input.reachableMachineId, ownerMetadata]);
     const availability = resolveSessionHandoffUiAvailability({ sessionId: input.sessionId,
         reachableMachineId: input.reachableMachineId, session: input.session,
-        sessionHandoffFeatureEnabled: input.sessionHandoffFeatureEnabled });
+        sessionHandoffFeatureEnabled: handoffDecision?.state === 'enabled' });
     const run = React.useCallback(async () => {
         if (!availability.available) return null;
         return runSessionHandoffPickerFlow({ execute: input.execute, sessionId: input.sessionId,
