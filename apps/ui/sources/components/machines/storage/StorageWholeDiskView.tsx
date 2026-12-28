@@ -34,7 +34,7 @@ import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
-import { parseCustomDiskThreshold } from '@/components/machines/vitals/machineAlertsPresentation';
+import { formatEditableDiskThreshold, parseCustomDiskThreshold } from '@/components/machines/vitals/machineAlertsPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -199,7 +199,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
   const customSize = React.useCallback(() => {
     fireAndForget((async () => {
       const raw = await Modal.prompt(t('machineStorage.disk.largerThan'), t('machineStorage.disk.customSize.body'), {
-        defaultValue: largeMin === null ? '' : formatMachineBytes(largeMin, 'storage'), confirmText: t('common.save'),
+        defaultValue: largeMin === null ? '' : formatEditableDiskThreshold({ freeBytes: largeMin }), confirmText: t('common.save'),
       });
       if (raw === null) return;
       const value = parseCustomDiskThreshold(/^\s*\d+(?:[.,]\d+)?\s*$/u.test(raw) ? `${raw} B` : raw, null);

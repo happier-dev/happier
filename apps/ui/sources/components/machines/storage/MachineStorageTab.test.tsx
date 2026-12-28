@@ -10,7 +10,7 @@ import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { DiskScanStateV1Schema, HappierStorageSummaryV1Schema, MachineStorageScanStartInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
-import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { MachineResourcesPolicyPatchV1Schema, MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { WorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { peekTempData } from '@/utils/sessions/tempDataStore';
 
@@ -31,6 +31,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { MachinePageListHostContext, type MachinePageListHost } from '@/components/machines/page/machinePageContext';
 
@@ -111,6 +112,7 @@ const { machineStorageStore } = await import('@/sync/domains/machines/storage/ma
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { MachineStorageTab } = await import('./MachineStorageTab');
+const { MachineAlertsPage } = await import('../vitals/MachineAlertsPage');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 const GB = 1_000_000_000;
@@ -1591,8 +1593,20 @@ describe('MachineStorageTab', () => {
         const scan: DiskScanStateV1 = { scanId: 'custom-scan', target: { volumeId: 'mac' }, status: 'complete', startedAt: 1, finishedAt: 2,
             progress: { sizedBytes: GB, usedBytes: GB, items: 1 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
             fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } };
+        const largeFiles = [
+            { name: 'just-below', bytes: 1_231 * GB },
+            { name: 'at-threshold', bytes: 1_234 * GB },
+        ].map(({ name, bytes }) => ({
+            nodeId: `/${name}`, parentId: '/', name, kind: 'file', size: size(bytes), logicalBytes: bytes,
+            items: 1, changedAt: 1, childCount: 0, verdict: 'safe', collectable: true,
+            flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
+        }));
         const { screen } = await mount({ id: 'storage', view: 'disk', files: 'large' }, {}, ({ method, payload }) => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
+            const view = payload?.view as { tab?: string; minBytes?: number } | undefined;
+            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET && view?.tab === 'large') {
+                return { state: scan, nodes: largeFiles.filter(node => node.size.allocatedBytes >= (view.minBytes ?? 0)), coverage: [] };
+            }
             if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, nodes: (payload?.view as { olderThanDays?: number } | undefined)?.olderThanDays === 45 ? [{
                 nodeId: '/Users/leeroy/notes', parentId: '/Users/leeroy', name: 'notes', kind: 'file', size: size(20), logicalBytes: 20, items: 1,
                 changedAt: Date.now() - 60 * 86_400_000, childCount: 0, verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
@@ -1604,9 +1618,13 @@ describe('MachineStorageTab', () => {
         async function expectView(view: Record<string, unknown>) {
             await vi.waitFor(async () => { await act(async () => {}); expect(lastView()).toEqual(view); });
         }
-        async function custom(testId: string, raw: string | null) {
+        async function custom(testId: string, raw?: string | null) {
             const prompts = modal.current!.spies.prompt.mock.calls.length;
-            modal.current!.spies.prompt.mockResolvedValueOnce(raw);
+            if (raw === undefined) {
+                modal.current!.spies.prompt.mockImplementationOnce(async (_title, _body, options) => options?.defaultValue ?? null);
+            } else {
+                modal.current!.spies.prompt.mockResolvedValueOnce(raw);
+            }
             await act(async () => { screen.pressByTestId(`${testId}.trigger`); });
             await vi.waitFor(async () => {
                 await act(async () => {});
@@ -1630,6 +1648,14 @@ describe('MachineStorageTab', () => {
         await expectView({ tab: 'large', depth: 1, minBytes: 10_000_000 });
         await custom('machine-storage-disk-large-min', '2.5 MB');
         await expectView({ tab: 'large', depth: 1, minBytes: 2_500_000 });
+        await custom('machine-storage-disk-large-min');
+        await expect(modal.current!.spies.prompt.mock.results.at(-1)!.value).resolves.toBe('2.5 MB');
+        await custom('machine-storage-disk-large-min', '1.234 TB');
+        await expectView({ tab: 'large', depth: 1, minBytes: 1_234 * GB });
+        await custom('machine-storage-disk-large-min');
+        await expectView({ tab: 'large', depth: 1, minBytes: 1_234 * GB });
+        expect(screen.findByTestId('machine-storage-disk-row-/at-threshold')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-disk-row-/just-below')).toBeNull();
         await custom('machine-storage-disk-large-min', '1 B');
         await expectView({ tab: 'large', depth: 1, minBytes: 1 });
         await custom('machine-storage-disk-large-min', '0');
@@ -1839,6 +1865,46 @@ describe('MachineStorageTab', () => {
         expect(seed?.trigger?.kind).toBe('schedule');
         expect(seed?.definition?.blocks[0]).toMatchObject({ document: { text: expect.stringContaining('Move items to Trash') } });
     });
+    it.each(['Alerts', 'Keeping it tidy'] as const)('saves the full custom disk limit from %s when confirmed untouched and accepts edits', async surface => {
+        const original = { freeBytes: 12_345_000_000 };
+        let policy = MachineResourcesPolicyV1Schema.parse({ v: 1, alerts: { disk: { enabled: true, threshold: original } } });
+        const own = machine({ metadata: { ...machine().metadata!, resourcesPolicyV1: policy } });
+        const saved: (typeof policy.alerts.disk.threshold)[] = [];
+        const { screen: storageScreen, serverId } = await mount({ id: 'storage' }, own, ({ method, payload }) => {
+            if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+            const threshold = MachineResourcesPolicyPatchV1Schema.parse(payload?.patch).alerts?.disk?.threshold;
+            if (!threshold) throw new Error('Expected a disk threshold edit');
+            saved.push(threshold);
+            policy = { ...policy, alerts: { ...policy.alerts, disk: { ...policy.alerts.disk, threshold } } };
+            return { status: 'applied', policy, revision: 1 + saved.length };
+        }, false, null, undefined, 'answered', true);
+        let screen = storageScreen;
+        if (surface === 'Alerts') {
+            await storageScreen.unmount();
+            screen = await renderScreen(<ItemList><MachineAlertsPage serverId={serverId} machine={own} machineName="leeroy-mbp" /></ItemList>);
+        }
+        const field = 'machine-alerts-disk-threshold';
+        const prompt = modal.current!.spies.prompt;
+        async function confirmCustom(reply: Parameters<typeof prompt.mockImplementationOnce>[0]) {
+            const count = saved.length;
+            prompt.mockImplementationOnce(reply);
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${field}.trigger`)?.props.disabled).toBe(false));
+            await act(async () => { screen.pressByTestId(`${field}.trigger`); });
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(`${field}:custom`), screen.getTextContent()).not.toBeNull();
+            });
+            await act(async () => { screen.pressByTestId(`${field}:custom`); });
+            await vi.waitFor(() => expect(saved).toHaveLength(count + 1));
+        }
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('12.3 GB')); });
+        await confirmCustom(async (_title, _body, options) => options?.defaultValue ?? null);
+        expect(saved[0]).toEqual(original);
+        await confirmCustom(async () => '12.346 GB');
+        await confirmCustom(async () => '15.5%');
+        expect(saved).toEqual([original, { freeBytes: 12_346_000_000 }, { freeFraction: 0.155 }]);
+    });
+
     it('says what Happier holds, draws each disk with its share and lists kinds biggest first with what can go', async () => {
         const { screen, setParams } = await mount({ id: 'storage' });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-sentence')).not.toBeNull()); });

@@ -148,6 +148,14 @@ export function parseCustomCpuPercent(raw: string): number | null {
   return Number.isFinite(value) && value >= 1 && value <= 100 ? value : null;
 }
 
+/** The short label when it reads back as the same amount, otherwise the exact bytes. */
+export function formatEditableDiskThreshold(threshold: MachineDiskThreshold): string {
+  const label = formatDiskThreshold(threshold);
+  if (!('freeBytes' in threshold)) return label;
+  const read = parseCustomDiskThreshold(label, null);
+  return read && 'freeBytes' in read && read.freeBytes === threshold.freeBytes ? label : `${threshold.freeBytes} B`;
+}
+
 /**
  * "15%" or "15" (a share, 0–100 %), "30 GB" / "1.5 TB" (an amount, more than nothing, at most the largest
  * volume when one is known): the disk line as either kind.
