@@ -1,3 +1,4 @@
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import type { LanguageInput, LanguageRegistration, ThemeRegistration } from 'shiki';
 
 import { log } from '@/log';
@@ -173,7 +174,7 @@ function ensureWorker(): Worker {
 
     let created: Worker;
     try {
-        created = new Worker('/happier-shiki-worker.js');
+        created = new Worker(`${resolveWebDeploymentBaseUrl()}/happier-shiki-worker.js`);
     } catch (cause) {
         const detail = describeError(cause) ?? 'Failed to construct Shiki web worker';
         const error = new ShikiWorkerFailureError(

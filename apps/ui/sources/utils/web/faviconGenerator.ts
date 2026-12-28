@@ -1,3 +1,5 @@
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
+
 /**
  * Simple utility for switching between normal and active favicons
  */
@@ -21,7 +23,7 @@ function setFavicon(url: string) {
     }
     
     // Force reload by adding timestamp
-    link.href = url + '?t=' + Date.now();
+    link.href = `${resolveWebDeploymentBaseUrl()}${url}?t=${Date.now()}`;
 }
 
 /**

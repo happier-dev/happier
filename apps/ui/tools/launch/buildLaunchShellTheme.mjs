@@ -13,7 +13,7 @@ const browserBarColour = /(<meta name="theme-color" content=")[^"]*("[^>]* data-
 
 /**
  * The HTML shell's theme (`sources/boot/launchShellTheme.web.ts`) and its load-failure answer
- * (`sources/boot/launchShellLoadFailure.web.ts`) as one inline script for `public/index.html`'s head,
+ * (`sources/boot/launchShellLoadFailure.web.ts`) as one inline script at the start of `public/index.html`'s body,
  * so the first frame is in the app's theme before any request. It reads the theme owner's stored key and rule, so it
  * is built from them, never written by hand: `node tools/launch/buildLaunchShellTheme.mjs` rewrites it in place.
  */
@@ -22,7 +22,7 @@ export async function buildLaunchShellTheme({ uiDirectory = uiDir } = {}) {
   const loadFailure = resolve(uiDirectory, 'sources/boot/launchShellLoadFailure.web.ts');
   const result = await build({
     stdin: {
-      contents: `import { applyLaunchShellTheme, showLaunchShell } from ${JSON.stringify(entry)};\nimport { watchLaunchShellLoadFailure } from ${JSON.stringify(loadFailure)};\napplyLaunchShellTheme();\nshowLaunchShell();\nwatchLaunchShellLoadFailure();\n`,
+      contents: `import { applyLaunchShellTheme } from ${JSON.stringify(entry)};\nimport { watchLaunchShellLoadFailure } from ${JSON.stringify(loadFailure)};\napplyLaunchShellTheme();\nwatchLaunchShellLoadFailure();\n`,
       resolveDir: uiDirectory,
       sourcefile: 'launch-theme-entry.js',
       loader: 'js',

@@ -187,6 +187,35 @@ import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, EscapeLayerProvide
 
 
 describe('MonacoEditorSurface (web)', () => {
+    it('loads Monaco and its AMD modules from the export base on first open', async () => {
+        vi.stubEnv('EXPO_BASE_URL', '/app');
+        setupMonacoGlobals();
+        const monaco = window.monaco;
+        const config = vi.fn();
+        const requireAmd = Object.assign((deps: string[], done: () => void) => {
+            if (deps.includes('vs/editor/editor.main')) window.monaco = monaco;
+            done();
+        }, { config });
+        window.monaco = undefined;
+        window.require = undefined;
+        const screen = await renderScreen(<MonacoEditorSurface resetKey="cold-load" value="hello" language={null} onChange={() => {}} />);
+        const loader = document.querySelector<HTMLScriptElement>('script[data-happier-monaco-loader]');
+        try {
+            expect(loader?.src).toBe(`${location.origin}/app/monaco/vs/loader.js`);
+            window.require = requireAmd;
+            await act(async () => { loader?.dispatchEvent(new Event('load')); });
+            expect(config).toHaveBeenCalledWith({ paths: { vs: `${location.origin}/app/monaco/vs` } });
+            expect(createModelSpy).toHaveBeenCalledWith('hello', 'plaintext');
+        } finally {
+            // Settle the external script load even if an address assertion failed.
+            loader?.dispatchEvent(new Event('load'));
+            loader?.remove();
+            await screen.unmount();
+            setupMonacoGlobals();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('commits once per controlled edit after Monaco takes over from the fallback', async () => {
         setupMonacoGlobals();
         let text = 'select 1';

@@ -625,6 +625,50 @@ describe('enableServeUi (mountRoot)', () => {
     });
   });
 
+  it('serves a prefixed export’s public assets at both paths while preserving the server routes', async () => {
+    await withTempDir('happier-prefixed-export-', async (root) => {
+      const dir = join(root, 'export');
+      const assets = [
+        ['monaco/vs/loader.js', 'text/javascript'],
+        ['pierre-diff-worker.1.0.0.js', 'text/javascript'],
+        ['launch-planet-light.png', 'image/png'],
+        ['vendor/iroh/worker.mjs', 'text/javascript'],
+      ] as const;
+      await mkdir(dir);
+      await writeFile(join(dir, 'index.html'), '<html>Export entry</html>');
+      await writeFile(join(dir, 'index.html.br'), 'export entry sidecar');
+      for (const [path] of assets) {
+        const parent = path.slice(0, path.lastIndexOf('/'));
+        if (parent) await mkdir(join(dir, parent), { recursive: true });
+        await writeFile(join(dir, path), path);
+      }
+      await mkdir(join(dir, 'v1'));
+      await writeFile(join(dir, 'v1', 'missing.json'), 'export asset');
+      await writeFile(join(dir, 'health'), 'export asset');
+      await withApp(async (app) => {
+        app.get('/health', async () => ({ healthy: true }));
+        app.setNotFoundHandler(async (request, reply) => reply.code(404).send({ path: request.url }));
+        enableServeUi(app, { dir, prefix: '/ui', mountRoot: false, required: true });
+        for (const [path, contentType] of assets) {
+          for (const prefix of ['', '/ui']) {
+            const response = await app.inject(`${prefix}/${path}`);
+            expect(response.statusCode, `${prefix}/${path}`).toBe(200);
+            expect(response.body).toBe(path);
+            expect(response.headers['content-type']).toContain(contentType);
+            expect(response.headers['cache-control']).toContain('immutable');
+          }
+        }
+        expect((await app.inject('/health')).json()).toEqual({ healthy: true });
+        const missing = await app.inject('/v1/missing.json');
+        expect(missing.statusCode).toBe(404);
+        expect(missing.json()).toEqual({ path: '/v1/missing.json' });
+        for (const path of ['/', '/index.html', '/index.html.br', '/vendor/iroh/missing.mjs']) {
+          expect((await app.inject(path)).statusCode, path).toBe(404);
+        }
+      });
+    });
+  });
+
   it('does not rewrite unknown API routes to index.html when mounted at root', async () => {
     await withTempDir('happier-ui-root-api-404-', async (dir) => {
       await writeFile(join(dir, 'index.html'), '<!doctype html><html><body>ok</body></html>\n', 'utf-8');

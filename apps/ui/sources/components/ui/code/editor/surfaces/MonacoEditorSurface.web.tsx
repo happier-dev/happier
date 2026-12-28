@@ -36,6 +36,7 @@ import { useMonacoEscapeLayer } from './useMonacoEscapeLayer';
 import { createMonacoTabRelease } from './monacoTabRelease';
 import { MonacoFallbackSurface } from './MonacoFallbackSurface.web';
 import { t } from '@/text';
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 
 
 type MonacoType = any;
@@ -44,11 +45,8 @@ declare global {
     interface Window {
         monaco?: MonacoType;
         require?: any;
-        MonacoEnvironment?: any;
     }
 }
-
-const MONACO_LOADER_SCRIPT_SRC = '/monaco/vs/loader.js';
 
 let loaderPromise: Promise<void> | null = null;
 let basicLanguagesPromise: Promise<void> | null = null;
@@ -71,7 +69,7 @@ function disableMonacoLanguageIntelligence(monaco: Pick<typeof import('monaco-ed
     configuredLanguageServices.add(monaco);
 }
 
-function ensureMonacoLoader(): Promise<void> {
+function ensureMonacoLoader(vs: string): Promise<void> {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
         return Promise.reject(new Error('Monaco loader requires a browser environment'));
     }
@@ -100,7 +98,7 @@ function ensureMonacoLoader(): Promise<void> {
         }
 
         const script = document.createElement('script');
-        script.src = MONACO_LOADER_SCRIPT_SRC;
+        script.src = `${vs}/loader.js`;
         script.async = true;
         script.setAttribute('data-happier-monaco-loader', '1');
         script.onload = () => resolve();
@@ -132,7 +130,8 @@ async function ensureMonacoBasicLanguages(): Promise<void> {
 }
 
 async function ensureMonaco(): Promise<MonacoType> {
-    await ensureMonacoLoader();
+    const vs = `${resolveWebDeploymentBaseUrl()}/monaco/vs`;
+    await ensureMonacoLoader(vs);
 
     if (window.monaco) {
         // Best-effort: register Monaco basic languages (markdown, yaml, python, etc.).
@@ -142,18 +141,8 @@ async function ensureMonaco(): Promise<MonacoType> {
     }
     if (!window.require) throw new Error('Monaco loader did not initialize require()');
 
-    // Configure AMD loader for the vendored static assets.
-    window.require.config({ paths: { vs: '/monaco/vs' } });
-
-    // Worker bootstrap compatible with the minified Monaco distribution.
-    window.MonacoEnvironment = window.MonacoEnvironment ?? {};
-    window.MonacoEnvironment.getWorkerUrl = function getWorkerUrl() {
-        const bootstrap = `
-          self.MonacoEnvironment = { baseUrl: '/monaco/vs' };
-          importScripts('/monaco/vs/base/worker/workerMain.js');
-        `;
-        return `data:text/javascript;charset=utf-8,${encodeURIComponent(bootstrap)}`;
-    };
+    // The vendored editor also uses this AMD path to resolve its worker scripts.
+    window.require.config({ paths: { vs } });
 
     await new Promise<void>((resolve, reject) => {
         window.require(['vs/editor/editor.main'], () => resolve(), (err: any) => reject(err));
