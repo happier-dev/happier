@@ -56,6 +56,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ProjectRefSelect } from '../ProjectRefSelect';
 import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
 import { useProjectDashboardDocument } from '@/components/widgets/area/useProjectDashboardDocument';
+import { projectDashboardDisplayName } from '@/components/projects/navigation/projectPageDisplay';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareAdapter';
 import { presentShareAudience, presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
@@ -165,7 +166,7 @@ const DashboardAttachmentRow = React.memo(function DashboardAttachmentRow(
       }
       title={
         readable
-          ? document.name
+          ? projectDashboardDisplayName(document)
           : loaded
             ? t('projects.sources.dashboardUnavailableTitle')
             : ' '

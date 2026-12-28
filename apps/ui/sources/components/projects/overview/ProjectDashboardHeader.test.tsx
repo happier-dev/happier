@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WidgetInstanceActionOutputSchemasV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets';
+import { buildWidgetSurfaceArtifactIdV1, widgetAreaStockLayoutNameV1, WidgetInstanceActionOutputSchemasV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets';
 import { ArtifactAccessGrantSetInputV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { Modal } from '@/modal';
 import { createDeferred, renderScreen } from '@/dev/testkit';
@@ -480,28 +480,38 @@ describe('ProjectDashboardHeader', () => {
         expect(readPresentationNotice()?.undo).toBeUndefined();
     });
 
-    it('marks a host preset this viewer has edited with the quiet dot, and leaves an untouched preset and user views plain', async () => {
+    it('labels an edited stock dashboard with the Overview translation and keeps names the viewer chose', async () => {
         const surface = { serverId: runtime.serverId, accountId: 'account-a', owner: { kind: 'project' as const, projectId: 'project-key' } };
+        const stockName = widgetAreaStockLayoutNameV1(surface);
+        const defaultId = buildWidgetSurfaceArtifactIdV1(surface);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const context = { surface: 'ui' as const, serverId: runtime.serverId, expectedAccountId: 'account-a' };
         const executor = createDefaultActionExecutor();
-        expect((await executor.execute('widgets.area.layout.create', { surface, layoutId: 'release', name: 'Release' }, context)).ok).toBe(true);
-        const render = async () => renderScreen(<runtime.Wrapper><ProjectDashboardHeader
-            workspaceRef={{ id: 'w1', serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo', createdAtMs: 1, projectKey: 'project-key' }}
-            activeRootPath="/repo" projectName="happier" layoutId={null}
-        /></runtime.Wrapper>);
-        const edited = async (screen: Awaited<ReturnType<typeof render>>) => {
-            let options: readonly { name: string; isDefault: boolean; edited?: boolean }[] = [];
-            await vi.waitFor(() => {
-                options = screen.findAllByType(WidgetAreaLayoutBar)[0]!.props.layouts;
-                expect(options.length).toBeGreaterThan(1);
-            });
-            return options.filter(option => option.edited).map(option => option.isDefault ? 'default' : option.name);
-        };
-        const screen = await render();
-        expect(await edited(screen)).toEqual([]);
+        const named = await executor.execute('widgets.area.layout.create', { surface, layoutId: 'named', name: stockName }, context);
+        if (!named.ok) throw new Error(`Dashboard fixture refused: ${JSON.stringify(named)}`);
+        const namedId = WidgetInstanceActionOutputSchemasV1['widgets.area.layout.create'].parse(named.result).artifactId;
+        const screen = await renderScreen(header(null));
+        const bar = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+        const option = (id: string) => bar().props.layouts.find((layout: { id: string }) => layout.id === id);
+        await vi.waitFor(() => expect(option(defaultId)).toMatchObject({ name: 'projects.pages.overview' }));
+        expect(option(defaultId)?.edited).toBeUndefined();
+        expect(option(namedId)).toMatchObject({ name: stockName });
+        expect(option(namedId)?.edited).toBeUndefined();
         // The first personal edit of the Overview preset materializes this viewer's copy of it.
         await act(async () => { expect((await executor.execute('widgets.item.remove', { ref: { surface, instanceId: 'code' } }, { ...context, bypassApprovals: true } as never)).ok).toBe(true); });
-        await vi.waitFor(async () => expect(await edited(screen)).toEqual(['default']));
+        await vi.waitFor(() => expect(option(defaultId)?.edited).toBe(true));
+        expect(option(defaultId)?.name).toBe('projects.pages.overview');
+        const beforeRename = artifacts.read(defaultId)!;
+        expect(WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(defaultId)!)).name).toBe(stockName);
+
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValueOnce('projects.pages.overview').mockResolvedValueOnce('Team dashboard');
+        try {
+            await act(async () => { await bar().props.actions.rename(); });
+            expect(prompt.mock.calls[0]?.[2]?.defaultValue).toBe('projects.pages.overview');
+            expect(artifacts.read(defaultId)).toEqual(beforeRename);
+            await act(async () => { await bar().props.actions.rename(); });
+            await vi.waitFor(() => expect(option(defaultId)?.name).toBe('Team dashboard'));
+            expect(option(namedId)?.name).toBe(stockName);
+        } finally { prompt.mockRestore(); }
     });
 });

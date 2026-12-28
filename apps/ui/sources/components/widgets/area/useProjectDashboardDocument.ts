@@ -5,9 +5,8 @@ import { useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/domains
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { t } from '@/text';
 
-export type ProjectDashboardDocumentRead = Readonly<{ artifactId: string; surface: WidgetSurfaceRefV1; name: string;
+export type ProjectDashboardDocumentRead = Readonly<{ artifactId: string; surface: WidgetSurfaceRefV1; name: string | undefined;
     access: ArtifactCallerAccessV1; revision: WidgetAreaLayoutSummaryV1['revision']; viewerScope: ServerAccountScope }>;
 
 /** Summary and mounted binding share the exact Artifact read, codec and viewer authority. */
@@ -62,7 +61,7 @@ export function useProjectDashboardDocument(reference: Readonly<{ artifactId: st
                     account.assertCurrent();
                     if (!controller.signal.aborted && lifetime.isCurrent()) setRead({ key, publication: localPublication, grants: row.grants ?? null,
                         document: { artifactId: reference.artifactId, surface: { ...layout.surface, artifactId: reference.artifactId },
-                            name: layout.name ?? t('projects.pages.overview'), access: ArtifactCallerAccessV1Schema.parse(row.access), revision: row.revision,
+                            name: layout.name, access: ArtifactCallerAccessV1Schema.parse(row.access), revision: row.revision,
                             viewerScope: { serverId: account.serverId, accountId: account.accountId } } });
                 } finally { account.dispose(); }
             } catch {

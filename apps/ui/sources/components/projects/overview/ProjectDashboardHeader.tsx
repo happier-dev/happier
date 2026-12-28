@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { useProjectSources } from '../sources/useProjectSources';
 import { formatProjectSourceAddress } from '../sources/projectSourceAddress';
 import { readSourceTeamId } from '../sources/ProjectSourcesRail';
+import { projectDashboardDisplayName } from '../navigation/projectPageDisplay';
 import {
   WidgetAreaLayoutBar,
   type WidgetAreaLayoutActions,
@@ -40,10 +41,6 @@ const DASHBOARD_LABELS: WidgetAreaLayoutLabels = {
   get delete() { return t('projects.dashboard.delete'); },
   get deleteLabel() { return t('projects.dashboard.deleteLabel'); },
 };
-
-function dashboardDisplayName(entry: WidgetAreaLayoutSummaryV1, stockName: string): string {
-  return entry.isDefault && entry.revision === null ? stockName : entry.name;
-}
 
 /** The route's dashboard id for a summary: omitted for the default Overview (its stable identity). */
 export function projectDashboardRouteId(
@@ -121,19 +118,19 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
       ...scope, owner: { kind: 'project', projectId: projectKey, layoutId: props.layoutId },
     }) : null;
 
-    const stockName = t('projects.pages.overview');
+    const stockName = projectDashboardDisplayName();
     // The default Overview is always an entry, even before the inventory answers: nothing jumps on arrival.
   // A preset this viewer has made their own carries the quiet dot (lab wgsaved R).
   const options = React.useMemo((): readonly WidgetAreaLayoutOption[] => [
     ...(list.length > 0
-      ? list.map((entry) => ({ id: entry.artifactId, name: dashboardDisplayName(entry, stockName), isDefault: entry.isDefault, ...(entry.isEdited ? { edited: true } : {}) }))
+      ? list.map((entry) => ({ id: entry.artifactId, name: projectDashboardDisplayName(entry), isDefault: entry.isDefault, ...(entry.isEdited ? { edited: true } : {}) }))
       : [{ id: 'default', name: stockName, isDefault: true }]),
     // Until the inventory answers, the routed dashboard is unknown, not unavailable: it keeps its tab, pending.
     ...(!selected && unavailableId ? [dashboards.state.status === 'loading'
       ? { id: unavailableId, name: t('common.loading') }
       : { id: unavailableId, name: t('projects.dashboard.unavailable'), unavailable: true }] : []),
     ...(props.attachedDashboard && !list.some(entry => entry.artifactId === props.attachedDashboard?.artifactId)
-      ? [{ id: props.attachedDashboard.artifactId, name: props.sharedDashboard?.name ?? t('projects.dashboard.unavailable'),
+      ? [{ id: props.attachedDashboard.artifactId, name: props.sharedDashboard ? projectDashboardDisplayName(props.sharedDashboard) : t('projects.dashboard.unavailable'),
           ...(props.sharedDashboard ? {} : { unavailable: true }) }] : []),
   ], [list, selected, unavailableId, dashboards.state.status, props.attachedDashboard?.artifactId, props.sharedDashboard, stockName]);
 
@@ -179,19 +176,20 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         const canEdit = shared.access !== 'view';
         const canShare = shared.access === 'owner' || shared.access === 'admin';
         if (!canEdit) return null;
+        const displayName = projectDashboardDisplayName(shared);
         const renameShared = async (draft?: string): Promise<void> => {
           const captured = captureDestination();
           if (!captured) return;
           const name = (await Modal.prompt(t('projects.dashboard.renameTitle'), undefined, {
-            defaultValue: draft ?? shared.name, placeholder: t('projects.dashboard.namePlaceholder'), confirmText: t('common.rename'),
+            defaultValue: draft ?? displayName, placeholder: t('projects.dashboard.namePlaceholder'), confirmText: t('common.rename'),
           }))?.trim();
-          if (!name || name === shared.name || !captured.isCurrent()) return;
+          if (!name || name === displayName || name === shared.name || !captured.isCurrent()) return;
           await dashboards.rename(shared, name, () => { void renameShared(name); });
         };
         return {
           ...(canShare ? { share: (anchor?: ShareSheetAnchor) => {
             if (!captureDestination()) return;
-            showDocumentShareSheet({ kind: 'widget-area-layout.v1', artifactId: shared.artifactId, name: shared.name,
+            showDocumentShareSheet({ kind: 'widget-area-layout.v1', artifactId: shared.artifactId, name: displayName,
               ...(shared.access === 'owner' && projectKey ? { projectKey } : {}),
               subtitle: `${t('projects.dashboard.label')} · ${props.projectName}`, ...(anchor ? { anchor } : {}) });
           } } : {}),
@@ -199,6 +197,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         };
       }
       if (!selected) return null;
+      const displayName = projectDashboardDisplayName(selected);
       const at = list.indexOf(selected);
       const previous = at > 0 ? list[at - 1] : null;
       const next = at >= 0 && at < list.length - 1 ? list[at + 1] : null;
@@ -217,7 +216,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
           showDocumentShareSheet({
             kind: 'widget-area-layout.v1',
             artifactId: outcome.dashboard.artifactId,
-            name: outcome.dashboard.name,
+            name: projectDashboardDisplayName(outcome.dashboard),
             ...(projectKey ? { projectKey } : {}),
             subtitle: `${t('projects.dashboard.label')} · ${props.projectName}`,
             ...(anchor ? { anchor } : {}),
@@ -267,12 +266,12 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
             if (!captured) return;
             const name = (
               await Modal.prompt(t('projects.dashboard.renameTitle'), undefined, {
-                defaultValue: draft ?? dashboardDisplayName(selected, stockName),
+                defaultValue: draft ?? displayName,
                 placeholder: t('projects.dashboard.namePlaceholder'),
                 confirmText: t('common.rename'),
               })
             )?.trim();
-            if (!name || name === selected.name || !captured.isCurrent()) return;
+            if (!name || name === displayName || name === selected.name || !captured.isCurrent()) return;
             await dashboards.rename(selected, name, () => { void rename(name); });
           };
           return rename();
@@ -280,7 +279,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         ...(previous
           ? {
               moveBefore: {
-                name: dashboardDisplayName(previous, stockName),
+                name: projectDashboardDisplayName(previous),
                 onPress: () => {
                   const move = async (): Promise<void> => {
                     const captured = captureDestination();
@@ -296,7 +295,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         ...(next
           ? {
               moveAfter: {
-                name: dashboardDisplayName(next, stockName),
+                name: projectDashboardDisplayName(next),
                 onPress: () => {
                   const move = async (): Promise<void> => {
                     const captured = captureDestination();
@@ -324,14 +323,14 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
                 const captured = captureDestination();
                 if (!captured) return;
                 // The person confirms this dashboard by name, for the original request and for Retry.
-                if (!await confirmDashboardDelete(selected.name) || !captured.isCurrent()) return;
+                if (!await confirmDashboardDelete(displayName) || !captured.isCurrent()) return;
                 const outcome = await dashboards.remove(selected, () => { void deleteSelected(); }, true);
                 if (!captured.isCurrent()) return;
                 if (outcome.ok && outcome.approvalPending) return;
                 if (!outcome.ok) {
                   // A refusal the Home answered changed nothing and was already said, with Retry; only a
                   // request that got no answer may have deleted it.
-                  if (isWidgetAreaLayoutOutcomeUnknown(outcome.errorCode)) setUnconfirmedDelete({ name: selected.name, destination });
+                  if (isWidgetAreaLayoutOutcomeUnknown(outcome.errorCode)) setUnconfirmedDelete({ name: displayName, destination });
                   return;
                 }
                 setUnconfirmedDelete(null);
