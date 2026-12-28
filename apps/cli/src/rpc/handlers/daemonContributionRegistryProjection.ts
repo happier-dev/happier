@@ -482,7 +482,7 @@ type ProjectionOutputContext = Readonly<{
     externalSessionNativeImport?: boolean;
     actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
-    actionPluginIds?: readonly string[];
+    normalizedActionPluginIds?: readonly string[];
     pluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     requestedLocale?: string;
 }>;
@@ -493,8 +493,7 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     const reactNative = input.pluginUiHostRuntime?.reactNativeBundles;
     return {
         selection: input.selection ?? 'full',
-        actionPluginIds: input.selection === 'workflowMaterialization' && input.actionPluginIds
-            ? normalizeActionPluginIds(input.actionPluginIds) : null,
+        actionPluginIds: input.normalizedActionPluginIds ?? null,
         eventObservationBindings: full && input.eventObservationBindings === true,
         externalSessionNativeImport: input.externalSessionNativeImport === true,
         actionSecretInputPaths: full && input.actionSecretInputPaths === true,
@@ -1613,8 +1612,12 @@ async function withProjectionBuild<T>(
         }
         const projectionBuildsByKey = scopedBuilds.complete;
         const inFlightProjectionBuildsByKey = scopedBuilds.pending;
+        const normalizedActionPluginIds = context.selection === 'workflowMaterialization'
+            ? normalizeActionPluginIds(context.actionPluginIds)
+            : undefined;
         const contextKey = JSON.stringify(createProjectionOutputContext({
             selection: context.selection,
+            normalizedActionPluginIds,
             pluginUiHostRuntime: resolvedPluginUiHostRuntime,
             requestedLocale: context.locale,
             eventObservationBindings: context.eventObservationBindings,
@@ -1626,9 +1629,6 @@ async function withProjectionBuild<T>(
         // than being read and serialized again for every body page.
         const complete = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
         if (context.sectionRead && complete) return await consume(complete, lease);
-        const normalizedActionPluginIds = context.selection === 'workflowMaterialization'
-            ? normalizeActionPluginIds(context.actionPluginIds)
-            : undefined;
         const selectedActionPluginIdSet = normalizedActionPluginIds ? new Set(normalizedActionPluginIds) : undefined;
         const pluginExecutionOriginsByPluginId = execution ? await timeWebLatencyPhase('pluginProjection.executionOrigins', () => resolvePluginExecutionOriginsForProjection(
             opts,
@@ -1672,6 +1672,7 @@ async function withProjectionBuild<T>(
                 externalSessionNativeImport: currentInputs.externalSessionNativeImport,
                 actionSecretInputPaths: currentInputs.actionSecretInputPaths,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,
+                normalizedActionPluginIds,
                 brandAssetsByPluginId: currentInputs.brandAssetsByPluginId,
                 ...(brandAssetsResult ? { brandAssetsSerialized: brandAssetsResult.serialized } : {}),
                 pluginExecutionOriginsByPluginId: currentInputs.pluginExecutionOriginsByPluginId,
