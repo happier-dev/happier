@@ -352,6 +352,8 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
         const seeded = versions.map((version, index) => {
             if (index === historyVersion - 1) return {
                 ...history, analyticsOptOut: false, notificationChannelsV1: [...history.notificationChannelsV1 as Json[], goneHook],
+                // An earlier version may hold the server nobody can move, and 0.2 kept a choice for an Agent 0.3 no longer has.
+                mcpServersSettingsV1: versions[7].mcpServersSettingsV1, backendEnabledByTargetKey: { 'agent:codex': false, 'agent:customAcp': true },
             };
             if (index === versions.length - 1) return { ...version,
                 notificationChannelsV1: (version.notificationChannelsV1 as Json[]).map(hook =>
@@ -373,6 +375,7 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
         await openApp(account);
         const reopened = await read(account);
         expect(reopened.current.analyticsOptOut).toBe(false);
+        expect(reopened.current.backendEnabledByTargetKey).toEqual({ [codex]: false });
         expect(reopened.current.mcpServersSettingsV1).toEqual(before.current.mcpServersSettingsV1);
         expect(reopened.current.acpCatalogSettingsV1).toEqual(before.current.acpCatalogSettingsV1);
         expect(sameStrictJsonValue(reopened.current.notificationChannelsV1, before.current.notificationChannelsV1)).toBe(true);

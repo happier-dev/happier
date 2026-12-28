@@ -12,16 +12,14 @@ import type { PromptLibraryCatalogKeyV1 } from '../../prompts/library/promptLibr
 import { removeTransferredPromptLibrarySourcesV1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { removeTransferredProviderConnectionsSourceV1 } from '../../providers/connections/providerConnectionsCatalogV1.js';
 import { isCompleteLegacyNotificationChannelSourceV1, isCompleteLegacyNotificationChannelV1, readLegacyNotificationChannelInventoryV1 } from './notificationChannelRecordV1.js';
-import { readAccountAttentionDeliveryPolicy } from './attentionPolicyIngress.js';
-import { migrateAccountSettingsFeaturePreferences } from './featurePreferenceMigration.js';
 import { hasConfiguredSecretStringValue } from './notificationChannels.js';
 import { isCompleteRetainedRemoteHostCatalogV1, readRetainedRemoteHostCatalogV1 } from '../../remoteHosts/remoteHostRecordV1.js';
-import { extractRetainedMcpServerCatalogPolicyV1 } from '../../mcp/servers/serverCatalogV1.js';
+import { extractRetainedMcpServerCatalogPolicyV1, readRetainedMcpServerCatalogSourceV1 } from '../../mcp/servers/serverCatalogV1.js';
 import {
   ACCOUNT_SETTING_DEFINITIONS,
   ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
   isRetiredAccountSettingsRootKey,
-  migrateLegacyScmCommitMessageRunner,
+  projectStoredAccountSettingsV1,
   parseRetainedAccountSettingsEntitySourceV1,
   UNSAFE_ACCOUNT_SETTINGS_ROOT_KEYS,
   type AccountSettingKey,
@@ -203,14 +201,21 @@ export function applyAccountSettingsHistoryRestoreV1(
   if (historicalRaw === null || typeof historicalRaw !== 'object' || Array.isArray(historicalRaw)) {
     return invalid('contentUnreadable');
   }
-  const historicalSettings = migrateAccountSettingsFeaturePreferences(historicalRaw as Readonly<Record<string, unknown>>);
-  migrateLegacyScmCommitMessageRunner(historicalSettings);
-  // The ingress projects legacy choices into the current policy even in a mixed snapshot.
-  if (Object.hasOwn(historicalSettings, 'notificationsSettingsV1')) {
-    historicalSettings.attentionDeliveryPolicyV1 = readAccountAttentionDeliveryPolicy(historicalSettings);
+  const historicalSettings = projectStoredAccountSettingsV1(historicalRaw as Readonly<Record<string, unknown>>);
+  // Reading also fills in what no version chose. Restoring leaves that out, so it stays a default.
+  for (const [key, value] of Object.entries(projectStoredAccountSettingsV1({}))) {
+    if (!Object.hasOwn(historicalRaw, key) && sameStrictJsonValue(historicalSettings[key], value)) delete historicalSettings[key];
   }
   let historical: Readonly<Record<string, unknown>> = historicalSettings;
   if (authority) {
+    if (activeHistoryRoots(authority).has('mcpServersSettingsV1') && Object.hasOwn(historical, 'mcpServersSettingsV1')) {
+      // Its servers never come back from history, so one that can't be read holds back nothing but itself.
+      const source = readRetainedMcpServerCatalogSourceV1(historical);
+      if (source.status !== 'unavailable') {
+        const { mcpServersSettingsV1: _servers, ...settings } = historical;
+        historical = { mcpServersStrictMode: source.strictMode, ...settings };
+      }
+    }
     // Extract each recorded genuine policy before entity contraction removes
     // its old container; never substitute the latest document's preference.
     const prepared = normalizeTransferredAccountSettingsHistoryV1(historical, authority);

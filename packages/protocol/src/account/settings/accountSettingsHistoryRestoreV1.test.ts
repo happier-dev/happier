@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
   ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
+  accountSettingsParse,
   isRetiredAccountSettingsRootKey,
 } from './accountSettings.js';
 import { applyAccountSettingsHistoryRestoreV1, normalizeTransferredAccountSettingsHistoryV1 } from './accountSettingsHistoryRestoreV1.js';
@@ -10,6 +12,9 @@ import { AccountSettingsHistorySavedSecretTransferV1Schema } from './accountSett
 import { WebhookNotificationChannelV1Schema } from './notificationChannels.js';
 import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '../../sessions/replaySeedBudget.js';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '../../providers/settings/v1.js';
+
+const releasedAccountSettings = JSON.parse(readFileSync(new URL(
+  '../../../../../apps/ui/sources/sync/engine/settings/releasedAccountSettings.v0.2.28.fixture.json', import.meta.url), 'utf8'));
 
 const historicalProviderSelection = { 'agent:codex': { v: 1 as const, updatedAt: 1,
   ref: { agentTargetKey: 'agent:codex', providerConnectionId: 'pc_historical', modelId: 'historic/model' } } };
@@ -229,6 +234,31 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     expect(readAccountAttentionDeliveryPolicy(result.raw)).toEqual(readAccountAttentionDeliveryPolicy(released));
   });
 
+  it('restores every setting released 0.2 wrote under the name and shape it is read by now', () => {
+    const released = {
+      ...releasedAccountSettings,
+      backendEnabledByTargetKey: { ...releasedAccountSettings.backendEnabledByTargetKey, 'agent:customAcp': true },
+      sessionDefaultPermissionModeByTargetKey: { ...releasedAccountSettings.sessionDefaultPermissionModeByTargetKey, 'agent:customAcp': 'default' },
+    };
+    const result = applyAccountSettingsHistoryRestoreV1({}, released, { activeTransferredRoots: ['mcpServersSettingsV1'] });
+    if (result.status === 'invalid') throw new Error(result.reason);
+    const read = accountSettingsParse(released);
+    const restored = accountSettingsParse(result.raw);
+    for (const key of ['backendEnabledByTargetKey', 'sessionDefaultPermissionModeByTargetKey', 'collectionDisplayPreferencesV1',
+      'sessionListLayoutV1', 'sessionListAttentionPlacementV1', 'attentionDeliveryPolicyV1'] as const) {
+      expect(restored[key], key).toEqual(read[key]);
+    }
+    expect(JSON.stringify(result.raw)).not.toContain('customAcp');
+  });
+
+  it('restores a version that holds an MCP server nobody can move, without bringing that server back', () => {
+    const server = (id: string, rest: object) => ({ id, name: id, env: {}, createdAt: 1, updatedAt: 1, ...rest });
+    const history = { analyticsOptOut: true, mcpServersSettingsV1: { v: 1, strictMode: true, bindings: [], servers: [
+      server('whole', { transport: 'stdio', stdio: { command: 'echo', args: [] } }), { id: 'broken', name: 'broken', transport: 'unreadable' }] } };
+    expect(applyAccountSettingsHistoryRestoreV1({}, history, { activeTransferredRoots: ['mcpServersSettingsV1'] })).toEqual({
+      status: 'applied', raw: { analyticsOptOut: true, mcpServersStrictMode: true, schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } });
+  });
+
   it('keeps only the live entries that are not moved yet alongside active catalogs', () => {
     const liveSources = {
       mcpServersSettingsV1: { v: 1, strictMode: false, servers: [{ id: 'live-mcp', transport: 'unreadable' }],
@@ -306,6 +336,8 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     const historical = { ...aliases, profiles: [{ id: 'old-profile' }], preferredLanguage: 'de' };
     expect(applyAccountSettingsHistoryRestoreV1(latest, historical, { activeTransferredRoots: ['profiles'] }))
       .toEqual({ status: 'applied', raw: { preferredLanguage: 'de', futureLatest: latest.futureLatest,
+        // The choice behind the old list names is kept under the name it is read by now.
+        collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
         schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } });
   });
   it('restores historical MCP policy without copying latest policy or resurrecting MCP entities', () => {

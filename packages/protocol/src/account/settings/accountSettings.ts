@@ -2493,6 +2493,17 @@ export const ACCOUNT_SETTING_DEFINITIONS: typeof ACCOUNT_SETTING_ARTIFACTS.defin
 export const ACCOUNT_SETTING_KEYS = Object.freeze(Object.keys(ACCOUNT_SETTING_CANDIDATES));
 export type AccountSettingKey = keyof typeof ACCOUNT_SETTING_DEFINITIONS;
 export type AccountSettingsDefaults = typeof ACCOUNT_SETTING_ARTIFACTS.defaults;
+/** A stored document with every choice under the name and shape it is read by now; reading and restoring share it. */
+export function projectStoredAccountSettingsV1(raw: Readonly<Record<string, unknown>>): Record<string, unknown> {
+    const source = migrateAccountSettingsFeaturePreferences(raw);
+    migrateLegacyScmCommitMessageRunner(source);
+    const effective = backfillClaudeUnifiedTerminalResponseLocations(
+        backfillLegacyTargetKeyedAccountSettings(projectSessionListPreferenceIngress(source)),
+    );
+    effective.transcriptToolCalls ??= migrateLegacyTranscriptToolCalls(effective.transcriptShowToolCalls);
+    return effective;
+}
+
 // This is the canonical, forward-compatible schema for the server-synced account settings blob.
 // It MUST preserve unknown keys so newer clients can add fields without breaking older ones.
 export const AccountSettingsSchema: z.ZodMiniPipe<
@@ -2501,11 +2512,7 @@ export const AccountSettingsSchema: z.ZodMiniPipe<
 > = lazyZodSchema(() => classicZ.pipe(z.transform((raw): unknown => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         return {};
-    const source = migrateAccountSettingsFeaturePreferences(raw as Record<string, unknown>);
-    migrateLegacyScmCommitMessageRunner(source);
-    const effective = backfillClaudeUnifiedTerminalResponseLocations(
-        backfillLegacyTargetKeyedAccountSettings(projectSessionListPreferenceIngress(source)),
-    );
+    const effective = projectStoredAccountSettingsV1(raw as Record<string, unknown>);
     // Effective readers no longer own these values. Raw persisted baselines must
     // retain them until the destination-first reserved-row importer commits.
     for (const key of Object.keys(effective)) {
@@ -2516,7 +2523,6 @@ export const AccountSettingsSchema: z.ZodMiniPipe<
     delete effective.providerSettingsV1;
     delete effective.connectedAccountServiceConfigurationsV1;
     delete effective.petsDesktopOverlayDefaultVisibilityMode;
-    effective.transcriptToolCalls ??= migrateLegacyTranscriptToolCalls(effective.transcriptShowToolCalls);
     delete effective.transcriptShowToolCalls;
     return effective;
 }), z.looseObject(ACCOUNT_SETTING_ARTIFACTS.shape)));
