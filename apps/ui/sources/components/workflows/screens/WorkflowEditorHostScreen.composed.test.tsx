@@ -6630,9 +6630,23 @@ describe('WorkflowEditorHostScreen composition', () => {
             await act(async () => readBodyProps()?.onEditWithAgent?.());
             const authoringDraft = readSideChatDraft();
             const target = { sessionId: 'author-session', serverId: lifetime.scope.serverId };
-            await act(async () => authoringDraft.onCreated?.(target));
+            await act(async () => {
+                presentation.open(target, authoringDraft.recordRef);
+                authoringDraft.onCreated?.(target);
+            });
+            // A closed chat is still this Workflow's author: Edit brings it back.
+            await act(async () => presentation.close(target.sessionId));
             await act(async () => readBodyProps()?.onEditWithAgent?.());
             expect(presentation.read()).toEqual([expect.objectContaining({ address: target, recordRef: authoringDraft.recordRef })]);
+            expect(presentSideChatDraft).toHaveBeenCalledTimes(1);
+
+            const otherRecord = { kind: 'workflow', id: '00000000-0000-4000-8000-000000000006' } as const;
+            await act(async () => presentation.updateSessionBinding(target.sessionId, { savedPin: otherRecord }));
+            await act(async () => presentation.close(target.sessionId));
+            await act(async () => readBodyProps()?.onEditWithAgent?.());
+            expect(presentSideChatDraft).toHaveBeenCalledTimes(2);
+            expect(readSideChatDraft().recordRef).toEqual(authoringDraft.recordRef);
+            expect(presentation.read()).toEqual([]);
         } finally { release(); }
     });
     it('does not attach a pending authoring Session to another editor source', async () => {

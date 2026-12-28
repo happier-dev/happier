@@ -683,6 +683,17 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [agentSession, setAgentSession] = React.useState<Readonly<{ sessionId: string; serverId: string; scopeKey: string | null; definitionId: string; sourceKey: string }> | null>(null);
     const locallyCreatedSession = agentSession?.scopeKey === accountScopeKey && agentSession.sourceKey === authoringSourceKey
         && agentSession.definitionId === editableDefinitionId ? agentSession : null;
+    // The receipt outlives a closed chat, but not the person pinning that chat to another record.
+    const sideChatPresentation = sideChat?.presentation;
+    React.useEffect(() => {
+        if (!sideChatPresentation || !agentSession) return;
+        const retireWhenRepinned = () => {
+            const chat = sideChatPresentation.read().find(candidate => candidate.address.sessionId === agentSession.sessionId);
+            if (chat && (chat.writeDenied || chat.recordRef?.kind !== 'workflow' || chat.recordRef.id !== agentSession.definitionId)) setAgentSession(null);
+        };
+        retireWhenRepinned();
+        return (sideChatPresentation.subscribeRecords ?? sideChatPresentation.subscribe)(retireWhenRepinned);
+    }, [agentSession, sideChatPresentation]);
     const pinnedAuthoringSession = selectedRecordSession ?? locallyCreatedSession;
     // A Create receipt can supply revisions without having a record association at Session birth.
     const authoringSessionId = pinnedAuthoringSession?.sessionId
