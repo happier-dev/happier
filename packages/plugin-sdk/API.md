@@ -2577,6 +2577,7 @@
 | `./fs` | `placeArrivingFile` | value | any |
 | `./fs` | `readConnectedAccountNativeHomeState` | value | daemon |
 | `./fs` | `removeHappierTempDirAsync` | value | daemon |
+| `./fs` | `reportTempDirCleanupFailure` | value | daemon |
 | `./fs` | `resolveConfiguredNativeHomePath` | value | daemon |
 | `./fs` | `resolveConfiguredPath` | value | daemon |
 | `./fs` | `resolveHomeDirFromEnvironment` | value | daemon |

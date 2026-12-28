@@ -8921,7 +8921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.draftWithAgent": "Подготовить черновик с агентом",
   "plugins.seo.ui.draftsOnePullRequestIn": "Готовит один pull request в {projectName}",
   "plugins.seo.ui.duplicates": "Дубликаты",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Каждый деплой запускает обход.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "Настроен обход после каждого деплоя.",
   "plugins.seo.ui.eachPlaceReadsTheSame": "Везде читаются одни и те же слова. Целевые страницы задаются для каждого сайта, поэтому два сайта могут вести одно слово на разные страницы.",
   "plugins.seo.ui.eachSearchUsesCreditsFrom": "Каждый поиск расходует средства выбранного аккаунта DataForSEO. Happier спросит Вас перед запуском.",
   "plugins.seo.ui.easyUnder": "Легко, ниже {limit}",

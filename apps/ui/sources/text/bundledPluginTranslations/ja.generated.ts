@@ -8921,7 +8921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.draftWithAgent": "エージェントで下書き",
   "plugins.seo.ui.draftsOnePullRequestIn": "{projectName} にプルリクエストの下書きを 1 件作成します",
   "plugins.seo.ui.duplicates": "重複",
-  "plugins.seo.ui.eachDeployStartsACrawl": "デプロイのたびにクロールが始まります。",
+  "plugins.seo.ui.eachDeployStartsACrawl": "デプロイのたびにクロールする設定です。",
   "plugins.seo.ui.eachPlaceReadsTheSame": "どこでも同じ語を読み取ります。ターゲットページはサイトごとに設定するため、2 つのサイトが同じ語を別のページに向けることもできます。",
   "plugins.seo.ui.eachSearchUsesCreditsFrom": "検索のたびに、選択した DataForSEO アカウントのクレジットを使います。実行前に Happier が確認します。",
   "plugins.seo.ui.easyUnder": "易しい、{limit} 未満",

@@ -8921,7 +8921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.draftWithAgent": "Redacta un esborrany amb un agent",
   "plugins.seo.ui.draftsOnePullRequestIn": "Prepara una pull request a {projectName}",
   "plugins.seo.ui.duplicates": "Duplicats",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Cada desplegament inicia un rastreig.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "El rastreig està configurat després de cada desplegament.",
   "plugins.seo.ui.eachPlaceReadsTheSame": "Tots els llocs llegeixen les mateixes paraules. Les pàgines de destinació es defineixen per lloc, de manera que dos llocs poden dirigir una paraula a pàgines diferents.",
   "plugins.seo.ui.eachSearchUsesCreditsFrom": "Cada cerca gasta crèdits del compte de DataForSEO seleccionat. Happier et pregunta abans d’executar-la.",
   "plugins.seo.ui.easyUnder": "Fàcil, menys de {limit}",
