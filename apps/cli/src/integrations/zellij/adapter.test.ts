@@ -1,6 +1,11 @@
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createTerminalLaunchSpec } from '@/terminal/host/launchSpec';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 import { createZellijTerminalHostAdapter } from './adapter';
 import { ZellijActionTimeoutError, type ZellijActions } from './actions';
 import { isTerminalHostStartupError } from '../terminal/host/errors';
@@ -55,6 +60,78 @@ async function expectZellijStartupTimeoutFailure(action: () => Promise<unknown>,
 }
 
 describe('createZellijTerminalHostAdapter', () => {
+  it.each(['spawned', 'failed', 'missing'] as const)('handles a %s runner receipt from a new Zellij pane', async (outcome) => {
+    const launcher = outcome === 'missing' ? undefined : await createBundledTerminalLauncher();
+    const launch = await createTerminalLaunchSpec({
+      workingDirectory: process.cwd(),
+      spawnArgv: outcome === 'failed'
+        ? [join(process.cwd(), 'missing-zellij-runner-fixture')]
+        : [process.execPath, '-e', 'console.log(process.pid); process.stdin.resume()'],
+      spawnEnv: {}, envPassthroughKeys: [], reportNativeSpawn: true,
+    });
+    const spawnArgv = launcher ? [launch.argv[0]!, launcher.path, ...launch.argv.slice(2)] : launch.argv;
+    const executeLauncher = promisify(execFile);
+    let sessionPresent = false;
+    let execution: ReturnType<typeof executeLauncher> | undefined;
+    let runnerPid: Promise<number> | undefined;
+    const actions = createActions({
+      attachCreateBackground: async ({ layoutPath }) => {
+        expect(layoutPath).toBeDefined();
+        const layout = await readFile(layoutPath!, 'utf8');
+        expect(layout).toContain(JSON.stringify(launch.specPath));
+        sessionPresent = true;
+        if (outcome !== 'missing') {
+          execution = executeLauncher(spawnArgv[0]!, [...spawnArgv.slice(1)]);
+          void execution.catch(() => undefined);
+          if (outcome === 'spawned') {
+            const { child } = execution;
+            runnerPid = Promise.race([
+              new Promise<number>(resolve => child.stdout?.once('data', chunk => resolve(Number(String(chunk).trim())))),
+              execution.then(() => Number.NaN),
+            ]);
+            void runnerPid.catch(() => undefined);
+          }
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      listPanes: async () => sessionPresent
+        ? [{ id: 42, is_plugin: false, terminal_command: spawnArgv.join(' ') }]
+        : [],
+      killSession: vi.fn(async () => {
+        sessionPresent = false;
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }),
+    });
+    const adapter = createTestZellijAdapter({
+      zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions,
+      startupActionTimeoutMs: outcome === 'missing' ? 100 : 10_000,
+      inspectSocketPresence: async () => sessionPresent ? 'present' : 'absent',
+    });
+    const start = () => adapter.createOrAttachHost({
+      sessionName: 'session-a', workingDirectory: process.cwd(), spawnArgv,
+      spawnEnv: {}, preparedLaunch: launch, isolatedEnv: true,
+    });
+    try {
+      if (outcome === 'spawned') {
+        const handle = await start();
+        const pid = await runnerPid;
+        expect(pid).toBeGreaterThan(0);
+        expect(pid).not.toBe(42);
+        await expect(adapter.evaluateLiveness({ ...handle })).resolves.toMatchObject({ paneAlive: true, panePid: pid });
+      } else {
+        if (outcome === 'missing') await expectZellijStartupTimeoutFailure(start, 'native_startup');
+        else await expect(start()).rejects.toMatchObject({ name: 'TerminalHostCreationError', creationDisposition: 'created_and_absent', cleanupIncomplete: false });
+        expect(actions.killSession).toHaveBeenCalledTimes(1);
+        expect(sessionPresent).toBe(false);
+      }
+    } finally {
+      execution?.child.stdin?.end();
+      await execution?.catch(() => undefined);
+      await launch.discard();
+      await launcher?.dispose();
+    }
+  });
+
   it('discovers and probes each host through its own native session', async () => {
     const actions = createActions({
       runCommand: async (params) => ({ exitCode: 0, stdout: params.sessionName === 'first' ? 'terminal_42\n' : 'terminal_43\n', stderr: '' }),

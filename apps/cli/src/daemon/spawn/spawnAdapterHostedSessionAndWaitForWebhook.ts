@@ -7,6 +7,7 @@ import { resolveTerminalHostCreationFailure, resolveTerminalHostUnavailableSpawn
 import { buildHappyCliSubprocessLaunchSpec, type HappyCliSubprocessLaunchOptions } from '@/utils/spawnHappyCLI';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
+import { createTerminalLaunchSpec, TERMINAL_ENV_PASSTHROUGH_KEYS } from '@/terminal/host/launchSpec';
 import type { ResolvedTerminalRequest } from '@/terminal/runtime/terminalConfig';
 import {
   createTerminalAttachmentId,
@@ -139,16 +140,31 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     ? params.terminalRequest.herdr.sessionName
     : `happier-${agentCommand}-${Date.now()}`;
   let handle: TerminalHostHandle | null = null;
+  let submittingHost = false;
   try {
-    handle = await adapter.createOrAttachHost({
-      sessionName,
-      workingDirectory: params.directory,
-      spawnArgv: [effectiveLaunchSpec.filePath, ...effectiveLaunchSpec.args],
-      spawnEnv: effectiveSpawnEnv,
-      // Hosts strip these names from the launch too, so a name the launch sets itself can't be listed.
-      unsetEnvKeys: params.unsetEnvKeys?.filter(key => !setNames.has(key.toUpperCase())),
-      isolatedEnv: true,
-    });
+    const spawnArgv = [effectiveLaunchSpec.filePath, ...effectiveLaunchSpec.args];
+    const preparedLaunch = hostKind === 'zellij'
+      ? await createTerminalLaunchSpec({
+        workingDirectory: params.directory, spawnArgv, spawnEnv: effectiveSpawnEnv,
+        envPassthroughKeys: TERMINAL_ENV_PASSTHROUGH_KEYS, reportNativeSpawn: true,
+      })
+      : undefined;
+    try {
+      submittingHost = true;
+      handle = await adapter.createOrAttachHost({
+        sessionName,
+        workingDirectory: params.directory,
+        spawnArgv: preparedLaunch?.argv ?? spawnArgv,
+        spawnEnv: effectiveSpawnEnv,
+        ...(preparedLaunch ? { preparedLaunch } : {}),
+        // Hosts strip these names from the launch too, so a name the launch sets itself can't be listed.
+        unsetEnvKeys: params.unsetEnvKeys?.filter(key => !setNames.has(key.toUpperCase())),
+        isolatedEnv: true,
+      });
+    } finally {
+      // The launch-spec owner reports cleanup failures beside the native outcome.
+      await preparedLaunch?.discard().catch(() => undefined);
+    }
     const createdHandle = { ...handle, attachmentId };
     const liveness = await adapter.evaluateLiveness(createdHandle);
     if (!liveness.panePid) throw new Error(`${displayName} did not report the launched runner PID`);
@@ -199,6 +215,9 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     return spawnResult;
   } catch (error) {
     let failure = resolveTerminalHostCreationFailure(error);
+    if (!submittingHost && failure.creationDisposition === 'created_or_uncertain') {
+      failure = { creationDisposition: 'not_created', cleanupIncomplete: false };
+    }
     if (handle) {
       try {
         await adapter.dispose(handle);

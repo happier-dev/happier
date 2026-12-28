@@ -39,6 +39,9 @@ import {
 const DEFAULT_STARTUP_ACTION_TIMEOUT_MS = 60_000;
 const PANE_POLL_INTERVAL_MS = 250;
 const MAX_LIVENESS_SCREEN_DUMP_CHARS = 2_000;
+const launchedPanePid = Symbol('zellijLaunchedPanePid');
+type ZellijHostHandle = TerminalHostHandle & Readonly<{ [launchedPanePid]?: number }>;
+
 function wait(delayMs: number): Promise<void> {
   return delayMs <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, delayMs));
 }
@@ -347,9 +350,8 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
   }
 
   /** A new Zellij server accepts the command before it lists any pane, a second or more on a busy computer. */
-  async function discoverLaunchedPane(sessionName: string, paneIdFromRun: string | null, expectedCommandFragments: readonly string[]) {
-    const deadline = createTerminalHostDeadline(startupActionTimeoutMs);
-    let timeoutMs = startupActionTimeoutMs;
+  async function discoverLaunchedPane(sessionName: string, paneIdFromRun: string | null, expectedCommandFragments: readonly string[], deadline: number | undefined) {
+    let timeoutMs = remainingTerminalHostDeadlineMs(deadline) ?? startupActionTimeoutMs;
     for (;;) {
       const panes = await listSessionPanes({ sessionName }, timeoutMs);
       const paneId = resolveLivePaneId({ paneIdFromRun, panes, expectedCommandFragments });
@@ -375,9 +377,12 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     });
   }
 
-  async function cleanupManagedSessionAndThrowStartupError(sessionName: string, error: unknown): Promise<never> {
+  async function cleanupAndThrowStartupError(sessionName: string, error: unknown, cleanup: (() => Promise<void>) | undefined): Promise<never> {
+    if (!cleanup) {
+      throw normalizeStartupError(error, sessionName, { creationDisposition: 'created_or_uncertain', cleanupIncomplete: true });
+    }
     try {
-      await killManagedSession({ sessionName });
+      await cleanup();
     } catch (cleanupError) {
       logger.infoFile('[Zellij] Managed session cleanup incomplete (terminal_host_launch_cleanup_incomplete)');
       throw normalizeStartupError(error, sessionName, { creationDisposition: 'created_or_uncertain', cleanupIncomplete: true }, cleanupError);
@@ -385,7 +390,7 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     throw normalizeStartupError(error, sessionName, { creationDisposition: 'created_and_absent', cleanupIncomplete: false });
   }
 
-  async function inspectLiveness(handle: TerminalHostHandle): Promise<Readonly<{
+  async function inspectLiveness(handle: ZellijHostHandle): Promise<Readonly<{
     liveness: TerminalHostLivenessV1;
     targetPaneId?: string;
     paneDeadRecoverable?: boolean;
@@ -408,9 +413,11 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     const exactPane = panes.find((candidate) => paneMatches(candidate, trackedPaneId));
     const pane = target?.pane ?? exactPane;
     const paneAlive = Boolean(pane && isLiveTerminalPane(pane));
+    const panePid = paneAlive && target?.paneId === trackedPaneId ? handle[launchedPanePid] : undefined;
     const liveness: {
       paneAlive: boolean;
       paneDead: boolean;
+      panePid?: number;
       paneCurrentCommand?: string;
       paneExitStatus?: number;
       paneScreenDumpCaptured?: boolean;
@@ -420,6 +427,7 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     } = {
       paneAlive,
       paneDead: !paneAlive,
+      ...(panePid !== undefined ? { panePid } : {}),
       ...(pane?.terminal_command ? { paneCurrentCommand: sanitizeTerminalHostDiagnosticText(pane.terminal_command) } : {}),
       ...(typeof pane?.exit_status === 'number' ? { paneExitStatus: pane.exit_status } : {}),
       observedAt,
@@ -451,7 +459,7 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     };
   }
 
-  async function evaluateLiveness(handle: TerminalHostHandle): Promise<TerminalHostLivenessV1> {
+  async function evaluateLiveness(handle: ZellijHostHandle): Promise<TerminalHostLivenessV1> {
     return (await inspectLiveness(handle)).liveness;
   }
 
@@ -489,7 +497,7 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     });
   }
 
-  return {
+  const adapter: TerminalHostAdapter = {
     kind: 'zellij',
     interruptSendsEscape: true,
     async createOrAttachHost(opts) {
@@ -502,6 +510,9 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
       // person's panes; there the command gets a pane beside them.
       const layout = await socketProvesSessionGone({ sessionName: opts.sessionName })
         ? await writeZellijSinglePaneLayout({ command: opts.spawnArgv, cwd: opts.workingDirectory }) : null;
+      const readReceipt = opts.preparedLaunch?.awaitNativeSpawnReceipt;
+      // When joining an existing server, the runner receipt cannot establish ownership of its other panes.
+      let cleanup = layout || !readReceipt ? () => killManagedSession({ sessionName: opts.sessionName }) : undefined;
       try {
         let attachResult: ZellijCommandResult;
         try {
@@ -515,12 +526,13 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
             timeoutMs: startupActionTimeoutMs,
           });
         } catch (error) {
-          return cleanupManagedSessionAndThrowStartupError(opts.sessionName, error);
+          return await cleanupAndThrowStartupError(opts.sessionName, error, cleanup);
         }
         if (attachResult.exitCode !== 0) {
-          return cleanupManagedSessionAndThrowStartupError(
+          return await cleanupAndThrowStartupError(
             opts.sessionName,
             new Error(`zellij attach failed: ${attachResult.stderr || attachResult.stdout}`),
+            cleanup,
           );
         }
         try {
@@ -536,20 +548,36 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
           if (runResult.exitCode !== 0) {
             throw new Error(`zellij run failed: ${runResult.stderr || runResult.stdout}`);
           }
+          const deadline = createTerminalHostDeadline(startupActionTimeoutMs);
+          const receipt = await readReceipt?.(deadline ?? Date.now());
+          const pid = receipt?.status === 'spawned' ? receipt.pid : undefined;
+          let receiptError: Error | undefined;
+          if (receipt?.status === 'failed') receiptError = new Error('Zellij could not start the Session runner');
+          else if (receipt && pid === undefined) {
+            receiptError = new TerminalHostStartupError({
+              hostKind: 'zellij',
+              reason: 'startup_action_timeout',
+              message: 'Zellij did not report the launched runner PID',
+              diagnostics: { action: 'native_startup', sessionName: opts.sessionName, timeoutMs: startupActionTimeoutMs },
+            });
+          }
+          if (layout && receiptError) throw receiptError;
           const expectedCommandFragments = buildExpectedCommandFragments(opts.spawnArgv);
           const { panes, paneId } = await discoverLaunchedPane(
-            opts.sessionName, resolvePaneFromRunOutput(runResult.stdout), expectedCommandFragments);
-          if (paneId === null) throw createPaneDiscoveryStartupError(opts.sessionName);
+            opts.sessionName, resolvePaneFromRunOutput(runResult.stdout), expectedCommandFragments, deadline,
+          ).catch((error: unknown) => { throw receiptError ?? error; });
+          if (paneId === null) throw receiptError ?? createPaneDiscoveryStartupError(opts.sessionName);
           const hasUnprovenLivePanes = panes.some((pane) =>
             isLiveTerminalPane(pane) && !paneMatches(pane, paneId),
           );
-          return {
+          const handle: ZellijHostHandle = {
             ...(opts.spawnEnv.HAPPIER_TERMINAL_ATTACHMENT_ID?.trim()
               ? { attachmentId: opts.spawnEnv.HAPPIER_TERMINAL_ATTACHMENT_ID.trim() as NonNullable<TerminalHostHandle['attachmentId']> }
               : {}),
             kind: 'zellij',
             sessionName: opts.sessionName,
             paneId,
+            ...(pid !== undefined ? { [launchedPanePid]: pid } : {}),
             socketDir: params.socketDir,
             expectedCommandFragments,
             attachMetadata: {
@@ -564,8 +592,11 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
               liveProbe: 'required',
             },
           };
+          if (!cleanup) cleanup = () => adapter.dispose(handle);
+          if (receiptError) throw receiptError;
+          return handle;
         } catch (error) {
-          return await cleanupManagedSessionAndThrowStartupError(opts.sessionName, error);
+          return await cleanupAndThrowStartupError(opts.sessionName, error, cleanup);
         }
       } finally {
         // A leftover layout folder never replaces the started terminal or the reason it did not start.
@@ -796,4 +827,5 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
       }
     },
   };
+  return adapter;
 }
