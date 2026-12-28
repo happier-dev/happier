@@ -109,6 +109,22 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
     const hubKey = (id: string, accountId: string) => `home-hub-layout-warm-cache-v1:${id}:${accountId}`;
     const followQuery = 'follow-candidates';
     const isCurrent = () => true;
+    const crash = await import('@/utils/system/preRestartBugReportSnapshot');
+    const reportLog = await import('@/utils/system/bugReportLogBuffer');
+    const reportTrail = await import('@/utils/system/bugReportActionTrail');
+    reportLog.installBugReportConsoleCapture();
+    const leaveReport = async () => {
+        await crash.persistPreRestartBugReportSnapshot({ v: 1, createdAtMs: Date.now(), reason: 'crash', platform: 'web',
+            origin: null, isSecureContext: null, errorDetails: 'Crash of Account A', appLogs: 'Log of Account A', userActions: [] });
+        console.info('Log of Account A');
+        reportTrail.recordBugReportUserAction('Action of Account A');
+    };
+    const readReport = async () => ({
+        crash: await crash.peekPreRestartBugReportSnapshot(),
+        log: reportLog.getBugReportLogText().includes('Log of Account A'),
+        actions: reportTrail.getBugReportUserActionTrail().map(({ action }) => action).filter(action => action.endsWith('Account A')),
+    });
+    const emptyReport = { crash: null, log: false, actions: [] };
     const browserLayout = '{"headerVersion":1,"bodyVersion":1,"layout":{"v":1,"order":["Projects"],"hidden":[],"items":[]}}';
     const found = { kind: 'skill' as const, machineId: 'test-machine', observedAt: 123,
         result: SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [] }) };
@@ -144,9 +160,12 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
             expect(settings.loadPendingAccountSettings(a)).toEqual({ useProfiles: true });
         });
 
+        await leaveReport();
+        expect(await readReport()).toMatchObject({ crash: { errorDetails: 'Crash of Account A' }, log: true, actions: ['Action of Account A'] });
         await act(async () => {
             await expect(getCurrentAuth()!.logout()).resolves.toEqual({ kind: 'completed' });
         });
+        expect.soft(await readReport()).toEqual(emptyReport);
         expect(homeSignOuts).toEqual([`Bearer ${credentials.token}`]);
         expect.soft(paneFiles()).toEqual([]);
         for (const id of [serverId, home.id]) {
@@ -176,9 +195,11 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
             content: { t: 'plain', v: expect.objectContaining({ useProfiles: true }) },
         })));
 
+        await leaveReport();
         await act(async () => {
             await expect(getCurrentAuth()!.logout({ scope: 'all-credentials' })).resolves.toMatchObject({ kind: 'completed' });
         });
+        expect.soft(await readReport()).toEqual(emptyReport);
         expect(settings.loadAccountSettings(a).version).toBeNull();
         expect(settings.loadAccountSettings(b).version).toBeNull();
         expect(drafts.getSessionComposerDraftSnapshot(a, address)).toBeNull();

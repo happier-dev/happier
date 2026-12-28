@@ -336,6 +336,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             { getStorage },
             { trackLogout },
             { resetCrashReportsOnLogout },
+            { clearPreRestartBugReportSnapshot },
+            { clearBugReportLogBuffer },
+            { clearBugReportUserActionTrail },
             { forgetPluginAccountAvailabilityArtifacts },
             { revokeCurrentHomeSignIn },
             { unregisterPushTokenForHomeBestEffort },
@@ -346,6 +349,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             import('@/sync/domains/state/storageStore'),
             import('@/track'),
             import('@/utils/system/sentry'),
+            import('@/utils/system/preRestartBugReportSnapshot'),
+            import('@/utils/system/bugReportLogBuffer'),
+            import('@/utils/system/bugReportActionTrail'),
             import('@/sync/domains/plugins/availability/projection'),
             import('@/sync/api/account/revokeCurrentHomeSignIn'),
             import('@/sync/engine/account/syncAccount'),
@@ -354,6 +360,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             import('@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval'),
         ]);
         const { options, activeServer, forgottenScope, archiveServerId } = admission;
+        // The next person's problem report starts empty.
+        const clearReportData = async () => {
+            resetCrashReportsOnLogout();
+            clearBugReportLogBuffer();
+            clearBugReportUserActionTrail();
+            await clearPreRestartBugReportSnapshot();
+        };
         const logoutTarget = options?.target;
         const activeServerId = String(activeServer.serverId ?? '').trim();
         const activeServerUrl = String(activeServer.serverUrl ?? '').trim();
@@ -397,7 +410,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             getStorage().getState().clearSessionArchiveOperations();
 
             trackLogout();
-            resetCrashReportsOnLogout();
+            await clearReportData();
             if (forgottenScope) {
                 forgetPluginAccountAvailabilityArtifacts(forgottenScope);
             }
@@ -454,7 +467,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         const unregisterPushTokens = () => Promise.allSettled(pushCleanupTargets.map(unregisterPushTokenForHomeBestEffort));
         const shouldRevoke = !options?.localOnly && Boolean(activeServerUrl && activeCredentials);
         trackLogout();
-        resetCrashReportsOnLogout();
+        await clearReportData();
         // Signing out forgets this Account on this device, so its Artifact
         // bytes are deleted as well as retired. An Account switch or
         // deactivation deliberately does not: it retires reachability and
