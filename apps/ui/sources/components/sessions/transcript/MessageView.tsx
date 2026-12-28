@@ -33,6 +33,8 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { formatSessionReactionWakeDisplayText } from './userMessageDisplayText';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { readSavedAutomationDraft, SavedAutomationDraft } from './references/AutomationDraftActionResultReference';
+import { BrowserActionResultReference } from './references/BrowserActionResultReference';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ApprovalCheckRunLink, readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
 import { buildMessageRouteId } from "@happier-dev/session-core/messages";
 import { readUnsupportedContentMeta } from "@happier-dev/session-core/messages";
@@ -843,15 +845,21 @@ function RenderBlock(props: {
           return <ManagerNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
         }
         const receipt = readApprovalResultReceipt(props.message, presentAutomaticCheckReason);
-        if (receipt && 'workflowTriggerResult' in receipt && receipt.workflowTriggerResult !== undefined) {
-          const draft = readSavedAutomationDraft(receipt.workflowTriggerResult);
+        const actionResult = receipt && 'actionResult' in receipt ? receipt.actionResult : null;
+        if (actionResult?.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID) {
+          const draft = readSavedAutomationDraft(actionResult.result);
           if (draft) return <SavedAutomationDraft draft={draft} serverId={props.serverId ?? undefined} />;
         }
         const request = receipt ? selectDeliveredTranscriptApprovalRequest(props.approvalRequests, receipt.artifactId) : undefined;
         return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId}
           displayText={receipt?.text}
           declinedCheckRunId={receipt?.status === 'rejected' && request ? readDeclinedApprovalCheckRunId(request.approval) : null}
-          approvalReceipt={request && presentsDeliveredApprovalReceipt(request.approval) ? request : undefined} />;
+          approvalReceipt={request && presentsDeliveredApprovalReceipt(request.approval) ? request : undefined}>
+          {actionResult && props.interaction.canPreviewMedia === true ? (
+            <BrowserActionResultReference actionResult={actionResult} sessionId={props.sessionId}
+              serverId={props.serverId} mediaPreviewEnabled />
+          ) : null}
+        </TranscriptTextNoticeRow>;
       }
       return (
         <UserTextBlock
@@ -997,6 +1005,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
   approvalReceipt?: OpenApprovalArtifactForSession;
   declinedCheckRunId?: string | null;
   footer?: React.ReactNode;
+  children?: React.ReactNode;
 }>) {
   const transcriptSource = useSessionTranscriptSource();
   const find = useTranscriptFindRow(props.message.id);
@@ -1058,6 +1067,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
           /> : props.footer}
         />
       )}
+      {props.children}
     </TranscriptJumpAttention>
   );
 }

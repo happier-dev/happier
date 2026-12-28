@@ -93,20 +93,23 @@ function iconForVerb(verb: TranscriptBrowserActionReference['verb']): IconName {
  * Watch resolves the exact named view through its owner, never by reopening the input URL.
  */
 export const BrowserActionResultReference = React.memo(function BrowserActionResultReference(props: Readonly<{
-    tool: ToolCall;
-    approvalRequests?: readonly OpenApprovalArtifactForSession[];
     sessionId?: string;
     serverId?: string | null;
     mediaPreviewEnabled?: boolean;
-}>): React.ReactElement | null {
+} & (
+    | { tool: ToolCall; approvalRequests?: readonly OpenApprovalArtifactForSession[]; actionResult?: never }
+    | { tool?: never; approvalRequests?: never; actionResult: Readonly<{ actionId: string; result: unknown }> }
+)>): React.ReactElement | null {
+    const toolName = props.tool?.name ?? props.actionResult?.actionId ?? '';
+    const input = props.tool?.input;
+    const result = props.tool ? props.tool.result : props.actionResult.result;
+    const state = props.tool?.state ?? 'completed';
     const reference = React.useMemo(() => resolveTranscriptBrowserActionReference({
-        toolName: props.tool.name,
-        state: props.tool.state,
-        input: props.tool.input,
-        result: props.tool.result,
-    }), [props.tool.input, props.tool.name, props.tool.result, props.tool.state]);
+        toolName, state, input, result,
+    }), [toolName, state, input, result]);
     if (!reference) return null;
-    const outcome = readBrowserCallOutcome(props.tool, props.approvalRequests);
+    // The approval row already owns the Action label and outcome.
+    const outcome = props.tool ? readBrowserCallOutcome(props.tool, props.approvalRequests) : null;
     return (
         <MountedBrowserActionReference
             reference={reference}
@@ -120,11 +123,11 @@ export const BrowserActionResultReference = React.memo(function BrowserActionRes
 
 function MountedBrowserActionReference(props: Readonly<{
     reference: TranscriptBrowserActionReference;
-    outcome: BrowserCallOutcome;
+    outcome: BrowserCallOutcome | null;
     sessionId: string | null;
     serverId: string | null;
     mediaPreviewEnabled: boolean;
-}>): React.ReactElement {
+}>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const { reference } = props;
     const showPage = reference.pageLabel !== null && reference.verb !== 'open';
@@ -147,15 +150,17 @@ function MountedBrowserActionReference(props: Readonly<{
     }] : []), [screenshot]);
     const testID = `transcript-browser-action-${reference.actionId}`;
     // An open that failed, or still waits for its answer, has no page yet, so there is nothing to watch.
-    const watch = props.outcome === 'failed' || (props.outcome === 'pending' && reference.verb === 'open') ? null : reference.watch;
+    const watch = props.outcome === null || props.outcome === 'failed' || (props.outcome === 'pending' && reference.verb === 'open')
+        ? null : reference.watch;
+    if (props.outcome === null && !screenshot) return null;
 
     return (
         <View style={stylesheet.root} testID={testID}>
-            <View style={stylesheet.line}>
+            {props.outcome !== null ? <View style={stylesheet.line}>
                 <Icon name={iconForVerb(reference.verb)} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
                 <Text style={stylesheet.action} numberOfLines={1} testID={`${testID}-label`}>{describeBrowserAction(reference, props.outcome)}</Text>
                 {showPage ? <Text style={stylesheet.page} numberOfLines={1}>{`· ${reference.pageLabel}`}</Text> : null}
-            </View>
+            </View> : null}
             {screenshot || (watch && props.sessionId) ? (
                 <View style={stylesheet.shot}>
                     {screenshot && props.sessionId ? (

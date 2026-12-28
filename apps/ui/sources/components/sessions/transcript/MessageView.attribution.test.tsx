@@ -178,6 +178,63 @@ describe('MessageView Account attribution', () => {
         expect(screen.findByTestId('approvals.technical-details')).toBeTruthy();
     });
 
+    it('reopens the saved Browser image for readers of the Session that captured it', async () => {
+        const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+        const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+        const sessionId = 'garden';
+        const serverId = 'home';
+        const artifactId = 'approved-screenshot';
+        const actionId = 'browser.context.captureScreenshot';
+        const path = 'media/sessions/garden/shot.png';
+        const testId = `transcript-browser-action-${actionId}-inline-image:${path}`;
+        const localId = `approval-result:${artifactId}`;
+        const approval = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', actionId, summary: 'Capture Browser screenshot',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId,
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, serverId, requestId: 'capture' },
+            actionArgs: {}, decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { ok: true, executedAtMs: 3, result: {
+                v: 1, kind: 'browserScreenshot', contextId: 'shot', sourceViewId: 'page', capturedAtMs: 3,
+                sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration: 0,
+                lifecycleState: 'available', redactionLevel: 'metadataOnly',
+                media: { mediaId: 'image', mediaKind: 'image', width: 780, height: 437, sizeBytes: 49873,
+                    file: { sessionId, storage: 'daemon', path, sha256: 'a'.repeat(64), mimeType: 'image/png' } },
+            } },
+            delivery: { status: 'accepted', localId },
+        });
+        const observed = buildApprovalDecisionResult(approval);
+        if (!observed.ok) throw new Error('Expected a delivered decision result');
+        const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'screenshot-result', localId, createdAt: 4,
+            text: JSON.stringify({ artifactId, actionId, ...observed.result as object }),
+            meta: {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'read-only' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+            },
+        };
+        const sharedReader = deriveTranscriptInteractionFromSession(createSessionFixture({ accessLevel: 'view' }));
+        const renderReceipt = (rowSessionId: string, interaction?: typeof sharedReader, savedMessage = message) => {
+            const source = createReadOnlySessionTranscriptSource({
+                sessionId: rowSessionId, serverId, messages: [savedMessage], reducerState: null, metadata: null, agentState: null,
+            });
+            return renderBareScreen(<SessionTranscriptSourceProvider source={source}>
+                <MessageView key={rowSessionId} sessionId={rowSessionId} serverId={serverId} metadata={null}
+                    message={savedMessage} interaction={interaction} />
+            </SessionTranscriptSourceProvider>);
+        };
+
+        const first = await renderReceipt(sessionId, sharedReader);
+        expect(first.findByTestId(testId)).toBeTruthy();
+        await first.unmount();
+        const reopened = await renderReceipt(sessionId, sharedReader, { ...message });
+        expect(reopened.findByTestId(testId)).toBeTruthy();
+        expect((await renderReceipt('another-session', sharedReader)).findByTestId(testId)).toBeFalsy();
+        expect((await renderReceipt(sessionId)).findByTestId(testId)).toBeFalsy();
+        expect((await renderReceipt(sessionId, sharedReader, { ...message, meta: {} })).findByTestId(testId)).toBeFalsy();
+    });
+
     it.each(['host result', 'another approval', 'person message', 'originating tool'] as const)(
         'shows the originless Machine pet receipt only at its retained host result (%s)', async (carrier) => {
             const sessionId = 'pet-session';
