@@ -3500,10 +3500,16 @@ describe('MemoryDocumentBody', () => {
     );
   });
 
-  it('Undo refuses a concurrent document change instead of rebasing the archived fact', async () => {
+  it('keeps the newer document and allows Remember after a conflicting Undo', async () => {
     const original = fact('original', 'Keep the original fact.');
     const ref = await seedDocument({ v: 1, index: [original], topics: [] });
-    const screen = await renderDocument(ref);
+    if (!connection) throw new Error('Missing admitted Account fixture');
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={connection.credentials}>
+        <MemoryDocumentScreen artifactId={ref.artifactId} serverId={serverId} />
+      </InjectedAuthProvider>,
+    );
+    await settled(() => expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready'));
     const actions: readonly ItemAction[] =
       screen.findByType(ItemRowActions).props.actions;
     await React.act(async () => {
@@ -3511,7 +3517,6 @@ describe('MemoryDocumentBody', () => {
     });
     await forgetOutcome(screen);
     await settled(() => {
-      expect(factSlot(screen, 'original')?.props.expanded).toBe(false);
       expect(readPresentationNotice()?.undo).toBeTruthy();
       expect(
         screen.findByType(MemoryDocumentBody).props.source.target,
@@ -3550,18 +3555,18 @@ describe('MemoryDocumentBody', () => {
     await settled(() =>
       expect(
         Boolean(
-          screen.findByTestId('memory.conflict') ||
-          screen.findByTestId('memory.refused') ||
+          screen.findByTestId('memory-document.conflict') ||
+          screen.findByTestId('memory-document.refused') ||
           vi.mocked(Modal.alert).mock.calls.length > 0,
         ),
       ).toBe(true),
     );
     expect(
-      Boolean(screen.findByTestId('memory.conflict')),
+      Boolean(screen.findByTestId('memory-document.conflict')),
       boundaryDiagnostic(),
     ).toBe(true);
     expect(
-      Boolean(screen.findByTestId('memory.refused')),
+      Boolean(screen.findByTestId('memory-document.refused')),
       boundaryDiagnostic(),
     ).toBe(false);
     expect(vi.mocked(Modal.alert).mock.calls, boundaryDiagnostic()).toEqual([]);
@@ -3574,6 +3579,19 @@ describe('MemoryDocumentBody', () => {
     expect(
       beforeUndo.topics.find((section) => section.title === 'archive')?.facts,
     ).toEqual([original]);
+
+    await screen.pressByTestIdAsync('memory-document.remember');
+    expect(screen.findByTestId('memory-document.draft')).toBeTruthy();
+    expect(screen.findByTestId('memory-document.conflict')).toBeTruthy();
+    await React.act(async () => {
+      screen.changeTextByTestId('memory-document.draft', 'Review the deployment window.');
+    });
+    await screen.pressByTestIdAsync('memory-document.draft.save');
+    await settled(() => expect(storedBody(ref).index.map((entry) => entry.text)).toEqual([
+      'A concurrent fact.',
+      'Review the deployment window.',
+    ]));
+    expect(storedBody(ref).topics).toEqual(beforeUndo.topics);
   });
 
   it.each(['current', 'retired'] as const)(

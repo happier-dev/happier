@@ -283,7 +283,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
 
   const refresh = source.refresh;
   const settle = React.useCallback(
-    async (run: () => Promise<ActionExecuteResult>): Promise<Readonly<{ applied: boolean; target: MemoryDocumentTarget | null }>> => {
+    async (run: () => Promise<ActionExecuteResult>): Promise<Readonly<{ applied: boolean; outcome: ReturnType<typeof readMemoryActionOutcome>; target: MemoryDocumentTarget | null }>> => {
       setBusy(true);
       setNotice(null);
       try {
@@ -307,10 +307,10 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         // A conflict hands back the current version; show it and keep what was typed. A review saved
         // nothing, so the document is not read again under the open comparison.
         const target = outcome !== 'refused' && outcome !== 'review' ? await refresh() : null;
-        return { applied: outcome === 'applied' || receipt !== null, target };
+        return { applied: outcome === 'applied' || receipt !== null, outcome, target };
       } catch {
         setNotice('refused');
-        return { applied: false, target: null };
+        return { applied: false, outcome: 'refused', target: null };
       } finally {
         setBusy(false);
       }
@@ -483,8 +483,8 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
                 setRestoring({ fact, target: restoreTarget, ...(restoreTopic === undefined ? {} : { topic: restoreTopic }) });
                 fireAndForget(
                   (async () => {
-                    const { applied } = await settle(() => memoryDocumentActions.restore(restoreTarget, fact.id, restoreTopic));
-                    if (applied) setRestoring(null);
+                    const { outcome } = await settle(() => memoryDocumentActions.restore(restoreTarget, fact.id, restoreTopic));
+                    if (outcome !== 'review') setRestoring(null);
                   })(),
                   { tag: 'MemoryDocumentBody.undoForget' },
                 );
