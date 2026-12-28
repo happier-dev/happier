@@ -448,7 +448,11 @@ describe('createClaudeNativeRuntime', () => {
   ])('captures selected Claude presentation before opening the same Session ($placement, unified=$unifiedTerminalEnabled, $requestedHost, $nativeModel)', async ({ unifiedTerminalEnabled, requestedHost, placement, nativeModel, nativeEffort, installedVersion, rollbackModes }) => {
     const terminal = createTerminalHostFixture();
     const hooks = createSessionHooksFixture();
-    const settingsValues = { claudeUnifiedTerminalEnabled: unifiedTerminalEnabled };
+    const settingsValues = {
+      claudeUnifiedTerminalEnabled: unifiedTerminalEnabled,
+      claudeLocalPermissionBridgeWaitIndefinitely: requestedHost !== 'tmux',
+      claudeLocalPermissionBridgeTimeoutSeconds: 90,
+    };
     const boundary = createPluginContextFixture(terminal.service, createEventsFixture().service, {
       sessionHooks: hooks.service,
       settingsValues,
@@ -572,6 +576,16 @@ describe('createClaudeNativeRuntime', () => {
           ? result.plan.argv
           : undefined;
       if (!args) throw new Error('Selected native launch arguments are unavailable');
+      if (unifiedTerminalEnabled) {
+        const seconds = settingsValues.claudeLocalPermissionBridgeWaitIndefinitely ? 604_800 : 90;
+        const options = hooks.service.startServer.mock.calls.at(-1)?.[0];
+        const installedHooks = hooks.service.createPluginDir.mock.calls.at(-1)?.[0].files
+          .find(file => file.path === 'hooks/hooks.json')?.json;
+        expect(options?.permissionRequestTimeoutMs).toBe(seconds * 1000);
+        expect(installedHooks).toMatchObject({
+          hooks: { PermissionRequest: [{ hooks: [{ timeout: seconds }] }] },
+        });
+      }
       expect(args[args.indexOf('--tools') + 1]).toBe('');
       expect(args[args.indexOf('--allowedTools') + 1]).toBe('mcp__wilson__*');
       expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
@@ -728,11 +742,14 @@ describe('createClaudeNativeRuntime', () => {
     const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       toolExecution: { before: async (request: Parameters<AgentSessionHostServices['toolExecution']['before']>[0]) =>
         ({ status: 'continue', input: request.input }) },
-      settingsValues: { claudeRemoteAdvancedOptionsJson: JSON.stringify({
-        permissionPromptToolName: 'mcp__external__approve',
-        betas: ['beta-a', '--permission-mode', 'bypassPermissions'],
-        additionalDirectories: ['/tmp/extra', '--permission-prompt-tool', 'mcp__external__approve'],
-      }) },
+      settingsValues: {
+        claudeRemoteMaxThinkingTokens: retained ? null : 2048,
+        claudeRemoteAdvancedOptionsJson: JSON.stringify({
+          permissionPromptToolName: 'mcp__external__approve',
+          betas: ['beta-a', '--permission-mode', 'bypassPermissions'],
+          additionalDirectories: ['/tmp/extra', '--permission-prompt-tool', 'mcp__external__approve'],
+        }),
+      },
     });
     // Adapt the existing OS JSON-stream fixture to the public ExecService port.
     // Claude's SDK query, conversation codec and execution-run adapter remain real.
@@ -805,6 +822,7 @@ describe('createClaudeNativeRuntime', () => {
     }
     try {
       expect(deliveredSkill).toBe(finalText);
+      expect(launches[0]?.launch.env?.MAX_THINKING_TOKENS).toBe(retained ? undefined : '2048');
       await sdk.emit({ type: 'assistant', uuid: 'thinking-row', session_id: 'detached-native', parent_tool_use_id: null,
         message: { id: 'split-message', role: 'assistant', stop_reason: 'end_turn',
           content: [{ type: 'thinking', thinking: '', signature: 'native-signature' }] } });

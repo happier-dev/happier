@@ -561,6 +561,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
 }>): Promise<Readonly<{
   launchEnv: Readonly<Record<string, string>>;
   advancedOptions: ClaudeRemoteAdvancedOptions;
+  localPermissionBridgeTimeoutSeconds?: number;
   settingSources: readonly ClaudeSettingSourceV2[];
   providerSettingsEnv?: ClaudeProviderSettingsEnv;
 }>> {
@@ -570,6 +571,14 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   const advancedOptionsJson = input.includeAdvancedOptions
     ? settingsSnapshot.values[CLAUDE_ADVANCED_OPTIONS_SETTING_KEY]
     : null;
+  const maxThinkingTokens = input.includeAdvancedOptions
+    ? settingsSnapshot.values.claudeRemoteMaxThinkingTokens
+    : undefined;
+  const localPermissionSeconds = settingsSnapshot.values.claudeLocalPermissionBridgeTimeoutSeconds;
+  const localPermissionBridgeTimeoutSeconds = settingsSnapshot.values.claudeLocalPermissionBridgeWaitIndefinitely === false
+    ? typeof localPermissionSeconds === 'number' ? localPermissionSeconds
+      : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS.claudeLocalPermissionBridgeTimeoutSeconds
+    : undefined;
   const includeInNativeHistory = typeof nativeHistorySetting === 'boolean'
     ? nativeHistorySetting
     : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
@@ -581,6 +590,7 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   );
   return {
     ...(provider ? { providerSettingsEnv: provider.providerSettingsEnv } : {}),
+    ...(localPermissionBridgeTimeoutSeconds === undefined ? {} : { localPermissionBridgeTimeoutSeconds }),
     launchEnv: {
       ...input.launchEnv,
       ...(provider && usesManagedGateway ? { ...provider.gatewayNetworkEnv,
@@ -590,6 +600,9 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
         CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: String(input.idleCompaction.minContextTokens),
       }),
       ...(agentTeamsEnabled === true ? { [CLAUDE_AGENT_TEAMS_ENV_KEY]: '1' } : {}),
+      // Claude Code honors this budget on fixed-thinking models and keeps adaptive thinking on supported models.
+      ...(typeof maxThinkingTokens === 'number' && Number.isInteger(maxThinkingTokens) && maxThinkingTokens > 0
+        ? { MAX_THINKING_TOKENS: String(maxThinkingTokens) } : {}),
       // Claude Code 2.1.283/2.1.296 rewrite cli to sdk-cli; happier remains distinct.
       ...(includeInNativeHistory ? { CLAUDE_CODE_ENTRYPOINT: 'happier' } : {}),
     },

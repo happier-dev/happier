@@ -424,6 +424,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   mcpServers?: Readonly<Record<string, unknown>>;
   providerSettingsEnv?: ClaudeProviderSettingsEnv;
   settingSources?: Parameters<typeof buildClaudeSettingSourcesArgs>[0];
+  localPermissionBridgeTimeoutSeconds?: number;
   supportsEffort?: boolean;
   supportsSystemPromptSnapshotOff?: boolean;
   startupInstructions?: string;
@@ -2180,7 +2181,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
 
   async function ensureSessionHookPluginDir(): Promise<string | null> {
     if (hookPluginDir) return hookPluginDir;
-    const permissionHookTimeoutSeconds = resolveClaudePermissionHookTimeoutSeconds({ env: params.launchEnv });
+    const permissionHookTimeoutSeconds = resolveClaudePermissionHookTimeoutSeconds({
+      explicitSeconds: params.localPermissionBridgeTimeoutSeconds,
+      env: params.launchEnv,
+    });
     const askBeforeNativeEdits = disableAuto && params.unlistedTools !== 'deny';
     if (!sessionHookServer) {
       let ceilingNoticeTurnId: string | null | undefined;
@@ -2500,7 +2504,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         defaultPermissionHookResponse: data => isCeilingProtectedToolCall(data)
           ? askForUnverifiedToolCall() : buildDefaultPermissionHookResponse(data, params.unlistedTools),
         // Host response ceiling aligned with the installed Claude permission-hook `timeout`
-        // (effectively-unlimited 7d, env-overridable via the shared resolver). The ceiling is
+        // (defaults to seven days). The ceiling is
         // FINITE and >= the installed hook timeout, so a late answer that arrives after Claude
         // has already killed the forwarder honestly expires (408) instead of resolving into a
         // dead socket — the bridge never expires while the forwarder is alive (alignment

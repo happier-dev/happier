@@ -189,7 +189,9 @@ These are the control labels in 0.3 development.
 | **Force-enable Agent Teams** | Off | When enabled, Happier force-enables Claude Code experimental Agent Teams for all Claude starts (local + remote). When off, Claude uses its own defaults. |
 | **Experimental: local permission bridge** | On | In local mode, forwards Claude permission prompts into Happier so you can approve or deny from the app UI instead of only in the terminal. |
 | **File checkpointing + /rewind** | Off | Stable 0.2 only. Enables file checkpoint capture and remote Agent SDK rewind. |
-| **Max thinking tokens** | Default | Sets an upper bound on Claude’s internal thinking budget (remote Agent SDK only). |
+| **Keep requests open until answered** | On | In the 0.3 unified terminal, uses Claude’s seven-day hook window by default. Turn it off to set a shorter window. |
+| **Optional permission timeout (seconds)** | 600 | In the 0.3 unified terminal, applies when **Keep requests open until answered** is off. Ordinary permissions fall back to Claude’s terminal prompt when the window expires. |
+| **Max thinking tokens** | Default | In the remote Agent SDK, sets the thinking budget for models that use fixed thinking. Models that use adaptive thinking choose their own budget. [Claude Code environment variables](https://code.claude.com/docs/en/env-vars) |
 | **Disable TODOs** | Off | Adds a remote-mode system instruction that asks Claude not to create TODO items or lists in its output. |
 | **Strict MCP server config** | Off | Fails the remote start if any MCP server config is invalid (instead of trying to continue). |
 | **Advanced options (JSON)** | Empty | Power-user overrides for a limited allowlist of Agent SDK query options (remote Agent SDK only). Invalid JSON is ignored with a user-visible warning. |

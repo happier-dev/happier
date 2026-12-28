@@ -166,6 +166,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
     mcpServers: input.request.mcpServers,
     providerSettingsEnv: launchSettings.providerSettingsEnv,
     settingSources: launchSettings.settingSources,
+    localPermissionBridgeTimeoutSeconds: launchSettings.localPermissionBridgeTimeoutSeconds,
     supportsEffort: input.supportsEffort === true,
     supportsSystemPromptSnapshotOff: input.supportsSystemPromptSnapshotOff === true,
     ...(input.request.startupInstructions
