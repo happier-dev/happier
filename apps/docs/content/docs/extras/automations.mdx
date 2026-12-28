@@ -548,6 +548,8 @@ In 0.3 development builds, Check first compares the selected JSON value to skip
 automatic runs when nothing has changed. For example, return a build number or
 text that changes whenever the work changes. The sample derives its `fingerprint`
 from the current findings and requires you to configure a real check first.
+A check that reads a healthy result and finishes quietly can clear an earlier
+finding. If the source is unavailable, the last confirmed reading still applies.
 Manual starts run the Workflow even when the value is unchanged. To choose
 another value, open **How and where it runs →
 More settings → Skip when unchanged**. You can replace or clear the selection;

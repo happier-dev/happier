@@ -78,7 +78,7 @@ import { AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/
 import { readAutomationRunsWithoutMachineInTx } from "@/app/automations/automationRunMachineLoss";
 import { setRunWaitForPresetComputerInTx } from "@/app/automations/automationRunClaimEligibility";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
-import { automationRunCauseSelect, automationRunWithoutExecutionWhere } from "@/app/automations/automationPersistenceSelect";
+import { automationRunCauseSelect, automationRunWithoutExecutionWhere, latestObservedTriggerRunQuery } from "@/app/automations/automationPersistenceSelect";
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
 import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
 import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudClaimService";
@@ -89,7 +89,6 @@ import { db } from "@/storage/db";
 import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
 import { eventRouter } from "@/app/events/eventRouter";
 import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { latestSucceededTriggerRunQuery } from "@/app/automations/automationPersistenceSelect";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
@@ -3700,17 +3699,15 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
         if (incumbent) {
             if (!isReleasedAutomationRunState(incumbent.state)) return { reserved: false, runId: incumbent.id };
             if (incumbent.state === "succeeded") {
-                const latestSucceeded = latestSucceededTriggerRunQuery({
-                    accountId: params.accountId, triggerId, causeTriggerKind: run.causeTriggerKind,
-                });
                 const latest = await tx.automationRun.findFirst({
-                    ...latestSucceeded,
-                    where: { ...latestSucceeded.where, observationReservationKey: { not: null } },
+                    ...latestObservedTriggerRunQuery({
+                        accountId: params.accountId, triggerId, causeTriggerKind: run.causeTriggerKind,
+                    }),
                     select: { id: true },
                 });
                 if (latest?.id === incumbent.id) return { reserved: false, runId: incumbent.id };
             }
-            // Interrupted Runs, failed handoffs, and a superseded success release their key.
+            // Interrupted Runs, failed handoffs, and superseded readings release their key.
             await tx.automationRun.updateMany({
                 where: { id: incumbent.id, accountId: params.accountId, observationReservationKey: params.key },
                 data: { observationReservationKey: null },

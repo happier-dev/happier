@@ -2567,9 +2567,11 @@ observations can still compare with each other. The checkpoint retains the
 original JSON type, and object key order does not affect the comparison.
 Existing text observations remain readable and keep their reservation keys.
 
-For observation reservations, Home uses the trigger's most recently created
-successful Run with a reading, even when an older Run finishes later. If an
-optional Workflow input or an explicitly optional result field is absent, the
+For observation reservations, Home uses the trigger's most recently created Run
+that reserved a reading and succeeded or finished with `no_work`. An older Run
+can finish later, and a failed or unavailable check leaves the last confirmed
+reading in place. If an optional Workflow input or an explicitly optional
+result field is absent, the
 daemon continues the Run without reserving or recording a reading. Saved
 definitions using an optional result for the observation need a matching 0.3
 validator and daemon. The reference and checkpoint formats are unchanged.

@@ -210,17 +210,34 @@ export const automationRunWithAutomationSelect = {
     },
 } satisfies Prisma.AutomationRunSelect;
 
-/**
- * The succeeded Run whose reading counts as a trigger's latest: the newest admitted one, since an older
- * Run can finish later. The filter on both cause columns lets AutomationRun_trigger_cause_created_id_state_idx
- * answer it without sorting the trigger's history.
- */
-export function latestSucceededTriggerRunQuery(run: Readonly<{
+type TriggerRunScope = Readonly<{
     accountId: string; triggerId: string; causeTriggerKind: AutomationRun["causeTriggerKind"];
-}>) {
+}>;
+
+// Use admission order because an older Run can finish later. The cause filters
+// let AutomationRun_trigger_cause_created_id_state_idx provide this order.
+function latestTriggerRunQuery(run: TriggerRunScope) {
     return {
         where: { accountId: run.accountId, triggerId: run.triggerId, causeKind: "trigger",
-            causeTriggerKind: run.causeTriggerKind, state: "succeeded" },
+            causeTriggerKind: run.causeTriggerKind },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    } satisfies Prisma.AutomationRunFindFirstArgs;
+}
+
+export function latestSucceededTriggerRunQuery(run: TriggerRunScope) {
+    const query = latestTriggerRunQuery(run);
+    return { ...query, where: { ...query.where, state: "succeeded" } } satisfies Prisma.AutomationRunFindFirstArgs;
+}
+
+/** A quiet Run that reserved a reading can supersede an earlier finding. */
+export function latestObservedTriggerRunQuery(run: TriggerRunScope) {
+    const query = latestTriggerRunQuery(run);
+    return {
+        ...query,
+        where: {
+            ...query.where,
+            observationReservationKey: { not: null },
+            OR: [{ state: "succeeded" }, { state: "skipped", errorCode: "no_work" }],
+        },
     } satisfies Prisma.AutomationRunFindFirstArgs;
 }
