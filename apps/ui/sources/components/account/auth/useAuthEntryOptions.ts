@@ -236,17 +236,24 @@ function createCachedAuthEntryObservation(
  * disclosure never falls silent (silence would read as "nothing is deleted").
  */
 function readRetentionDisclosure(params: Readonly<{
-    publicEndpoint: PublicRetentionPolicyEndpoint;
+    /** The Home as it is saved now; null once this device looks at another one. */
+    resolveEndpoint: () => PublicRetentionPolicyEndpoint | null;
     force: boolean;
     isCurrent: () => boolean;
     apply: (disclosure: RelayRetentionDisclosureState | null) => void;
 }>): void {
-    if (!params.isCurrent()) return;
-    void getServerRetentionPolicy({ publicEndpoint: params.publicEndpoint, force: params.force }).then((read) => {
+    const publicEndpoint = params.isCurrent() ? params.resolveEndpoint() : null;
+    if (!publicEndpoint) return;
+    void getServerRetentionPolicy({ publicEndpoint, force: params.force }).then((read) => {
         if (!params.isCurrent()) return;
         if (read.status === 'ready') {
             const summary = formatServerRetentionDisclosure(read.policy);
             params.apply(summary ? { kind: 'summary', summary } : null);
+            return;
+        }
+        // Saving what the Home just announced retires the read under way: ask again as it is saved now.
+        if (getActiveServerSnapshot().generation !== publicEndpoint.generation) {
+            readRetentionDisclosure(params);
             return;
         }
         params.apply({ kind: 'unreadable', retry: () => readRetentionDisclosure({ ...params, force: true }) });
@@ -599,26 +606,28 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 if (!verifiedFeatures && features && observation.serverAvailability === 'ready') {
                     // Features can publish a stable identity before returning. Start the
                     // policy read on that publication only while it still describes this Home.
-                    const policySnapshot = getActiveServerSnapshot();
-                    if (policySnapshot !== activeServerSnapshot && (
-                        !areServerProfileIdentifiersEquivalent(policySnapshot.serverId, activeServerSnapshot.serverId)
-                        || policySnapshot.serverUrl !== activeServerSnapshot.serverUrl
-                        || policySnapshot.runtimeOrigin !== activeServerSnapshot.runtimeOrigin
-                        || getActiveServerHomeCarrier() !== activeHomeCarrier
-                    )) return;
-
                     // Auth-entry Retry retires one attempt. The policy belongs to the admitted Home.
                     const isPolicyTargetCurrent = () => mounted && !enrollmentPolicyController.signal.aborted;
                     const admittedDiscovery = enrollmentTransport?.createRequest({ credentials: null })
                         ?? (directCertificate ? createServerFetchAtEndpoint({ ...homeEndpoint, credentials: null }) : undefined);
-                    const requestPolicy = createServerFetchForPublicDiscovery(policySnapshot, admittedDiscovery);
+                    const policyServerId = enrollmentTransport?.homeServerIdentityId;
                     readRetentionDisclosure({
-                        publicEndpoint: {
-                            serverId: enrollmentTransport?.homeServerIdentityId ?? policySnapshot.serverId,
-                            endpointUrl: homeEndpoint.endpointUrl,
-                            generation: policySnapshot.generation,
-                            request: (path, init) => requestPolicy(path, { ...init, signal: enrollmentPolicyController.signal }),
-                            features,
+                        resolveEndpoint: () => {
+                            const policySnapshot = getActiveServerSnapshot();
+                            if (policySnapshot !== activeServerSnapshot && (
+                                !areServerProfileIdentifiersEquivalent(policySnapshot.serverId, activeServerSnapshot.serverId)
+                                || policySnapshot.serverUrl !== activeServerSnapshot.serverUrl
+                                || policySnapshot.runtimeOrigin !== activeServerSnapshot.runtimeOrigin
+                                || getActiveServerHomeCarrier() !== activeHomeCarrier
+                            )) return null;
+                            const requestPolicy = createServerFetchForPublicDiscovery(policySnapshot, admittedDiscovery);
+                            return {
+                                serverId: policyServerId ?? policySnapshot.serverId,
+                                endpointUrl: homeEndpoint.endpointUrl,
+                                generation: policySnapshot.generation,
+                                request: (path, init) => requestPolicy(path, { ...init, signal: enrollmentPolicyController.signal }),
+                                features,
+                            };
                         },
                         force: false,
                         isCurrent: isPolicyTargetCurrent,

@@ -12,7 +12,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { adoptPersonalHomeProfileAndComplete, captureActiveServerRuntimeTarget,
-    publishActiveServerRuntimeOrigin, resetServerProfilesRuntimeForTests, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+    publishActiveServerRuntimeOrigin, resetServerProfilesRuntimeForTests, setServerProfileShareableUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { expireServerFeaturesSnapshotForReconnect, getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetServerRetentionPolicyClientForTests } from '@/sync/api/capabilities/serverRetentionPolicyClient';
 import { useAuthEntryOptions } from './useAuthEntryOptions';
@@ -177,6 +177,25 @@ describe('useAuthEntryOptions', () => {
             kind: 'summary',
             summary: expect.stringContaining('tool outputs after 30 days'),
         });
+    });
+
+    it('reads the data retention again when this Home\'s saved entry changed during the read', async () => {
+        const policy = () => Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: true, complete: true,
+            domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] }));
+        const pendingPolicy = createDeferred<Response>();
+        retention = () => pendingPolicy.promise;
+        const hook = await mount();
+        await settle();
+        expect(calls('/v2/retention-policy')).toHaveLength(1);
+        // The Home's features name an address to share; saving it moves the active entry on while the policy is read.
+        await act(async () => { await setServerProfileShareableUrl(getActiveServerSnapshot().serverId, 'https://share.example.test'); });
+        retention = policy;
+        pendingPolicy.resolve(policy());
+        await settle();
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({
+            kind: 'summary', summary: expect.stringContaining('tool outputs after 30 days'),
+        });
+        expect(calls('/v2/retention-policy')).toHaveLength(2);
     });
 
     it('names what the Home still deletes before sign-in while its automatic deletion is off', async () => {
