@@ -28,7 +28,7 @@ installProviderSettingsRpcBoundary(declarations);
 const { TeamNewMembersScreen } = await import('../newMembers/TeamNewMembersScreen');
 const { ModalProvider, Modal } = await import('@/modal');
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
-const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+const { invalidateTeam, resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
 const { t } = await import('@/text');
 
@@ -124,13 +124,18 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
         expect(screen.findByTestId(optionId), screen.getTextContent()).not.toBeNull();
         expect(screen.findByTestId(optionId)?.props.disabled).not.toBe(true);
     });
+    // Another manager sets a permission and this page reads the Team again while the picker is open.
+    const changedElsewhere = { [agentTargetKey]: 'plan' as const };
+    team = TeamSummaryV1Schema.parse({ ...team, policy: { ...team.policy, managedDefaults: { ...team.policy.managedDefaults,
+        team: { ...team.policy.managedDefaults?.team, permissionModeByAgentTargetKey: changedElsewhere } } } });
+    await act(async () => { await invalidateTeam({ serverId, accountId: 'admin' }, { serverId, teamId: 'team-1' }); });
     await screen.pressByTestIdAsync(optionId);
     await waitForHomeGovernance(() => expect(home.requestsFor('/v1/teams/policy/set')).toHaveLength(1));
     const expected = source === 'native' ? { v: 1, ref: nativeRef } : { v: 2, ref: {
         source: 'team_resource', teamId: selection.teamId, resourceId: selection.resourceId,
         expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode, agentTargetKey, modelId,
     } };
-    expect(team.policy.managedDefaults).toMatchObject({ team: { modelByAgentTargetKey: {
+    expect(team.policy.managedDefaults).toMatchObject({ team: { permissionModeByAgentTargetKey: changedElsewhere, modelByAgentTargetKey: {
         [agentTargetKey]: { ...expected, updatedAt: expect.any(Number) },
     } }, groups: updatedGroups });
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('GPT-6.1-Sol'));

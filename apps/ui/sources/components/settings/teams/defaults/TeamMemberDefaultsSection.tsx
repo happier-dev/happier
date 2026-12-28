@@ -30,6 +30,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useProjectSessionDefaultsSectionAdapter, type ProjectSessionDefaultsInheritance, type ProjectSessionDefaultsSectionInput } from '@/hooks/projects/useProjectSessionDefaultsSectionAdapter';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -713,6 +714,11 @@ const ModelDefaultRow = React.memo(function ModelDefaultRow(
     enabled: true,
     teamModelChoice,
   });
+  // The open picker keeps this callback while the defaults are read again: it changes the model in what is saved now.
+  const saveModel = useEventCallback((ref: ProviderBoundModelRef | null) => {
+    if (state.disabled) return;
+    state.save(withModel(state.defaults, key, ref ? { v: 1, ref, updatedAt: Date.now() } : undefined));
+  });
   const hasSelection = selected !== null || selectedTeamCredentialModel !== null;
   const label = hasSelection ? (choice.presentation.subtitle ?? null) : null;
   const note = [inheriting ? restoreSource : null, props.conflict ? state.conflictNote : null].filter(Boolean).join(' ') || undefined;
@@ -754,18 +760,7 @@ const ModelDefaultRow = React.memo(function ModelDefaultRow(
         fieldSpan: 'column',
         loading: Boolean(selected?.providerConnectionId) && choice.loading,
       })}
-      onPress={() =>
-        choice.open((ref) => {
-          if (state.disabled) return;
-          state.save(
-            withModel(
-              state.defaults,
-              key,
-              ref ? { v: 1, ref, updatedAt: Date.now() } : undefined,
-            ),
-          );
-        })
-      }
+      onPress={() => choice.open(saveModel)}
     />
   );
 });

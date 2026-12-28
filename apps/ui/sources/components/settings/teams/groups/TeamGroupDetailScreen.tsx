@@ -994,6 +994,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
             const scope = { kind: 'group' as const, groupId };
             add('member-defaults', () => (
                 <TeamMemberDefaultsSection
+                    key={groupId}
                     testID="team-group-member-defaults"
                     context={context}
                     scope={scope}
