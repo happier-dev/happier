@@ -669,6 +669,35 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await operations.resetOrDisposeRuntime(); }
   });
 
+  it('starts from the conversation again when the person returns from the local terminal to the App', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: createSessionHooksFixture().service,
+    });
+    const operations = createClaudeAgentSdkTurnOperations({
+      nativeOperationsOnly: true, ctx, directory: '/tmp/claude-project', launchEnv: {},
+      permissionMode: 'default', happierSessionId: 'local-terminal-return',
+    });
+    const send = async (text: string) => {
+      operations.beginTurnLifecycle();
+      await operations.sendTurnPrompt(text);
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'returning-native' });
+      await exec.emit({ type: 'result', subtype: 'success', session_id: 'returning-native' });
+      await operations.waitForTurnCompletion();
+    };
+    try {
+      await send('First from the App');
+      const { plan } = await operations.prepareTerminalPresentation();
+      await operations.observeTerminalExecution({ kind: 'started', plan });
+      // What the person types here reaches only the terminal's own Claude and the stored conversation.
+      await operations.observeTerminalExecution({ kind: 'provider_stopped', plan, exitCode: 0, signal: null });
+      await send('Second from the App');
+      expect(exec.spawnClient).toHaveBeenCalledTimes(2);
+      const args = exec.spawnClient.mock.calls[1]?.[0].launch.args ?? [];
+      expect(args[args.indexOf('--resume') + 1]).toBe('returning-native');
+    } finally { await operations.resetOrDisposeRuntime(); }
+  });
+
   it.each([
     { end: 'Stop', terminal: { kind: 'turn-complete' } },
     { end: 'StopFailure', providerModel: undefined,

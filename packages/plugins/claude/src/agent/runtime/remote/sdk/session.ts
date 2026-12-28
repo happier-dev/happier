@@ -3468,8 +3468,8 @@ export function createClaudeAgentSdkTurnOperations(
                 if (runtimeDisposed || !pending) return;
                 preparedLocalHookBinding = null;
                 providerActivityLedger.registerTerminalOwner(binding);
-                // The local terminal Agent owns the conversation now; an unprompted SDK Agent is no one's.
-                await retireAgentStartedAtOpen();
+                // The local terminal Agent owns the conversation now; an earlier SDK Agent never sees what is typed there.
+                await invalidateRetainedQueryReuse();
                 return;
             }
             if (pending) preparedLocalHookBinding = null;
