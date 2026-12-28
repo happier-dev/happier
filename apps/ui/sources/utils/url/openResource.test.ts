@@ -25,7 +25,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 // Normalized like a daemon-admitted manifest, so `contributes.ui` carries its parsed defaults.
 const PLUGIN_MANIFEST = PluginManifestV2Schema.parse(AUTHORED_TRIAGE_MANIFEST);
 const initialSettings = storage.getState().settings;
-afterEach(() => storage.setState({ settings: initialSettings }));
+const initialLocalSettings = storage.getState().localSettings;
+afterEach(() => storage.setState({ settings: initialSettings, localSettings: initialLocalSettings }));
 
 function triageResourceProjection(contributor?: typeof PLUGIN_MANIFEST) {
   const pluginId = PLUGIN_MANIFEST.id;
@@ -193,6 +194,11 @@ describe('open resource intent', () => {
     const context = { navigation, openExternal: async (url: string) => { external.push(url); return true; } };
     expect(await requestOpenResource(resource, context)).toBe(true);
     const personOpened = [...opened]; const personExternal = [...external];
+    opened.length = 0; external.length = 0;
+    storage.setState({ localSettings: { ...initialLocalSettings, chatLinkOpenLocation: 'browser' } });
+    expect(await requestOpenResourceUrl(resource.url, { ...context, chatLink: true })).toBe(true);
+    expect(opened).toEqual(personOpened);
+    expect(external).toEqual(personExternal);
     opened.length = 0; external.length = 0;
     const state = createWorkspaceState({ id: 'session', target: { kind: 'session', params: { id: 's' } }, pinned: false, preview: false });
     const workspace = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => [],
