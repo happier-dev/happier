@@ -2,8 +2,6 @@ import { SYSTEM_TASK_PROTOCOL_VERSION, type SystemTaskSpec } from '@happier-dev/
 import { createTailscaleSecureAccessTaskSpec } from '@happier-dev/protocol/system/tasks/tailscaleSecureAccessTaskContract';
 import type { RelayAccessTaskTarget } from '@happier-dev/cli-common/systemTasks';
 
-import { serializeRelayAccessTaskTarget } from './serializeRelayAccessTaskTarget';
-
 export function buildRelayAccessTailscaleSecureAccessSystemTaskSpec(params: Readonly<{
     upstreamUrl: string;
     providerId: string;
@@ -18,7 +16,7 @@ export function buildRelayAccessTailscaleSecureAccessSystemTaskSpec(params: Read
             installPolicy: 'installIfMissing',
             loginPolicy: 'interactive',
             mode: 'normalUser',
-            target: serializeRelayAccessTaskTarget(params.target),
+            target: params.target,
         }),
     };
 }

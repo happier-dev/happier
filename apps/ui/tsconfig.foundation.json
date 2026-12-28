@@ -1828,7 +1828,6 @@
     "sources/components/systemTasks/specs/localControl/buildSshTunnelSystemTaskSpec.ts",
     "sources/components/systemTasks/specs/relayAccess/buildRelayAccessSystemTaskSpec.ts",
     "sources/components/systemTasks/specs/relayAccess/buildRelayAccessTailscaleSecureAccessSystemTaskSpec.ts",
-    "sources/components/systemTasks/specs/relayAccess/serializeRelayAccessTaskTarget.ts",
     "sources/components/systemTasks/specs/remoteSsh/buildRemoteSshManageHostSystemTaskSpec.ts",
     "sources/components/systemTasks/systemTaskRunnerMode.ts",
     "sources/components/systemTasks/systemTaskStartError.ts",

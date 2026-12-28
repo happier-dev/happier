@@ -74,34 +74,28 @@ function reviewOverride(override: McpServerConfigOverrideV1) {
 }
 
 function projectMcpApprovalInput(id: McpServerActionIdV1, raw: unknown) {
-  const input = inputs[id].parse(raw);
   if (id === 'mcp.servers.import') {
-    const value = inputs[id].parse(input);
+    const value = inputs[id].parse(raw);
     const parsed = parseMcpServerImportV1(value.source.kind === 'paste' ? value.source.text : value.source.url);
     const address = value.source.kind === 'link' && parsed.servers.length === 0 ? McpRemoteUrlV1Schema.safeParse(value.source.url) : null;
     return mcpReviewSchema(id).parse({ servers: parsed.servers.map(reviewServer), where: value.where ?? defaultMcpWhere, dryRun: value.dryRun,
       ...(address?.success ? { address: address.data } : {}) });
   }
   if (id === 'mcp.found.adopt') {
-    const value = inputs[id].parse(input);
+    const value = inputs[id].parse(raw);
     const { servers } = prepareDetectedMcpServerImportV1(value.items, value.machineId);
     const sharedWhere = value.where ?? (servers.every(server => !server.defaultReach) ? defaultMcpWhere : undefined);
     return mcpReviewSchema(id).parse({ machineId: value.machineId, where: sharedWhere,
       servers: servers.map(server => ({ ...reviewServer(server), ...(sharedWhere ? {} : { where: server.defaultReach ?? defaultMcpWhere }) })) });
   }
   if (id === 'mcp.servers.signIn.start') {
-    const value = inputs[id].parse(input);
+    const value = inputs[id].parse(raw);
     return mcpReviewSchema(id).parse({ serverId: value.serverId, stepUp: value.stepUp, scopes: value.scopes,
       ...(value.client === null ? { oauthApp: 'remove' }
         : value.client ? { oauthApp: 'set', clientId: value.client.clientId } : {}) });
   }
-  const value = readRecord(input);
-  const entry = value.entry;
-  const servers = entry ? [reviewServer(McpServerCatalogEntryV1Schema.parse(entry))] : undefined;
-  // Canonical schemas above admitted each variant; narrow at its owning schema
-  // rather than reading arbitrary nested configuration as review authority.
-  if (id === 'mcp.servers.create') {
-    const create = inputs[id].parse(input);
+  const create = id === 'mcp.servers.create' ? inputs[id].parse(raw) : null;
+  if (create) {
     if ('entries' in create) return mcpReviewSchema(id).parse({ servers: create.entries.map(item => ({ ...reviewServer(item.entry), where: item.where ?? defaultMcpWhere })) });
     if ('suggestionId' in create) {
       const suggestion = MCP_SERVER_CATALOG_SUGGESTIONS_V1.find(suggestion => suggestion.id === create.suggestionId)!;
@@ -110,7 +104,10 @@ function projectMcpApprovalInput(id: McpServerActionIdV1, raw: unknown) {
         where: create.where ?? defaultMcpWhere });
     }
   }
-  const overrides = id === 'mcp.servers.update' ? inputs[id].parse(input) : null;
+  const overrides = id === 'mcp.servers.update' ? inputs[id].parse(raw) : null;
+  const value = readRecord(create ?? overrides ?? inputs[id].parse(raw));
+  const entry = value.entry;
+  const servers = entry ? [reviewServer(McpServerCatalogEntryV1Schema.parse(entry))] : undefined;
   const configuration = overrides && 'configOverrides' in overrides ? overrides.configOverrides : undefined;
   return mcpReviewSchema(id).parse({
     serverId: value.serverId ?? (entry ? readRecord(entry).id : undefined), servers,

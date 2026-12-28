@@ -345,13 +345,7 @@ export function openPackageAssetArchiveV1(input: Readonly<{
   if (!descriptorsEqual(header.data.descriptor, expectedDescriptor.data)) return null;
 
   const resources = new Map<string, Uint8Array>();
-  const bodyMetadata = body.data.resources.map((resource) => PackageAssetArchiveResourceV1Schema.parse({
-    resourceId: resource.resourceId,
-    path: resource.path,
-    mimeType: resource.mimeType,
-    byteSize: resource.byteSize,
-    digestSha256: resource.digestSha256,
-  }));
+  const bodyMetadata = body.data.resources.map(({ bytesBase64: _bytesBase64, ...resource }) => resource);
   if (
     bodyMetadata.length !== expectedDescriptor.data.resources.length
     || bodyMetadata.some((resource, index) => (
@@ -363,10 +357,9 @@ export function openPackageAssetArchiveV1(input: Readonly<{
   }
 
   for (const resource of body.data.resources) {
-    if (resources.has(resource.resourceId)) return null;
     const bytes = decodeCanonicalBase64(resource.bytesBase64, resource.byteSize);
     if (!bytes || computePluginUiArtifactSha256DigestV1(bytes) !== resource.digestSha256) return null;
-    resources.set(resource.resourceId, copyBytes(bytes));
+    resources.set(resource.resourceId, bytes);
   }
   return Object.freeze({ resources });
 }

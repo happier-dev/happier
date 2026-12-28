@@ -3,7 +3,7 @@ import { getRelayAccessProviderDescriptor, parseRelayAccessConfig, type RelayAcc
 import type { RelayAccessTaskTarget } from '@happier-dev/cli-common/systemTasks';
 
 import { buildRelayAccessTailscaleSecureAccessSystemTaskSpec as buildTailscaleSecureAccessRelayAccessSystemTaskSpec } from './buildRelayAccessTailscaleSecureAccessSystemTaskSpec';
-import { serializeRelayAccessTaskTarget } from './serializeRelayAccessTaskTarget';
+import { normalizeTailscaleSecureAccessTaskTarget } from '@happier-dev/protocol/system/tasks/tailscaleSecureAccessTaskContract';
 
 export function buildRelayAccessStatusSystemTaskSpec(params: Readonly<{
     target?: RelayAccessTaskTarget;
@@ -12,7 +12,7 @@ export function buildRelayAccessStatusSystemTaskSpec(params: Readonly<{
         protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
         kind: 'relay.access.status.v1',
         params: {
-            target: serializeRelayAccessTaskTarget(params.target),
+            target: normalizeTailscaleSecureAccessTaskTarget(params.target),
         },
     };
 }
@@ -24,7 +24,7 @@ export function buildRelayAccessDisableSystemTaskSpec(params: Readonly<{
         protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
         kind: 'relay.access.disable.v1',
         params: {
-            target: serializeRelayAccessTaskTarget(params.target),
+            target: normalizeTailscaleSecureAccessTaskTarget(params.target),
         },
     };
 }
@@ -41,7 +41,7 @@ export function buildRelayAccessConfigureSystemTaskSpec(params: Readonly<{
         protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
         kind: 'relay.access.configure.v1',
         params: {
-            target: serializeRelayAccessTaskTarget(params.target),
+            target: normalizeTailscaleSecureAccessTaskTarget(params.target),
             ...(upstreamUrl ? { upstreamUrl } : {}),
             config,
         },
