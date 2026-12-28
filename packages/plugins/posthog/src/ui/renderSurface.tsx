@@ -167,9 +167,10 @@ function useLiveEntry(
     const [revision, setRevision] = React.useState(0);
     const includeAssignees = input.panel === undefined || input.panel === 'actions';
     const { overview } = usePosthogDetailRequest(input);
-    const request = React.useMemo(() => overview.kind === 'ready'
-        ? { ...overview, input: { ...overview.input, ...(includeAssignees ? { includeAssignees: true } : {}) } }
-        : overview, [overview, includeAssignees]);
+    // A changed applied status supersedes reads admitted for the previous status.
+    const { presentation, nativeLabel } = input.observation.snapshot.state;
+    const request = React.useMemo(() => ({ overview, includeAssignees, presentation, nativeLabel }),
+        [overview, includeAssignees, presentation, nativeLabel]);
     const { active, activeSignal } = useTabPanelActivity();
     const previousRequest = React.useRef(request);
     const settledRequest = React.useRef<typeof request | null>(null);
@@ -180,15 +181,19 @@ function useLiveEntry(
     if (previousRequest.current !== request) {
         previousRequest.current = request;
         setLive({ kind: 'pending' });
+        setReading(true);
     }
 
     React.useEffect(() => {
         if (!demanded || !active || activeSignal.aborted || signal.aborted || settledRequest.current === request) return undefined;
-        if (request.kind !== 'ready') {
+        if (request.overview.kind !== 'ready') {
             setReading(false);
             setLive({ kind: 'failed', failure: LIVE_READ_REFUSED });
             return undefined;
         }
+        const actionInput = request.includeAssignees
+            ? { ...request.overview.input, includeAssignees: true }
+            : request.overview.input;
         const controller = new AbortController();
         setReading(true);
         const abort = (): void => {
@@ -197,7 +202,7 @@ function useLiveEntry(
         signal.addEventListener('abort', abort);
         activeSignal.addEventListener('abort', abort);
         void (async () => {
-            const execution = await execute(request.input, { signal: controller.signal });
+            const execution = await execute(actionInput, { signal: controller.signal });
             if (controller.signal.aborted) return;
             setReading(false);
             settledRequest.current = request;
