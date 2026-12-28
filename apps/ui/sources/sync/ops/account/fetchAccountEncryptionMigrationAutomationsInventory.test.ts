@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { t } from '@/text';
 import { fetchAccountEncryptionMigrationAutomationsInventory } from './fetchAccountEncryptionMigrationAutomationsInventory';
 
 describe('complete Automation encryption migration inventory', () => {
@@ -15,6 +16,15 @@ describe('complete Automation encryption migration inventory', () => {
     it.each([404, 403])('refuses a failed inventory operation (%s) without claiming an empty census', async (status) => {
         const request = async () => Response.json({ error: 'refused' }, { status });
         await expect(fetchAccountEncryptionMigrationAutomationsInventory({ request })).rejects.toThrow('automations_migration_inventory_fetch_failed');
+    });
+    it('shows the same too-large error as the switch when the inventory expires', async () => {
+        const request = async () => Response.json({ error: 'migration_too_large' }, { status: 413 });
+        await expect(fetchAccountEncryptionMigrationAutomationsInventory({ request })).rejects.toMatchObject({
+            message: t('settingsAccount.encryptionRequestTooLarge'),
+            status: 413,
+            code: 'migration_too_large',
+            canTryAgain: false,
+        });
     });
     it('refuses an incomplete census rather than fabricating absent runs', async () => {
         const request = async () => Response.json({ templates: [] });

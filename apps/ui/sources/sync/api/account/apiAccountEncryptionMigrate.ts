@@ -56,6 +56,12 @@ export async function readAccountEncryptionMigrationPluginDataInventory(request:
   };
 }
 
+export function accountEncryptionMigrationTooLargeError(): HappyError {
+  return new HappyError(t('settingsAccount.encryptionRequestTooLarge'), false, {
+    status: 413, kind: 'server', code: 'migration_too_large',
+  });
+}
+
 export async function migrateAccountEncryptionMode(
   credentials: AuthCredentials,
   request: AccountEncryptionMigrateRequest,
@@ -135,12 +141,14 @@ export async function migrateAccountEncryptionMode(
           code: err.reason,
         });
       }
+      if (err.error === 'migration_too_large' && response.status === 413) {
+        throw accountEncryptionMigrationTooLargeError();
+      }
       const message = err.error === 'invalid-params' && err.presetWithComputerToDelete !== undefined
         ? t('settingsAccount.encryptionPresetComputerBlocks', { name: err.presetWithComputerToDelete })
         : err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
         : err.error === 'plaintext-only' ? t('settingsAccount.encryptionPlainOnlyHome')
         : err.error === 'plugin_webhooks_pending' ? t('settingsAccount.encryptionPluginWebhooksPending')
-        : err.error === 'migration_too_large' && response.status === 413 ? t('settingsAccount.encryptionRequestTooLarge')
         : err.error === 'pets_not_empty' ? t('settingsAccount.encryptionPetBlocks')
         : err.error === 'artifacts_not_empty' ? t('settingsAccount.encryptionInventoryChanged')
         : t('settingsAccount.encryptionUpdateFailed');

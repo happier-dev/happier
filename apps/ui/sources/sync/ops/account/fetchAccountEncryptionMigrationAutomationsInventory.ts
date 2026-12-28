@@ -1,5 +1,6 @@
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema,
-    type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+    AccountEncryptionMigrateTooLargeResponseSchema, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import { accountEncryptionMigrationTooLargeError } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { serverFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
@@ -20,6 +21,10 @@ export async function fetchAccountEncryptionMigrationAutomationsInventory(params
                 status: response.status, kind: 'server', code: refusal.data.reason,
             });
         }
+    }
+    if (response.status === 413) {
+        const refusal = AccountEncryptionMigrateTooLargeResponseSchema.safeParse(await response.json().catch(() => null));
+        if (refusal.success) throw accountEncryptionMigrationTooLargeError();
     }
     if (!response.ok) throw new Error('automations_migration_inventory_fetch_failed');
     return AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(await response.json());

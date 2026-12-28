@@ -527,17 +527,23 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         schema: { response: {
             200: AccountEncryptionMigrateAutomationsInventoryResponseSchema,
             400: AccountEncryptionMigrateBadRequestResponseSchema,
+            413: AccountEncryptionMigrateTooLargeResponseSchema,
             500: AccountEncryptionMigrateInternalResponseSchema,
         } },
     }, async (request, reply) => {
         try {
-            return reply.send(await inTx((tx) => readAutomationAccountEncryptionMigrationInventoryInTx({
+            const inventory = await inTx((tx) => readAutomationAccountEncryptionMigrationInventoryInTx({
                 tx, accountId: request.userId,
-            }), { isolationLevel: "Serializable" /* Migration inventory captures definition, source and Run envelopes as one Account-mode snapshot. */ }));
+            }), { isolationLevel: "Serializable" /* Migration inventory captures definition, source and Run envelopes as one Account-mode snapshot. */ });
+            return reply.send(admitResponse(AccountEncryptionMigrateAutomationsInventoryResponseSchema, inventory));
         } catch (error) {
             if (error instanceof InactiveAccountError) throw error;
             if (error instanceof AutomationAccountEncryptionMigrationApprovalPendingError) {
                 return reply.code(400).send({ error: "invalid-params", reason: "workflow_admission_approval_pending" });
+            }
+            if (isTransactionDeadlineExceededError(error)) {
+                logMigrationRefusal(request, "database-transaction-deadline");
+                return reply.code(413).send({ error: "migration_too_large" });
             }
             logMigrationFailure(request, error);
             return reply.code(500).send({ error: "internal" });

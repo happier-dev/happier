@@ -39,7 +39,7 @@ import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWork
 import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
-import type { AccountEncryptionMigrateAutomationsDirective, AccountEncryptionMigrateAutomationsDirectiveInput, AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import type { AccountEncryptionMigrateAutomationsDirective, AccountEncryptionMigrateAutomationsDirectiveInput } from '@happier-dev/protocol/account/encryptionMigrate';
 import {
     assertWorkflowStoredEnvelopeOuterForMode,
     createWorkflowStoredEnvelopeBatchAssertion,
@@ -47,11 +47,13 @@ import {
 } from "@/app/workflows/runs/storedContent";
 import { invocationSelect, projectInvocation, rewriteWorkflowDestinationsInTx, type InvocationRow } from "@/app/workflows/workflowRunService";
 import {
+    createWorkflowRunKeyProjectionReader,
     readWorkflowRunKeyProjectionsInTx,
     replaceWorkflowRunKeyEnvelopesInTx,
     WorkflowRunAccessError,
+    workflowRunAccessFactsSelect,
 } from "@/app/workflows/workflowRunAccess";
-import { AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateAutomationsDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -1686,31 +1688,32 @@ function automationRunMigrationCandidateWhere(
     };
 }
 
-const automationRunMigrationParticipantSelect = {
-    ...automationRunCauseSelect,
-    id: true,
-    accountId: true,
-    originKind: true,
-    originSessionId: true,
-    automationId: true,
-    occurrenceEvidenceEqualityTag: true,
-    admittedPresetPlacement: true,
-    triggerEvidenceEnvelope: true,
-    executionInputEnvelope: true,
-    workflowAcceptedSnapshotEnvelope: true,
-    workflowCheckpointEnvelope: true,
-    workflowCheckpointEnvelopeBytes: true,
-    resultEnvelope: true,
-    resultEnvelopeBytes: true,
-    replyContextEnvelope: true,
-    errorMessage: true,
-    summaryCiphertext: true,
-    workflowCustodyState: true,
-    revision: true,
-} satisfies Prisma.AutomationRunSelect;
+function automationRunMigrationParticipantSelect() {
+    return {
+        ...automationRunCauseSelect,
+        ...workflowRunAccessFactsSelect,
+        id: true,
+        originKind: true,
+        originSessionId: true,
+        automationId: true,
+        occurrenceEvidenceEqualityTag: true,
+        admittedPresetPlacement: true,
+        triggerEvidenceEnvelope: true,
+        executionInputEnvelope: true,
+        workflowAcceptedSnapshotEnvelope: true,
+        workflowCheckpointEnvelope: true,
+        workflowCheckpointEnvelopeBytes: true,
+        resultEnvelope: true,
+        resultEnvelopeBytes: true,
+        replyContextEnvelope: true,
+        errorMessage: true,
+        summaryCiphertext: true,
+        revision: true,
+    } satisfies Prisma.AutomationRunSelect;
+}
 
 type AutomationAccountEncryptionMigrationRunRow = Prisma.AutomationRunGetPayload<{
-    select: typeof automationRunMigrationParticipantSelect;
+    select: ReturnType<typeof automationRunMigrationParticipantSelect>;
 }>;
 
 /** Decode only at the migration repository read boundary; retain physical bytes for its CAS. */
@@ -1861,7 +1864,7 @@ async function loadAutomationAccountEncryptionMigrationRunsInTx(
 ): Promise<AutomationAccountEncryptionMigrationRunRow[]> {
     const rows = await tx.automationRun.findMany({
         where: automationRunMigrationCandidateWhere(accountId),
-        select: automationRunMigrationParticipantSelect,
+        select: automationRunMigrationParticipantSelect(),
         orderBy: { id: "asc" },
     });
     return rows.map(decodeAutomationMigrationRunRow).filter(automationRunHasMigrationPrivateContent);
@@ -1941,7 +1944,7 @@ async function loadWorkflowRunDataKeyEnvelopeCountsByRunIdInTx(
 export async function readAutomationAccountEncryptionMigrationInventoryInTx(params: Readonly<{
     tx: Tx;
     accountId: string;
-}>): Promise<AccountEncryptionMigrateAutomationsInventoryResponse> {
+}>) {
     const fence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
     if (fence.status !== "ready") throw new AutomationAccountEncryptionMigrationConflictError();
     if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(params.tx, params.accountId)) {
@@ -1958,36 +1961,34 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
         workflowInvocationRunIds,
         { ordered: true },
     );
-    const workflowKeyCensusRunIds: string[] = [];
+    const assertWorkflowEnvelope = createWorkflowStoredEnvelopeBatchAssertion();
     for (const row of runs) {
         assertAutomationRunStoredContentForAccountMode({
             row, mode: fence.account.currentness.encryptionMode,
             content: automationRunMigrationStoredContent(row), allowLegacyResultSource: true,
+            assertWorkflowEnvelope,
         });
         const invocations = row.workflowAcceptedSnapshotEnvelope === null
             ? []
             : (invocationsByRunId.get(row.id) ?? []);
         for (const invocation of invocations) {
-            assertWorkflowStoredEnvelopeOuterForMode({
+            assertWorkflowEnvelope({
                 mode: fence.account.currentness.encryptionMode,
                 raw: invocation.contentEnvelope,
                 binding: workflowInvocationStoredBinding(params.accountId, invocation),
             });
             for (const { ordinal, contentEnvelope } of invocation.destinations) {
-                assertWorkflowStoredEnvelopeOuterForMode({
+                assertWorkflowEnvelope({
                     raw: contentEnvelope, mode: fence.account.currentness.encryptionMode,
                     binding: { v: 1, purpose: "run_destination", accountId: params.accountId, runId: row.id, ordinal },
                 });
             }
         }
-        if (row.workflowCustodyState !== null && row.workflowAcceptedSnapshotEnvelope !== null) {
-            workflowKeyCensusRunIds.push(row.id);
-        }
     }
-    const keyCensusByRunId = await readWorkflowRunKeyProjectionsInTx(params.tx, {
-        actorAccountId: params.accountId,
-        runIds: workflowKeyCensusRunIds,
-    });
+    const readKeyCensus = createWorkflowRunKeyProjectionReader(params.accountId);
+    const keyCensusByRunId = await readKeyCensus(params.tx, runs.filter(
+        (row) => row.workflowCustodyState !== null && row.workflowAcceptedSnapshotEnvelope !== null,
+    ));
     const inventoryRuns = runs.map((row) => {
         const invocations = row.workflowAcceptedSnapshotEnvelope === null
             ? []
@@ -2018,13 +2019,13 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
             } : {}),
         };
     });
-    return AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse({
+    return {
         templates: rows.map((row) => ({
             automationId: row.id, expectedTemplateVersion: row.templateVersion,
             ...automationMigrationDefinitionSource(row),
         })),
         runs: inventoryRuns,
-    });
+    };
 }
 
 type AutomationAccountEncryptionMigrationTemplateItem = Extract<

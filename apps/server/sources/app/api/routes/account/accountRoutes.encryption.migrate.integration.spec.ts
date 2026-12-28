@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { logger } from "@/utils/logging/log";
 import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { matchSessionAccountEncryptionMigrationPostStateInTx, migrateSessionAccountEncryptionInTx } from '@/app/session/sessionWriteService';
@@ -1056,6 +1056,39 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("reports an expired Automation inventory transaction as migration too large", async () => {
+        harness.resetEnv({ HAPPIER_DB_TX_MAX_RETRIES: "0" });
+        const { id } = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const app = createTestApp();
+        registerAccountEncryptionMigrateRoutes(app);
+        await app.ready();
+
+        // Simulate Prisma expiring the transaction at commit after running the real inventory.
+        const driver: {
+            $transaction<T>(operation: (tx: Tx) => Promise<T>, options?: { timeout?: number; maxWait?: number }): Promise<T>;
+        } = db;
+        const transaction = driver.$transaction;
+        driver.$transaction = (operation, options) => {
+            const expired = async (tx: Tx): Promise<never> => {
+                await operation(tx);
+                throw Object.assign(new Error("A commit cannot be executed on an expired transaction."), { code: "P2028" });
+            };
+            return transaction(expired, options);
+        };
+        try {
+            const response = await app.inject({
+                method: "GET",
+                url: "/v1/account/encryption/migrate/automations/inventory",
+                headers: { "x-test-user-id": id },
+            });
+            expect(response.statusCode, response.body).toBe(413);
+            expect(response.json()).toEqual({ error: "migration_too_large" });
+        } finally {
+            driver.$transaction = transaction;
+            await app.close();
+        }
     });
 
     it("reseals all retained Settings history without losing versions or timestamps (ENCHIST)", async () => {
