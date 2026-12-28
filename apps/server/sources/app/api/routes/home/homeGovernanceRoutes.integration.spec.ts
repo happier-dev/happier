@@ -792,6 +792,35 @@ describe("Home governance routes", () => {
         }
     });
 
+    it("reads sign-in rules when the deployment permits no new Account modes and refuses saving an empty policy", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const storage = "HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY";
+        const keyless = "HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED";
+        const previousStorage = process.env[storage];
+        const previousKeyless = process.env[keyless];
+        process.env[storage] = "plaintext_only";
+        process.env[keyless] = "0";
+        try {
+            const response = await post(app, "/v1/home/governance/get", owner.token, {});
+            expect(response.statusCode).toBe(200);
+            const projection = HomeGovernanceProjectionV1Schema.parse(response.json());
+            expect(projection.authenticationOptions.permittedAccountModes).toEqual([]);
+
+            const denied = await post(app, "/v1/home/policy/set", owner.token, {
+                expectedRevision: 0,
+                authenticationPolicy: { v: 1, permittedAccountModes: [] },
+            });
+            expect(denied.statusCode).toBe(400);
+            await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+        } finally {
+            if (previousStorage === undefined) delete process.env[storage];
+            else process.env[storage] = previousStorage;
+            if (previousKeyless === undefined) delete process.env[keyless];
+            else process.env[keyless] = previousKeyless;
+        }
+    });
+
     it("projects persisted Home method availability from the canonical effective decision", async () => {
         const app = createTestApp();
         const owner = await createAccount("owner");

@@ -139,7 +139,8 @@ export const HomeAuthenticationOptionsV1Schema = lazyZodSchema(() => z.strictObj
      */
     unavailable: z.optional(z.strictObject({ requires: z.array(z.string().check(z.minLength(1))) })),
   })),
-  permittedAccountModes: z.array(AccountEncryptionModeSchema).check(z.minLength(1)),
+  // The deployment can disallow creation in every Account mode.
+  permittedAccountModes: z.array(AccountEncryptionModeSchema),
   recommendedProvisioningMode: z.nullable(AccountEncryptionModeSchema),
   signInService: z.strictObject({
     deploymentMode: z.nullable(z.enum(['disabled', 'self', 'external'])),
