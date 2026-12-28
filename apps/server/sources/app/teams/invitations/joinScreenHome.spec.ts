@@ -105,7 +105,7 @@ describe('resolveTeamJoinLinkTarget', () => {
     expect(JSON.parse(result.homeTarget!).descriptor.endpoints).toEqual(linked);
   });
 
-  it.each([
+  it.each<{ name: string; networks: Record<string, string>; published?: string[]; linked: string[] }>([
     { name: 'a computer with containers', networks: { docker0: '172.17.0.1', 'br-29f082817686': '10.200.1.1', eth0: '192.168.1.20', br0: '192.168.7.1' },
       linked: ['192.168.1.20:41000', '192.168.7.1:41000'] },
     { name: 'container networks whose containers are stopped, which the system no longer lists', networks: { eth0: '192.168.1.20' },
