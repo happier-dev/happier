@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSystemTaskRegistry, executeSystemTask } from '@happier-dev/cli-common/systemTasks';
+
+import { createTailscaleEnsureReadyHandler } from '../../systemTasks/kinds/tailscaleEnsureReady.js';
 import { ensureTailscaleInstalled } from './ensureTailscaleInstalled.js';
 
 type FetchResponse = Readonly<{
@@ -168,6 +171,54 @@ describe('ensureTailscaleInstalled', () => {
         reason: 'installer_unavailable',
       },
     });
+  });
+
+  it.each([
+    ['darwin', 'tailscale-1.2.3-macos.pkg'],
+    ['win32', 'tailscale-setup-1.2.3.exe'],
+  ] as const)('cancels the %s CLI wait without publishing an install prompt', async (platform, installer) => {
+    const controller = new AbortController();
+    const manifestUrl = 'https://pkgs.tailscale.example.test/stable/';
+    const handler = createTailscaleEnsureReadyHandler({
+      inspectState: async () => ({
+        installed: false,
+        loggedIn: false,
+        running: false,
+        daemonReachable: false,
+        authUrl: null,
+        shareableHttpsUrl: null,
+      }),
+      ensureInstalled: (_params, options) => ensureTailscaleInstalled(options, {
+        platform,
+        env: { HAPPIER_TAILSCALE_INSTALL_MANIFEST_URL: manifestUrl },
+        fetch: async (url) => url === manifestUrl
+          ? createTextResponse(`<a href="${installer}">download</a>`)
+          : createBinaryResponse(new Uint8Array([1, 2, 3])),
+        mkdir: async () => undefined,
+        writeFile: async () => undefined,
+        resolveCacheDir: () => '/tmp/tailscale-installers',
+        resolveTailscaleBin: async () => { throw new Error('not found'); },
+        runCommand: async () => ({ status: 0, stdout: '', stderr: '' }),
+        now: () => 0,
+        sleep: async (_ms, signal) => {
+          controller.abort();
+          signal?.throwIfAborted();
+        },
+      }),
+    });
+    const kind = 'tailscale.ensureReady.v1';
+    const emitEvent = vi.fn();
+    const result = await executeSystemTask({
+      spec: { protocolVersion: 1, kind, params: { installPolicy: 'installIfMissing' } },
+      taskId: 'install-wait',
+      registry: createSystemTaskRegistry([{ kind, handler }]),
+      signal: controller.signal,
+      emitEvent,
+    });
+
+    expect(controller.signal.aborted).toBe(true);
+    expect(result).toMatchObject({ ok: false, error: { code: 'cancelled' } });
+    expect(emitEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'prompt' }));
   });
 
   it('returns install_incomplete when the installer is launched but the CLI never becomes available', async () => {
