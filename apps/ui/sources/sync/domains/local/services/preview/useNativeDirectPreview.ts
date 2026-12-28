@@ -79,6 +79,8 @@ function resolveViewerUrl(input: NativeDirectPreviewInput, lease: NativeDirectPr
 export function useNativeDirectPreview(input: NativeDirectPreviewInput): Readonly<{
     url: string | null;
     localOrigin: string | null;
+    /** The origin the Home serves this preview from; a page on another one is not the preview. */
+    serverOrigin: string | null;
     acquiring: boolean;
     reasonCode: BrowserPreviewRefusalReasonCode | null;
     port?: number;
@@ -192,6 +194,7 @@ export function useNativeDirectPreview(input: NativeDirectPreviewInput): Readonl
             ? serverAccess?.ok ? resolveViewerUrl({ ...input, fallbackUrl: serverAccess.url }, null, prior) : null
             : resolveViewerUrl(input, lease, prior),
         localOrigin: lease?.localOrigin ?? null,
+        serverOrigin: serverOrigin ?? registrationOrigin ?? null,
         acquiring: nativePending || fallbackPending,
         reasonCode: serverAccess && !serverAccess.ok ? serverAccess.reasonCode : null,
         ...(serverAccess && !serverAccess.ok && serverAccess.port !== undefined ? { port: serverAccess.port } : {}),

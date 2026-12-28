@@ -228,8 +228,9 @@ export function readRegisteredBrowserRuntimeAutomationAdapter(
     return readRegistration(browserSessionId, viewId, scope)?.automation ?? null;
 }
 
-export function readRegisteredBrowserRuntimeDiagnosticsAdapter(browserSessionId: string, viewId: string): BrowserRuntimeDiagnosticsAdapter | null {
-    return readRegistration(browserSessionId, viewId)?.diagnostics ?? null;
+export function readRegisteredBrowserRuntimeDiagnosticsAdapter(browserSessionId: string, viewId: string,
+    scope: ServerAccountScope | null | undefined): BrowserRuntimeDiagnosticsAdapter | null {
+    return scope ? readRegistration(browserSessionId, viewId, scope)?.diagnostics ?? null : null;
 }
 
 export function clearBrowserRuntimeControlRegistryForTests(): void {

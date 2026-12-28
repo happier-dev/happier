@@ -352,6 +352,11 @@ function LocalPreviewView(props: Readonly<{
             ?? (props.navigationCommand?.kind === 'reload' ? props.navigationCommand.commandId : undefined),
     });
     const onLifecycle = props.onLifecycle;
+    const previewOrigin = access.serverOrigin;
+    // Before paint, so the address never names the Home's relay host while its page is loading.
+    React.useLayoutEffect(() => {
+        if (previewOrigin && previewOrigin !== view.previewOrigin) onLifecycle?.({ kind: 'previewAdmitted', origin: previewOrigin });
+    }, [previewOrigin, view.previewOrigin, onLifecycle]);
     const reasonCode = ended ? 'preview_ended' : access.reasonCode;
     // The Home has no private preview route: its registration said so, or its access refusal does.
     const privateRouteUnavailable = noServerRoute || access.reasonCode === 'preview_private_route_unavailable';

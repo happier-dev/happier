@@ -124,7 +124,7 @@ export function createDefaultRuntimeActionExecutor(
         ...(input.browserAutomation ? { automation: input.browserAutomation } : {}),
         ...(!input.browserAutomation ? { resolveAutomation: (request, scope) =>
             readRegisteredBrowserRuntimeAutomationAdapter(request.browserSessionId, request.viewId, scope) } : {}),
-        resolveDiagnostics: (request) => readRegisteredBrowserRuntimeDiagnosticsAdapter(request.browserSessionId, request.viewId),
+        resolveDiagnostics: (request, scope) => readRegisteredBrowserRuntimeDiagnosticsAdapter(request.browserSessionId, request.viewId, scope),
         // Phase 4.2 annotation family: resolve the registered in-app annotation owner (the
         // BrowserShell host) so every `browser.context.annotation.*` action dispatches a real
         // state mutation through the front door (fail-closed when no host is mounted).

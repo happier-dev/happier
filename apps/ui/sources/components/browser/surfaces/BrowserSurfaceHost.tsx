@@ -819,7 +819,8 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         const serverId = props.pluginBrowserActionContext?.serverId;
         // An explicitly Home-bound pane must never advertise its room on another Home's socket.
         if (serverId && (!lifetime || !areServerProfileIdentifiersEquivalent(serverId, lifetime.scope.serverId))) return;
-        const view = { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId, sessionId };
+        const view = { browserSessionId: focusedView.browserSessionId, viewId: focusedView.viewId, sessionId,
+            accountScope: lifetime?.scope };
         let disposed = false;
         let unregister: (() => void) | undefined;
         const retirement = lifetime?.onRetire(() => {

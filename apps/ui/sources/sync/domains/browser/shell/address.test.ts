@@ -108,6 +108,7 @@ describe('relay preview address display', () => {
         target: { kind: 'localServicePreview', targetId: 'preview:1', machineId: 'machine_1', display: { title: 'Lumen', addressLabel: 'localhost:42511' } },
         currentUrl: 'https://preview-abc123.example.test/docs/start',
         pendingUrl: null,
+        previewOrigin: 'https://preview-abc123.example.test',
         ...overrides,
     }) as never;
 
@@ -131,6 +132,33 @@ describe('relay preview address display', () => {
         expect(selectBrowserViewDisplayHost(previewView({ target: { kind: 'externalUrl', targetId: 'x', url: 'https://example.com/', display: { title: 'Example', addressLabel: 'example.com' } } }))).toBeUndefined();
         expect(selectBrowserViewDisplayHost(previewView({ target: { kind: 'localServicePreview', targetId: 'p', machineId: 'm' } }))).toBeUndefined();
         expect(selectBrowserViewDisplayHost(null)).toBeUndefined();
+    });
+
+    it('names a loaded outside page by its own host, and the service again after Back', async () => {
+        const { selectBrowserViewDisplayHost } = await import('./address');
+        const { selectBrowserSecurityOriginModel } = await import('./securityOrigin');
+        const { applyBrowserControlEvent, browserViewLifecycleEvent, dispatchBrowserControlCommand, createBrowserControlState } = await import('../control');
+        const ids = { browserSessionId: 'browser_1', viewId: 'view_1' };
+        let state = dispatchBrowserControlCommand(createBrowserControlState(), {
+            kind: 'openView', commandId: 'open_1', ...ids, platform: 'web', focus: true,
+            currentUrl: 'https://preview-abc123.example.test/docs/start',
+            target: { kind: 'localServicePreview', targetId: 'preview:1', machineId: 'machine_1', display: { title: 'Lumen', addressLabel: 'localhost:42511' } },
+        }).state;
+        const report = (signal: Parameters<typeof browserViewLifecycleEvent>[1]) => {
+            const event = browserViewLifecycleEvent(ids, signal);
+            if (event) state = applyBrowserControlEvent(state, event);
+            const view = state.viewsById.view_1!;
+            return [selectBrowserViewDisplayHost(view), selectBrowserSecurityOriginModel(view).originLabel];
+        };
+
+        report({ kind: 'previewAdmitted', origin: 'https://preview-abc123.example.test' });
+        expect(report({ kind: 'loadFinished', url: 'https://preview-abc123.example.test/next' })).toEqual(['localhost:42511', 'localhost:42511']);
+        report({ kind: 'loadStarted', url: 'https://login.example.com/' });
+        expect(report({ kind: 'loadFinished', url: 'https://login.example.com/' })).toEqual([undefined, 'login.example.com']);
+        expect(state.viewsById.view_1!.target.targetId).toBe('preview:1');
+        // A move within the outside site must not bring the service's name back, nor may its own address claim it.
+        expect(report({ kind: 'loadFinished', url: 'https://login.example.com/?previewToken=x' })).toEqual([undefined, 'login.example.com']);
+        expect(report({ kind: 'loadFinished', url: 'https://preview-abc123.example.test/docs/start' })).toEqual(['localhost:42511', 'localhost:42511']);
     });
 
     it('uses the retained page title for Ended recovery while the address still names the location', async () => {

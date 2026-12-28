@@ -1371,7 +1371,7 @@ class ApiSocket {
 
     installBrowserAutomationReverseDispatch(
         machineId: string,
-        view: Readonly<{ browserSessionId: string; viewId: string; sessionId: string }>,
+        view: Readonly<{ browserSessionId: string; viewId: string; sessionId: string; accountScope?: ServerAccountScope }>,
     ): () => void {
         return this.registerMachineScopedRpcHandler(machineId, uiBrowserAutomationDispatchMethod(view), async (params, context) => {
             const { handleUiBrowserAutomationDispatchRequest } = await import('@/sync/domains/browser/automation/reverseDispatchHandler');

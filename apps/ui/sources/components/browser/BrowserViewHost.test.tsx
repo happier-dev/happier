@@ -539,6 +539,8 @@ describe('BrowserViewHost', () => {
             await flushHookEffects({ cycles: 40 });
             expect(accessRequests).toBe(2);
             expect(new URL(screen.findByType('iframe').props.src).pathname).toBe('/last-page');
+            // The address names the service only on the origin the Home admitted here.
+            expect(current.viewsById[initialView.viewId]?.previewOrigin).toBe('https://preview.example.test');
             await act(async () => screen.findByType('iframe').props.onLoad());
             expect(current.viewsById[initialView.viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
         } finally { await screen.unmount(); }

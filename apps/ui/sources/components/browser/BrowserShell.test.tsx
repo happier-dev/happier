@@ -356,10 +356,12 @@ async function createShellState() {
     },
   ];
 
-  return events.reduce(
+  // The frame reports where the Home serves the preview, as BrowserViewHost does in product.
+  return reducer.applyBrowserControlEvent(events.reduce(
     (state, event) => reducer.applyBrowserControlEvent(state, event),
     reducer.createBrowserControlState(),
-  );
+  ), { kind: 'previewAdmitted', eventId: 'event_admitted', browserSessionId: 'browser_session_1', viewId: 'view_1',
+    occurredAt: 1_004, origin: 'https://preview.happier.test' });
 }
 
 async function createAnnotationCapableShellState(): Promise<

@@ -7,7 +7,7 @@ import {
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 
 import type { BrowserControlViewState } from '../control';
-import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
+import { resolveLocalServicePreviewExternalUrl, withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 function isMachineLocalHostname(hostname: string): boolean {
@@ -221,17 +221,15 @@ function parseOrigin(url: string | null): string | null {
 /**
  * A relay preview is served from an opaque per-preview host. Its address names the service the person
  * exposed (`localhost:5173`, the target's own display label), not that host. The label applies only
- * while the shown address is still the preview's own origin; a page typed on another origin keeps its
- * real host. Copy and focus keep reading the real URL.
+ * while the shown address, and the one loading, belong to the preview; an outside page keeps its
+ * real host, also after it has loaded in the preview's frame. Copy and focus keep reading the real URL.
  */
 export function selectBrowserViewDisplayHost(view: BrowserControlViewState | null): string | undefined {
     if (!view || view.target.kind !== 'localServicePreview') return undefined;
     const label = view.target.display?.addressLabel?.split('/')[0]?.trim();
     if (!label) return undefined;
-    const currentOrigin = parseOrigin(view.currentUrl);
-    const pendingOrigin = parseOrigin(view.pendingUrl);
-    if (!currentOrigin && !pendingOrigin) return undefined;
-    if (currentOrigin && pendingOrigin && currentOrigin !== pendingOrigin) return undefined;
+    const shown = [view.currentUrl, view.pendingUrl].filter((url): url is string => parseOrigin(url) !== null);
+    if (!shown.length || shown.some(url => resolveLocalServicePreviewExternalUrl(url, view.previewOrigin ?? null, label))) return undefined;
     return label;
 }
 

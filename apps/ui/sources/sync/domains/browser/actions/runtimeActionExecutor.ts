@@ -107,7 +107,7 @@ export type CreateBrowserRuntimeActionExecutorInput = Readonly<{
         scope?: ServerAccountScope) => BrowserRuntimeControlAdapter | null | undefined;
     automation?: BrowserRuntimeAutomationAdapter;
     diagnostics?: BrowserRuntimeDiagnosticsAdapter;
-    resolveDiagnostics?: (input: Readonly<{ browserSessionId: string; viewId: string }>) => BrowserRuntimeDiagnosticsAdapter | null | undefined;
+    resolveDiagnostics?: (input: Readonly<{ browserSessionId: string; viewId: string }>, scope: ServerAccountScope | null) => BrowserRuntimeDiagnosticsAdapter | null | undefined;
     resolveAutomation?: (
         input: Readonly<{ browserSessionId: string; viewId?: string }>,
         scope?: ServerAccountScope,
@@ -175,12 +175,16 @@ function resolveBrowserMachineExecutor({ externalActionTarget }: ActionExecutorC
     return externalActionTarget?.kind === 'machine' && externalActionTarget.machineId.trim() ? executeOnMachine : undefined;
 }
 
+function resolveBrowserActionScope(context: ActionExecutorContext) {
+    return createServerAccountScope(resolveServerProfileScopeIdForIdentifier(context.serverId), context.runtimeAccountId);
+}
+
 function resolveBrowserCommandRoute(
     args: RuntimeActionExecuteArgs,
     command: BrowserCommandV1,
     input: Pick<CreateBrowserRuntimeActionExecutorInput, 'control' | 'resolveControl' | 'executeOnMachine'>,
 ) {
-    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+    const scope = resolveBrowserActionScope(args.context);
     const control = input.control ?? input.resolveControl?.(command, scope ?? undefined) ?? undefined;
     const executeOnMachine = resolveBrowserMachineExecutor(args.context, input.executeOnMachine);
     return { control, executeOnMachine,
@@ -333,7 +337,7 @@ async function executeBrowserControlAction(
         const parsed = PUBLIC_ACTION_INPUT_SCHEMAS['browser.view.openDevtools'].safeParse(args.input ?? {});
         if (!parsed.success) return invalidParametersResult;
         const request = parsed.data;
-        const control = input.control ?? input.resolveControl?.(request);
+        const control = input.control ?? input.resolveControl?.(request, resolveBrowserActionScope(args.context) ?? undefined);
         const view = control?.readState()?.viewsById[request.viewId];
         if (!view || view.browserSessionId !== request.browserSessionId || args.context.signal?.aborted) {
             return browserRuntimeActionDisabledResult('browser_view_unavailable');
@@ -354,7 +358,7 @@ async function executeBrowserControlAction(
         const viewInput = readBrowserViewInput(parsed.input);
         if (!viewInput || !parsed.input || typeof parsed.input !== 'object' || !('commandId' in parsed.input)
             || typeof parsed.input.commandId !== 'string') return invalidParametersResult;
-        const control = input.control ?? input.resolveControl?.(viewInput);
+        const control = input.control ?? input.resolveControl?.(viewInput, resolveBrowserActionScope(args.context) ?? undefined);
         const view = control?.readState()?.viewsById[viewInput.viewId];
         if (!view || view.browserSessionId !== viewInput.browserSessionId
             || (view.target.kind !== 'externalUrl' && view.target.kind !== 'localServicePreview' && view.target.kind !== 'streamedBrowser')) {
@@ -535,7 +539,7 @@ async function executeBrowserAutomationAction(
     if (!parsed.ok) return parsed.result;
 
     const target = readBrowserViewInput(parsed.input);
-    const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+    const scope = resolveBrowserActionScope(args.context);
     const control = target ? input.control ?? input.resolveControl?.(target, scope ?? undefined) : null;
     const state = control?.readState();
     const view = target ? state?.viewsById[target.viewId] : null;
@@ -622,7 +626,7 @@ export function createBrowserRuntimeActionExecutor(
             && typeof args.input === 'object' && args.input !== null && 'source' in args.input && args.input.source !== undefined)) {
             const parsed = parseRuntimeActionInput(args);
             if (!parsed.ok) return parsed.result;
-            const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+            const scope = resolveBrowserActionScope(args.context);
             const annotationExecutor = createBrowserAnnotationRuntimeExecutor({
                 ...(input.annotation ? { adapter: input.annotation } : {}),
                 ...(input.resolveAnnotation ? { resolveAdapter: (view) => scope ? input.resolveAnnotation?.({ ...view, scope }) : null } : {}),
@@ -633,7 +637,7 @@ export function createBrowserRuntimeActionExecutor(
             const parsed = PUBLIC_ACTION_INPUT_SCHEMAS['browser.context.captureSelectedElement'].safeParse(args.input ?? {});
             if (!parsed.success) return invalidParametersResult;
             if (parsed.data.pickerResult) {
-                const scope = createServerAccountScope(resolveServerProfileScopeIdForIdentifier(args.context.serverId), args.context.runtimeAccountId);
+                const scope = resolveBrowserActionScope(args.context);
                 const adapter = input.annotation ?? (scope ? input.resolveAnnotation?.({
                     browserSessionId: parsed.data.browserSessionId, viewId: parsed.data.viewId, scope,
                 }) : null);
@@ -654,7 +658,7 @@ export function createBrowserRuntimeActionExecutor(
         if (!parsed.ok) return parsed.result;
         if ((MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS as readonly string[]).includes(args.actionId)) {
             const view = readBrowserViewInput(parsed.input);
-            const diagnostics = input.diagnostics ?? (view ? input.resolveDiagnostics?.(view) : null);
+            const diagnostics = input.diagnostics ?? (view ? input.resolveDiagnostics?.(view, resolveBrowserActionScope(args.context)) : null);
             if (diagnostics) return await diagnostics.execute({ ...args, input: parsed.input });
         }
         const unavailableReason = BROWSER_DIAGNOSTICS_ACTION_IDS.has(args.actionId) ? 'browser_diagnostics_unavailable'

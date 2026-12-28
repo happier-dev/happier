@@ -3,6 +3,7 @@ import { BrowserCookieApplyV1Schema, BrowserPasskeysApplyV1Schema, type BrowserP
 import { applyDesktopBrowserLoginCookies, getDesktopBrowserNativePasskeyAvailability } from '../adapters/desktopWebViewBridge';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createBrowserRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { readRegisteredBrowserRuntimeAutomationAdapter, readRegisteredBrowserRuntimeControlAdapter, readRegisteredBrowserRuntimeDiagnosticsAdapter } from '../actions/runtimeControlRegistry';
 
@@ -27,7 +28,7 @@ const invalid = { ok: false, errorCode: 'invalid_parameters', error: 'invalid_pa
 
 export async function handleUiBrowserAutomationDispatchRequest(
   rawRequest: unknown,
-  view: Readonly<{ browserSessionId: string; viewId: string; sessionId: string }>,
+  view: Readonly<{ browserSessionId: string; viewId: string; sessionId: string; accountScope?: ServerAccountScope }>,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<unknown> {
   // The Machine's private import continuation consumes the same view/profile binding without
@@ -53,13 +54,13 @@ export async function handleUiBrowserAutomationDispatchRequest(
   if (!parsed.success || !parsed.data || typeof parsed.data !== 'object') return invalid;
   const target = parsed.data as Readonly<{ browserSessionId?: unknown; viewId?: unknown }>;
   if (target.browserSessionId !== view.browserSessionId || target.viewId !== view.viewId) return unavailable;
-  const control = readRegisteredBrowserRuntimeControlAdapter(view.browserSessionId, view.viewId);
+  const control = readRegisteredBrowserRuntimeControlAdapter(view.browserSessionId, view.viewId, view.accountScope);
   if (!control) return unavailable;
   const currentView = control.readState()?.viewsById[view.viewId];
   if (!currentView || currentView.browserSessionId !== view.browserSessionId) return unavailable;
-  const automation = readRegisteredBrowserRuntimeAutomationAdapter(view.browserSessionId, view.viewId);
+  const automation = readRegisteredBrowserRuntimeAutomationAdapter(view.browserSessionId, view.viewId, view.accountScope);
   const isDiagnostics = (MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS as readonly string[]).includes(request.data.actionId);
-  const diagnostics = isDiagnostics ? readRegisteredBrowserRuntimeDiagnosticsAdapter(view.browserSessionId, view.viewId) : null;
+  const diagnostics = isDiagnostics ? readRegisteredBrowserRuntimeDiagnosticsAdapter(view.browserSessionId, view.viewId, view.accountScope) : null;
   const ordinaryControl = (EXISTING_VIEW_BROWSER_CONTROL_ACTION_IDS as readonly string[]).includes(request.data.actionId)
     && request.data.actionId !== 'browser.control.takeControl' && request.data.actionId !== 'browser.control.handBack';
   if (isDiagnostics ? !diagnostics : !ordinaryControl && request.data.actionId !== 'browser.view.openExternal'

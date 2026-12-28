@@ -49,6 +49,8 @@ export type BrowserViewLifecycleTarget = Readonly<{
  * SAME `applyBrowserControlEvent` path the daemon engines use moves `loadingState` to ready/failed.
  */
 export type BrowserViewLifecycleSignal =
+    /** The Home admitted this view's service preview at this origin. */
+    | Readonly<{ kind: 'previewAdmitted'; origin: string }>
     | Readonly<{ kind: 'loadStarted'; url?: string | null }>
     | Readonly<{ kind: 'loadFinished'; url?: string | null }>
     | Readonly<{ kind: 'loadFailed'; errorCode: string; url?: string | null }>
@@ -74,6 +76,16 @@ export type BrowserViewLifecycleSignal =
         canGoForward: boolean;
       }>;
 
+/** App-local: the admission belongs to the frame here, so no daemon reports it. */
+export type BrowserPreviewAdmittedEvent = Readonly<{
+    kind: 'previewAdmitted';
+    eventId: string;
+    browserSessionId: string;
+    viewId: string;
+    occurredAt: number;
+    origin: string;
+}>;
+
 /** A view-bound sink an engine calls to feed its load lifecycle back to the control reducer. */
 export type BrowserViewLifecycleEmitter = (signal: BrowserViewLifecycleSignal) => void;
 
@@ -85,7 +97,7 @@ export type BrowserViewLifecycleEmitter = (signal: BrowserViewLifecycleSignal) =
 export function browserViewLifecycleEvent(
     target: BrowserViewLifecycleTarget,
     signal: BrowserViewLifecycleSignal,
-): BrowserEventV1 | null {
+): BrowserEventV1 | BrowserPreviewAdmittedEvent | null {
     const base = {
         browserSessionId: target.browserSessionId,
         viewId: target.viewId,
@@ -93,6 +105,8 @@ export function browserViewLifecycleEvent(
         eventId: `browser_lifecycle:${target.viewId}:${signal.kind}`,
     } as const;
     switch (signal.kind) {
+        case 'previewAdmitted':
+            return { ...base, kind: 'previewAdmitted', origin: signal.origin };
         case 'loadStarted':
             if (!signal.url) {
                 return null;

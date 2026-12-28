@@ -118,8 +118,9 @@ describe('daemon to exact mounted UI browser Action', () => {
     const mounted = mountView(undefined, false, desktopAvailability, 'externalUrl');
     const hook = await renderHook(() => useBrowserDiagnosticsRuntime({ enabled: true,
       view: mounted.state.viewsById[view.viewId] }));
+    const accountScope = { serverId: 'home', accountId: 'account' };
     const retireDiagnostics = registerBrowserRuntimeControlAdapter({ browserSessionId: view.browserSessionId,
-      control: { readState: () => mounted.state, applyDispatchResult: () => {} },
+      control: { readState: () => mounted.state, applyDispatchResult: () => {}, accountLifetime: { scope: accountScope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } },
       diagnostics: hook.getCurrent()?.runtimeAdapter });
     expect(hook.getCurrent()?.interaction?.state).toBe('disabled');
     let dispatched: Readonly<{ method: string; payload: unknown }> | undefined;
@@ -128,7 +129,7 @@ describe('daemon to exact mounted UI browser Action', () => {
       callConnectedClientRpc: async (method, payload, options) => {
         dispatched = { method, payload };
         options?.onIssued?.();
-        return { ok: true, result: await handleUiBrowserAutomationDispatchRequest(payload, boundView, { signal: options?.signal }) };
+        return { ok: true, result: await handleUiBrowserAutomationDispatchRequest(payload, { ...boundView, accountScope }, { signal: options?.signal }) };
       },
     }));
     const { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } = await loadBrowserDaemonApprovalCurrentnessForTests();
