@@ -2565,7 +2565,8 @@ async function prepareOriginalAccountAction(
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
           preparedFinalSessionId: sessionId,
-          sentSecrets: projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId },
+          sentSecrets: projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId,
+            installationXWingPublicKey: installationRecipient.installationXWingPublicKey },
             restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues?.provider)),
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, directory: sessionSpawnAdmission.directory,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,

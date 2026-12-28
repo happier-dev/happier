@@ -3592,7 +3592,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } });
     // This person's devices read here which account to lend again: the one the Pool used.
     if ('ownPool' in row) expect(sealedStart?.ownerMetadata).toMatchObject({ sessionId: sealedStart?.sessionId,
-      sentSecrets: { machineId, installationId: 'alice-installation', resourceIds: ['tool-key'] },
+      sentSecrets: { machineId, installationId: 'alice-installation',
+        installationXWingPublicKey: receiver.installation.installationXWingPublicKey, resourceIds: ['tool-key'] },
       connectedServices: { connectedServices: ownPick({ selection: 'profile', profileId: 'current' }) } });
     expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants',
       'requester-operation-authorized', 'requester-operation-read']);

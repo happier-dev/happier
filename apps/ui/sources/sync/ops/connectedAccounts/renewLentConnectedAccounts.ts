@@ -66,23 +66,25 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
     if (session.encryptionMode !== accountMode) return;
     const sealed = accountMode === 'e2ee' ? readAccountSealedSessionStart(session) : undefined;
-    if (sealed === null) return;
+    const sent = sealed?.sentSecrets;
+    if (accountMode === 'e2ee' && !sent?.installationXWingPublicKey) return;
     const { serverIdentityId: homeId, accountId, serverId, credentials } = account;
     const path = `/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`;
     const answer = await account.request(`${path}/lent`, { method: 'GET', signal });
     if (!answer.ok || !homeId) return;
     const { lent } = SessionLentAccountsResponseV1Schema.parse(await answer.json());
     const target = lent?.subjects[0];
-    if (!lent || !target || sealed && target.machineId !== sealed.machineId) return;
+    if (!lent || !target) return;
+    const { machineId, installationId } = target;
+    if (sent && (sent.machineId !== machineId || sent.installationId !== installationId
+        || sent.installationXWingPublicKey !== lent.installation.installationXWingPublicKey)) return;
     const accounts = lent.subjects.flatMap(({ credential }) => credential.kind === 'connectedService'
         && (!sealed || sealed.named.some(own => sameQualifiedConnectedAccountRef(own.credential, credential)))
         ? [{ service: credential.service, accountId: credential.accountId }] : []);
-    const { machineId, installationId } = target;
     const project = lent.subjects.some(({ credential }) => credential.kind === 'startProject')
         ? await readProjectNow(account, session, { machineId, computer: createSavedSecretComputerInContext(account, lent.custodianAccountId, signal) }, signal) : undefined;
-    const sent = sealed?.sentSecrets;
-    const changed = lent.subjects.flatMap(({ credential }) => credential.kind === 'savedSecret' && (!sealed
-        || sent?.machineId === machineId && sent.installationId === installationId && sent.resourceIds.includes(credential.resourceId))
+    const changed = lent.subjects.flatMap(({ credential }) => credential.kind === 'savedSecret'
+        && (!sent || sent.resourceIds.includes(credential.resourceId))
         ? [credential.resourceId] : []);
     const secrets = await readOwnSecretsNow(account, changed, signal);
     // The sign-in this Session began with ended there while the person's access was Restricted. Only its own key seals the new one.
@@ -104,7 +106,7 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
         }
         return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
     };
-    const encrypted = sealed && await readEncryptedSessionRecipient();
+    const encrypted = sent && await readEncryptedSessionRecipient();
     if (encrypted === null) return;
     const installationXWingPublicKey = decodeBase64(encrypted?.installationXWingPk ?? lent.installation.installationXWingPublicKey, 'base64url');
     const { sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');

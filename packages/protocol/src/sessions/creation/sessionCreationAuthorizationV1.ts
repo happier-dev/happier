@@ -268,8 +268,12 @@ export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferen
   return selected;
 }
 
-/** What the person's own devices keep about the secrets a start sends to that computer. */
-export function projectSessionSentSecretsV1(target: Readonly<{ machineId: string; installationId: string }>,
+/** What the person's own devices keep about the computer a start sends account material to. */
+export function projectSessionSentSecretsV1(target: Readonly<{
+  machineId: string;
+  installationId: string;
+  installationXWingPublicKey: string;
+}>,
   overlay: SecretReferenceOverlayV1 | undefined, providerGrants: readonly Readonly<{ name: string }>[] = []): SessionSentSecretsV1 | undefined {
   const sent = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
   if (!sent) return undefined;

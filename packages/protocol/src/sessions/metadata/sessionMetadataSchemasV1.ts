@@ -16,6 +16,7 @@ import {
   SessionWorkStateTruncationV1Schema,
   SessionWorkStateV1Schema,
 } from '../work/state/sessionWorkStateV1.js';
+import { MachineInstallationXWingPublicKeySchema } from '../../machines/identity/installationKeySchemas.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
@@ -1503,10 +1504,11 @@ const SessionOwnerHandoffV1Schema = lazyZodSchema(() => z.strictObject({
   })),
 }));
 
-/** The Saved Secrets a start sent to that computer. A changed one is only sent again when it is named here. */
+/** The computer a start sent account material to, and the Saved Secrets it sent there. */
 const SessionSentSecretsV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: BoundedIdentifierSchema,
   installationId: BoundedIdentifierSchema,
+  installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
   resourceIds: z.array(BoundedIdentifierSchema),
   // A later Provider pick replaces only these keys.
   providerOnlyResourceIds: z.optional(z.array(BoundedIdentifierSchema)),

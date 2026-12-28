@@ -1649,9 +1649,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     restrictedSessionDataKey = key.dataKey;
                     const sessionId = moved?.sessionId ?? deriveScopedStartSessionIdV1({ homeId: root.serverIdentityId,
                         accountId: root.accountId, machineId: root.machineId, requestId: root.requestId });
-                    const projectedSecrets = projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId },
+                    const sentSecrets = projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId,
+                        installationXWingPublicKey: verified.expected.installationXWingPk },
                         spawnInput.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStartValues?.provider));
-                    const sentSecrets = moved && !projectedSecrets?.resourceIds.length ? undefined : projectedSecrets;
                     if (sentSecrets) moved?.onSecretsSent?.(sentSecrets);
                     const scopedInstallation = !moved
                         ? { machineId: verified.expected.machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(startRecipient.installationPublicKey) }

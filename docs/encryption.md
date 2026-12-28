@@ -550,6 +550,10 @@ through the Account change feed or when the signed-in App next opens. It renews 
 encrypted Session's work sign-in if messages were already waiting there. Resume
 and sending another message use the same renewal. The App seals the scoped work
 credential to the Session and installation and names its sign-in ID on the grant.
+For encrypted Sessions the App renews grants only when the Machine, installation
+and computer key match the original start. Older Sessions without that key saved
+can keep running with the access they already have. Start a new Session to send
+fresh grants to a computer whose key changed.
 
 The Home checks that the ID is the Account's current sign-in for that Machine
 before storing it with the grant. For the saved signed `session.spawn_new`
