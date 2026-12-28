@@ -391,7 +391,7 @@ you have to save it again.
 Your app signs the size of the computer, who pays for it, the longest time it may
 exist and its setup. The setup itself, with its name and files, is sealed so that
 only the operator's private Broker can open it. The Home chooses the provider. If a provider
-can't make the computer, the next one in the operator's order is asked. One Run
+can't make the computer, the next one in the operator's order is asked, once. One Run
 gets one computer.
 
 On a self-hosted Home, your app remembers the first Broker key it sees and shows its
@@ -399,7 +399,8 @@ fingerprint in **Run settings**. If the Home later names another key, the app tu
 your choice off and asks you again. It can't notice a Home that was already broken
 into when you allowed it.
 
-The hours come from your own plan or from the Team you chose in the preset. If too few
+The hours come from your own plan or from the Team you chose in the preset. A cloud
+provider that the Team connected itself isn't used for these Runs. If too few
 are left, the Run fails before a computer is made. The computer can open only
 what this Run was given, never your Account key. A Before trigger you set for
 starting a Session isn't checked for the Agent steps on this computer, even if it

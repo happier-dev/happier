@@ -1628,14 +1628,14 @@ async function provisionPrivateHostedPreset(
         throwPrivateProvisionRefusal(receipt);
     }
     if ('state' in receipt) {
-        // The Broker knows that this provider made nothing, so the next one in the operator's order gets the same operation.
+        // The Broker knows this provider made nothing. Home decides whether this operation can move.
         const home = await loadHomeCompute();
         const next = await inTx(async tx => {
             await assertHostedPresetRunStillQueuedInTx(tx, {
                 homeId: job.homeId, runId, requesterAccountId: job.requesterAccountId, presetId: job.presetId,
             });
-            return await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: managedId, size: arm.funding.size,
-                refusal: receipt.code, now: clockNow() });
+            const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId }, select: { id: true, admittedInput: true } });
+            return await moveHoldToNextHomeProviderInTx(tx, home, { row, size: arm.funding.size, refusal: receipt.code, now: clockNow() });
         }, sandboxReserveTx);
         if (!next || next === 'none_left') throw new ManagedMachineNativeRefusal('provider_unavailable');
         return await provisionPrivateHostedPreset(job, { ...lease, provider: next.id }, clockNow, signal);

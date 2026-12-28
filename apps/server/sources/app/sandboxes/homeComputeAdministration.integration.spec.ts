@@ -19,7 +19,7 @@ import { auth } from '@/app/auth/auth';
 import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
-import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { readManagedAdmissionState, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
@@ -1272,11 +1272,10 @@ it('counts only Home-funded computers against the Home limit per person', async 
     });
 }, 60_000);
 
-it('skips unavailable Team entries, follows definite refusals in order, and keeps an unknown create on its original entry', async () => {
+it('skips unavailable Team entries, tries one next provider, and keeps an unknown create on its original entry', async () => {
     process.env.HAPPIER_PLANS__CONFIG = 'cloud';
     const home = await openHome();
     expect(await home.connect()).toMatchObject({ status: 200 });
-    const [homeEntry] = (await home.read()).providers;
     const owner = await home.signIn('member');
     const { id: teamId } = await db.team.create({ data: { name: 'Ordered Team', paidSeats: 1,
         memberships: { create: { accountId: owner.id, role: 'owner' } } } });
@@ -1325,11 +1324,13 @@ it('skips unavailable Team entries, follows definite refusals in order, and keep
         .toMatchObject({ provider: second!.id, teamId, reservedCredits: 0 });
 
     refusedKeys.add('second');
-    const idUsingHours = await requestComputer({ owner }, teamId);
-    await vi.waitFor(async () => expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: idUsingHours } }))
-        .toMatchObject({ provider: homeEntry!.entry.id, teamId, status: 'running' }), { timeout: 20_000 });
-    expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: idUsingHours } })).reservedCredits).toBeGreaterThan(0);
-    expect(attemptedKeys).toEqual(['first', 'second', 'first', 'second', key]);
+    const refusedId = await requestComputer({ owner }, teamId);
+    await worker.settled();
+    expect(attemptedKeys).toEqual(['first', 'second', 'first', 'second']);
+    expect(readManagedAdmissionState((await db.managedMachine.findUniqueOrThrow({ where: { id: refusedId } })).admittedInput).homeCreation)
+        .toMatchObject({ errorCode: 'provider_unavailable' });
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: refusedId } }))
+        .toMatchObject({ provider: second!.id, teamId, status: 'failed', settledCredits: 0 });
 
     refusedKeys.clear();
     loseFirstCreate = true;
@@ -1341,7 +1342,7 @@ it('skips unavailable Team entries, follows definite refusals in order, and keep
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: uncertainId } })).toMatchObject({ allocation: 'may-exist' });
     }, { timeout: 20_000 });
     await worker.stop();
-    expect(attemptedKeys.slice(5)).toEqual(['first']);
+    expect(attemptedKeys.slice(4)).toEqual(['first']);
     expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: uncertainId } }))
         .toMatchObject({ provider: first!.id, teamId, reservedCredits: 0, status: 'reserved' });
 }, 90_000);

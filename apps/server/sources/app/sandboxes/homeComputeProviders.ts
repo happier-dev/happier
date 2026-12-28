@@ -289,35 +289,44 @@ export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Pro
     return await tx.hostedSandboxLease.count({ where: { provider, startedAt: { gt: new Date(refusal.at) } } }) > 0 ? null : refusal;
 }
 
-/** Gives a hold whose provider certainly made nothing to the next entry that can, or ends it when there is none; null when there is no such hold any more. */
+/** Moves a creation hold once after a definite refusal, or ends it. Returns null when there is no such hold. */
 export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
-    managedMachineId: string; size: HomeComputeSizeV1; refusal: string; now: Date; direct?: boolean; encryptedStart?: boolean;
+    row: Pick<StoredManagedMachine, 'id' | 'admittedInput'>; size: HomeComputeSizeV1; refusal: string; now: Date;
+    direct?: boolean; encryptedStart?: boolean;
 }>): Promise<HomeComputerProvider | 'none_left' | null> {
-    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
+    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.row.id } });
     if (lease?.status !== 'reserved') return null;
     await recordHomeProviderRefusalInTx(tx, { provider: lease.provider, code: input.refusal, at: input.now });
-    const teamId = input.direct ? lease.teamId : null;
-    const teamProvider = teamId !== null && await teamOwnsStandingComputeProviderInTx(tx, lease);
-    const maxSeconds = Math.floor((lease.expiresAt.getTime() - input.now.getTime()) / 1000);
-    if (teamProvider && maxSeconds > 0) {
-        const next = await planHomeComputerStartInTx(tx, home, { size: input.size, now: input.now, accountId: lease.accountId,
-            teamId, retryTeamProvider: lease.provider, maxSeconds, encryptedStart: input.encryptedStart });
-        if (next.kind === 'ready') {
-            if (next.suppliedByTeam) {
-                await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });
-            } else {
-                await moveHostedSandboxReservationInTx(tx, lease.id, next.provider.id, input.now, next.hold);
+    const admitted = readManagedAdmissionState(input.row.admittedInput);
+    let nextProvider: HomeComputerProvider | undefined;
+    if (!admitted.homeProviderFallbackUsed) {
+        const teamId = input.direct ? lease.teamId : null;
+        const teamProvider = teamId !== null && await teamOwnsStandingComputeProviderInTx(tx, lease);
+        const maxSeconds = Math.floor((lease.expiresAt.getTime() - input.now.getTime()) / 1000);
+        if (teamProvider && maxSeconds > 0) {
+            const next = await planHomeComputerStartInTx(tx, home, { size: input.size, now: input.now, accountId: lease.accountId,
+                teamId, retryTeamProvider: lease.provider, maxSeconds, encryptedStart: input.encryptedStart });
+            if (next.kind === 'ready') {
+                if (next.suppliedByTeam) {
+                    await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });
+                } else {
+                    await moveHostedSandboxReservationInTx(tx, lease.id, next.provider.id, input.now, next.hold);
+                }
+                nextProvider = next.provider;
             }
-            return next.provider;
+        } else if (!teamProvider) {
+            const next = await selectHomeComputeProviderInTx(tx, home, {
+                size: input.size, now: input.now, after: lease.provider, encryptedStart: input.encryptedStart,
+            });
+            if (next.kind === 'ready') {
+                await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });
+                nextProvider = next.provider;
+            }
         }
-    } else if (!teamProvider) {
-        const next = await selectHomeComputeProviderInTx(tx, home, {
-            size: input.size, now: input.now, after: lease.provider, encryptedStart: input.encryptedStart,
-        });
-        if (next.kind === 'ready') {
-            await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });
-            return next.provider;
-        }
+    }
+    if (nextProvider) {
+        await tx.managedMachine.update({ where: { id: input.row.id }, data: { admittedInput: { ...admitted, homeProviderFallbackUsed: true } } });
+        return nextProvider;
     }
     await settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now, status: 'failed' });
     return 'none_left';
@@ -335,7 +344,7 @@ export async function moveToNextHomeProviderInTx(tx: Tx, home: HomeCompute, inpu
     const { homeFunding } = readManagedAdmissionState(row.admittedInput);
     const funding = content.t === 'plain' ? content.v.funding : homeFunding;
     if (funding?.kind !== 'home') return null;
-    const next = await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: row.id, size: funding.size,
+    const next = await moveHoldToNextHomeProviderInTx(tx, home, { row, size: funding.size,
         refusal: input.refusal, now: input.now, direct: true, encryptedStart: homeFunding !== undefined });
     if (!next || next === 'none_left') return next;
     const moved = await tx.managedMachine.update({ where: { id: row.id }, data: { allocation: 'unsubmitted',

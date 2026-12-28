@@ -96,7 +96,10 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     closing.push(() => broker.close());
 
     const requests: Record<string, unknown>[] = [];
-    const transport: { firstProvision?: (send: () => Promise<Response>) => Promise<Response> } = {};
+    const transport: {
+        firstProvision?: (send: () => Promise<Response>) => Promise<Response>;
+        loseProvisionReplyFor?: string;
+    } = {};
     const ask = async (path: string, payload: string, token = submitToken) => await broker.app.inject({ method: 'POST', url: path, payload,
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
@@ -114,6 +117,10 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
             return await intercept(send);
         }
         const response = await send();
+        if (request?.operation === 'managed.provision' && request.provider === transport.loseProvisionReplyFor) {
+            delete transport.loseProvisionReplyFor;
+            throw new TypeError('fetch failed');
+        }
         if (vendor.losesRenewal && request?.intent === 'renew') { vendor.losesRenewal = false; throw new TypeError('fetch failed'); }
         return response;
     });
@@ -313,16 +320,26 @@ it.each(['repeat', 'concurrent', 'restart'] as const)('replays the recorded refu
     expect(vendor.calls.filter(({ call }) => call === 'POST /api/v1/sandboxes').map(({ key }) => key)).toEqual(['key-of-second']);
 }, 120_000);
 
-it('ends the Run with no provider left when the bill at every one is unpaid, and tells the operator why', async () => {
-    const { vendor, run, lease, start, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
-    vendor.answersCreate = noCredit;
-    start();
-    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' }); }, soon);
+it('ends the Run on the second definite refusal after Home restarts, even with a third provider available', async () => {
+    const providers = ['first', 'second', 'third'];
+    const { vendor, run, lease, start, why, asked, transport } = await openHomeAndBroker({ home: providers, broker: providers });
+    vendor.answersCreate = key => key === 'key-of-third' ? undefined : noCredit();
+    transport.loseProvisionReplyFor = 'second';
+    const worker = start();
+    await worker.settled();
+    await worker.stop();
+    expect(await lease(), why()).toMatchObject({ provider: 'second', status: 'reserved' });
+    expect(await run()).toMatchObject({ state: 'queued' });
+    await start().settled();
+    expect(vendor.calls.filter(({ call }) => call === 'POST /api/v1/sandboxes').map(({ key }) => key), why())
+        .toEqual(['key-of-first', 'key-of-second']);
+    expect(asked().filter(call => call.startsWith('managed.provision '))).toEqual(['managed.provision first', 'managed.provision second', 'managed.provision second']);
+    expect(await run()).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
     expect(await lease()).toMatchObject({ provider: 'second', status: 'failed', settledCredits: 0 });
     const { id: actorAccountId } = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
     const unpaid = { lastStart: { result: 'failed', code: 'native_billing_required' } };
     expect(await readHomeCompute({ env: process.env, revision: 0, actorAccountId, now: new Date() }))
-        .toMatchObject({ ok: true, result: { providers: [unpaid, unpaid] } });
+        .toMatchObject({ ok: true, result: { providers: [unpaid, unpaid, expect.not.objectContaining({ lastStart: unpaid.lastStart })] } });
 }, 120_000);
 
 it.each(['after', 'before'] as const)('makes one computer at the first provider when its answer gets lost %s it was made', async losesCreate => {

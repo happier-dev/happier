@@ -637,7 +637,11 @@ it.each(['Home native fallback', 'Team native', 'Team native fallback'] as const
         expect(web.calls).toEqual([]);
         return;
     }
-    const expectedProvider = teamOnly ? 'team-native' : 'fallback';
+    const expectedProvider = {
+        'Home native fallback': 'fallback',
+        'Team native': 'team-native',
+        'Team native fallback': 'first',
+    }[placement];
     web.state.acceptedKey = `key-of-${expectedProvider}`;
     const creates = vi.fn();
     let guestPreparation = false;
@@ -672,7 +676,7 @@ it.each(['Home native fallback', 'Team native', 'Team native fallback'] as const
         const ids = ['ssh-before', 'first', 'ssh-after', 'team-ssh-before', 'team-native', 'team-ssh-after'];
         const refusals = await inTx(tx => Promise.all(ids.map(id => readHomeProviderRefusalInTx(tx, id))));
         const refused = expect.objectContaining({ code: expect.any(String) });
-        expect(refusals).toEqual([null, teamOnly ? null : refused, null, null, placement === 'Team native fallback' ? refused : null, null]);
+        expect(refusals).toEqual([null, teamNative ? null : refused, null, null, placement === 'Team native fallback' ? refused : null, null]);
         expect(web.calls.every(call => !call.includes('/v2/droplets'))).toBe(true);
         expect(creates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             metadata: { 'happier-managed-id': machine.id },
