@@ -9,6 +9,7 @@ import {
     getModelPackCatalogEntry,
 } from '@happier-dev/protocol/modelPacks/catalog';
 import {
+    DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR,
     DaemonVoiceInferenceModelStatusSchema,
     DaemonVoiceInferenceModelLicenseAcceptRequestSchema,
     DaemonVoiceInferenceModelsInstallResponseSchema,
@@ -530,6 +531,51 @@ describe('LocalModelsSettingsView', () => {
         const row = byTestId(tree, `local-model-${packId}`)[0]!;
         expect(row.findAll(node => typeof node.type === 'string'
             && node.props.children === t('settingsVoice.local.models.state.downloading')).length).toBeGreaterThan(0);
+    });
+
+    it.each([
+        { name: 'failed', installState: 'error', lastError: 'Download interrupted', action: 'common.discard' },
+        { name: 'canceled', installState: 'error', lastError: DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR, action: 'common.discard' },
+        { name: 'evicted', installState: 'installed', runtimeState: 'evicted', lastError: null, action: 'common.remove' },
+    ] as const)('offers confirmed $action for a $name model on the chosen Machine', async ({
+        name, action, ...modelStatus
+    }) => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const model = status(packId, modelStatus);
+        reply([model]);
+        const read = respond;
+        respond = async (request, context) => request.method.endsWith('.models.remove')
+            ? { ok: true }
+            : read(request, context);
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+
+        const download = byTestId(screen.tree, `local-model-${packId}-download`);
+        if (name === 'evicted') {
+            expect(download).toHaveLength(0);
+        } else {
+            expect(download.some(node => node.props.accessibilityLabel?.includes(t('common.retry')))).toBe(true);
+        }
+        const removals = () => requests.filter(request => request.method.endsWith('.models.remove'));
+        const openConfirmation = async () => {
+            await screen.pressByTestIdAsync(`local-model-${packId}-more`);
+            expect(screen.getTextContent()).toContain(t(action));
+            await screen.pressByTestIdAsync('remove');
+            await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
+            expect(dialogText(screen.tree)).toContain(t(action));
+        };
+        await openConfirmation();
+        expect(removals()).toEqual([]);
+        await screen.pressByTestIdAsync('web-modal-cancel');
+        expect(removals()).toEqual([]);
+        await openConfirmation();
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await vi.waitFor(() => expect(removals().map(({ method, params }) => ({ method, params }))).toEqual([
+            { method: 'machine-b:daemon.inference.models.remove', params: expect.objectContaining({ packId }) },
+        ]));
+        await screen.unmount();
     });
 
     it('retries a failed download on the same Machine from its accessible control', async () => {

@@ -411,7 +411,7 @@ const LocalModelsPageHeader = React.memo(function LocalModelsPageHeader(props: R
     />;
 });
 
-/** One pack: use glyph, name, use · licence, its catalog size, and one control (`…`, Download, or Cancel). */
+/** One pack: use glyph, name, use · licence, catalog size, and the available controls. */
 function LocalModelItem(props: Readonly<{
     model: LocalModelRow;
     compact: boolean;
@@ -456,16 +456,7 @@ function LocalModelItem(props: Readonly<{
     ) : undefined;
 
     const install = () => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' });
-    const control = props.actionInFlight ? (
-        <RoundButton
-            testID={`${testID}-cancel`}
-            size="small"
-            display="ghost"
-            title={t('common.cancel')}
-            accessibilityLabel={`${t('common.cancel')}: ${row.displayName}`}
-            onPress={props.onCancel}
-        />
-    ) : downloading ? undefined : row.canInstall && row.state !== 'installed' && row.state !== 'ready' && row.state !== 'warming' ? (
+    const download = !downloading && row.canInstall && (retrying || !row.canRemove) ? (
         <RoundButton
             testID={`${testID}-download`}
             size="small"
@@ -475,7 +466,8 @@ function LocalModelItem(props: Readonly<{
             disabled={props.actionsDisabled}
             onPress={install}
         />
-    ) : row.canRemove ? (
+    ) : undefined;
+    const more = !downloading && row.canRemove ? (
         <ItemRowActions
             title={t('localModels.more', { name: row.displayName })}
             overflowTriggerAccessibilityLabel={t('common.moreActionsFor', { title: row.displayName })}
@@ -497,7 +489,7 @@ function LocalModelItem(props: Readonly<{
                 }] : []),
                 {
                     id: 'remove',
-                    title: t('common.remove'),
+                    title: t(retrying ? 'common.discard' : 'common.remove'),
                     icon: 'trash',
                     disabled: props.actionsDisabled,
                     onPress: () => fireAndForget(props.onRemove(props.model), { tag: 'LocalModelItem.remove' }),
@@ -505,6 +497,18 @@ function LocalModelItem(props: Readonly<{
             ]}
         />
     ) : undefined;
+    const control = props.actionInFlight ? (
+        <RoundButton
+            testID={`${testID}-cancel`}
+            size="small"
+            display="ghost"
+            title={t('common.cancel')}
+            accessibilityLabel={`${t('common.cancel')}: ${row.displayName}`}
+            onPress={props.onCancel}
+        />
+    ) : download && more ? (
+        <View style={styles.rowActions}>{download}{more}</View>
+    ) : download ?? more;
 
     return (
         <Item
@@ -527,6 +531,7 @@ function LocalModelItem(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     targetOwnerNote: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 },
     progress: { gap: theme.space.s4, paddingTop: theme.space.s4 },
     progressText: { ...Typography.variant('meta'), ...Typography.tabular(), color: theme.colors.text.secondary },
