@@ -67,8 +67,7 @@ describe("listDaemonAssignments", () => {
                 : []
         ));
         dbMocks.automations.mockResolvedValue([{ ...automation, id: "automation-frozen", enabled: false }]);
-        const rows = await listDaemonAssignments({ accountId: "account-1", machineId: "machine-1",
-            recipeFeaturePolicy: { workflowsEnabled: true } });
+        const rows = await listDaemonAssignments({ accountId: "account-1", machineId: "machine-1" });
         expect(rows).toHaveLength(2);
         expect(rows.map(row => row.executionRecipeVersion)).toEqual([kind === "workflow" ? 2 : null, kind === "workflow" ? 2 : null]);
     });
@@ -108,7 +107,6 @@ describe("listDaemonAssignments", () => {
         await expect(listDaemonAssignments({
             accountId: "account-1",
             machineId: "machine-1",
-            recipeFeaturePolicy: { workflowsEnabled: true },
         })).resolves.toEqual([
             expect.objectContaining({
                 automation: expect.objectContaining({ id: "automation-1" }),
@@ -176,7 +174,6 @@ describe("listDaemonAssignments", () => {
         const rows = await listDaemonAssignments({
             accountId: "account-1",
             machineId: "machine-1",
-            recipeFeaturePolicy: { workflowsEnabled: true },
         });
         expect(rows).toHaveLength(2);
 

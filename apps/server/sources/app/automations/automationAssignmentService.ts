@@ -24,7 +24,6 @@ import {
     buildAutomationRunClaimEligibilitySqlPredicate,
     readAutomationRunClaimEligibilityInTx,
 } from './automationRunClaimEligibility';
-import { resolveAutomationRecipeFeaturePolicy, type AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
 import {
     MACHINE_ACCESS_FACTS_SELECT,
     buildMachineAdmissionFactsSelect,
@@ -414,22 +413,17 @@ export async function listDaemonAssignments(params: {
     automationId?: string;
     expectedTriggerKind?: AutomationTriggerKind;
     scope?: 'session_scoped' | 'workflow' | 'execution';
-    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     includeAssignmentResidency?: boolean;
 }) {
-    const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
-    const eligibilityParams = { ...params, recipeFeaturePolicy };
-    const claimEligibility = await readAutomationRunClaimEligibilityInTx(db, eligibilityParams);
-    const baseEligibleRunWhere: Prisma.AutomationRunWhereInput | null = claimEligibility === null
-        ? null
-        : {
-            ...claimEligibility.where,
-            originKind: "automation",
-            automationId: params.automationId ?? { not: null },
-            causeKind: { not: null },
-            accountId: params.accountId,
-            assignments: { some: { machineId: params.machineId } },
-        };
+    const claimEligibility = await readAutomationRunClaimEligibilityInTx(db, params);
+    const baseEligibleRunWhere: Prisma.AutomationRunWhereInput = {
+        ...claimEligibility.where,
+        originKind: "automation",
+        automationId: params.automationId ?? { not: null },
+        causeKind: { not: null },
+        accountId: params.accountId,
+        assignments: { some: { machineId: params.machineId } },
+    };
 
     const [rows, queuedRunAggregates, leasedRunAggregates] = await Promise.all([
         db.automationAssignment.findMany({
@@ -457,30 +451,26 @@ export async function listDaemonAssignments(params: {
             },
             orderBy: [{ priority: "desc" }, { updatedAt: "desc" }],
         }),
-        baseEligibleRunWhere === null
-            ? Promise.resolve([])
-            : db.automationRun.groupBy({
-                by: ["automationId"],
-                where: {
-                    AND: [
-                        baseEligibleRunWhere,
-                        { state: "queued" },
-                    ],
-                },
-                _min: { dueAt: true },
-            }),
-        baseEligibleRunWhere === null
-            ? Promise.resolve([])
-            : db.automationRun.groupBy({
-                by: ["automationId"],
-                where: {
-                    AND: [
-                        baseEligibleRunWhere,
-                        { state: { not: "queued" } },
-                    ],
-                },
-                _min: { leaseExpiresAt: true },
-            }),
+        db.automationRun.groupBy({
+            by: ["automationId"],
+            where: {
+                AND: [
+                    baseEligibleRunWhere,
+                    { state: "queued" },
+                ],
+            },
+            _min: { dueAt: true },
+        }),
+        db.automationRun.groupBy({
+            by: ["automationId"],
+            where: {
+                AND: [
+                    baseEligibleRunWhere,
+                    { state: { not: "queued" } },
+                ],
+            },
+            _min: { leaseExpiresAt: true },
+        }),
     ]);
 
     const nextClaimAtByAutomationId = new Map<string, Date | null>();
@@ -544,47 +534,45 @@ export async function listDaemonAssignments(params: {
         runId: string;
         updatedAt: Date;
     }>>();
-    if (frozenAutomations.length > 0 && claimEligibility !== null) {
-        const eligibilitySql = buildAutomationRunClaimEligibilitySqlPredicate(eligibilityParams, claimEligibility.exclusions);
-        if (eligibilitySql !== null) {
-            const id = workflowRunSqlIdentifier;
-            const loadedFrozenIds = frozenAutomations.map((automation) => automation.id);
-            for (const ids of portableQueryChunks({ values: loadedFrozenIds, bindingsPerValue: 1, fixedBindings: 16 })) {
-                const representatives = await db.$queryRaw<FrozenRepresentativeSqlRow[]>(prismaRuntime.sql`
-                    WITH ranked AS (
-                        SELECT
-                            a.${id('machineId')} AS ${id('machineId')},
-                            a.${id('priority')} AS ${id('priority')},
-                            a.${id('runId')} AS ${id('runId')},
-                            r.${id('automationId')} AS ${id('automationId')},
-                            r.${id('updatedAt')} AS ${id('updatedAt')},
-                            ROW_NUMBER() OVER (
-                                PARTITION BY r.${id('automationId')}
-                                ORDER BY a.${id('priority')} DESC, r.${id('updatedAt')} DESC, a.${id('runId')} ASC
-                            ) AS ${id('rn')}
-                        FROM ${id('AutomationRunAssignment')} a
-                        JOIN ${id('AutomationRun')} r ON r.${id('id')} = a.${id('runId')}
-                        WHERE a.${id('machineId')} = ${params.machineId}
-                            AND r.${id('originKind')} = 'automation'
-                            AND r.${id('causeKind')} IS NOT NULL
-                            AND r.${id('automationId')} IN (${prismaRuntime.join([...ids])})
-                            AND ${eligibilitySql}
-                    )
-                    SELECT ${id('machineId')}, ${id('priority')}, ${id('runId')}, ${id('automationId')}, ${id('updatedAt')}
-                    FROM ranked
-                    WHERE ${id('rn')} = 1
-                `);
-                for (const row of representatives) {
-                    const updatedAt = row.updatedAt instanceof Date
-                        ? row.updatedAt
-                        : new Date(typeof row.updatedAt === 'bigint' ? Number(row.updatedAt) : row.updatedAt);
-                    representativeByAutomationId.set(row.automationId, {
-                        machineId: row.machineId,
-                        priority: Number(row.priority),
-                        runId: row.runId,
-                        updatedAt,
-                    });
-                }
+    if (frozenAutomations.length > 0) {
+        const eligibilitySql = buildAutomationRunClaimEligibilitySqlPredicate(params, claimEligibility.exclusions);
+        const id = workflowRunSqlIdentifier;
+        const loadedFrozenIds = frozenAutomations.map((automation) => automation.id);
+        for (const ids of portableQueryChunks({ values: loadedFrozenIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+            const representatives = await db.$queryRaw<FrozenRepresentativeSqlRow[]>(prismaRuntime.sql`
+                WITH ranked AS (
+                    SELECT
+                        a.${id('machineId')} AS ${id('machineId')},
+                        a.${id('priority')} AS ${id('priority')},
+                        a.${id('runId')} AS ${id('runId')},
+                        r.${id('automationId')} AS ${id('automationId')},
+                        r.${id('updatedAt')} AS ${id('updatedAt')},
+                        ROW_NUMBER() OVER (
+                            PARTITION BY r.${id('automationId')}
+                            ORDER BY a.${id('priority')} DESC, r.${id('updatedAt')} DESC, a.${id('runId')} ASC
+                        ) AS ${id('rn')}
+                    FROM ${id('AutomationRunAssignment')} a
+                    JOIN ${id('AutomationRun')} r ON r.${id('id')} = a.${id('runId')}
+                    WHERE a.${id('machineId')} = ${params.machineId}
+                        AND r.${id('originKind')} = 'automation'
+                        AND r.${id('causeKind')} IS NOT NULL
+                        AND r.${id('automationId')} IN (${prismaRuntime.join([...ids])})
+                        AND ${eligibilitySql}
+                )
+                SELECT ${id('machineId')}, ${id('priority')}, ${id('runId')}, ${id('automationId')}, ${id('updatedAt')}
+                FROM ranked
+                WHERE ${id('rn')} = 1
+            `);
+            for (const row of representatives) {
+                const updatedAt = row.updatedAt instanceof Date
+                    ? row.updatedAt
+                    : new Date(typeof row.updatedAt === 'bigint' ? Number(row.updatedAt) : row.updatedAt);
+                representativeByAutomationId.set(row.automationId, {
+                    machineId: row.machineId,
+                    priority: Number(row.priority),
+                    runId: row.runId,
+                    updatedAt,
+                });
             }
         }
     }

@@ -400,7 +400,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         observeOperation: request => client.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, request, { signal }) });
                     // What Home hands the computer for a Run on this Preset.
                     const input = freezeAutomationRunInput({ cause: { kind: 'manual', invokedAt: 100 }, assignmentMachineIds: [machineId],
-                        triggerEvidenceEnvelope: null, recipeFeaturePolicy: { workflowsEnabled: true },
+                        triggerEvidenceEnvelope: null,
                         definition: { targetType: null, templateVersion: 1, templateCiphertext: JSON.stringify({ v: 2, templateVersion: 1,
                             workflow: { t: 'plain', v: { workspace: { directory: homeDir }, executionTarget: { kind: 'session' },
                                 inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',

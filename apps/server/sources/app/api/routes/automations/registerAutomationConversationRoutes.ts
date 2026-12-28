@@ -18,6 +18,7 @@ import {
     PluginInstallationPublisherProofError,
     verifyPluginInstallationPublisherHeader,
 } from "@/app/plugins/installations/publisherProof";
+import { AutomationRunAdmissionFeatureDisabledError } from "@/app/automations/automationRunAdmissionService";
 import type { Fastify } from "../../types";
 
 const TARGET_VERIFY_PATH = AutomationConversationActionHttpPathsV1[
@@ -49,6 +50,7 @@ const DEFAULT_DEPENDENCIES: RouteDependencies = {
 export function registerAutomationConversationRoutes(
     app: Fastify,
     dependencies: Partial<RouteDependencies> = DEFAULT_DEPENDENCIES,
+    admissionApp: Fastify = app,
 ): void {
     const resolvedDependencies: RouteDependencies = {
         ...DEFAULT_DEPENDENCIES,
@@ -151,7 +153,7 @@ export function registerAutomationConversationRoutes(
         }
     });
 
-    app.post(ADMIT_PATH, {
+    admissionApp.post(ADMIT_PATH, {
         preHandler: app.authenticate,
         schema: {
             body: AutomationConversationActionHttpRequestSchemasV1[
@@ -160,6 +162,7 @@ export function registerAutomationConversationRoutes(
             response: {
                 200: AutomationConversationAdmitResultV1Schema,
                 401: z.null(),
+                409: z.object({ error: z.literal("feature_disabled") }),
             },
         },
     }, async (request, reply) => {
@@ -210,6 +213,9 @@ export function registerAutomationConversationRoutes(
                     ...webhookEvidence,
                 }));
         } catch (error) {
+            if (error instanceof AutomationRunAdmissionFeatureDisabledError) {
+                return reply.code(409).send({ error: error.code });
+            }
             if (
                 error instanceof PluginInstallationPublisherProofError
                 || error instanceof AutomationConversationAdmissionCallerError

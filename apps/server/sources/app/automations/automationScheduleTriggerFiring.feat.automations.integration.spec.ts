@@ -426,7 +426,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             assignments: { create: { machineId: guest.id, admittedMachineInstallationId: guest.installationId,
                 admittedMachineRole: 'manage' } } } });
         const claim = () => claimAutomationRun({ accountId: account.id, machineId: guest.id,
-            leaseDurationMs: 30_000, scope: 'execution', recipeFeaturePolicy: { workflowsEnabled: true } });
+            leaseDurationMs: 30_000, scope: 'execution' });
         // A genuinely unplaced first start remains private to its controller.
         await expect(claim()).resolves.toMatchObject({ run: null });
         await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))

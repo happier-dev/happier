@@ -24,6 +24,7 @@ export function createSignedPluginInstallationPublisherHeader(params: Readonly<{
     machineId: string;
     installationId: string;
     path: string;
+    method?: "GET" | "POST";
     body?: unknown;
     issuedAt?: number;
     nonce?: string;
@@ -35,7 +36,7 @@ export function createSignedPluginInstallationPublisherHeader(params: Readonly<{
         installationId: params.installationId,
         issuedAt: params.issuedAt ?? Date.now(),
         nonce: params.nonce ?? "nonce-1",
-        method: "POST" as const,
+        method: params.method ?? "POST",
         path: params.path,
         bodySha256Base64Url: createHash("sha256")
             .update(stringifyPluginInstallationManifestCanonicalJsonV1(params.body ?? null))

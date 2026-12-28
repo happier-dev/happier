@@ -36,7 +36,7 @@ import { readAccountScopedWritesRejectionInTx, type AccountScopedWrite, type Acc
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
-import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { projectActivatedScheduledSocialDraftInTx, readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
@@ -55,10 +55,6 @@ import {
     readRetainedAutomationRunExecutionInputForWorkflowAdmission,
     validateAutomationStoredContentEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
-import {
-    resolveAutomationRecipeFeaturePolicy,
-    type AutomationRecipeFeaturePolicy,
-} from "./automationRecipeFeaturePolicy";
 
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import {
@@ -90,6 +86,15 @@ import {
 } from "./automationChangePublisher";
 
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedDataViewAdmissionRefusal } from './automationValidation';
+
+export class AutomationRunAdmissionFeatureDisabledError extends Error {
+    readonly code = "feature_disabled";
+
+    constructor() {
+        super("feature_disabled");
+        this.name = "AutomationRunAdmissionFeatureDisabledError";
+    }
+}
 
 export type AutomationRunAdmissionIneligibleReason =
     | AutomationMachinePoolRefusalCode
@@ -496,10 +501,9 @@ export function freezeAutomationRunInput(params: Readonly<{
     cause: AutomationRunCause;
     assignmentMachineIds: readonly string[];
     triggerEvidenceEnvelope: string | null | undefined;
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     parsedTemplate?: ParsedAutomationTemplate;
 }>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null }>
-    | Readonly<{ kind: "ineligible"; reason: "definitionInvalid" | "featureDisabled" }> {
+    | Readonly<{ kind: "ineligible"; reason: "definitionInvalid" }> {
     const automation = params.definition;
     const cause = params.cause;
     const triggerEvidence = parseTriggerEvidenceEnvelope(params.triggerEvidenceEnvelope);
@@ -533,7 +537,6 @@ export function freezeAutomationRunInput(params: Readonly<{
             return parsed.kind === "available" ? parsed.recipe : null;
         })();
     if (workflowRecipe !== null) {
-        if (!params.recipeFeaturePolicy.workflowsEnabled) return { kind: "ineligible", reason: "featureDisabled" };
         if (
             workflowRecipe.templateVersion !== automation.templateVersion
             || workflowRecipe.triggerEvidence !== null
@@ -576,7 +579,6 @@ export async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonl
     candidate: CauseRow & Readonly<{ automationId: string | null }>;
     accountMode: "plain" | "e2ee";
     assignmentMachineIds: readonly string[];
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
 }>) {
     const candidate = params.candidate;
     if (!isAutomationCauseRow(candidate)) return null;
@@ -592,7 +594,6 @@ export async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonl
         cause,
         assignmentMachineIds: params.assignmentMachineIds,
         triggerEvidenceEnvelope: null,
-        recipeFeaturePolicy: params.recipeFeaturePolicy,
     });
     if (frozen.kind !== "available") return null;
     if (frozen.workflowDefinitionEnvelope !== null) {
@@ -615,7 +616,6 @@ function prepareAutomationRunAdmission(params: Readonly<{
     automationsById: ReadonlyMap<string, AutomationAdmissionDefinition>;
     triggersById: ReadonlyMap<string, AutomationAdmissionTrigger>;
     oneTimeWakeBindings: ManagedWakeBindings;
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     scopedConversationMatches: boolean;
     invocationPlacement: boolean;
     runTargetAdmission: WorkflowMachineAdmission | undefined;
@@ -812,7 +812,6 @@ function prepareAutomationRunAdmission(params: Readonly<{
         cause,
         assignmentMachineIds: admissionAutomation.assignments.map((assignment) => assignment.machineId),
         triggerEvidenceEnvelope: params.request.executionTriggerEvidenceEnvelope ?? params.request.triggerEvidenceEnvelope,
-        recipeFeaturePolicy: params.recipeFeaturePolicy,
         parsedTemplate: params.parsedTemplate,
     });
     if (frozen.kind === "ineligible") return frozen;
@@ -1370,9 +1369,14 @@ export async function admitAutomationRunsTx(params: Readonly<{
     });
     if (eligibleAdmissions.length === 0) return results;
 
-    const automationIds = [...new Set(eligibleAdmissions.map(({ request }) => request.automationId))];
     const homeEffectiveEnv = await readHomeEffectiveEnv({ tx: params.tx });
-    const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ env: homeEffectiveEnv });
+    if (!await isServerFeatureEnabledForHome("workflows", { env: homeEffectiveEnv })) {
+        for (const { position } of eligibleAdmissions) {
+            results[position] = { kind: "ineligible", reason: "featureDisabled" };
+        }
+        return results;
+    }
+    const automationIds = [...new Set(eligibleAdmissions.map(({ request }) => request.automationId))];
     const automations = await collectTxChunks(
         automationPortableQueryChunks({
             values: automationIds,
@@ -1597,7 +1601,6 @@ export async function admitAutomationRunsTx(params: Readonly<{
             automationsById,
             triggersById,
             oneTimeWakeBindings,
-            recipeFeaturePolicy,
             scopedConversationMatches: scopedConversationMatches[index] === true,
             invocationPlacement,
             runTargetAdmission: request.runTargetMachineId === undefined ? undefined : machineAdmissions.get(request.runTargetMachineId),

@@ -174,7 +174,6 @@ describe("W12-L: listDaemonAssignments perf cost contracts", () => {
         const rows = await listDaemonAssignments({
             accountId: "account-1",
             machineId: "machine-1",
-            recipeFeaturePolicy: { workflowsEnabled: true },
         });
 
         // 1. Zero nested runs select on automationAssignment.findMany

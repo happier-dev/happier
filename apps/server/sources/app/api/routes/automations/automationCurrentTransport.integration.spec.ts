@@ -117,12 +117,25 @@ describe("Automation current transport and retained 0.2 data", () => {
                     }),
                 },
             };
+            vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+            try {
+                const refused = await app.inject(request);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: "feature_disabled" });
+            } finally {
+                vi.unstubAllEnvs();
+            }
             const first = await app.inject(request);
             expect(first.statusCode, first.body).toBe(200);
             const admitted = AutomationV3RunMutationResponseSchema.parse(first.json());
-            const replay = await app.inject(request);
-            expect(replay.statusCode, replay.body).toBe(200);
-            expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(admitted.run.id);
+            vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+            try {
+                const replay = await app.inject(request);
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(admitted.run.id);
+            } finally {
+                vi.unstubAllEnvs();
+            }
             expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
             // A signed Action may come from an Agent or a token, so it never counts as the person's press.
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } })).toMatchObject({ causeKind: "manual", causeInvokedByOwner: null });
@@ -158,7 +171,7 @@ describe("Automation current transport and retained 0.2 data", () => {
                 method: "POST", url: `/v3/automations/${automation.id}/run-now`,
                 headers: { authorization: `Bearer ${bearer}`, "idempotency-key": randomUUID(), ...headers },
             });
-            const claim = async () => {
+            const claim = async (keepClaimActive = false) => {
                 const path = "/v3/automations/runs/claim";
                 const payload = { machineId, scope: "workflow", leaseDurationMs: 30_000 };
                 const answer = await server.inject({ method: "POST", url: path, payload, headers: { authorization: `Bearer ${command}`,
@@ -167,7 +180,9 @@ describe("Automation current transport and retained 0.2 data", () => {
                 expect(answer.statusCode, answer.body).toBe(200);
                 const { run } = AutomationV3WorkerClaimResponseSchema.parse(answer.json());
                 if (!run || !("cause" in run)) throw new Error("No Run was claimed");
-                await db.automationRun.update({ where: { id: run.id }, data: { state: "cancelled", finishedAt: new Date() } });
+                if (!keepClaimActive) {
+                    await db.automationRun.update({ where: { id: run.id }, data: { state: "cancelled", finishedAt: new Date() } });
+                }
                 return run;
             };
             const automatic = { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" };
@@ -204,6 +219,51 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect((await press(other)).statusCode).toBe(404);
             expect((await press(token.token)).statusCode).toBe(403);
             expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(before);
+
+            const open = AutomationV3RunMutationResponseSchema.parse((await press(app)).json()).run;
+            expect((await claim(true)).id).toBe(open.id);
+            const queued = AutomationV3RunMutationResponseSchema.parse((await press(app)).json()).run;
+            const active = await db.automationRun.findUniqueOrThrow({
+                where: { id: open.id }, select: { state: true, leaseExpiresAt: true },
+            });
+            expect(active).toEqual({ state: "claimed", leaseExpiresAt: expect.any(Date) });
+            const detailPath = `/v3/automations/${automation.id}/runs/${open.id}`;
+            const stopPath = `/v3/automations/runs/${open.id}/cancel`;
+            const readOrStop = (bearer: string, method: "GET" | "POST", url: string) =>
+                server.inject({ method, url, headers: { authorization: `Bearer ${bearer}` } });
+            vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+            try {
+                const refused = await press(app);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: "feature_disabled" });
+                const assignmentsPath = "/v3/automations/worker/assignments";
+                const query = { machineId, automationId: automation.id };
+                const inventory = await server.inject({ method: "GET", url: assignmentsPath, query,
+                    headers: { authorization: `Bearer ${command}`,
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                            machineId, installationId, keyPair, path: assignmentsPath, method: "GET", nonce: randomUUID(),
+                        }) } });
+                expect(inventory.statusCode, inventory.body).toBe(200);
+                expect(inventory.json()).toMatchObject({ assignments: [
+                    { automationId: automation.id, machineId, nextClaimAt: expect.any(Number) },
+                ] });
+                expect(await claim()).toMatchObject({ id: queued.id, attempt: 1 });
+                await db.automationRun.update({ where: { id: open.id }, data: { leaseExpiresAt: new Date(0) } });
+                expect(await claim(true)).toMatchObject({ id: open.id, attempt: 2 });
+                const outsideDetail = await readOrStop(other, "GET", detailPath);
+                expect(outsideDetail.statusCode).toBe(404);
+                expect(outsideDetail.json()).toEqual({ error: "automation_run_not_found" });
+                const outsideStop = await readOrStop(other, "POST", stopPath);
+                expect(outsideStop.statusCode).toBe(404);
+                expect(outsideStop.json()).toEqual({ error: "automation_run_not_found" });
+                expect((await readOrStop(app, "GET", detailPath)).statusCode).toBe(200);
+                const stopped = await readOrStop(app, "POST", stopPath);
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect(stopped.json()).toMatchObject({ run: { id: open.id, state: "cancelled" } });
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(before + 2);
+            } finally {
+                vi.unstubAllEnvs();
+            }
         }, { authentication: "real" });
     });
 
@@ -460,6 +520,17 @@ describe("Automation current transport and retained 0.2 data", () => {
                 return page.sets[0]!;
             };
             expect(await readSet()).not.toHaveProperty("scheduleHolds");
+            vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+            try {
+                const refused = await inTx(tx => admitDueAutomationScheduleTriggerTx({
+                    tx, triggerId: trigger.id, expectedRevision: trigger.revision,
+                    expectedNextRunAt: trigger.nextRunAt!, now: trigger.nextRunAt!,
+                }));
+                expect(refused).toEqual({ kind: "ineligible", reason: "featureDisabled" });
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+            } finally {
+                vi.unstubAllEnvs();
+            }
             const runId = await admit(trigger);
             const privateRunId = await admit(privateTrigger);
             await admit(concurrentTrigger);

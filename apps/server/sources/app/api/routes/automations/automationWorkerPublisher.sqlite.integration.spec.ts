@@ -459,7 +459,6 @@ describe("Automation worker publisher & claim discovery cost contracts (sqlite)"
                 machineId,
                 leaseDurationMs: 30_000,
                 scope: "session_scoped",
-                recipeFeaturePolicy: { workflowsEnabled: true },
             });
         } finally {
             stop();

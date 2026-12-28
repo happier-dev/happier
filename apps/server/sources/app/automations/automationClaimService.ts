@@ -66,10 +66,6 @@ import type {
     AutomationTriggerKind,
 } from "./automationTypes";
 import {
-    resolveAutomationRecipeFeaturePolicy,
-    type AutomationRecipeFeaturePolicy,
-} from "./automationRecipeFeaturePolicy";
-import {
     isWorkerLeaseExpired,
     resolveWorkerLeaseExpiresAt,
     workerLeaseActiveWhere,
@@ -424,16 +420,13 @@ export function isRunClaimableState(params: {
 
 /**
  * Retained direct Runs have no Automation assignment row. Expose only their
- * lease/due wake facts through catch-up; the fresh claim still admits recipe,
- * Account and current Machine authority before changing custody.
+ * lease/due wake facts through catch-up; claim still checks the admitted recipe and current Machine
+ * authority before changing custody.
  */
 export async function listDirectRunClaimDeadlines(params: Readonly<{
     accountId: string;
     machineId: string;
-    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
 }>): Promise<NonNullable<AutomationV3WorkerAssignmentsResponse['directRunClaimDeadlines']>> {
-    const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
-    if (!recipeFeaturePolicy.workflowsEnabled) return [];
     const runs = await db.automationRun.findMany({
         where: {
             accountId: params.accountId,
@@ -535,7 +528,6 @@ type FindClaimCandidatesParams = Readonly<{
     skip?: number;
     take?: number;
     expectedTriggerKind?: AutomationTriggerKind;
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     restrictedRunId?: string;
     scope?: "session_scoped" | "workflow" | "execution";
     admittedMachineInstallationId?: string | null;
@@ -550,7 +542,6 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
     const eligibility = params.runIds !== undefined
         ? buildAutomationRunClaimEligibilityBaseWhere(params)
         : await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
-    if (eligibility === null) return [];
     const where: Prisma.AutomationRunWhereInput = {
         ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
@@ -900,7 +891,6 @@ export async function claimAutomationRun(params: {
         installationId: string;
         encryptionMode: string | null;
     }>;
-    recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
     scope?: "session_scoped" | "workflow" | "execution";
     /** Project the initial attempt-1 Workflow snapshot inside the same claim transaction. */
     includeInitialWorkflowSnapshot?: boolean;
@@ -921,7 +911,6 @@ export async function claimAutomationRun(params: {
         || params.machineId !== restrictedGrant.machineId || params.claimRequest?.machineInstallationId !== restrictedGrant.installationId)) {
         return { run: null, accountCurrentness: null };
     }
-    const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
     const execute = async (): Promise<AutomationClaimResult> => await inTx(async (tx) => {
         let machineCustodianAccountId: string | null = null;
         let machineInstallationId: string | null = null;
@@ -968,7 +957,6 @@ export async function claimAutomationRun(params: {
             accountId: params.accountId,
             machineId: params.machineId,
             expectedTriggerKind: params.expectedTriggerKind,
-            recipeFeaturePolicy,
             scope: params.scope,
             admittedMachineInstallationId: machineInstallationId,
             allowUnboundMachineAssignment: !exactRunId && machineCustodianAccountId === params.accountId,
@@ -1261,7 +1249,7 @@ export async function claimAutomationRun(params: {
             let firstFreeze: Awaited<ReturnType<typeof prepareUnstartedPredecessorInputTx>> = null;
             if ((params.scope === "workflow" || params.scope === "execution") && candidate.workflowCustodyState === null && candidate.executionInputEnvelope === null) {
                 firstFreeze = await prepareUnstartedPredecessorInputTx(tx, {
-                    accountId: params.accountId, candidate, accountMode: preclaimCurrentness.mode, recipeFeaturePolicy,
+                    accountId: params.accountId, candidate, accountMode: preclaimCurrentness.mode,
                     assignmentMachineIds: candidate.assignments.map(assignment => assignment.machineId),
                 });
                 if (!firstFreeze) continue;

@@ -1359,7 +1359,7 @@ describe("automationCrudService (integration)", () => {
         await expect(runAutomationNow({
             accountId: account.id,
             automationId: workflow.id,
-        })).rejects.toThrow(/featureDisabled/);
+        })).rejects.toMatchObject({ code: "feature_disabled" });
         await expect(db.automationRun.count({ where: { automationId: workflow.id } })).resolves.toBe(0);
     });
 

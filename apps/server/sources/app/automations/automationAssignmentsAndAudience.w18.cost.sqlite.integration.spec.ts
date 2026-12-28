@@ -327,7 +327,6 @@ describe("Wave-18 automation assignments & publication audience SQL cost and par
         const small = await measureSqliteRequests(() => listDaemonAssignments({
             accountId: account.id,
             machineId,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(small.result).toHaveLength(2);
         for (const row of small.result) {
@@ -347,7 +346,6 @@ describe("Wave-18 automation assignments & publication audience SQL cost and par
         const large = await measureSqliteRequests(() => listDaemonAssignments({
             accountId: account.id,
             machineId,
-            recipeFeaturePolicy: { workflowsEnabled: true },
         }));
         expect(large.result).toHaveLength(10);
         for (const row of large.result) {

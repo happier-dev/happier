@@ -56,6 +56,7 @@ import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@
 import type { WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
 import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, hasOwnBrokerComputerInTx, settleHeldRunStartInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
+import { isServerFeatureEnabledForHome, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { withdrawWorkflowRunTasksInTx } from '@/app/session/pending/pendingMessageService';
@@ -121,7 +122,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
+    constructor(readonly code: "invalid_input" | "feature_disabled" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";
@@ -653,7 +654,7 @@ async function resolveEditableWorkflowRunAccessTx(tx: Tx, input: Readonly<{ acto
     return access;
 }
 
-export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput): Promise<{ kind: "created" | "existing"; run: WorkflowRunSummaryV1 }> {
+export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, homeEnv?: HomeConfigSource["env"]): Promise<{ kind: "created" | "existing"; run: WorkflowRunSummaryV1 }> {
         if (params.managedCreation !== undefined && !SessionManagedCreationV1Schema.safeParse(params.managedCreation).success) {
             throw new WorkflowRunServiceError('invalid_input');
         }
@@ -703,6 +704,9 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             assertWorkflowStoredEnvelopeOuterForMode({ raw: existing.workflowAcceptedSnapshotEnvelope!, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: params.runId } });
             await assertWorkflowRunAdmissionKeysUnchangedTx(tx, params.accountId, params.runId, mode, params.recipientKeyEnvelopes ?? []);
             return { kind: "existing", run: await projectRunInTx(tx, existing as WorkflowRunProjectionRow, params.accountId) };
+        }
+        if (!await isServerFeatureEnabledForHome("workflows", { tx, env: homeEnv })) {
+            throw new WorkflowRunServiceError("feature_disabled");
         }
         const mode = await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness);
         const managedBirth = params.managedCreation ? await validateManagedCreationBirthInTx(tx, {
@@ -913,16 +917,16 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
     }
 }
 
-export async function admitWorkflowRun(params: AdmitWorkflowRunInput): Promise<{ kind: "created" | "existing"; run: WorkflowRunSummaryV1 }> {
+export async function admitWorkflowRun(params: AdmitWorkflowRunInput, homeEnv?: HomeConfigSource["env"]): Promise<{ kind: "created" | "existing"; run: WorkflowRunSummaryV1 }> {
     try {
-        return await inTx(async (tx) => await admitWorkflowRunTx(tx, params), {
+        return await inTx(async (tx) => await admitWorkflowRunTx(tx, params, homeEnv), {
             // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
             isolationLevel: "ReadCommitted",
             transactionClass: "workflow-admit-run",
         });
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) throw error;
-        return await inTx(async (tx) => await admitWorkflowRunTx(tx, params), {
+        return await inTx(async (tx) => await admitWorkflowRunTx(tx, params, homeEnv), {
             // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
             isolationLevel: "ReadCommitted",
             transactionClass: "workflow-admit-run-rejoin",

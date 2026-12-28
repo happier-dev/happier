@@ -72,7 +72,7 @@ export function growthPlacementRoutes(app: Fastify): void {
             return reply.code(202).send({ ok: true, automationId: run.automationId, runId: run.id });
         } catch (error) {
             if (error instanceof AutomationRunTargetUnavailableError) {
-                return reply.code(409).send({ ok: false, error: error.code === 'seo_crawl_definition_changed'
+                return reply.code(409).send({ ok: false, error: error.code === 'seo_crawl_definition_changed' || error.code === 'feature_disabled'
                     ? error.code : 'placement_conflict' });
             }
             if (error instanceof AutomationDisabledError) {

@@ -325,7 +325,7 @@ describe("automationClaimService (integration)", () => {
         const urgentFirst = await admit(urgent, new Date(recent.getTime() - 1_000));
         const urgentSecond = await admit(urgent, recent);
         const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: "workflow" });
         await expect(claim()).resolves.toMatchObject({ run: { id: urgentFirst } });
         const normalClaims = await Promise.all([claim(), claim()]);
         expect(normalClaims.map(result => result.run?.id)).toEqual(expect.arrayContaining([normalFirst, normalSecond]));
@@ -358,7 +358,7 @@ describe("automationClaimService (integration)", () => {
             return result.run.id;
         };
         const claim = (machineId: string) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: "workflow" });
         const active = await admit();
         await expect(claim(firstMachine)).resolves.toMatchObject({ run: { id: active } });
         await db.automationAssignment.update({ where: { automationId_machineId: { automationId: rule.id, machineId: firstMachine } },
@@ -485,7 +485,7 @@ describe("automationClaimService (integration)", () => {
             }) }));
         expect((await admit()).kind).toBe('admitted');
         const first = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: 'workflow' });
         if (!first.run?.leaseExpiresAt) throw new Error('Expected real Workflow claim');
         const pending = await admit();
         if (pending.kind !== 'admitted') throw new Error('Expected scoped pending occurrence');
@@ -494,13 +494,13 @@ describe("automationClaimService (integration)", () => {
         await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'pause_requested' } });
         expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toEqual(first.run.leaseExpiresAt);
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
+            scope: 'workflow' }))
             .resolves.toMatchObject({ run: null });
         await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'claimed' } });
         await expect(cancelAutomationRun({ accountId, runId: first.run.id })).resolves.toMatchObject({ state: 'cancelled' });
         expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toEqual(now);
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
+            scope: 'workflow' }))
             .resolves.toMatchObject({ run: { id: pending.run.id } });
     });
 
@@ -530,8 +530,7 @@ describe("automationClaimService (integration)", () => {
                         policy: { kind: "everyMatch" } },
                 })),
             } });
-            const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-                recipeFeaturePolicy: { workflowsEnabled: true } });
+            const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 });
             expect(toAutomationV3WorkerClaimResponse(result).run).toMatchObject({ id: run.id, causeWorkDepth: workDepth });
             await db.automationRun.update({ where: { id: run.id }, data: { state: "succeeded" } });
         }
@@ -541,8 +540,7 @@ describe("automationClaimService (integration)", () => {
             executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
             assignments: frozenRunAssignments([machineId]), ...scheduleRunCause(automation.triggerId),
         } });
-        const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true } });
+        const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 });
         expect(toAutomationV3WorkerClaimResponse(result).run).toMatchObject({ id: scheduled.id, causeWorkDepth: 0 });
         await db.automationRun.update({ where: { id: scheduled.id }, data: { state: "succeeded" } });
         const missingSource = await db.automationRun.create({ data: {
@@ -560,8 +558,7 @@ describe("automationClaimService (integration)", () => {
                     sourceTurnId: randomUUID(), policy: { kind: "everyMatch" } },
             })),
         } });
-        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toMatchObject({ run: null });
+        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 })).resolves.toMatchObject({ run: null });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: missingSource.id },
             select: { state: true, attempt: true, errorCode: true, startedAt: true, producedSessionId: true } }))
             .toEqual({ state: "failed", attempt: 1, errorCode: "source_unavailable", startedAt: null, producedSessionId: null });
@@ -610,7 +607,7 @@ describe("automationClaimService (integration)", () => {
         const readableRun = await due(readable, Date.now() - 1_000);
 
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toMatchObject({ run: { id: readableRun.id } });
+            scope: 'workflow' })).resolves.toMatchObject({ run: { id: readableRun.id } });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: lockedRun.id },
             select: { state: true, errorCode: true, attempt: true, startedAt: true, finishedAt: true, executionInputEnvelope: true } }))
             .toEqual({ state: 'failed', errorCode: 'automation_rearm_required', attempt: 0, startedAt: null,
@@ -664,7 +661,7 @@ describe("automationClaimService (integration)", () => {
         } });
         const claim = async (claimant = machineId) => AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(
             await claimAutomationRun({ accountId, machineId: claimant, leaseDurationMs: 30_000,
-                scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }),
+                scope: 'workflow' }),
         ));
         expect((await claim(otherMachineId)).run).toBeNull();
         const first = await claim();
@@ -719,7 +716,7 @@ describe("automationClaimService (integration)", () => {
         const claim = async (claimant: string) => {
             const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: claimant }, select: { installationId: true } });
             return AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(await claimAutomationRun({
-                accountId, machineId: claimant, leaseDurationMs: 30_000, scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true },
+                accountId, machineId: claimant, leaseDurationMs: 30_000, scope: 'workflow',
                 claimRequest: { machineInstallationId: installationId!, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) },
             })));
         };
@@ -731,7 +728,7 @@ describe("automationClaimService (integration)", () => {
             actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId, role: 'manage', encryptionMode: 'e2ee' } });
     });
 
-    it("claims a workflow occurrence from its opaque definition envelope only for a current worker", async () => {
+    it("claims an admitted opaque definition from a current worker even with Workflows off", async () => {
         const machineId = "machine-workflow-definition-claim";
         const { accountId } = await createAccountWithMachine(machineId, "plain");
         const automation = await createAutomationWithAssignments({
@@ -770,54 +767,14 @@ describe("automationClaimService (integration)", () => {
             },
             select: { id: true },
         });
-        const oneShot = await db.automationRun.create({
-            data: {
-                automationId: automation.id,
-                ...scheduleRunCause(automation.triggerId),
-                accountId, linkedAccountId: accountId,
-                state: "queued",
-                scheduledAt: new Date(Date.now() - 500),
-                dueAt: new Date(Date.now() - 500),
-                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
-                assignments: frozenRunAssignments([machineId]),
-            },
-            select: { id: true },
-        });
-
-        await expect(claimAutomationRun({
-            accountId,
-            machineId,
-            leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: false },
-        })).resolves.toMatchObject({ run: { id: oneShot.id, recipeKind: "legacy" } });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: run.id },
-            select: { state: true, claimedAt: true },
-        })).resolves.toEqual({ state: "queued", claimedAt: null });
-
-        await expect(claimAutomationRun({
-            accountId,
-            machineId,
-            leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true },
-        })).resolves.toMatchObject({
-            run: {
-                id: run.id,
-                recipeKind: "workflow-v2",
-                executionInputEnvelope: definitionEnvelope,
-            },
-        });
-
-        await db.automationRun.update({
-            where: { id: run.id },
-            data: { state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null },
-        });
-        await expect(claimAutomationRun({
-            accountId,
-            machineId,
-            leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: false },
-        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+        try {
+            await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 })).resolves.toMatchObject({
+                run: { id: run.id, recipeKind: "workflow-v2", executionInputEnvelope: definitionEnvelope },
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("uses the queued Workflow trigger definition after an edit and on receipt replay after retirement", async () => {
@@ -871,7 +828,6 @@ describe("automationClaimService (integration)", () => {
         } });
         const request = {
             accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow' as const,
-            recipeFeaturePolicy: { workflowsEnabled: true },
             claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) },
         };
         expect.soft(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
@@ -902,8 +858,7 @@ describe("automationClaimService (integration)", () => {
             workflowCustodyState: "pending", assignments: frozenRunAssignments([machineId]),
         } });
         const claimRequest = { machineInstallationId, nonce: "workflow-reclaim-nonce", expiresAt: new Date(Date.now() + 300_000) };
-        const claim = (workflowsEnabled = true) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled }, claimRequest });
+        const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, claimRequest });
         expect(toAutomationV3WorkerClaimResponse(await claim())).toMatchObject({ run: {
             id: run.id, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
         } });
@@ -912,20 +867,21 @@ describe("automationClaimService (integration)", () => {
         // Receipt replay reads the canonical sidecar, not a private receipt copy.
         const currentEnvelope = await sealAutomationClaimSnapshotFixture({ accountId, machineId, runId, text: "Current admitted snapshot" });
         await db.automationRun.update({ where: { id: run.id }, data: { workflowAcceptedSnapshotEnvelope: currentEnvelope } });
-        expect(toAutomationV3WorkerClaimResponse(await claim(false))).toMatchObject({ run: {
-            id: run.id, attempt: 1, workflowAcceptedSnapshotEnvelope: currentEnvelope,
-        } });
-        await db.automationRun.update({ where: { id: run.id }, data: {
-            state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null,
-        } });
-        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
-            leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: false },
-            claimRequest: { ...claimRequest, nonce: "workflow-disabled-new-claim" },
-        }))).toMatchObject({ run: null, accountCurrentness: null });
-        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
-            leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: true },
-            claimRequest: { ...claimRequest, nonce: "workflow-reclaim-nonce-2" },
-        }))).toMatchObject({ run: { id: run.id, attempt: 2, workflowAcceptedSnapshotEnvelope: currentEnvelope } });
+        vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+        try {
+            expect(toAutomationV3WorkerClaimResponse(await claim())).toMatchObject({ run: {
+                id: run.id, attempt: 1, workflowAcceptedSnapshotEnvelope: currentEnvelope,
+            } });
+            await db.automationRun.update({ where: { id: run.id }, data: {
+                state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null,
+            } });
+            expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
+                leaseDurationMs: 30_000,
+                claimRequest: { ...claimRequest, nonce: "workflow-reclaim-nonce-2" },
+            }))).toMatchObject({ run: { id: run.id, attempt: 2, workflowAcceptedSnapshotEnvelope: currentEnvelope } });
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it.each([
@@ -973,7 +929,6 @@ describe("automationClaimService (integration)", () => {
         } });
         const claim = async (nonce = randomUUID()) => AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(
             await claimAutomationRun({ accountId, machineId, scope: "workflow", leaseDurationMs: 30_000,
-                recipeFeaturePolicy: { workflowsEnabled: true },
                 claimRequest: { machineInstallationId, nonce, expiresAt: new Date(Date.now() + 300_000) } }),
         ));
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -1053,7 +1008,6 @@ describe("automationClaimService (integration)", () => {
             machineId,
             scope,
             leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true },
             claimRequest,
         });
         const claimed = toAutomationV3WorkerClaimResponse(await claim());
@@ -1080,7 +1034,7 @@ describe("automationClaimService (integration)", () => {
         // the lease boundary even without an Automation assignment row.
         const reclaim = async () => toAutomationV3WorkerClaimResponse(await claimAutomationRun({
             accountId, machineId, scope, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true }, claimRequest: { ...claimRequest, nonce: randomUUID() },
+            claimRequest: { ...claimRequest, nonce: randomUUID() },
         }));
         const leaseExpiresAt = initialLease.leaseExpiresAt!;
         vi.useFakeTimers({ toFake: ["Date"] });

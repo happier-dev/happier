@@ -22,6 +22,7 @@ import { WorkflowRunOnCompleteV1Schema } from '@happier-dev/protocol/workflows/w
 import { WorkflowDiscussionRoundProgressV1Schema } from '@happier-dev/protocol/workflows';
 import { DiscussionRoundOutcomeV1Schema } from '@happier-dev/protocol/discussions/models';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 
 import {
     admitWorkflowRun,
@@ -298,7 +299,7 @@ export function registerWorkflowRunStorageRoutes(
                     const requesterConfirmation = root && workflowRequesterConfirmation ? { ...root, workflowRequesterConfirmation } : undefined;
                     const continuation = root?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? root.managedContinuation : undefined;
                     const heldCreation = continuation && !continuation.controller ? continuation : undefined;
-                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, heldCreation, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
+                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, heldCreation, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) }, await readRequestHomeEnv(request));
                 }
                 case "invocations.record_admission":
                     return await recordWorkflowTriggerAdmission({ ...body, accountId: request.userId,
@@ -440,7 +441,7 @@ export function registerWorkflowRunStorageRoutes(
                 return reply.code(503).send({ error: readDatabaseErrorCode(error) ?? "storage_unavailable" });
             }
             if (!(error instanceof WorkflowRunServiceError)) throw error;
-            const status = error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : (error.code === "currentness_conflict" || error.code === "approval_stale" || error.code === "workflow_requester_confirmation_required") ? 409 : 422;
+            const status = error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : (error.code === "currentness_conflict" || error.code === "approval_stale" || error.code === "workflow_requester_confirmation_required" || error.code === "feature_disabled") ? 409 : 422;
             return reply.code(status).send({ error: error.code,
                 ...(error.code === 'recipient_key_unavailable' ? { nextStep: WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } : {}),
                 ...(error.preExecutionFailure === undefined ? {} : { preExecutionFailure: error.preExecutionFailure }) });

@@ -2216,7 +2216,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 verifiedMachine: { accountId: account.accountId, kind: controller.kind, installationId: controllerInstallationId,
                     encryptionMode: 'e2ee' },
                 claimRequest: { machineInstallationId: controllerInstallationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
-                recipeFeaturePolicy: { workflowsEnabled: true },
             });
             const startWithConsent = await queueColdStart();
             await expect(startWithConsent()).resolves.toMatchObject({ kind: cloudMachineDefaultAccess });
@@ -2447,7 +2446,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     accountId: account.accountId, machineId: guest.id, leaseDurationMs: 30_000,
                     verifiedMachine: { accountId: account.accountId, kind: guest.kind, installationId: guestInstallationId,
                         encryptionMode: 'e2ee' },
-                    scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true },
+                    scope: 'workflow',
                     claimRequest: { machineInstallationId: guestInstallationId, nonce: requestNonce,
                         expiresAt: new Date(Date.now() + 60_000) }, restrictedRunGrant,
                 });
@@ -3420,7 +3419,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await seeded.readRun(interruptedId)).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
             await look();
             const readClaimable = async () => (await db.automationRun.findMany({ where: (await readAutomationRunClaimEligibilityWhereInTx(db, { accountId,
-                machineId: seeded.machineId, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }))!, select: { id: true } })).map(run => run.id);
+                machineId: seeded.machineId, now: new Date() }))!, select: { id: true } })).map(run => run.id);
             for (const state of ['running', 'waiting_for_review'] as const) {
                 await db.automationRun.update({ where: { id: nextId }, data: { state } });
                 expect(await readClaimable()).toEqual([]);

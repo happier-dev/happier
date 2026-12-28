@@ -95,7 +95,7 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
             occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: now.getTime(),
             evidence: { scheduledFor: evidence.scheduledFor } });
         const frozen = freezeAutomationRunInput({ definition: { ...automation, templateCiphertext: admitted.serialized }, cause,
-            assignmentMachineIds: [receiver.id], triggerEvidenceEnvelope: null, recipeFeaturePolicy: { workflowsEnabled: true },
+            assignmentMachineIds: [receiver.id], triggerEvidenceEnvelope: null,
         });
         if (frozen.kind !== 'available') throw new Error('Workflow was not frozen');
         const runId = randomUUID();

@@ -60,6 +60,7 @@ import {
     matchesAutomationRunOccurrenceEvidenceEquality,
     type AutomationRunAdmissionIneligibleReason,
     type AutomationRunAdmissionResult,
+    AutomationRunAdmissionFeatureDisabledError,
 } from "./automationRunAdmissionService";
 import { appendAutomationTriggerDispositionsInTx, type AutomationTriggerDispositionWrite } from './automationTriggerDispositionStore';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
@@ -373,7 +374,7 @@ function awaitsFreeRunPlace(reason: AutomationRunAdmissionIneligibleReason): boo
 function ineligibleAdmissionResult(
     reason: AutomationRunAdmissionIneligibleReason,
 ): AutomationEventAdmitItemResultV1 {
-    if (awaitsFreeRunPlace(reason)) return blocked("temporarilyUnavailable");
+    if (reason === "featureDisabled" || awaitsFreeRunPlace(reason)) return blocked("temporarilyUnavailable");
     if (reason === "triggerRevisionMismatch" || reason === "account_scoped_write_policy_changed") return refresh("definitionStale");
     if (reason === "triggerKindMismatch") return refresh("observationTargetChanged");
     if (reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
@@ -385,6 +386,11 @@ function ineligibleAdmissionResult(
     // checkpoint-safe. Assignment liveness is handled above as retryable: a
     // repaired definition must still be able to admit this exact occurrence.
     return skipped("definitionRetired");
+}
+
+function ineligibleHttpAdmissionResult(reason: AutomationRunAdmissionIneligibleReason): AutomationEventAdmitItemResultV1 {
+    if (reason === "featureDisabled") throw new AutomationRunAdmissionFeatureDisabledError();
+    return ineligibleAdmissionResult(reason);
 }
 
 /**
@@ -1069,7 +1075,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 assignGroupResult(
                     results,
                     candidate.group,
-                    ineligibleAdmissionResult(admitted.reason),
+                    ineligibleHttpAdmissionResult(admitted.reason),
                 );
                 continue;
             }
@@ -1977,7 +1983,7 @@ export async function admitAutomationEventV1(
                 assignGroupResult(
                     results,
                     group,
-                    ineligibleAdmissionResult(admitted.reason),
+                    ineligibleHttpAdmissionResult(admitted.reason),
                 );
                 continue;
             }

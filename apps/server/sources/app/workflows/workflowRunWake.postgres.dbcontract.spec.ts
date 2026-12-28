@@ -108,8 +108,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Direct Workflow
             expect(user.updates).toEqual([]);
             await expect(admitWorkflowRun(request)).resolves.toMatchObject({ kind: "existing" });
             expect(target.updates).toHaveLength(1);
-            const claim = { accountId: account.id, leaseDurationMs: 30_000, scope: "workflow" as const,
-                recipeFeaturePolicy: { workflowsEnabled: true } };
+            const claim = { accountId: account.id, leaseDurationMs: 30_000, scope: "workflow" as const };
             await expect(claimAutomationRun({ ...claim, machineId: machines[1].id })).resolves.toMatchObject({ run: null });
             await expect(claimAutomationRun({ ...claim, machineId: machines[0].id })).resolves.toMatchObject({
                 run: { id: request.runId, automationId: null, claimedByMachineId: machines[0].id, state: "claimed" },
@@ -134,7 +133,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Direct Workflow
             const admitted = await admitWorkflowRun(request);
             await cancelWorkflowRun({ accountId: account.id, runId: request.runId, expectedRevision: admitted.run.revision });
             await expect(claimAutomationRun({ accountId: account.id, machineId: machines[0].id, leaseDurationMs: 30_000,
-                scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toMatchObject({ run: null });
+                scope: "workflow" })).resolves.toMatchObject({ run: null });
             expect((await db.automationRun.findUniqueOrThrow({ where: { id: request.runId } })).state).toBe("cancelled");
         } finally { target.close(); }
     });
@@ -168,7 +167,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Direct Workflow
         const { account, machines, request } = await fixture();
         await admitWorkflowRun(request);
         const claim = { accountId: account.id, machineId: machines[0].id, leaseDurationMs: 30_000,
-            scope: "workflow" as const, recipeFeaturePolicy: { workflowsEnabled: true } };
+            scope: "workflow" as const };
         // The authenticated claim transport supplies these already-verified
         // request identities; the service keeps real receipt and lease logic.
         const freshRequest = () => ({ machineInstallationId: machines[0].installationId!,

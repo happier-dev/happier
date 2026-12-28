@@ -533,7 +533,7 @@ describe('Review read Actions through authenticated HTTP', () => {
                     ...saved.prepareReviewWorkspaceSelection.input, workspace: selectedWorkspace } }, sessionId: session.id,
                 quickReview: { reviewers: people, instructions: 'Quick composition' },
                 standardReview: { reviewers: people, instructions: 'Standard composition' } };
-            const automation = await createAutomation({ accountId: owner.id, recipeFeaturePolicy: { workflowsEnabled: true }, input: {
+            const automation = await createAutomation({ accountId: owner.id, input: {
                 automationId: randomUUID(), name: 'PR occurrence persistence', enabled: true, triggers: [], assignments: [{ machineId }],
                 executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1, triggerEvidence: null,
                     workflow: { t: 'plain', v: { workspace: { directory: harness.baseDir }, executionTarget: { kind: 'session' },
@@ -634,7 +634,7 @@ describe('Review read Actions through authenticated HTTP', () => {
             });
             const claim = async (expectedRunId: string): Promise<WorkflowClaimForCoordination> => {
                 const claimed = toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId: owner.id, machineId,
-                    leaseDurationMs: 30_000, scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }), owner.id);
+                    leaseDurationMs: 30_000, scope: 'workflow' }), owner.id);
                 expect(claimed.run?.id).toBe(expectedRunId);
                 if (!claimed.run || !claimed.automation || !claimed.accountCurrentness || !claimed.run.executionInputEnvelope) throw new Error('Missing real claim');
                 return { runId: claimed.run.id, automationId: claimed.run.automationId, automationName: claimed.automation.name,

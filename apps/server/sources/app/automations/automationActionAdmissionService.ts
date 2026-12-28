@@ -139,7 +139,7 @@ export async function admitAutomationActionOccurrencesV1(params: Readonly<{
         return { results: input.triggers.map(({ automationId, triggerId }, position) => {
             const result = admitted[occurrenceIndexes[position]!]!;
             return result.kind === 'ineligible'
-                ? { automationId, triggerId, kind: 'skipped', reason: result.reason }
+                ? { automationId, triggerId, kind: 'skipped', reason: result.reason === 'featureDisabled' ? 'feature_disabled' : result.reason }
                 : { automationId, triggerId, kind: result.kind, runId: result.run.id };
         }) };
     }));

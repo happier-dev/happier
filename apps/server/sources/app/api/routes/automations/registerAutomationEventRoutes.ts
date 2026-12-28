@@ -24,6 +24,7 @@ import {
     verifyPluginInstallationPublisherRequesterOperation,
     type VerifiedPluginInstallationPublisherPreBody,
 } from "@/app/plugins/installations/publisherProof";
+import { AutomationRunAdmissionFeatureDisabledError } from "@/app/automations/automationRunAdmissionService";
 import type { Fastify } from "../../types";
 
 const STATUS_REPORT_PATH = AutomationEventActionHttpPathsV1["automation.event.source.status.report"];
@@ -60,6 +61,7 @@ function noStore(reply: { header(name: string, value: string): unknown }): void 
 export function registerAutomationEventRoutes(
     app: Fastify,
     dependencies: Partial<RouteDependencies> = DEFAULT_DEPENDENCIES,
+    admissionApp: Fastify = app,
 ): void {
     const resolvedDependencies: RouteDependencies = {
         ...DEFAULT_DEPENDENCIES,
@@ -129,7 +131,7 @@ export function registerAutomationEventRoutes(
         }
     });
 
-    app.post(ADMIT_PATH, {
+    admissionApp.post(ADMIT_PATH, {
         // Request-body size is owned by the server's app-level transport body
         // limit; no feature-owned per-route ceiling is derived here.
         onRequest: [
@@ -201,6 +203,9 @@ export function registerAutomationEventRoutes(
         } catch (error) {
             if (error instanceof PluginInstallationPublisherProofError) {
                 return reply.code(401).send(null);
+            }
+            if (error instanceof AutomationRunAdmissionFeatureDisabledError) {
+                return reply.code(409).send({ error: error.code });
             }
             if (error instanceof AutomationEventAdmissionError) {
                 return reply.code(409).send({ error: error.code });

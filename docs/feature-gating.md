@@ -339,8 +339,8 @@ Clients treat missing or malformed values as disabled.
 
 ### Workflows feature id
 
-`workflows` is the single availability decision for Workflow definitions, automatic triggers,
-execution, inspection, storage, and Action/MCP surfaces. It is server-represented and fail-closed.
+`workflows` is the single availability decision for Workflow definitions, new Runs, and
+discovery in Action/MCP surfaces. It is server-represented and fail-closed.
 The released `automations` id is a compatibility alias resolved to `workflows` by the Protocol
 feature owner, not a second gate or dependency. Dependencies are enforced centrally.
 
@@ -354,7 +354,11 @@ Current clients and daemons treat a missing or malformed `features.workflows.ena
 disabled, so they safely degrade against an older Home. Older clients drop the additive unknown
 field and retain their representable one-shot Automation behavior.
 
-Workflow and automatic-trigger server routes use `createServerFeatureGatedRouteApp` with `workflows`. Runtime
+Workflow definition and trigger configuration routes use `createServerFeatureGatedRouteApp`
+with `workflows`. Run admission checks the same Home decision for both direct and automatic Runs,
+after resolving an exact replay. Server operations on an existing Run, including claim, reclaim,
+worker assignment catch-up, lease renewal, progress, result, reads and Stop, use their
+existing Account or claim authorization. Runtime
 registration, UI routes, and Action/MCP availability consume the same catalog decision through
 their existing feature-policy owners. A legacy-only response is not proof of Workflow support,
 and capabilities, Action presence, route probing, or local environment checks must not replace the

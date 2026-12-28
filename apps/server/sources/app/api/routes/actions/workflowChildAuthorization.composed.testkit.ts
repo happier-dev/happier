@@ -98,7 +98,7 @@ export function registerWorkflowChildAuthorizationCharacterization(): void {
                     binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.account.id, runId }, acceptedSnapshot: accepted })) }))
                 .toMatchObject({ run: { id: runId, state: 'queued', workflowCustodyState: 'pending' } });
             const claimed = await claimAutomationRun({ accountId: f.account.id, machineId: f.machine.id,
-                leaseDurationMs: 30_000, scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } });
+                leaseDurationMs: 30_000, scope: 'workflow' });
             expect(claimed.run).toMatchObject({ id: runId });
             if (!claimed.run) throw new Error('workflow_claim_required');
             const initialized = await storage.execute({ operation: 'initialize', runId, parentAttempt: claimed.run.attempt,

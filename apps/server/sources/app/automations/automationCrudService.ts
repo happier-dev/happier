@@ -101,7 +101,6 @@ export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransiti
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { catchUpAutomationRunLifecycleSourcesTx, validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
 import { admitAutomationRunTx, causeCarriesOccurrenceEvidence, prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
-import { resolveAutomationRecipeFeaturePolicy } from "./automationRecipeFeaturePolicy";
 import { choosesComputerAtAdmission, isMachinePoolRefusalCode, PRESET_MANAGED_BY_OTHER_MEMBER, readPresetsManagedByOtherMembersInTx, resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
@@ -7237,6 +7236,7 @@ export async function runAutomationNow(params: {
             if (admitted.writePolicyRefusal) throw new AccountScopedWritePolicyChangedError(admitted.writePolicyRefusal.currentness);
             if (admitted.reason === "automationNotFound") return null;
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
+            if (admitted.reason === "featureDisabled") throw new AutomationRunTargetUnavailableError("feature_disabled");
             if (admitted.reason === "target_unavailable" || admitted.reason === "seo_crawl_definition_changed"
                 || admitted.reason === PRESET_MANAGED_BY_OTHER_MEMBER
                 || isMachinePoolRefusalCode(admitted.reason) || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
@@ -7396,7 +7396,6 @@ async function readAutomationRunDetailReadinessHoldInTx(
         const prepared = await prepareUnstartedPredecessorInputTx(tx, {
             accountId, candidate: run, accountMode: 'e2ee',
             assignmentMachineIds: targets.map(target => target.machineId),
-            recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ tx }),
         });
         if (!prepared?.predecessorInput) return null;
     }

@@ -28,7 +28,7 @@ import {
     encodePlainAutomationOccurrenceEvidence,
     rejoinAutomationOccurrenceInsertRace,
 } from "./automationOccurrencePersistence";
-import { admitAutomationRunTx, matchesAutomationRunOccurrenceEvidenceEquality } from "./automationRunAdmissionService";
+import { AutomationRunAdmissionFeatureDisabledError, admitAutomationRunTx, matchesAutomationRunOccurrenceEvidenceEquality } from "./automationRunAdmissionService";
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
@@ -583,6 +583,7 @@ async function createConversationRunTx(params: Readonly<{
             : {}),
     });
     if (result.kind === "ineligible") {
+        if (result.reason === "featureDisabled") throw new AutomationRunAdmissionFeatureDisabledError();
         if (result.reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
         if (result.reason === "watchCompleted") return refused("watchCompleted");
         return blocked("temporarilyUnavailable");

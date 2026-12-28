@@ -354,7 +354,7 @@ describe("composed saved Workflow start admission", () => {
 
                 if (acceptedPat.kind !== "available") throw new Error("Missing accepted token Run");
                 const claim = () => claimAutomationRun({ accountId: account.id, machineId,
-                    leaseDurationMs: 30_000, scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+                    leaseDurationMs: 30_000, scope: "workflow" });
                 expect(await claim()).toMatchObject({ run: { id: runId } });
                 expect(await claim()).toMatchObject({ run: { id: patInput.runId } });
                 const step = buildWorkflowActionContext({ runId: patInput.runId, authorization: acceptedPat.content.authorization });

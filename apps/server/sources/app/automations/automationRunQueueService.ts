@@ -250,6 +250,10 @@ export type DueAutomationScheduleTriggerCandidate = Readonly<{
     expectedNextRunAt: Date;
 }>;
 
+type ScheduleRunAdmissionResult =
+    | Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>
+    | Readonly<{ kind: "ineligible"; reason: "featureDisabled" }>;
+
 /**
  * Admits one exact due cursor through the canonical batch schedule-trigger
  * admission owner.
@@ -260,7 +264,7 @@ export async function admitDueAutomationScheduleTriggerTx(params: Readonly<{
     expectedRevision: number;
     expectedNextRunAt: Date;
     now: Date;
-}>): Promise<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }> | null> {
+}>): Promise<ScheduleRunAdmissionResult | null> {
     const [result] = await admitDueAutomationScheduleTriggersTx({
         tx: params.tx,
         candidates: [{
@@ -287,7 +291,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     now: Date;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     shouldStop?: () => boolean;
-}>): Promise<readonly Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>[]> {
+}>): Promise<readonly ScheduleRunAdmissionResult[]> {
     if (params.candidates.length === 0) return [];
 
     const triggerRows = [];
@@ -369,7 +373,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         }];
     });
 
-    const admitted: Array<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>> = [];
+    const admitted: ScheduleRunAdmissionResult[] = [];
     if (matched.length > 0) {
         const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
 
@@ -435,7 +439,11 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
 
             for (let index = 0; index < eligible.length; index += 1) {
                 const result = results[index];
-                if (!result || result.kind === "ineligible") continue;
+                if (!result) continue;
+                if (result.kind === "ineligible") {
+                    if (result.reason === "featureDisabled") admitted.push({ kind: "ineligible", reason: result.reason });
+                    continue;
+                }
                 const item = eligible[index]!;
                 // A manual Run can rejoin this schedule only through the same Broker occurrence id.
                 if (result.kind === 'rejoined' && result.run.causeKind === 'manual') {

@@ -166,7 +166,7 @@ it("lets Stop end an expired cancelled claim without inventing child settlement 
         .rejects.toMatchObject({ code: "currentness_conflict" });
     for (let count = 0; count < 2; count += 1) {
         await expect(claimAutomationRun({ accountId: "account", machineId: "old-machine", leaseDurationMs: 30_000,
-            scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toEqual({ run: null, accountCurrentness: null });
+            scope: "workflow" })).resolves.toEqual({ run: null, accountCurrentness: null });
     }
     expect({ revision: row.revision, attempt: row.attempt }).toEqual({ revision: stoppedRevision, attempt: stoppedAttempt });
     // The same exact-Machine custody reader still reaches the terminal pending Run.

@@ -161,7 +161,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             workflowAcceptedSnapshotEnvelope: null,
         } });
         const claim = () => claimAutomationRun({ accountId: owner.id, machineId: machine.id,
-            scope: 'workflow', leaseDurationMs: 45_000, recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: 'workflow', leaseDurationMs: 45_000 });
         const first = (await claim()).run;
         expect(first?.id).toBe(runId);
         if (!first || !machine.installationId) throw new Error('Expected claimed installed Machine');

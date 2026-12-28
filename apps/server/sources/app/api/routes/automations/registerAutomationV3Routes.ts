@@ -71,7 +71,6 @@ import {
     toAutomationV3WorkerClaimResponse,
 } from "@/app/automations/automationClaimService";
 import { hasAdmittedAdditionalAutomationAssignmentInTx, listDaemonAssignments } from "@/app/automations/automationAssignmentService";
-import { resolveAutomationRecipeFeaturePolicy } from '@/app/automations/automationRecipeFeaturePolicy';
 import {
     getAutomationHostedEscrowSetting,
     getAutomationSettings,
@@ -312,6 +311,7 @@ function sendAutomationDefinitionSaveRefusal(reply: FastifyReply, error: unknown
 export function registerAutomationV3Routes(
     app: Fastify,
     workerPublisherDependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+    runApp: Fastify = app,
 ): void {
     registerHostedDataViewInvalidationRoute(app);
     registerHostedDataViewRemovalRoute(app);
@@ -996,7 +996,7 @@ export function registerAutomationV3Routes(
         }
     });
 
-    app.post("/v3/automations/:id/run-now", {
+    runApp.post("/v3/automations/:id/run-now", {
         preHandler: [app.authenticate, async (request, reply) => {
             if (request.externalActionExecutionAuthorized === true
                 && request.externalActionRootActionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
@@ -1068,7 +1068,7 @@ export function registerAutomationV3Routes(
             definition.source.kind === "execution_run" ? [definition.source] : []);
     }
 
-    app.get("/v3/automations/worker/assignments", {
+    runApp.get("/v3/automations/worker/assignments", {
         onSend: automationWorkerAssignmentsEntityTagOnSend,
         preHandler: app.authenticate,
         schema: {
@@ -1090,13 +1090,11 @@ export function registerAutomationV3Routes(
             machineId: request.query.machineId,
         });
         if (!publisher) return reply.code(401).send(null);
-        const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ request });
         const { machineId, automationId } = request.query;
         const readAssignments = () => listDaemonAssignments({
             accountId: request.userId,
             machineId,
             automationId,
-            recipeFeaturePolicy,
             includeAssignmentResidency: request.query.includeAssignmentResidency === "true",
         }).then(assignments => assignments.map(assignment => ({
             machineId: assignment.machineId,
@@ -1124,7 +1122,6 @@ export function registerAutomationV3Routes(
             listDirectRunClaimDeadlines({
                 accountId: request.userId,
                 machineId: request.query.machineId,
-                recipeFeaturePolicy,
             }),
             getAutomationSettings({ accountId: request.userId }),
             // Clients that omit the option still depend on the legacy flag.
@@ -1158,7 +1155,7 @@ export function registerAutomationV3Routes(
         return { sources } satisfies z.infer<typeof AutomationExecutionRunLifecycleSourcesResponseSchema>;
     });
 
-    app.post("/v3/automations/worker/run-lifecycle", {
+    runApp.post("/v3/automations/worker/run-lifecycle", {
         preHandler: app.authenticate,
         schema: { body: AutomationExecutionRunLifecycleReportRequestSchema },
     }, async (request, reply) => {
@@ -1179,6 +1176,9 @@ export function registerAutomationV3Routes(
                     isolationLevel: "ReadCommitted",
                     transactionClass: "automation-execution-run-lifecycle-admit",
                 });
+            if (results.some(({ result }) => result.kind === "ineligible" && result.reason === "featureDisabled")) {
+                return reply.code(409).send({ error: "feature_disabled" });
+            }
             return { ok: true, consumed: results.every(result => result.result.kind !== "ineligible") };
         } catch (error) {
             if (!isAutomationDefinitionValidationError(error)) throw error;
@@ -1186,7 +1186,7 @@ export function registerAutomationV3Routes(
         }
     });
 
-    app.post(AUTOMATION_WORKER_CLAIM_HTTP_PATH, {
+    runApp.post(AUTOMATION_WORKER_CLAIM_HTTP_PATH, {
         preHandler: app.authenticate,
         schema: { body: AutomationV3WorkerClaimRequestSchema },
     }, async (request, reply) => {
@@ -1210,7 +1210,6 @@ export function registerAutomationV3Routes(
             accountId,
             machineId: body.machineId,
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
-            recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
             ...(body.scope !== undefined ? { scope: body.scope } : {}),
             ...(body.restrictedRunGrant ? { restrictedRunGrant: body.restrictedRunGrant } : {}),
             ...(hostedRestrictedClaim ? { hostedRestrictedClaim } : {}),
@@ -1251,7 +1250,7 @@ export function registerAutomationV3Routes(
         return claim;
     });
 
-    app.post("/v3/automations/runs/:runId/heartbeat", {
+    runApp.post("/v3/automations/runs/:runId/heartbeat", {
         preHandler: app.authenticate,
         schema: {
             params: z.object({ runId: z.string() }),
@@ -1283,7 +1282,7 @@ export function registerAutomationV3Routes(
         } satisfies z.infer<typeof AutomationV3WorkerHeartbeatResponseSchema>);
     });
 
-    app.post("/v3/automations/runs/:runId/start", {
+    runApp.post("/v3/automations/runs/:runId/start", {
         preHandler: app.authenticate,
         schema: {
             params: z.object({ runId: z.string() }),
@@ -1313,7 +1312,7 @@ export function registerAutomationV3Routes(
         } satisfies z.infer<typeof AutomationV3WorkerStartResponseSchema>);
     });
 
-    app.post("/v3/automations/runs/:runId/execution-dispatch/settle", {
+    runApp.post("/v3/automations/runs/:runId/execution-dispatch/settle", {
         preHandler: app.authenticate,
         schema: {
             params: z.object({ runId: z.string() }),
@@ -1343,7 +1342,7 @@ export function registerAutomationV3Routes(
         } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
-    app.post("/v3/automations/runs/:runId/succeed", {
+    runApp.post("/v3/automations/runs/:runId/succeed", {
         preHandler: app.authenticate,
         schema: {
             params: z.object({ runId: z.string() }),
@@ -1381,7 +1380,7 @@ export function registerAutomationV3Routes(
         }
     });
 
-    app.post("/v3/automations/runs/:runId/fail", {
+    runApp.post("/v3/automations/runs/:runId/fail", {
         preHandler: app.authenticate,
         schema: {
             params: z.object({ runId: z.string() }),
@@ -1438,7 +1437,7 @@ export function registerAutomationV3Routes(
         }
     });
 
-    app.post("/v3/automations/runs/:runId/cancel", {
+    runApp.post("/v3/automations/runs/:runId/cancel", {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { params: z.object({ runId: z.string() }) },
     }, async (request, reply) => {
@@ -1453,7 +1452,7 @@ export function registerAutomationV3Routes(
         } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
-    app.post("/v3/automations/runs/:runId/retry-reply-handoff", {
+    runApp.post("/v3/automations/runs/:runId/retry-reply-handoff", {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { params: z.object({ runId: z.string() }) },
     }, async (request, reply) => {
@@ -1467,7 +1466,7 @@ export function registerAutomationV3Routes(
         } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 
-    app.post("/v3/automations/runs/:runId/deliver-result-again", {
+    runApp.post("/v3/automations/runs/:runId/deliver-result-again", {
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ runId: z.string() }),
@@ -1540,7 +1539,7 @@ export function registerAutomationV3Routes(
         }
     });
 
-    app.get("/v3/automations/runs", {
+    runApp.get("/v3/automations/runs", {
         onSend: automationRunsListEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
@@ -1561,7 +1560,7 @@ export function registerAutomationV3Routes(
         } satisfies z.infer<typeof AutomationV3RunListResponseSchema>;
     });
 
-    app.get("/v3/automations/:id/runs", {
+    runApp.get("/v3/automations/:id/runs", {
         onSend: automationRunsByAutomationEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
@@ -1593,7 +1592,7 @@ export function registerAutomationV3Routes(
         } satisfies z.infer<typeof AutomationV3RunListResponseSchema>;
     });
 
-    app.get("/v3/automations/:id/runs/:runId", {
+    runApp.get("/v3/automations/:id/runs/:runId", {
         onSend: automationRunDetailEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {

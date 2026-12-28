@@ -1297,10 +1297,10 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             kind: "schedule", enabled: true, revision: 1, scheduleKind: "interval", everyMs: 60_000, nextRunAt: now } });
         const admitted = await inTx((tx) => admitDueAutomationScheduleTriggerTx({ tx, triggerId: schedule.id,
             expectedRevision: schedule.revision, expectedNextRunAt: now, now }));
-        expect(admitted?.kind).toBe("admitted");
+        if (admitted?.kind !== "admitted") throw new Error("Expected the due schedule to admit");
         await expect(deleteOwnedSession({ sessionId: current.sessionId, ownerAccountId: current.accountId, reason: "user_request" }))
             .resolves.toEqual({ ok: true });
-        expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted!.run.id } })).toMatchObject({ state: "queued" });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } })).toMatchObject({ state: "queued" });
         await expect(claimAutomationRun({ accountId: current.accountId, machineId: assignment.machineId, leaseDurationMs: 60_000 }))
             .resolves.toMatchObject({ run: null });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted!.run.id } }))

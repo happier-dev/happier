@@ -83,7 +83,7 @@ export async function startWorkflowSharedMachineServer(input: WorkflowSharedMach
                 const machine = server.machines.find(item => item.id === machineId);
                 if (!machine) throw new Error('unknown_shared_workflow_machine');
                 const result = await claimAutomationRun({ accountId: guest.id, machineId, scope: 'workflow',
-                    leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: true },
+                    leaseDurationMs: 30_000,
                     claimRequest: { machineInstallationId: machine.installationId, nonce: randomUUID(),
                         expiresAt: new Date(Date.now() + 60_000) } });
                 if (!result.run) throw new Error('shared_workflow_fixture_claim_unavailable');
