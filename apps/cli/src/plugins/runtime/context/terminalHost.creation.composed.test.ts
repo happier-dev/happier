@@ -2,7 +2,7 @@ import { readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -108,7 +108,7 @@ vi.mock('node:child_process', async (importOriginal) => {
             });
             setImmediate(() => {
                 const error = binary === 'tmux' && !inventory.tmuxEnabled ? Object.assign(new Error('not installed'), { code: 'ENOENT' }) : null;
-                const stdout = binary === 'herdr' && args[0] === '--version'
+                const stdout = basename(binary) === 'herdr' && args[0] === '--version'
                     ? 'herdr 0.9.2'
                     : JSON.stringify({ sessions: ['default', 'work', 'explicit', ...inventory.startedServers].map((name) => ({
                         name, socket_path: inventory.socketPath, running: true,
@@ -143,7 +143,7 @@ vi.mock('node:child_process', async (importOriginal) => {
                     return { stdout: `${manager.socketPath}\t@5`, stderr: '' };
                 }
                 return {
-                    stdout: binary === 'herdr' && args[0] === '--version'
+                    stdout: basename(binary) === 'herdr' && args[0] === '--version'
                         ? 'herdr 0.9.2'
                         : JSON.stringify({ sessions: ['default', 'work', 'explicit', ...inventory.startedServers].map((name) => ({
                             name, socket_path: inventory.socketPath, running: true,
@@ -159,6 +159,7 @@ import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
 import { withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { resolveTerminalHost } from '@/integrations/terminal/host/resolveTerminalHost';
+import { logger } from '@/ui/logger';
 import { requireAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import { readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -624,6 +625,53 @@ describe('plugin terminal-host creation rollback', () => {
                 api.faults.delete('pane.close');
                 await unlink(blockedParent).catch(() => undefined);
                 await owner.disposePending();
+            }
+        }));
+    });
+
+    it.skipIf(process.platform === 'win32')('preserves hosted attach startup failure when pane cleanup fails', async () => {
+        await withTempDir('prepared-native-cleanup-', async happyHomeDir => await withHerdrApi(async api => {
+            inventory.socketPath = api.socketPath;
+            const herdrBinary = join(happyHomeDir, 'herdr');
+            await writeFile(herdrBinary, '#!/bin/sh\nprintf "herdr 0.9.2\\n"\n', { mode: 0o700 });
+            vi.stubEnv('HERDR_BIN_PATH', herdrBinary);
+            const diagnostic = vi.spyOn(logger, 'infoFile');
+            const sessionId = 'prepared-native-session';
+            const owner = createDefaultPreparedTerminalHostOwner({ happyHomeDir, readSessionId: () => sessionId });
+            const surface = createProviderCliAttachSurface({
+                agentId: 'opencode', resolveTarget: resolveOpenCodeAttachTarget, createArgs: createOpenCodeAttachArgs,
+                env: { HERDR_ENV: '1' },
+                resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: process.execPath, command: process.execPath, args: [] }),
+            });
+            try {
+                await expect(surface.attachManaged({
+                    sessionId,
+                    metadata: { path: happyHomeDir, runtimeDescriptorV1: {
+                        v: 1, agentId: 'opencode', agent: { backendMode: 'server', providerSessionId: 'native-session',
+                            serverBaseUrl: 'http://127.0.0.1:4312', serverBaseUrlExplicit: true },
+                    } },
+                    onAttached: async () => {},
+                    hostPresentation: {
+                        owner, preference: 'herdr', sessionName: 'work', workingDirectory: happyHomeDir,
+                        startupDeadline: () => Date.now() + 10_000, startupPollIntervalMs: 5,
+                        bindHost: async () => {
+                            api.faults.set('pane.close', 'error');
+                            throw new Error('Session metadata transport disconnected');
+                        },
+                        waitForRetirement: async () => false,
+                    },
+                })).resolves.toMatchObject({ ok: false, code: 'attach_failed' });
+                expect(api.requests.some(request => request.method === 'pane.close')).toBe(true);
+                expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'),
+                    expect.objectContaining({ error: 'provider_attach_cleanup_failed', sessionId }));
+            } finally {
+                api.faults.delete('pane.close');
+                try {
+                    await owner.disposePending();
+                } finally {
+                    diagnostic.mockRestore();
+                    vi.unstubAllEnvs();
+                }
             }
         }));
     });

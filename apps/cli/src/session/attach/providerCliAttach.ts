@@ -252,6 +252,22 @@ async function resolveTargetWithFallback<TTarget extends object>(params: Readonl
     });
 }
 
+async function settleProviderAttachCleanup(
+    sessionId: string,
+    step: string,
+    cleanup: () => Promise<void>,
+): Promise<void> {
+    try {
+        await cleanup();
+    } catch {
+        try {
+            logger.infoFile('[provider-attach] Native attach cleanup failed', {
+                error: 'provider_attach_cleanup_failed', sessionId, step,
+            });
+        } catch { /* Diagnostics cannot replace the attach outcome. */ }
+    }
+}
+
 export function createProviderCliAttachSurface<TTarget extends object>(params: Readonly<{
     agentId: CatalogAgentLookupId;
     resolveTarget: ProviderCliAttachTargetResolver<TTarget>;
@@ -552,12 +568,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     });
                     return { ok: true, value: { exitCode } };
                 } finally {
-                    try { await nativeLaunch.release(); }
-                    catch {
-                        try { logger.infoFile('[provider-attach] Native presentation launch cleanup failed', {
-                            error: 'provider_attach_cleanup_failed', sessionId,
-                        }); } catch { /* Preserve the presentation outcome. */ }
-                    }
+                    await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
                 }
             }
             if (hostPresentation) {
@@ -621,10 +632,15 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 } finally {
                     // Cancel pending receipt/lifecycle work before awaiting exact disposal.
                     localAbort.abort();
-                    if (created) await hostPresentation.owner.dispose(created.handle, physicallyRetired
-                        ? { kind: 'preserve_host', reason: 'runtime_recovery' }
-                        : { kind: 'destroy_owned_host', reason: 'session_closed' });
-                    if (!nativeCustodyTransferred) await nativeLaunch?.release();
+                    if (created) {
+                        const { handle } = created;
+                        await settleProviderAttachCleanup(sessionId, 'dispose_host', () => hostPresentation.owner.dispose(handle,
+                            physicallyRetired ? { kind: 'preserve_host', reason: 'runtime_recovery' }
+                                : { kind: 'destroy_owned_host', reason: 'session_closed' }));
+                    }
+                    if (!nativeCustodyTransferred && nativeLaunch) {
+                        await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
+                    }
                 }
             }
             let child: Awaited<ReturnType<typeof launchBorrowedTerminalProcess>>;
@@ -648,7 +664,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     ...(signal ? { signal } : {}),
                 });
             } catch {
-                await nativeLaunch?.release();
+                if (nativeLaunch) await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
                 return signal?.aborted
                     ? { ok: true, value: { exitCode: 0 } }
                     : { ok: false, code: 'attach_failed', message: 'Provider native attach startup failed.' };
@@ -671,7 +687,10 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     }
                     signal?.removeEventListener('abort', stop);
                     void Promise.resolve(startupPublication).then(async () => {
-                        if (clientAdmitted && child.launcherIdentity) await terminalClient?.onExited(child.launcherIdentity);
+                        const { launcherIdentity } = child;
+                        if (clientAdmitted && launcherIdentity && terminalClient) {
+                            await settleProviderAttachCleanup(sessionId, 'publish_detach', () => terminalClient.onExited(launcherIdentity));
+                        }
                         resolve(code);
                     }).catch(reject);
                 };
@@ -720,13 +739,15 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 if (signal?.aborted) stop();
             }); physicallySettled = true; }
             catch (error) {
-                await child.terminate();
-                physicallySettled = true;
+                await settleProviderAttachCleanup(sessionId, 'terminate_launcher', async () => {
+                    await child.terminate();
+                    physicallySettled = true;
+                });
                 throw error;
             } finally {
                 // An ambiguous physical stop must retain the exact native
                 // launch's material rather than pretending retirement.
-                if (physicallySettled) await nativeLaunch?.release();
+                if (physicallySettled && nativeLaunch) await settleProviderAttachCleanup(sessionId, 'release_launch', () => nativeLaunch.release());
             }
             return startupFailed
                 ? { ok: false, code: 'attach_failed', message: 'Managed provider attach startup failed.' }

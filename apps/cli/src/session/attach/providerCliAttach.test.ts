@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,8 @@ import {
     resolveOpenCodeAttachReachability,
 } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/attach/descriptor';
 
-import { createProviderCliAttachSurface, probeLocalSocket } from './providerCliAttach';
+import { logger } from '@/ui/logger';
+import { attachObservedNativeClient, createProviderCliAttachSurface, probeLocalSocket } from './providerCliAttach';
 import { createTerminalLauncherFixture } from '@/testkit/process/terminalLauncher';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -169,6 +171,43 @@ describe('createProviderCliAttachSurface', () => {
             expect(spawnProcess).not.toHaveBeenCalled();
         } finally {
             await owner.dispose();
+        }
+    });
+
+    it('preserves the foreground exit when the detach acknowledgement is lost', async () => {
+        const diagnostic = vi.spyOn(logger, 'infoFile');
+        const providerSessionId = 'native-session';
+        // At the OS boundary, this stands in for a launcher that started and then returned the Agent's code.
+        let launcher: ReturnType<typeof spawn> | undefined;
+        let exited: Promise<void> | undefined;
+        const surface = createProviderCliAttachSurface({
+            agentId: 'opencode', resolveTarget: () => ({ ok: true, value: {} }), createArgs: () => ['attach'],
+            resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: '/managed/agent', command: '/managed/agent', args: [] }),
+            spawnProcess: () => {
+                const child = spawn(process.execPath, ['-e',
+                    "process.on('message', () => process.exit(37)); process.send({ type: 'terminal-native-spawned' });",
+                ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+                launcher = child;
+                exited = new Promise<void>(resolve => child.once('close', () => resolve()));
+                return child;
+            },
+        });
+        try {
+            await expect(attachObservedNativeClient({
+                surface, request: { sessionId: 'foreground-session', metadata: {} }, providerSessionId,
+                herdr: { sessionName: 'work', socketPath: '/tmp/terminal.sock', paneId: 'pane-1', terminalId: 'terminal-1' },
+                observe: async ({ terminalClient }) => {
+                    if (terminalClient?.attached === false) throw new Error('RPC transport disconnected');
+                    if (terminalClient?.attached) launcher!.send('exit');
+                    return { ok: true, providerSessionId };
+                },
+            })).resolves.toEqual({ ok: true, value: { exitCode: 37 } });
+            expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'),
+                expect.objectContaining({ error: 'provider_attach_cleanup_failed', sessionId: 'foreground-session' }));
+        } finally {
+            if (launcher?.exitCode === null && launcher.signalCode === null) launcher.kill();
+            await exited;
+            diagnostic.mockRestore();
         }
     });
 
