@@ -44,12 +44,18 @@ export function refreshWorkflowRunSummaries(
 ): Promise<void> {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime || references.length === 0) return Promise.resolve();
-    const normalized = references.map(ref => ({ ...ref, invocationRecordIds: ref.invocationRecordIds ?? [] }));
-    const key = JSON.stringify(normalized);
     let pending = pendingSummaries.get(lifetime);
     if (!pending) { pending = new Map(); pendingSummaries.set(lifetime, pending); }
-    const known = pending.get(key);
-    if (known) return known;
+    const reads = new Set<Promise<void>>();
+    const unread = new Map<string, { runId: string; invocationRecordIds: readonly string[] }>();
+    for (const { runId, invocationRecordIds = [] } of references) {
+        const key = JSON.stringify([runId, invocationRecordIds]);
+        const known = pending.get(key);
+        if (known) reads.add(known);
+        else unread.set(key, { runId, invocationRecordIds });
+    }
+    if (unread.size === 0) return Promise.all(reads).then(() => undefined);
+    const normalized = [...unread.values()];
     const abort = new AbortController();
     const retirement = lifetime.onRetire(() => abort.abort());
     const read = (async () => {
@@ -57,17 +63,21 @@ export function refreshWorkflowRunSummaries(
         do {
             const page = await listWorkflowRuns({ filter: { runIds: normalized.map(ref => ref.runId),
                 invocationProvenance: normalized.filter(ref => ref.invocationRecordIds.length > 0) },
-                ...(cursor ? { cursor } : {}), signal: abort.signal });
+                ...(cursor ? { cursor } : {}), signal: abort.signal, accountLifetime: lifetime });
             if (!lifetime.isCurrent()) return;
             const state = storage.getState();
             state.upsertWorkflowRuns(page.runs.map(run => workflowRunRowFromSummary(run, page.metadataByRunId[run.id] ?? null,
-                undefined, page.callerAccessByRunId?.[run.id])));
-            publishInvocationProvenance(page.runs, page.invocationProvenance);
+                undefined, page.callerAccessByRunId?.[run.id])), lifetime.scope);
+            publishInvocationProvenance(page.runs, page.invocationProvenance, lifetime.scope);
             cursor = page.nextCursor;
         } while (cursor);
-    })().finally(() => { retirement.dispose(); pending.delete(key); });
-    pending.set(key, read);
-    return read;
+    })().finally(() => {
+        retirement.dispose();
+        for (const key of unread.keys()) pending.delete(key);
+    });
+    for (const key of unread.keys()) pending.set(key, read);
+    reads.add(read);
+    return Promise.all(reads).then(() => undefined);
 }
 
 /**

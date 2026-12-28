@@ -27,6 +27,7 @@ import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import type { Message } from '@happier-dev/session-core/messages';
 
 /**
  * The agent-origin managed workflow card at the real transcript row.
@@ -86,6 +87,10 @@ const { useTranscriptWorkflowRunNotice } = await import('../source/useTranscript
 const { TranscriptWorkflowRunAnswerProvider } = await import('../source/TranscriptWorkflowRunAnswer');
 const { AppSessionTranscriptSourceProvider } = await import('../source/appSessionTranscriptSource');
 const { WorkerUpdateCard } = await import('@/components/sessions/work/WorkerUpdateCard');
+const { TranscriptFindSurface } = await import('../find/TranscriptFindSurface');
+const { createTranscriptFindModel } = await import('../find/useTranscriptFind');
+const { buildChatListItems } = await import('../../chatListItems');
+const { buildForkAwareMessageDescriptors } = await import('../forkContext/buildForkAwareMessageDescriptors');
 let serverId: string;
 let credentials: Awaited<ReturnType<typeof TokenStorage.getCredentialsForServerUrl>>;
 let previousState = storage.getState();
@@ -117,8 +122,9 @@ async function getResult(
     state: 'running' | 'succeeded' | 'interrupted' | 'failed',
     revision = 2,
     metadata: Readonly<{ title: string }> | null | false = { title: 'Release audit' },
+    runId = RUN_ID,
 ) {
-    const run = createWorkflowRunSummaryFixture({ id: RUN_ID, ownerAccountId: ACCOUNT_ID,
+    const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: ACCOUNT_ID,
         origin: { kind: 'direct', originSessionId: 'session-1' }, state, revision });
     if (run.origin.kind !== 'direct' || run.machineId === null) throw new Error('direct_run_fixture_required');
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
@@ -133,14 +139,14 @@ async function getResult(
     });
     if (!accepted.ok) throw new Error(`fixture_materialization_failed:${accepted.error.code}`);
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: ACCOUNT_ID, runId: RUN_ID }, acceptedSnapshot: accepted.snapshot }));
-    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: RUN_ID, ownerAccountId: ACCOUNT_ID,
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: ACCOUNT_ID, runId }, acceptedSnapshot: accepted.snapshot }));
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: ACCOUNT_ID,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null,
         recipients: [], visibleTeamId: null, ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
     // A present slot without readable bytes makes private content unavailable; the Home omits the slot of a Run
     // it has sealed nothing for yet. An opened snapshot without saved metadata can still supply its program's title.
-    return { runs: [run], acceptedEnvelopesByRunId: { [RUN_ID]: metadata === null ? null : acceptedEnvelope },
-        keyCensusByRunId: { [RUN_ID]: keyCensus } };
+    return { runs: [run], acceptedEnvelopesByRunId: { [runId]: metadata === null ? null : acceptedEnvelope },
+        keyCensusByRunId: { [runId]: keyCensus } };
 }
 
 type RunListBody = Omit<Awaited<ReturnType<typeof getResult>>, 'acceptedEnvelopesByRunId'>
@@ -223,6 +229,101 @@ afterEach(async () => {
     storage.setState(previousState, true);
     publishAppliedActiveServerSnapshot(previousSnapshot);
     resetServerFeaturesClientForTests();
+});
+
+describe('Find in a cold transcript with six Workflow starts', () => {
+    it.each(['mounted', 'offscreen', 'inherited', 'unavailable'] as const)('finds the oldest card by its Run record (%s)', async (scenario) => {
+        const title = 'R11 First card Apricot';
+        const runIds = [RUN_ID, ...Array.from({ length: 5 }, (_, i) => `0f2cf13d-4ad7-4f4b-b5e0-cc3b7dce7f1${i + 2}`)];
+        const records = await Promise.all(runIds.map((runId, i) => getResult('succeeded', 2,
+            { title: i === 0 ? title : `Later Workflow ${i}` }, runId)));
+        const messages = records.map((record, i): Extract<Message, { kind: 'tool-call' }> => ({
+            kind: 'tool-call', id: `message-${i}`, localId: null, createdAt: i + 1, seq: i + 1, children: [],
+            tool: startToolCall({
+                id: `tool-use-${i}`,
+                input: WorkflowRunStartRequestV1Schema.parse({ runId: runIds[i],
+                    source: { kind: 'inline', definition: createWorkflowDefinitionFixture() } }),
+                result: { content: [{ type: 'text', text: JSON.stringify({ run: record.runs[0], admission: 'created' }) }] },
+            }),
+        }));
+        const release = createDeferred<void>();
+        home.answer(serverId, STORAGE_ROUTE, {
+            select(input) {
+                const operation = (input as { operation?: unknown }).operation;
+                if (operation === 'get') return runStorage(records[0]!).select(input);
+                if (operation === 'invocations.list') {
+                    return { body: { invocations: [], progressEnvelopesByInvocationId: {} } };
+                }
+                const request = WorkflowRunListRequestV1Schema.parse((input as { request?: unknown }).request);
+                const listed = records.filter(({ runs: [run] }, i) => (scenario !== 'unavailable' || i > 0)
+                    && request.runIds?.includes(run!.id));
+                return { respondAfter: release.promise, body: { runs: listed.flatMap(record => record.runs),
+                    acceptedEnvelopesByRunId: Object.assign({}, ...listed.map(record => record.acceptedEnvelopesByRunId)),
+                    keyCensusByRunId: Object.assign({}, ...listed.map(record => record.keyCensusByRunId)) } };
+            },
+        });
+        const inherited = scenario === 'inherited';
+        const parentSessionId = 'session-1';
+        const sessionId = inherited ? 'fork-session' : parentSessionId;
+        const childMessage: Message = { kind: 'agent-text', id: 'fork-message', localId: null, seq: 1, createdAt: 8, text: 'Fork resumed' };
+        const localMessages = inherited ? [childMessage] : messages;
+        const source = { ...createTestSessionTranscriptSource({ sessionId, serverId, messages: localMessages }), kind: 'app' as const };
+        const loadedMessages = inherited ? [...messages, childMessage] : messages;
+        const messageIdsOldestFirst = loadedMessages.map(message => message.id);
+        const messagesById = Object.fromEntries(loadedMessages.map(message => [message.id, message]));
+        const fork = inherited ? buildForkAwareMessageDescriptors({
+            segments: [
+                { sessionId: parentSessionId, isReadOnlyContext: true, cutoffSeqInclusive: 6, messageIdsOldestFirst: messages.map(message => message.id) },
+                { sessionId, isReadOnlyContext: false, cutoffSeqInclusive: null, messageIdsOldestFirst: [childMessage.id] },
+            ],
+            combinedMessageIdsOldestFirst: messageIdsOldestFirst, combinedMessagesById: messagesById, messageOriginById: {}, isLoaded: true,
+        }) : null;
+        const items = buildChatListItems({ messageIdsOldestFirst, messagesById, pendingMessages: [] });
+        let corpus: import('../find/useTranscriptFind').TranscriptFindCorpus = {
+            messages: [], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false },
+        };
+        const model = createTranscriptFindModel({ readCorpus: () => corpus, loadPage: null,
+            sequenceScope: { sessionId, forkMessageMetadataById: fork?.metadataByMessageId },
+            jumpToTarget: async target => ({ status: 'scrolled', target }), reveal: async () => {} });
+        const first = messages[0]!;
+        const screen = await renderWithSessionTranscriptSource(
+            <InjectedAuthProvider credentials={credentials}>
+                <TranscriptFindSurface model={model} source={source} sessionId={sessionId} serverId={serverId}
+                    viewportRef={React.createRef()} items={items} loadedMessages={loadedMessages}
+                    publishCorpus={next => { corpus = next; }} measureMessage={() => null} contentHeight={0}>
+                    {scenario === 'mounted' ? <ToolView tool={first.tool} metadata={null} messages={[]}
+                        sessionId={sessionId} serverId={serverId} messageId={first.id} /> : null}
+                </TranscriptFindSurface>
+            </InjectedAuthProvider>, source,
+        );
+        try {
+            await act(async () => { model.open(); model.setQuery(title); });
+            expect(model.status).toMatchObject({ kind: 'results', total: 0, coverage: 'loaded' });
+            await act(async () => { release.resolve(); });
+            await settle();
+            if (scenario === 'mounted') {
+                expect(screen.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}`)).toHaveLength(1);
+                expect(collectHostText(screen.tree)).toContain(title);
+                expect(screen.findAllHostsByTestId('find-match-current')).toHaveLength(1);
+            }
+            if (scenario === 'unavailable') {
+                expect(model.status).toMatchObject({ kind: 'results', total: 0, coverage: 'partialErrors' });
+            } else {
+                expect(model.status).toMatchObject({ kind: 'results', total: 1, coverage: 'complete' });
+                expect(model.getOverview().messageIds).toEqual([first.id]);
+            }
+            const requests = rowReads().map(({ input }) => WorkflowRunListRequestV1Schema.parse((input as { request: unknown }).request).runIds);
+            expect(requests).toEqual(scenario === 'mounted' ? [[runIds[0]], runIds.slice(1)] : [runIds]);
+            await act(async () => { model.setQuery('Later Workflow'); });
+            expect(model.status).toMatchObject({ kind: 'results', total: 5 });
+            await act(async () => { model.setQuery(title); });
+            await settle();
+            expect(rowReads()).toHaveLength(requests.length);
+        } finally {
+            await screen.unmount();
+            model.dispose();
+        }
+    });
 });
 
 describe('inline transcript workflow Run result', () => {

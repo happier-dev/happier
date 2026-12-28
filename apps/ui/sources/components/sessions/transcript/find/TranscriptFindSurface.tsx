@@ -13,7 +13,10 @@ import { useSessionScreenFocusSignal } from '@/components/sessions/shell/useSess
 import { useFindSurfaceRegistration } from '@/keyboard/KeyboardShortcutProvider';
 import { isFindSurfaceTarget } from '@/keyboard/findSurfaceTarget';
 import { t } from '@/text';
-import { useSetting } from '@/sync/domains/state/storage';
+import { storage, useSetting } from '@/sync/domains/state/storage';
+import { refreshWorkflowRunSummaries } from '@/sync/engine/workflows/refreshWorkflowRun';
+import { useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/store/hooks';
+import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { collectStructuredMessageReviewRunTargets, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
@@ -21,6 +24,9 @@ import { normalizeToolNameForView } from '@/components/tools/normalization/polic
 import { useWorkflowRunForToolUseId } from '@/components/sessions/workState/useSessionWorkflowActivity';
 import type { WorkflowRunDetailState } from '@/components/sessions/workState/sessionWorkflowActivityTypes';
 import type { SessionTranscriptSource } from '../source/types';
+import { useTranscriptWorkflowRunCardsAvailable } from '../source/useTranscriptWorkflowRuns';
+import { readTranscriptToolResultCardKind } from '../references/transcriptToolResultCardModel';
+import { formatTranscriptWorkflowRunTitle, resolveTranscriptWorkflowRunReference } from '../references/transcriptWorkflowRunReference';
 import type { ChatTranscriptListItem } from '../chatListTypes';
 import { collectTranscriptNavigationMessageIdsForItem } from '../viewport/lifecycle/transcriptRowClassification';
 import { useSessionTranscriptAgentAttributionIndex } from '../attribution/SessionTranscriptAgentAttributionContext';
@@ -153,6 +159,44 @@ function WorkflowFindObservation(props: Readonly<{
     return null;
 }
 
+function useWorkflowRunCardFindText(messages: readonly Message[], serverId: string | null, visible: boolean) {
+    const available = useTranscriptWorkflowRunCardsAvailable(serverId);
+    const references = React.useMemo(() => {
+        const byMessageId = new Map<string, string>();
+        if (!available || !visible) return byMessageId;
+        for (const message of messages) {
+            if (message.kind !== 'tool-call') continue;
+            const { name, state, input, result } = message.tool;
+            const reference = resolveTranscriptWorkflowRunReference({ toolName: name, state, input, result });
+            if (reference && readTranscriptToolResultCardKind(message.tool) === 'workflow-run') {
+                byMessageId.set(message.id, reference.runId);
+            }
+        }
+        return byMessageId;
+    }, [available, messages, visible]);
+    const runIdsKey = React.useMemo(() => [...new Set(references.values())].sort().join('\u0000'), [references]);
+    const runIds = React.useMemo(() => runIdsKey ? runIdsKey.split('\u0000') : [], [runIdsKey]);
+    const lifetime = useActiveServerAccountScopeLifetime(runIds.length > 0);
+    const rows = useWorkflowRunRows(runIds, { scope: lifetime?.scope ?? null, retainDemand: true });
+    const titlesByRunId = React.useMemo(() => new Map(rows.flatMap(row => row.summary
+        ? [[row.id, formatTranscriptWorkflowRunTitle(row)] as const] : [])), [rows]);
+    const selection = React.useMemo(() => ({ lifetime, runIds }), [lifetime, runIds]);
+    const [settled, setSettled] = React.useState<typeof selection>();
+    React.useEffect(() => {
+        if (!lifetime || runIds.length === 0) return;
+        let current = true;
+        const { workflowRunsById } = storage.getState();
+        const unknown = runIds.filter(id => !workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary);
+        const finish = () => { if (current) setSettled(selection); };
+        void refreshWorkflowRunSummaries(unknown.map(runId => ({ runId }))).then(finish, finish);
+        return () => { current = false; };
+    }, [lifetime, runIds, selection]);
+    const titlesByMessageId = React.useMemo(() => new Map([...references].map(([messageId, runId]) =>
+        [messageId, titlesByRunId.get(runId)])), [references, titlesByRunId]);
+    const missing = titlesByRunId.size < runIds.length;
+    return { titlesByMessageId, pending: missing && settled !== selection, unreadable: missing && settled === selection };
+}
+
 function TranscriptFindActive(props: Props & Readonly<{
     controller: FindController; inputRef: React.RefObject<TextInput | null>;
     onInputFocus(): void; onInputBlur(): void;
@@ -197,6 +241,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     const workflowMessages = React.useMemo(() => messages.filter((message): message is Extract<Message, {kind:'tool-call'}> =>
         props.source.kind === 'app' && message.kind === 'tool-call'
         && normalizeToolNameForView(message.tool.name) === 'Workflow'), [messages, props.source.kind]);
+    const workflowCards = useWorkflowRunCardFindText(messages, props.serverId, props.visible);
     const reviewRunTargets = React.useMemo(() => collectStructuredMessageReviewRunTargets(messages, {
         canNavigate: props.source.navigate !== null, debugInformationEnabled,
     }), [messages, props.source.navigate, debugInformationEnabled]);
@@ -227,22 +272,23 @@ function TranscriptFindActive(props: Props & Readonly<{
                     toolViewTimelineChromeMode,
                     historicalAgentId: resolveHistoricalAgentIdAtSeq(attribution, message.seq),
                     messages: message.children,
-                    workflowRun: detail?.state === 'loaded' ? detail.snapshot : null } : {}),
+                    workflowRun: detail?.state === 'loaded' ? detail.snapshot : null,
+                    workflowRunCardTitle: workflowCards.titlesByMessageId.get(message.id) } : {}),
             };
             next.set(message.id, context);
         }
         return next;
     }, [messages, thinkingDisplayMode, debugInformationEnabled, sessionRestart, props.sessionId, props.serverId, props.source.navigate,
         canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope,
-        permissionDisabledReason, attribution, toolViewTimelineChromeMode]);
+        permissionDisabledReason, attribution, toolViewTimelineChromeMode, workflowCards.titlesByMessageId]);
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({
         messages, history, displayContexts,
-        hasPendingText: workflowMessages.some((message) => !workflowDetails.get(message.id) || workflowDetails.get(message.id)?.state === 'loading')
+        hasPendingText: workflowCards.pending || workflowMessages.some((message) => !workflowDetails.get(message.id) || workflowDetails.get(message.id)?.state === 'loading')
             || reviewRunIds.some((id) => !reviewComments.get(id) || ['idle', 'loading'].includes(reviewComments.get(id)!.status)
                 || reviewComments.get(id)?.cursor != null),
-        hasUnreadableText: workflowMessages.some((message) => workflowDetails.get(message.id)?.state === 'missing')
+        hasUnreadableText: workflowCards.unreadable || workflowMessages.some((message) => workflowDetails.get(message.id)?.state === 'missing')
             || reviewRunIds.some((id) => reviewComments.get(id)?.status === 'failed' || reviewComments.get(id)?.loadMoreFailed === true),
-    }), [messages, history, displayContexts, workflowDetails, workflowMessages, reviewRunIds, reviewComments]);
+    }), [messages, history, displayContexts, workflowDetails, workflowMessages, workflowCards.pending, workflowCards.unreadable, reviewRunIds, reviewComments]);
     const visible = props.visible;
     React.useLayoutEffect(() => {
         if (!visible) return;

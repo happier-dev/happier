@@ -551,7 +551,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                 </TranscriptCollapsible>
             )}
 
-            <TranscriptToolResultCard tool={toolForRendering} sessionId={props.sessionId} serverId={props.serverId}
+            <TranscriptToolResultCard tool={toolForRendering} sessionId={props.sessionId} serverId={props.serverId} messageId={props.messageId}
                 approvalRequests={matchingApprovalRequests}
                 mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
 

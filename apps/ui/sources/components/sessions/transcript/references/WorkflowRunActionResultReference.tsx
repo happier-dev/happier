@@ -20,14 +20,15 @@ import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/componen
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
-import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { useToolFindState } from '@/components/tools/renderers/core/ToolFindText';
+import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { useSaveRunAsWorkflow } from '@/components/workflows/run/useSaveRunAsWorkflow';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Typography } from '@/constants/Typography';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel, useWorkflowRun } from '@/sync/store/hooks';
-import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
+import { refreshWorkflowRunById, refreshWorkflowRunSummaries } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -35,7 +36,9 @@ import { t } from '@/text';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 import {
+    formatTranscriptWorkflowRunTitle,
     resolveTranscriptWorkflowRunReference,
+    TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID,
     type TranscriptWorkflowRunReference,
 } from './transcriptWorkflowRunReference';
 
@@ -85,6 +88,7 @@ const FACT_ICON_SIZE = HAPPIER_WORK_UPDATE_CARD_FACT_ICON_SIZE_PX;
 export const WorkflowRunActionResultReference = React.memo(function WorkflowRunActionResultReference(
     props: Readonly<{
         tool: ToolCall;
+        messageId?: string;
         /** The row's captured Home. Absent means no reference; never an ambient Home. */
         serverId?: string | null;
     }>,
@@ -100,12 +104,13 @@ export const WorkflowRunActionResultReference = React.memo(function WorkflowRunA
     // Only a row that truthfully acknowledged a Run on an exact Home subscribes
     // to anything.
     if (!reference || !serverId) return null;
-    return <MountedWorkflowRunReference reference={reference} serverId={serverId} />;
+    return <MountedWorkflowRunReference reference={reference} serverId={serverId} messageId={props.messageId} />;
 });
 
 function MountedWorkflowRunReference(props: Readonly<{
     reference: TranscriptWorkflowRunReference;
     serverId: string;
+    messageId?: string;
 }>): React.ReactElement | null {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -118,16 +123,21 @@ function MountedWorkflowRunReference(props: Readonly<{
     // available — it neither advertises the Run nor reads it.
     const readable = useTranscriptWorkflowRunCardsAvailable(props.serverId);
     const row = useWorkflowRun(readable ? runId : null);
+    const titleMatches = useToolFindState(props.messageId).ranges(TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID);
     const { asked, canOpen } = useTranscriptWorkflowRunAnswer(runId, row !== null);
     const summary = row?.summary ?? null;
     // In somebody else's Session the transcript asks once for all its unknown Runs.
-    const needsExactSummary = (summary === null && !(asked && row === null))
-        || (summary?.invocationAttentionRequired === true && summary.heldStep === undefined);
+    const needsInitialSummary = summary === null && !(asked && row === null);
+    const needsHeldStep = summary?.invocationAttentionRequired === true && summary.heldStep === undefined;
     const notice = useTranscriptWorkflowRunNotice(transcriptSource.sessionId, props.serverId,
         readable && transcriptSource.kind === 'app' ? runId : null);
 
     React.useEffect(() => {
-        if (!readable || !needsExactSummary) return;
+        if (readable && needsInitialSummary) void refreshWorkflowRunSummaries([{ runId }]).catch(() => undefined);
+    }, [readable, runId, needsInitialSummary]);
+
+    React.useEffect(() => {
+        if (!readable || !needsHeldStep) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (lifetime === null) return;
         const controller = new AbortController();
@@ -142,11 +152,11 @@ function MountedWorkflowRunReference(props: Readonly<{
             retirement.dispose();
             controller.abort();
         };
-    }, [readable, runId, needsExactSummary]);
+    }, [readable, runId, needsHeldStep]);
 
     if (!readable) return null;
 
-    const title = formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row?.metadata), summary?.state);
+    const title = formatTranscriptWorkflowRunTitle(row);
     const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) })
         : notice ? resolveWorkStatusTone({ kind: 'worker_update', facts: { update: notice } }) : null;
     const progress = summary ? describeWorkflowRunProgress(summary.stepProgress) : null;
@@ -187,7 +197,7 @@ function MountedWorkflowRunReference(props: Readonly<{
                     // A long Workflow name wraps to a second line rather than clipping on a phone (R12 taste).
                     <Text numberOfLines={2} style={styles.title}>
                         <Text style={styles.verb}>{`${t('workflows.transcriptCard.startedWorkflow')} \u00b7 `}</Text>
-                        {title}
+                        {titleMatches?.length ? <FindHighlightedText text={title} ranges={titleMatches} /> : title}
                     </Text>
                 )}
                 state={status?.word}

@@ -25,7 +25,7 @@ const DesignProposalActionResultReference = React.lazy(() => import('./DesignPro
 
 /** A tool's result is a reply block, outside both its own disclosure and tool groups. */
 export function TranscriptToolResultCard(props: Readonly<{
-    tool: ToolCall; sessionId?: string; serverId?: string; mediaPreviewEnabled: boolean;
+    tool: ToolCall; sessionId?: string; serverId?: string; messageId?: string; mediaPreviewEnabled: boolean;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
 }>) {
     const contentDemand = useTranscriptRowContentDemand();
@@ -51,7 +51,7 @@ export function TranscriptToolResultCard(props: Readonly<{
         </React.Suspense>;
         case 'design-panel': return <DesignPanelActionResultReference tool={props.tool} sessionId={props.sessionId} serverId={props.serverId} />;
         case 'automation-draft': return <AutomationDraftActionResultReference tool={props.tool} serverId={props.serverId} />;
-        case 'workflow-run': return <WorkflowRunActionResultReference tool={props.tool} serverId={props.serverId} />;
+        case 'workflow-run': return <WorkflowRunActionResultReference tool={props.tool} serverId={props.serverId} messageId={props.messageId} />;
         case 'workflow-definition': return <WorkflowDefinitionActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'browser': return <BrowserActionResultReference {...props} />;
         case 'computer': return <ComputerActionResultReference {...props} />;

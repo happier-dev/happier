@@ -619,7 +619,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 <View testID="tool-view-waiting-edge" pointerEvents="none" style={styles.waitingEdge} />
             ) : null}
         </TranscriptJumpAttention>
-        <TranscriptToolResultCard tool={toolForRendering} sessionId={sessionId} serverId={props.serverId}
+        <TranscriptToolResultCard tool={toolForRendering} sessionId={sessionId} serverId={props.serverId} messageId={props.messageId}
             approvalRequests={matchingApprovalRequests}
             mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
         </TranscriptRowSeqProvider>
