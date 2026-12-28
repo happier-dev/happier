@@ -77,8 +77,6 @@ export type VoiceMomentsTranslation = Readonly<{
     nowTalkingTo: (params: Readonly<{ title: string }>) => string;
     nowTalkingToAnother: string;
     notTalkingToSession: string;
-    spokenTurn: string;
-    spokenAloud: string;
     /** The account-wide Voice a conversation belongs to, in a Voice conversation's header. */
     globalVoice: string;
     dismiss: string;
