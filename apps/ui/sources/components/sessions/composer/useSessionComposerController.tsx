@@ -112,7 +112,7 @@ import {
 } from "./alertComposerFailure";
 import { readRpcErrorCode, RPC_ERROR_CODES } from "@happier-dev/protocol/rpcErrors";
 import { isAbortError } from "@/sync/http/abortError";
-import { deriveSessionIntentionalRestartSignals, resolveSessionIntentionalRestartRecoveryEvidenceAtMs, type SessionIntentionalRestartSignal } from "@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal";
+import { deriveSessionIntentionalRestartSignals, type SessionIntentionalRestartSignal } from "@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal";
 import { useSessionIntentionalRestartSourceEvents } from "@/components/sessions/transcript/source/appSessionTranscriptSource";
 import { SESSION_COMPOSER_SUGGESTION_KINDS, type ComposerReferenceSearchHost } from "@/components/autocomplete/composerSuggestionKinds";
 import { useSessionComposerSuggestions } from "@/components/sessions/agentInput/useSessionComposerSuggestions";
@@ -6092,19 +6092,6 @@ export function useSessionComposerController({
         });
         const sessionCapabilitiesChip = agentId ? sessionCapabilities.chip : null;
         const sessionComposerSkillSource = sessionCapabilities.skillSource;
-        const intentionalRestartRecoveryEvidenceAtMs = React.useMemo(() => (
-            resolveSessionIntentionalRestartRecoveryEvidenceAtMs({
-                activeAt: sessionRuntimeStatusSource.activeAt,
-                latestReadyEventAt: sessionRuntimeStatusSource.latestReadyEventAt,
-                latestTurnStatus: sessionRuntimeStatusSource.latestTurnStatus,
-                latestTurnStatusObservedAt: sessionRuntimeStatusSource.latestTurnStatusObservedAt,
-            })
-        ), [
-            sessionRuntimeStatusSource.activeAt,
-            sessionRuntimeStatusSource.latestReadyEventAt,
-            sessionRuntimeStatusSource.latestTurnStatus,
-            sessionRuntimeStatusSource.latestTurnStatusObservedAt,
-        ]);
         const intentionalRestartSignals = React.useMemo<ReadonlyArray<SessionIntentionalRestartSignal>>(() => (
             deriveSessionIntentionalRestartSignals({
                 runtimeIssue: sessionRuntimeStatusSource.lastRuntimeIssue ?? null,
@@ -6226,7 +6213,6 @@ export function useSessionComposerController({
                     : null,
             sessionActive: session.active === true,
             intentionalRestartSignals,
-            intentionalRestartRecoveryEvidenceAtMs,
             applyBinding: applySessionConnectedServicesAuthBinding,
         });
         const connectedServicesRestartState = sessionConnectedServicesAuthSwitch.restartState;

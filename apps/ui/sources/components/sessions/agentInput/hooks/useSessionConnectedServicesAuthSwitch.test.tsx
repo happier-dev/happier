@@ -33,7 +33,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { deriveSessionIntentionalRestartSignals, resolveSessionIntentionalRestartRecoveryEvidenceAtMs, type SessionIntentionalRestartSourceEvent } from './sessionIntentionalRestartSignal';
+import { deriveSessionIntentionalRestartSignals, type SessionIntentionalRestartSourceEvent } from './sessionIntentionalRestartSignal';
 import {
     CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
     CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES} from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -3598,7 +3598,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
     it.each([
         { activeAt: 2_500 },
         { latestReadyEventAt: 2_500 },
-        { latestTurnStatus: 'completed', latestTurnStatusObservedAt: 2_500 },
+        { latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: 2_500 },
     ])('consumes typed recovery after restart failure without timers: %j', async (evidence) => {
         vi.useFakeTimers();
         vi.setSystemTime(1_000);
@@ -3609,10 +3609,10 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             } } };
             type HookProps = Readonly<{
                 events: readonly SessionIntentionalRestartSourceEvent[];
-                recoveryEvidenceAtMs: number | null;
                 sessionMetadata: unknown;
             }>;
-            const initialProps: HookProps = { events: [], recoveryEvidenceAtMs: null, sessionMetadata: nativeMetadata };
+            storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: 'server-1', activeAt: 999 })]);
+            const initialProps: HookProps = { events: [], sessionMetadata: nativeMetadata };
             const hook = await renderHook((props: HookProps) => useSessionConnectedServicesAuthSwitch({
                 applyBinding: setSessionConnectedServiceAuthBindingMock,
                 sessionId: 'session-1', agentId: 'claude', machineId: 'machine-1', serverId: 'server-1',
@@ -3620,7 +3620,6 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 settings: { connectedServicesDefaultProfileByServiceId: {} },
                 switchingDisabledReason: null, sessionActive: false,
                 intentionalRestartSignals: deriveSessionIntentionalRestartSignals({ runtimeIssue: null, events: props.events }),
-                intentionalRestartRecoveryEvidenceAtMs: props.recoveryEvidenceAtMs,
             }), { initialProps });
             await act(async () => {
                 renderChipPopover(hook).setBindingForService(CLAUDE_SERVICE_KEY, { source: 'connected', selection: 'profile', profileId: 'work' });
@@ -3631,9 +3630,19 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested',
                 attemptedContinuityMode: 'restart', outcome: 'failed',
             } }];
-            await hook.rerender({ events, recoveryEvidenceAtMs: 999, sessionMetadata: nativeMetadata });
+            await hook.rerender({ events, sessionMetadata: nativeMetadata });
             expect(hook.getCurrent().restartState?.status).toBe('failed');
-            await hook.rerender({ events, recoveryEvidenceAtMs: resolveSessionIntentionalRestartRecoveryEvidenceAtMs(evidence), sessionMetadata: connectedMetadata });
+            await act(async () => {
+                if (typeof evidence.latestReadyEventAt === 'number') {
+                    storage.getState().applyMessages('session-1', [{
+                        id: 'recovery-ready', localId: null, createdAt: evidence.latestReadyEventAt,
+                        isSidechain: false, role: 'event', content: { type: 'ready' },
+                    }]);
+                } else {
+                    storage.getState().applySessions([{ ...storage.getState().sessions['session-1'], ...evidence }]);
+                }
+            });
+            await hook.rerender({ events, sessionMetadata: connectedMetadata });
             expect(hook.getCurrent().restartState).toBeNull();
             expect(hook.getCurrent().statusBadges).toEqual([]);
             expect(vi.getTimerCount()).toBe(0);

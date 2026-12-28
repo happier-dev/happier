@@ -596,7 +596,6 @@ vi.doUnmock('@/hooks/session/useDraft');
 const { storage: canonicalStorage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
-const { resolveSessionIntentionalRestartState } = await import('@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let previousStorage: ReturnType<typeof canonicalStorage.getState>;
@@ -1709,8 +1708,7 @@ describe('SessionView header action menu visibility', () => {
       reason: 'usage_limit_account_switch',
       startedAtMs: 2_000,
     }]);
-
-
+    expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].restartState?.status).toBe('restarting');
 
     await screen.update(<SessionView id="s1" routeServerId="server-1" jumpToSeq={1} />);
     await act(async () => {
@@ -1722,10 +1720,7 @@ describe('SessionView header action menu visibility', () => {
 
 
 
-    const settled = connectedServicesAuthSwitchSpy.mock.calls.at(-1)?.[0];
-    expect(resolveSessionIntentionalRestartState({
-      signals: settled.intentionalRestartSignals, recoveryEvidenceAtMs: settled.intentionalRestartRecoveryEvidenceAtMs,
-    })).toBeNull();
+    expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].restartState).toBeNull();
   });
 
   it('keeps the runs destination in the compact header when the transcript already contains execution-run signals', async () => {

@@ -92,13 +92,14 @@ import {
     type SessionConnectedServiceAuthSwitchErrorCode,
     type SessionConnectedServiceAuthSwitchResult as DaemonSessionConnectedServiceAuthSwitchResult,
 } from '@/sync/ops/connectedServices/sessionAuthSwitch';
-import { useProfile } from '@/sync/store/hooks';
+import { useProfile, useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { presentSessionAuthSwitchFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import {
     createManualAuthSwitchRestartSignal,
+    resolveSessionIntentionalRestartRecoveryEvidenceAtMs,
     resolveSessionIntentionalRestartState,
     type SessionIntentionalRestartSignal,
     type SessionIntentionalRestartState,
@@ -596,7 +597,6 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     pinnedPool?: Omit<PinnedPoolOptions, 'onChoose'>;
     sessionActive?: boolean;
     intentionalRestartSignals?: ReadonlyArray<SessionIntentionalRestartSignal>;
-    intentionalRestartRecoveryEvidenceAtMs?: number | null;
     applyBinding: (input: SwitchInput) => Promise<DaemonSessionConnectedServiceAuthSwitchResult>;
     readRoutingOptions: () => Promise<readonly SwitchRouting[]>;
 }>): SessionConnectedServicesAuthSwitchResult {
@@ -1367,10 +1367,19 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         supportedConnectedServiceIds,
     ]);
 
-    const restartState = React.useMemo(() => resolveSessionIntentionalRestartState({
-        signals: [manualRestartSignal, ...(params.intentionalRestartSignals ?? [])],
-        recoveryEvidenceAtMs: params.intentionalRestartRecoveryEvidenceAtMs,
-    }), [manualRestartSignal, params.intentionalRestartSignals, params.intentionalRestartRecoveryEvidenceAtMs]);
+    const restartSignals = React.useMemo(() => (
+        manualRestartSignal || params.intentionalRestartSignals?.length
+            ? [manualRestartSignal, ...(params.intentionalRestartSignals ?? [])]
+            : null
+    ), [manualRestartSignal, params.intentionalRestartSignals]);
+    // A replacement publisher can register while the shell still sees the Session as online.
+    // Subscribe to the restart decision so reachability timestamps alone do not render the composer.
+    const restartState = useSessionSelector(params.sessionId, params.serverId ?? undefined, session => (
+        restartSignals ? resolveSessionIntentionalRestartState({
+            signals: restartSignals,
+            recoveryEvidenceAtMs: session ? resolveSessionIntentionalRestartRecoveryEvidenceAtMs(session) : null,
+        }) : null
+    ));
 
     React.useEffect(() => {
         if (!pendingRestart) return;
