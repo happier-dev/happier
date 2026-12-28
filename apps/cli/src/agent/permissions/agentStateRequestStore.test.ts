@@ -78,6 +78,83 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('AgentStateRequestStore', () => {
+    it.each(['linked', 'standalone'] as const)('keeps a refused %s offer blocked when it loads from an older page', async (kind) => {
+        const { resolveToolStatusIndicatorKind } = await import('@happier-dev/session-core/tools');
+        const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+        const session = Object.assign(new FakeSession(), {
+            enqueueAgentMessageCommitted: async (agentId: string, body: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
+                const seq = records.length + 1;
+                const row = normalizeRawMessage(`message-${seq}`, options.localId, options.createdAt ?? 0, {
+                    role: 'agent', content: { type: 'acp', agentId, data: body },
+                }, { seq });
+                if (!row) throw new Error('Permission transcript row did not normalize');
+                records.push(row);
+                return { persisted: true, delivered: true };
+            },
+        });
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Shared approvals]' });
+        const nativeChoices: NativePermissionChoicesV1 = { requirementId: 'native-edit', source: 'opencode', choices: [
+            { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+        ] };
+        const recipientFacts = {
+            sessionId: session.sessionId,
+            active: true,
+            agentState: null,
+            permissionRelationship: 'sharedApprover' as const,
+            actionConfirmations: null,
+            presentationCompletedRequests: null,
+            projected: { permissionCount: 1, userActionCount: null, observedAt: null },
+        };
+        try {
+            const refusedInput = { filepath: '/workspace/refused.txt' };
+            store.publishRequest({
+                requestId: 'refused', toolName: 'edit', toolInput: refusedInput, kind: 'permission',
+                createdAt: 10, turnId: 'first-turn', source: 'native_tool_approval', nativeChoices,
+                ...(kind === 'linked' ? { toolCallId: 'native-refused' } : {}),
+            });
+            expect(await store.completeRequest({ requestId: 'refused', status: 'denied', decision: 'denied' })).toBe(true);
+            store.publishRequest({
+                requestId: 'waiting', toolName: 'edit', toolInput: { filepath: '/workspace/waiting.txt' },
+                kind: 'permission', createdAt: 20, turnId: 'second-turn', source: 'native_tool_approval', nativeChoices,
+                ...(kind === 'linked' ? { toolCallId: 'native-waiting' } : {}),
+            });
+            await flushMicrotasks();
+            expect(records).toHaveLength(3);
+            const [offer, settlement, otherOffer] = records;
+            const state = createReducer();
+            const latest = reducer(state, [settlement!, otherOffer!]).messages;
+            expect(listPendingRequests(recipientFacts, latest).map(request => request.id)).toEqual(['waiting']);
+
+            const older = reducer(state, [offer!]).messages;
+            const visible = new Map([...latest, ...older].map(message => [message.id, message]));
+            const cards = [...visible.values()].flatMap(message => message.kind === 'tool-call' ? [{
+                id: message.tool.permission?.id,
+                input: message.tool.input,
+                status: resolveToolStatusIndicatorKind(message.tool),
+            }] : []);
+            expect(cards).toHaveLength(2);
+            expect(cards).toEqual(expect.arrayContaining([
+                { id: 'refused', input: refusedInput, status: 'permission_blocked' },
+                { id: 'waiting', input: { filepath: '/workspace/waiting.txt' }, status: 'permission_pending' },
+            ]));
+            expect(listPendingRequests(recipientFacts, [...visible.values()]).map(request => request.id)).toEqual(['waiting']);
+
+            const replacementInput = { filepath: '/workspace/replacement.txt' };
+            store.publishRequest({
+                requestId: 'refused', toolName: 'edit', toolInput: replacementInput, kind: 'permission',
+                createdAt: 30, turnId: 'first-turn', source: 'native_tool_approval', nativeChoices,
+                ...(kind === 'linked' ? { toolCallId: 'native-refused' } : {}),
+            });
+            await flushMicrotasks();
+            expect(records).toHaveLength(4);
+            const replacementView = createReducer();
+            reducer(replacementView, [settlement!]);
+            expect(listPendingRequests(recipientFacts, reducer(replacementView, [records[3]!]).messages)).toEqual([
+                expect.objectContaining({ id: 'refused', arguments: replacementInput }),
+            ]);
+        } finally { store.dispose(); }
+    });
+
     it('refuses a structured answer when the persistence updater sees a replacement occurrence', async () => {
         const shown = {
             tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100,

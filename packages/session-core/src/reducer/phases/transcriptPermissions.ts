@@ -14,6 +14,8 @@ import { markSidechainParentsChanged, resolveSidechainToolMessage } from './tool
 type ToolPermission = NonNullable<ToolCall['permission']>;
 type TranscriptPermission = Omit<ToolPermission, 'id'>;
 
+export type DeferredTranscriptPermission = Readonly<{ permission: ToolPermission; createdAt: number }>;
+
 export type LinkedPermission = Readonly<{
     toolCallId: string;
     sidechainId?: string;
@@ -31,11 +33,11 @@ function applyLinkedPermission(
     changed: Set<string>,
     allocateId: () => string,
     fromAgentState: boolean,
-): void {
+): boolean {
     const { toolCallId, sidechainId, createdAt } = link;
     const permission = { ...link.permission, toolCallId };
     const turnId = permission.turnId;
-    if (!sidechainId && !turnId) return;
+    if (!sidechainId && !turnId) return false;
 
     const callKey = sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId }) : toolCallId;
     const findRow = (key: string) => {
@@ -67,13 +69,13 @@ function applyLinkedPermission(
         }
         if (message.tool.permission?.id === id) {
             if (!sidechainId && !state.toolIdToMessageId.has(id)) state.toolIdToMessageId.set(id, message.id);
-            return;
+            return true;
         }
-        if (!fromAgentState) return;
+        if (!fromAgentState) return false;
     }
 
     const completed = link.completedFallback?.();
-    if (permission.status !== 'pending' && !completed) return;
+    if (permission.status !== 'pending' && !completed) return false;
     // Reserve the vendor's scoped row for a later call when possible. A conflicting row
     // keeps its own identity, and this request is displayed and answered under its request id.
     const toolIds = sidechainId ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
@@ -117,6 +119,7 @@ function applyLinkedPermission(
         setThinkingMergeCursor(state, null, 'transcript-permission');
         drainAndApplyOrphanToolResultsToMessage({ state, toolUseId: projectionId, messageId: id, changed });
     }
+    return true;
 }
 
 /** Returns whether the row changed the tool. A fuller record from the Agent's own state is never replaced. */
@@ -148,6 +151,87 @@ function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermiss
     return true;
 }
 
+type PermissionAnnotation = DeferredTranscriptPermission & Readonly<{
+    rowId: string;
+    name: string;
+    input: unknown;
+    description: ToolCall['description'];
+    seq?: number;
+    meta?: ReducerMessage['meta'];
+}>;
+
+function applyPermissionAnnotation(
+    state: ReducerState,
+    annotation: PermissionAnnotation,
+    changed: Set<string>,
+    allocateId: () => string,
+): boolean {
+    const { permission: { id: requestId, ...permission }, createdAt, input } = annotation;
+    if (permission.toolCallId && permission.turnId) {
+        return applyLinkedPermission(state, {
+            ...annotation, toolCallId: permission.toolCallId,
+        }, changed, allocateId, false);
+    }
+
+    const rootId = state.toolIdToMessageId.get(requestId);
+    const child = resolveSidechainToolMessage(state, requestId);
+    let matched = false;
+    for (const messageId of [rootId, child?.messageId]) {
+        const message = messageId ? state.messages.get(messageId) : undefined;
+        if (!messageId || !message?.tool) continue;
+        const applied = applyTranscriptPermission(message.tool, permission, {
+            toolId: requestId, createdAt, hasCall: message.realID !== null, input,
+        });
+        matched ||= message.tool.permission?.id === requestId;
+        if (!applied) continue;
+        changed.add(messageId);
+        if (messageId === child?.messageId) markSidechainParentsChanged(state, child.sidechainId, changed);
+    }
+    if (rootId || child || permission.status !== 'pending') return matched;
+
+    const messageId = allocateId();
+    state.messages.set(messageId, {
+        id: messageId,
+        // No call row yet: the call takes this message over when it arrives.
+        realID: null,
+        seq: normalizeTranscriptSeq(annotation.seq),
+        localId: null,
+        role: 'agent',
+        createdAt,
+        text: null,
+        tool: {
+            id: requestId,
+            name: annotation.name,
+            state: 'running',
+            input,
+            createdAt,
+            startedAt: null,
+            completedAt: null,
+            description: annotation.description,
+            result: undefined,
+            permission: annotation.permission,
+        },
+        event: null,
+        meta: annotation.meta,
+    });
+    state.toolIdToMessageId.set(requestId, messageId);
+    state.messageIds.set(annotation.rowId, messageId);
+    setThinkingMergeCursor(state, null, 'transcript-permission');
+    changed.add(messageId);
+    drainAndApplyOrphanToolResultsToMessage({ state, toolUseId: requestId, messageId, changed });
+    return true;
+}
+
+function readPermissionOccurrenceKey(uuid: string, permission: ToolPermission): string | undefined {
+    // The writer uses the offer's creation time in both row IDs, even when the settlement was written later.
+    const suffix = permission.status === 'pending' ? ':pending' : ':settled';
+    if (!uuid.startsWith(`permission-request:${permission.id}:`) || !uuid.endsWith(suffix)) return;
+    const occurrence = uuid.slice(0, -suffix.length);
+    return permission.toolCallId && permission.turnId
+        ? JSON.stringify([occurrence, permission.turnId, permission.toolCallId])
+        : occurrence;
+}
+
 /**
  * Apply approvals after the batch's calls and results. An approval with no matching call can
  * stand on its own so its question or answer remains visible.
@@ -165,61 +249,26 @@ export function runTranscriptPermissionsPhase(params: Readonly<{
         if (msg.role !== 'agent') continue;
         for (const c of msg.content) {
             if (c.type !== 'tool-call' || !c.permission) continue;
-            if (c.permission.toolCallId && c.permission.turnId) {
-                applyLinkedPermission(state, {
-                    toolCallId: c.permission.toolCallId,
-                    permission: { id: c.id, ...c.permission },
-                    name: c.name, input: c.input, createdAt: msg.createdAt, seq: msg.seq,
-                }, changed, allocateId, false);
+            const annotation: PermissionAnnotation = {
+                rowId: msg.id, name: c.name, input: c.input, description: c.description,
+                seq: msg.seq, meta: msg.meta, createdAt: msg.createdAt, permission: { id: c.id, ...c.permission },
+            };
+            const matched = applyPermissionAnnotation(state, annotation, changed, allocateId);
+            const pending = annotation.permission.status === 'pending';
+            const deferred = state.deferredTranscriptPermissions;
+            if (pending ? !matched || !deferred?.size : matched) continue;
+            const occurrence = readPermissionOccurrenceKey(c.uuid, annotation.permission);
+            if (!occurrence) continue;
+            if (!pending) {
+                (state.deferredTranscriptPermissions ??= new Map()).set(occurrence, {
+                    permission: annotation.permission, createdAt: annotation.createdAt,
+                });
                 continue;
             }
-            const rootId = state.toolIdToMessageId.get(c.id);
-            const child = resolveSidechainToolMessage(state, c.id);
-            for (const messageId of [rootId, child?.messageId]) {
-                const message = messageId ? state.messages.get(messageId) : undefined;
-                if (!messageId || !message?.tool) continue;
-                const applied = applyTranscriptPermission(message.tool, c.permission, {
-                    toolId: c.id,
-                    createdAt: msg.createdAt,
-                    hasCall: message.realID !== null,
-                    input: c.input,
-                });
-                if (!applied) continue;
-                changed.add(messageId);
-                if (messageId === child?.messageId) markSidechainParentsChanged(state, child.sidechainId, changed);
+            const settlement = deferred?.get(occurrence);
+            if (settlement && applyPermissionAnnotation(state, { ...annotation, ...settlement }, changed, allocateId)) {
+                deferred?.delete(occurrence);
             }
-            if (rootId || child || c.permission.status !== 'pending') continue;
-
-            const messageId = allocateId();
-            state.messages.set(messageId, {
-                id: messageId,
-                // No call row yet: the call takes this message over when it arrives.
-                realID: null,
-                seq: normalizeTranscriptSeq(msg.seq),
-                localId: null,
-                role: 'agent',
-                createdAt: msg.createdAt,
-                text: null,
-                tool: {
-                    id: c.id,
-                    name: c.name,
-                    state: 'running',
-                    input: c.input,
-                    createdAt: msg.createdAt,
-                    startedAt: null,
-                    completedAt: null,
-                    description: c.description,
-                    result: undefined,
-                    permission: { id: c.id, ...c.permission },
-                },
-                event: null,
-                meta: msg.meta,
-            });
-            state.toolIdToMessageId.set(c.id, messageId);
-            state.messageIds.set(msg.id, messageId);
-            setThinkingMergeCursor(state, null, 'transcript-permission');
-            changed.add(messageId);
-            drainAndApplyOrphanToolResultsToMessage({ state, toolUseId: c.id, messageId, changed });
         }
     }
 }

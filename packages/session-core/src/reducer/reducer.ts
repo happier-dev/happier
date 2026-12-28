@@ -129,7 +129,7 @@ import { runToolCallsPhase } from "./phases/toolCalls.js";
 import { runToolResultsPhase, markSidechainParentsChanged } from "./phases/toolResults.js";
 import { convertReducerMessageToMessage } from "./publishedMessages.js";
 import { runSidechainsPhase } from "./phases/sidechains.js";
-import { runTranscriptPermissionsPhase, type LinkedPermission } from "./phases/transcriptPermissions.js";
+import { runTranscriptPermissionsPhase, type DeferredTranscriptPermission, type LinkedPermission } from "./phases/transcriptPermissions.js";
 import { runModeSwitchEventsPhase } from "./phases/modeSwitchEvents.js";
 import { equalOptionalStringArrays } from "./helpers/arrays.js";
 import { coerceStreamingToolResultChunk, mergeExistingStdStreamsIntoFinalResultIfMissing, mergeStreamingChunkIntoResult } from "./helpers/streamingToolResult.js";
@@ -218,6 +218,8 @@ export type ReducerState = {
     toolIdToMessageId: Map<string, string>; // Root tool ID to message ID
     sidechainToolIdToMessageId: Map<string, string>; // toolId -> sidechain messageId (for dual tracking)
     permissions: Map<string, ReducerStoredPermission>; // Store permission details by ID for quick lookup
+    // Settlements from a newer page whose exact transcript offers are still unloaded.
+    deferredTranscriptPermissions?: Map<string, DeferredTranscriptPermission>;
     orphanToolResults: Map<string, OrphanToolResultBucket>; // Buffer tool results that arrive before their tool call
     localIds: Map<string, string>;
     messageIds: Map<string, string>; // originalId -> internalId
