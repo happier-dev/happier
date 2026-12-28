@@ -112,6 +112,7 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   assertConversationChannelsCoreCallerV1(context);
   context.signal.throwIfAborted();
   const setup = EMAIL_SETUP_INPUT_SCHEMA.parse(input);
+  const { trustStrategy } = setup;
   const mailbox = normalizeEmailAddress(setup.mailbox);
   if (mailbox === null) throw new PluginError({ code: 'email_configuration_invalid', message: 'Enter one mailbox address.' });
   const { credentialRef, resendReceivingAddress: receivingAddressInput, ...fields } = setup;
@@ -120,7 +121,11 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   const config = EMAIL_CONFIG_SCHEMA.parse({ ...fields, mailbox,
     ...(resendReceivingAddress === undefined ? {} : { resendReceivingAddress }),
     transport: setup.transport ?? { pluginId: EMAIL_CHANNEL_PLUGIN_ID, contributionId: 'imap-smtp' },
-    transportConfig: setup.transportConfig ?? {} });
+    transportConfig: setup.transportConfig ?? {},
+    trustStrategy: trustStrategy.kind === 'exchangeOrganization'
+      ? { kind: trustStrategy.kind, authSource: trustStrategy.authSource }
+      : { kind: trustStrategy.kind, authservId: trustStrategy.authservId },
+  });
   if (config.resendInbound && (credentialRef.service.pluginId !== EMAIL_CHANNEL_PLUGIN_ID
     || credentialRef.service.localId !== IMAP_SMTP_CONNECTED_ACCOUNT_ID)) {
     throw new PluginError({ code: 'email_configuration_invalid', message: 'Select the Email IMAP + SMTP Connected Account that holds the Resend API key.' });

@@ -160,6 +160,7 @@ untrusted content, even when their forwarder is trusted.
   to it. This implementation uses exact domain alignment. It never searches lower
   headers after a mismatch or trusts headers inside forwarded/attached mail.
 
+Setup saves only the value for the selected sender-check strategy.
 Configure these values from your receiving server's actual headers, not a domain
 guess or wildcard. That server must protect the markers from sender forgery.
 Missing, malformed or failing evidence refuses admission. For an address in the

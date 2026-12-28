@@ -223,6 +223,20 @@ describe('email core with an external contributed raw transport', () => {
     } finally { await f.dispose(); }
   });
 
+  it.each<{ active: { kind: string } & Record<string, string>; inactive: Record<string, string> }>([
+    { active: { kind: 'exchangeOrganization', authSource: 'exchange.example.com' }, inactive: { authservId: 'stale.example.com' } },
+    { active: { kind: 'authenticationResults', authservId: 'mx.example.com' }, inactive: { authSource: 'stale.example.com' } },
+  ])('uses the selected $active.kind trust strategy after switching the setup form', async ({ active, inactive }) => {
+    const f = await fixture();
+    try {
+      const setup = { ...config, credentialRef: { service: { pluginId: 'acme.email.fixture', localId: 'mail' }, accountId: mailbox } };
+      await expect(f.invoke(ids.setup, { ...setup, trustStrategy: { ...inactive, kind: active.kind } }))
+        .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+      await expect(f.invoke(ids.setup, { ...setup, trustStrategy: { ...inactive, ...active } }))
+        .resolves.toHaveProperty('providerConfig.trustStrategy', active);
+    } finally { await f.dispose(); }
+  });
+
   it.each([
     { name: 'ordinary subject', subject: 'Re: Question', label: 'Re: Question' },
     { name: 'empty subject', subject: '', label: undefined },
