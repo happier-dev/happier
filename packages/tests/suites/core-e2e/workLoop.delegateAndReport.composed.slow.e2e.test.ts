@@ -12,9 +12,8 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startActivityWebhookCaptureServer } from '../../src/testkit/activityWebhookCapture';
-import { buildCanonicalWebhookAccountSettings } from '../../src/testkit/activityWebhookSettings';
+import { saveActivityWebhook } from '../../src/testkit/activityWebhookSettings';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -43,13 +42,7 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
     const account = await home.createAccount('work-loop-lead');
     const webhook = agentId === 'claude' ? await startActivityWebhookCaptureServer() : undefined;
     alerts = webhook;
-    if (webhook) {
-      await upsertEncryptedAccountSettingsV2({
-        baseUrl: home.server.baseUrl, token: account.auth.token,
-        settings: buildCanonicalWebhookAccountSettings({ webhookUrl: webhook.url }),
-        material: { type: 'dataKey', machineKey: account.auth.accountMachineKey },
-      });
-    }
+    if (webhook) await saveActivityWebhook(account, webhook.url, false);
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
       captureEnvironmentKeys: [], logFullStdin: true, scenario: 'delegate-evidence-json' });
     const vendorLog = native.logPath;
@@ -145,12 +138,8 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex') {
         sessionId, requestId: pending.attention!.requestIds[0]!,
         answers: [{ question: 'path', answer: 'choice-1' }],
       };
-      if (agentId === 'codex') {
-        const result = await executePersonAction('session.user_action.answer', answer, { defaultSessionId: sessionId });
-        expect(result).toMatchObject({ ok: true, result: { ok: true } });
-      } else {
-        expect(await executeControl('session.user_action.answer', answer)).toMatchObject({ ok: true });
-      }
+      const answered = await executePersonAction('session.user_action.answer', answer, { defaultSessionId: sessionId });
+      expect(answered).toMatchObject({ ok: true, result: { ok: true } });
       await waitFor(async () => (await readFakeClaudeLogEvents(vendorLog))
         .filter(event => event.type === 'work_loop_question_answer' && event.accepted === true).length === 1,
       { context: 'the answer reaches the worker once', timeoutMs: nativeTurnWaitMs });

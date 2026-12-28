@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as React from 'react';
@@ -7,7 +7,6 @@ import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { HomeRetentionDryRunResultV1Schema } from '@happier-dev/protocol/home/governance';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema,
   WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunCancelResultV1Schema, WorkflowRunGetResultV1Schema,
@@ -29,8 +28,7 @@ import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemo
 import { connectStdioMcp, parseToolJson } from '../../src/testkit/externalMcp';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
-import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { waitFor } from '../../src/testkit/timing';
 import { createRunDirs } from '../../src/testkit/runDir';
 
@@ -371,23 +369,11 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
 
   it('QA-TEAM-3-1216: mounted Programs Stop terminates exactly the selected detected session listener', async () => {
     if (!fixture || !ui) throw new Error('FIN fixture is unavailable');
-    const encryption = account.credentials.encryption;
-    if (encryption.type !== 'dataKey') throw new Error('Detected program fixture requires the Account data key');
-    const dataKey = new Uint8Array(randomBytes(32));
-    const wrapSessionDataKey = () => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
-      suite: 'legacy', purpose: 'session', dataKey, recipientPublicKey: encryption.publicKey,
-      randomBytes: length => new Uint8Array(randomBytes(length)),
-    })).toString('base64');
     const testDir = run.testDir('detected-programs');
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: fixture.server.baseUrl,
-      token: account.credentials.token,
-      metadataCiphertextBase64: encryptDataKeyBase64({
-        path: testDir, machineId: machine.target.machineId, host: 'detected-programs', flavor: 'claude',
-      }, dataKey),
-      dataEncryptionKeyBase64: wrapSessionDataKey(),
-      agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey),
-    });
+    const seedSession = await prepareRetainedEncryptedSession(fixture.server.baseUrl, account.credentials);
+    const { sessionId } = await seedSession({
+      path: testDir, machineId: machine.target.machineId, host: 'detected-programs', flavor: 'claude',
+    }, { requests: {}, completedRequests: {} });
     const selected = { port: await reserveAvailablePort(), marker: `selected-${randomUUID()}` };
     const sibling = { port: await reserveAvailablePort(), marker: `sibling-${randomUUID()}` };
     const terminalIds: string[] = [];

@@ -46,7 +46,8 @@ describe('FIN J9: native Goal handoff preserves an ordinary ready Session', () =
       cliEnvOverrides: { ...process.env, NODE_OPTIONS: sourceOptions,
         HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
       serverRequestProxy: { rewriteResponseBody: {
-        when: request => refuseCleanup && request.method === 'POST' && request.path === '/v3/automations/query',
+        when: request => refuseCleanup && request.method === 'POST'
+          && request.path.split('?', 1)[0] === '/v3/automations/query',
         statusCode: 409,
         rewrite: () => JSON.stringify({ code: 'target_unavailable' }),
       } },

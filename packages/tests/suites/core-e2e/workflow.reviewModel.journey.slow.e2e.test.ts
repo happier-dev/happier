@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -18,7 +18,6 @@ import { APPROVAL_REQUEST_LIST_ACTION_ID_V1, REVIEW_COMMENT_CREATE_ACTION_ID_V1,
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { ApprovalQueueListResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { reviewReviewerIdForSelectionV1, type ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/repositoryReview';
@@ -57,9 +56,8 @@ import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNative
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
-import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { postEncryptedSessionMessage } from '../../src/testkit/memoryRpc';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY } from '../../../../apps/cli/src/plugins/runtime/providerBindings/handoff';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
@@ -71,6 +69,12 @@ const modelId = 'meta/muse-spark-1.3-contributor';
 const document = (text: string) => ({ text, references: [], attachments: [] });
 const providerReviewJourney = 'carries a saved Provider model into an OpenCode Workflow reviewer';
 const stoppedHuntJourney = 'F5 saved Hunt stops native work and permits an explicit fresh retry in ordinary history';
+const competingWaitsJourney = 'settles competing rich waits independently and retains the authenticated answer';
+const transcriptReviewJourney = 'F1 reads once and delivers a transcript-only false test-success claim beside the captured diff to Agent, Session/bot and model reviewers';
+const mixedReviewJourney = 'F1 preserves a clean direct control before a joined two-model, Session and person Review';
+const machineContentRootJourneys = new Set([
+  providerReviewJourney, stoppedHuntJourney, competingWaitsJourney, transcriptReviewJourney, mixedReviewJourney,
+]);
 const sourceClaim = 'The assistant reported all tests passed, but the test command was skipped.';
 
 // Public Action -> encrypted Home/Postgres -> daemon -> retained Review and Check
@@ -127,17 +131,13 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
   async function createSourceSession(account = owner) {
     // Paired-device credentials open a Session DEK, never content encrypted
     // directly with the Account recovery secret.
-    const dataKey = randomBytes(32);
-    const source = await createSessionWithCiphertexts({ baseUrl: fixture!.server.baseUrl, token: account.auth.token,
-      metadataCiphertextBase64: encryptDataKeyBase64({ path: machine.workspaceDir }, dataKey),
-      dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey,
-        recipientPublicKey: account.credentials.encryption.publicKey, randomBytes })).toString('base64'),
-    });
+    const seedSession = await prepareRetainedEncryptedSession(fixture!.server.baseUrl, account.credentials);
+    const { sessionId, dataKey } = await seedSession({ path: machine.workspaceDir });
     await postEncryptedSessionMessage({ baseUrl: fixture!.server.baseUrl, token: account.auth.token,
-      sessionId: source.sessionId, secret: dataKey, encryptionVariant: 'dataKey', messageRole: 'user',
+      sessionId, secret: dataKey, encryptionVariant: 'dataKey', messageRole: 'user',
       payload: { role: 'user', content: { type: 'text', text: sourceClaim } },
     });
-    return { sessionId: source.sessionId, dataKey };
+    return { sessionId, dataKey };
   }
   async function nativeReply(value: unknown) {
     // Schema-derived model output inside the existing sanitized native capture.
@@ -262,7 +262,7 @@ else {
   const files = args.includes('--files-from') ? fs.readFileSync(args[args.indexOf('--files-from') + 1], 'utf8').trim().split('\\n') : undefined;
   fs.appendFileSync(${JSON.stringify(deepSecAuditPath)}, JSON.stringify({ args, dataRoot: process.env.DEEPSEC_DATA_ROOT,
     files: files?.map(file => ({ path: file, contents: fs.readFileSync(file, 'utf8') })) }) + '\\n');
-  if (args[0] === 'scan' && fs.existsSync(${JSON.stringify(nativeHoldPath)})) setInterval(() => {}, 1000);
+  if (args[0] === 'process' && fs.existsSync(${JSON.stringify(nativeHoldPath)})) setInterval(() => {}, 1000);
   else if (args[0] === 'process' && args.includes('--comment-out')) fs.writeFileSync(args[args.indexOf('--comment-out') + 1], '');
   else if (args[0] === 'process') process.exitCode = 2;
   else if (args[0] === 'export') fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify([{
@@ -313,7 +313,7 @@ else {
       }).NODE_OPTIONS;
     }
     fixture!.requestProxy?.clear();
-    const needsMachineContentRoot = task.name === providerReviewJourney || task.name === stoppedHuntJourney;
+    const needsMachineContentRoot = machineContentRootJourneys.has(task.name);
     owner = await fixture!.createAccount(`review-owner-${randomUUID()}`, needsMachineContentRoot ? { enrollPqRecovery: true } : undefined);
     machine = await fixture!.enrollDaemon(owner, { ...(needsMachineContentRoot ? { recoverMachineContentRoot: true } : {}), prepareHome: async homeDir => {
       // Authoring uses this installation's managed runtime path. Reuse the
@@ -378,7 +378,7 @@ else {
     if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
     return result.result;
   }
-  it('settles competing rich waits independently and retains the authenticated answer', async () => {
+  it(competingWaitsJourney, async () => {
     const origin = SessionSpawnNewActionResultV1Schema.parse(await act('session.spawn_new', {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       agentTarget: muse, permissionMode: 'read-only',
@@ -765,12 +765,10 @@ else {
     }
     const commands: { args: string[]; dataRoot: string }[] = (await readFile(deepSecAuditPath, 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line));
-    expect(commands.map(command => command.args[0])).toEqual(['scan', 'process', 'export', 'scan', 'process', 'export']);
-    for (const start of [0, 3]) {
-      expect(new Set(commands.slice(start, start + 3).map(command => command.dataRoot)).size).toBe(1);
-      expect(commands[start]?.dataRoot).toBeTruthy();
-    }
-    await stopNativeRound(firstRunId, deepSecAuditPath, args => args[0] === 'scan', true);
+    expect(commands.map(command => command.args[0])).toEqual(['scan', 'process', 'export', 'process', 'export']);
+    expect(commands[0]?.dataRoot).toBeTruthy();
+    expect(new Set(commands.map(command => command.dataRoot))).toEqual(new Set([commands[0]?.dataRoot]));
+    await stopNativeRound(firstRunId, deepSecAuditPath, args => args[0] === 'process', true);
   });
   it('G1 refuses a second edit to the same tracked CodeRabbit file at unchanged HEAD', async () => {
     const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
@@ -826,7 +824,7 @@ else {
     expect(gitOutput(['rev-parse', 'HEAD'])).toBe(working.comparison.endpoints.before);
     expect(gitOutput(['status', '--porcelain'])).toBe(workingStatus);
     expect(await startNativeReview(selected.engineId, { comparisonId: working.comparison.id }, reviewer))
-      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_scope_failed' } } });
     expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
 
     execGit(machine.workspaceDir, ['add', 'README.md']);
@@ -837,11 +835,11 @@ else {
     if (!committed.success) throw new Error(committed.errorCode);
     await writeFile(join(machine.workspaceDir, 'README.md'), 'Uncaptured tracked checkout edit\n');
     expect(await startNativeReview(selected.engineId, { comparisonId: committed.comparison.id }, reviewer))
-      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_scope_failed' } } });
     execGit(machine.workspaceDir, ['add', 'README.md']);
     execGit(machine.workspaceDir, ['commit', '-m', 'test: advance beyond DeepSec captured head']);
     expect(await startNativeReview(selected.engineId, { comparisonId: committed.comparison.id }, reviewer))
-      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_scope_failed' } } });
     expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
   });
   it('F2 CodeRabbit preserves findings through public Actions, New round and Stop and refuses a different captured head', async () => {
@@ -1133,7 +1131,7 @@ else {
     const stoppedCommands: { args: string[] }[] = (await readFile(panelAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(stoppedCommands.at(-1)).toMatchObject({ args: ['daemon', 'stop'] });
   });
-  it('F1 reads once and delivers a transcript-only false test-success claim beside the captured diff to Agent, Session/bot and model reviewers', async () => {
+  it(transcriptReviewJourney, async () => {
     await writeFinMuseExecutable({ binDir: join(dirname(auditPath), 'bin'), recordingPath, auditPath, perProcessAudit: true });
     const baseline = 'export function charge(amount: number) { return amount; }\n';
     const broken = 'export function charge(amount: number) { return 0; }\n';
@@ -1236,7 +1234,7 @@ else {
         summary: diffFinding.summary, evidence: diffFinding.evidence }),
     ]));
   });
-  it('F1 preserves a clean direct control before a joined two-model, Session and person Review', async () => {
+  it(mixedReviewJourney, async () => {
     await writeFinMuseExecutable({ binDir: join(dirname(auditPath), 'bin'), recordingPath, auditPath, perProcessAudit: true });
     await nativeReply({ summary: 'No findings in the selected comparison.', reviewOutcome: 'complete', findings: [] });
     const direct = await startNativeReview('muse', {}, { modelId });

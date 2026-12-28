@@ -1,5 +1,4 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -29,13 +28,14 @@ import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema }
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startChannelTransportBoundary } from '../../src/testkit/providers/channelTransportBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession } from '../../src/testkit/sessions';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { waitFor } from '../../src/testkit/timing';
 
 const dirs = createRunDirs({ runLabel: 'work-loop-dispatch-and-fleet' });
@@ -103,7 +103,8 @@ it('admits a second scheduled Workflow on a one-slot Machine while the first is 
       observation: 'needs_attention', run: { id: runId, heldCount: 1, invocationAttentionRequired: true },
     });
   };
-  const { sessionId } = await createSession(fixture.server.baseUrl, account.auth.token);
+  const seedSession = await prepareRetainedEncryptedSession(fixture.server.baseUrl, account.credentials);
+  const { sessionId } = await seedSession({ path: machine.workspaceDir });
   const item = InternalTaskMutationOutputSchema.parse(await act('tasks.internal.create', {
     fields: { title: 'The item owned by the first Run' },
   }));
@@ -372,9 +373,10 @@ async function exerciseBotIntake(
     connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
   }));
   if (bot.type !== 'success') throw new Error(`Bot Session did not settle (${JSON.stringify(bot)})`);
+  const seedSession = await prepareRetainedEncryptedSession(home.server.baseUrl, account.credentials);
   const [pausedEvent, freshEvent] = await Promise.all([
-    createSession(home.server.baseUrl, account.auth.token),
-    createSession(home.server.baseUrl, account.auth.token),
+    seedSession({ path: machine.workspaceDir }),
+    seedSession({ path: machine.workspaceDir }),
   ]);
   const setPause = (pausedAt: number | null) =>
     person('session.bot.set', { sessionId: bot.sessionId, bot: { kind: 'bot' }, pausedAt });
@@ -503,8 +505,10 @@ async function bindSlackToBot(
     payload: { v: 1, values: { botToken: 'xoxb-fin-test-only', appToken: 'xapp-fin-test-only' } }, metadata, now: Date.now() });
   const encryption = account.credentials.encryption;
   if (encryption?.type !== 'dataKey') throw new Error('Dispatch fixture needs Account data-key credentials');
-  const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-    material: { type: 'dataKey', machineKey: encryption.machineKey }, payload, randomBytes });
+  const content = sealQualifiedConnectedAccountContentEnvelope({
+    writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: home.server.baseUrl, token: account.credentials.token }),
+    kind: 'credential', accountMode: 'e2ee', material: encryption, payload, randomBytes,
+  });
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId, content,
     metadata, expectedCredentialRevision: null, directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 });
   const imported = await fetchJson<unknown>(`${home.server.baseUrl}/v4/connect/qualified/credential`, {

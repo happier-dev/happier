@@ -46,7 +46,7 @@ async function startFixture() {
   cleanups.push(home.stop);
   const actor = await home.createAccount('workflow-author');
   await home.claimHomeOwner(actor);
-  const machine = await home.enrollDaemon(actor, { env: featureEnv });
+  const machine = await home.enrollDaemon(actor, { env: featureEnv, recoverMachineContentRoot: true });
   await initGitRepo({ repoDir: machine.workspaceDir });
   return { actor, home, machine };
 }
