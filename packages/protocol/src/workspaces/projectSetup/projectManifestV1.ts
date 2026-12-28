@@ -118,8 +118,14 @@ export const ProjectToolInspectionV1Schema = z.extend(ProjectToolRequirementV1Sc
   availability: z.enum(['available', 'unavailable', 'unresolved']), version: z.optional(nonempty),
 });
 export type ProjectToolInspectionV1 = z.infer<typeof ProjectToolInspectionV1Schema>;
+export const ProjectPackageManagerVersionV1Schema = z.strictObject({
+  tool: nonempty, requestedVersion: nonempty, installedVersion: z.optional(nonempty),
+});
+export type ProjectPackageManagerVersionV1 = z.infer<typeof ProjectPackageManagerVersionV1Schema>;
+
 export const ProjectNativeInvocationPreviewV1Schema = z.strictObject({
   tool: nonempty, args: z.readonly(z.array(z.string())), cwd: nonempty, requestedVersion: z.optional(nonempty),
+  packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
 });
 
 /** Passive declarations, not execution or deployability. Command refs omit script bodies. */

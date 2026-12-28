@@ -28,6 +28,8 @@ import type { LocalServicePublicPreviewState } from '@/sync/domains/local/servic
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { formatLocalServiceDiagnostic, resolveLocalServiceOutput } from '@/sync/domains/local/services/serviceFailure';
+import { projectPackageManagerNote } from '@/components/projects/projectSetup/projectPackageManagerCopy';
+import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -627,7 +629,7 @@ export function ServiceRowView(props: Readonly<{
     const retainedFailure = React.useMemo((): LocalServiceActionFailure | null => {
         const presented = retainedStart ? describeRetainedLocalServiceStartFailure(retainedStart) : null;
         return presented ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),
-            retry: canStart ? () => { relocation.clear(); handleStart(); } : null } : null;
+            retry: canStart && !presented.packageManagerVersion ? () => { relocation.clear(); handleStart(); } : null } : null;
     }, [canStart, handleStart, relocation.clear, retainedStart, row.title]);
     // The service's own record of why it failed: the row that was pressed is gone once the service moves to another group.
     const recordedFailure = React.useMemo((): LocalServiceActionFailure | null => {
@@ -822,6 +824,9 @@ export function ServiceRowView(props: Readonly<{
     // Capture (or another launch contributor) could not be set up for this running service: the shared unavailable
     // line with its typed code under Details, and a restart (which prepares the launch again) as the one next step.
     const launchWarnings = !operationActive && running ? row.target.diagnostics?.flatMap((diagnostic, index) => {
+        const version = diagnostic.details?.packageManagerVersion;
+        const note = version && projectPackageManagerNote(version);
+        if (note) return [<RowStatusLine key={index} tone="quiet" text={note} numberOfLines={2} />];
         const message = diagnostic.severity === 'warning' ? formatLocalServiceDiagnostic(diagnostic) : undefined;
         return message ? [(
             <SurfaceStateCard

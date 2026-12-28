@@ -1,3 +1,4 @@
+import { projectPackageManagerRefusal } from './projectPackageManagerCopy';
 import type { ProjectSetupReadinessV1 } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 
 import { t } from '@/text';
@@ -16,7 +17,8 @@ export function projectSetupReadinessLine(
     switch (readiness?.kind) {
         case 'current': return t('projects.scripts.setup.readySince', { time: formatAsOfTime(readiness.completedAtMs) });
         case 'unprepared': return t('projects.scripts.setup.notRunYet');
-        case 'needsReview': return toolchainName ? t('projects.scripts.toolchain.changed') : t('projects.scripts.setup.needsReview');
+        case 'needsReview': return readiness.packageManagerVersion ? projectPackageManagerRefusal(readiness.packageManagerVersion)
+            : toolchainName ? t('projects.scripts.toolchain.changed') : t('projects.scripts.setup.needsReview');
         case 'unknown': return t('projects.scripts.setup.stateUnknown');
         default: return null;
     }

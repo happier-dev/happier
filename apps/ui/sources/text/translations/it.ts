@@ -18,6 +18,7 @@ import { deploymentRecommendationTranslations } from './deploymentRecommendation
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
@@ -21241,6 +21242,7 @@ settingsSession: {
     projects: {
         title: "Progetti",
         readiness: projectReadinessTranslations['it'],
+        packageManager: projectPackageManagerTranslations['it'],
     authoring: {
       open: "Configura con un agente",
       opening: "Preparazione della bozza…",

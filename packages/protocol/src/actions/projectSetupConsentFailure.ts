@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { ProjectPackageManagerVersionV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
 
 /** Requested human-review intent; neither scope is itself a setup grant. */
 export const ProjectSetupConsentScopeV1Schema = lazyZodSchema(() => z.enum(['thisTime', 'untilChanged']));
@@ -19,7 +20,8 @@ export const ProjectSetupReadinessV1Schema = lazyZodSchema(() => z.discriminated
   z.strictObject({ kind: z.literal('current'), reviewedEffectDigest: z.string().check(z.minLength(1)), completedAtMs: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ kind: z.literal('unprepared'), reviewedEffectDigest: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('notRequired'), reviewedEffectDigest: z.string().check(z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('needsReview'), code: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('needsReview'), code: z.string().check(z.minLength(1)),
+    packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema) }),
   z.strictObject({ kind: z.literal('unknown'), code: z.string().check(z.minLength(1)) }),
 ]));
 export type ProjectSetupReadinessV1 = z.infer<typeof ProjectSetupReadinessV1Schema>;

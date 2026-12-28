@@ -26,6 +26,7 @@ import type { SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/proto
 import type { AgentIsolationLaunchMaterialFailureCode, AgentStartupFailureCode, RequesterSessionRuntimeRefusalCode, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionUsageLimitRecoveryOperationResultErrorStatusV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { newSessionActionDefaultTranslations } from './newSessionActionDefaultTranslations';
 import { chatLinksTranslations } from './chatLinksTranslations';
 import { deploymentDefaultsTranslations } from './deploymentDefaultsTranslations';
@@ -23660,6 +23661,7 @@ const enProfiles = {
 const enProjects = {
   title: "Projects",
         readiness: projectReadinessTranslations['en'],
+        packageManager: projectPackageManagerTranslations['en'],
   authoring: {
     fromPage: ({ project, page }: { project: string; page: string }) => `From ${project} · ${page}`,
     scriptsCount: ({ count }: { count: number }) => (count === 1 ? `1 script` : `${count} scripts`),

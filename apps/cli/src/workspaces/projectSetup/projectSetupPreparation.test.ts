@@ -229,7 +229,8 @@ describe('current Project setup effect and preparation admission', () => {
         expect(JSON.stringify(first.reviewedEffect)).not.toContain('PATH');
         await writeFile(join(secondInstallation, 'installed-npm/package.json'), JSON.stringify({ name: 'npm', version: '4.7.0', bin: { npm: 'bin/npm.cjs' } }));
         expect(await reviewProjectSetupEffect({ ...b.input, nativeIo: projectNativeSystemIo }))
-            .toMatchObject({ kind: 'refused', code: 'native_tool_version_mismatch' });
+            .toMatchObject({ kind: 'refused', code: 'native_tool_version_mismatch',
+                packageManagerVersion: { tool: 'npm', requestedVersion: '4.6.0', installedVersion: '4.7.0' } });
     });
 
     it.skipIf(process.platform === 'win32').each(['owner', 'member', 'unknown'] as const)('inspects %s setup consent without making approved preparation wait for display', async actor => {

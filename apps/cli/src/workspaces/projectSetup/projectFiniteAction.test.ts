@@ -564,6 +564,25 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
+    it('retains the installed package-manager version on a Project script operation', async () => {
+        const h = await harness();
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const source = { kind: 'native', tool: 'package_script', file: 'package.json', target: 'check' } as const;
+        await writeFile(join(h.root, 'package.json'), JSON.stringify({ packageManager: 'npm@10.9.0', scripts: { check: 'echo checked' } }));
+        Object.assign(h.runtime, { nativeIo: { resolveTool: async () => ({ executablePath: '/installed/npm', version: '11.21.3' }) } });
+        try {
+            expect(await h.rpcInvoke('projects.script.run', { workspace: h.address, selection: { kind: 'native', source } }))
+                .toMatchObject({ operation: { operationId: 'operation' } });
+            await expect.poll(() => h.spawned.length).toBe(1);
+            h.spawned[0]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation')).toMatchObject({
+                state: 'succeeded', domainRef: { kind: 'projectCommand', packageManagerVersion: {
+                    tool: 'npm', requestedVersion: '10.9.0', installedVersion: '11.21.3',
+                } },
+            });
+        } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
+    });
+
     it.each((['projects.script.run', 'projects.compute.exec'] as const).flatMap(actionId =>
         [true, false].map(published => ({ actionId, published }))))('keeps $actionId inside the held Agent isolation authority before any PTY effect (published: $published)', async ({ actionId, published }) => {
         const h = await harness();

@@ -18,6 +18,7 @@ import { deploymentRecommendationTranslations } from './deploymentRecommendation
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
@@ -21182,6 +21183,7 @@ settingsSession: {
     projects: {
         title: "Проекты",
         readiness: projectReadinessTranslations['ru'],
+        packageManager: projectPackageManagerTranslations['ru'],
     authoring: {
       open: "Настроить с агентом",
       opening: "Готовим черновик…",

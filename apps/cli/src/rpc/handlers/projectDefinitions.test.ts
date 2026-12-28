@@ -516,7 +516,8 @@ describe('project definition Actions through registered Machine RPC', () => {
     await expect(readFile(join(root, 'must-not-execute'))).rejects.toMatchObject({ code: 'ENOENT' });
     await writeFile(join(root, 'package.json'), JSON.stringify({ packageManager: 'yarn@99.0.0', scripts: { test: 'touch must-not-execute' } }));
     expect(await handlers.get('daemon.projects.inspect.v1')!({ workspace, read: { kind: 'create' } })).toMatchObject({
-      commands: [{ availability: 'unavailable', code: 'native_tool_version_mismatch', invocation: { tool: 'yarn', args: ['run', 'test'] } }],
+      commands: [{ availability: 'available', invocation: { tool: 'yarn', args: ['run', 'test'],
+        packageManagerVersion: { tool: 'yarn', requestedVersion: '99.0.0', installedVersion: '4.6.0' } } }],
       tools: expect.arrayContaining([{ tool: 'yarn', file: 'package.json', requestedVersion: '99.0.0', availability: 'available', version: '4.6.0' }]),
     });
   });

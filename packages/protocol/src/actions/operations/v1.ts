@@ -41,7 +41,7 @@ import { ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFa
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema, readProjectWorkerNoAcceptanceFailureV1 } from '../projectWorkerRefusal.js';
 import { ApprovalStaleFailureDetailsSchema } from '../../approvals/approvalStaleReason.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
-import { ProjectCommandSourceV1Schema } from '../../workspaces/projectSetup/projectManifestV1.js';
+import { ProjectCommandSourceV1Schema, ProjectPackageManagerVersionV1Schema } from '../../workspaces/projectSetup/projectManifestV1.js';
 import { LocalServiceManagedServiceActionTargetV1Schema, ProjectServiceDeclarationRefV1Schema } from '../../local/services/actions/v1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
@@ -354,7 +354,9 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
   ? failure.details.type === 'error' && failure.details.code === failure.errorCode
   : !('kind' in failure.details)
   ? ('setupOutcome' in failure.details && !('remedy' in failure.details) && failure.effectAttempted === true)
-    || 'establishmentFailure' in failure.details || 'domainId' in failure.details || ('state' in failure.details ? readDeploymentReceiptFailureCodeV1(failure.details.state) === failure.errorCode
+    || ('packageManagerVersion' in failure.details && failure.details.packageManagerVersion !== undefined
+      && (failure.errorCode === 'native_tool_version_mismatch' || failure.errorCode === 'native_tool_version_unresolved'))
+    || ('establishmentFailure' in failure.details && failure.details.establishmentFailure !== undefined) || 'domainId' in failure.details || ('state' in failure.details ? readDeploymentReceiptFailureCodeV1(failure.details.state) === failure.errorCode
     : 'failure' in failure.details ? (!!failure.details.failure && ('kind' in failure.details.failure
       ? DeploymentDomainCaddyFailureDetailsV1Schema.safeParse(failure.details).success
         ? failure.errorCode === failure.details.failure.reason
@@ -453,6 +455,7 @@ export const ProjectCommandAttachmentV1Schema = lazyZodSchema(() => z.strictObje
   /** Final execution-target edge, observed only after its completed clean Sync barrier. */
   lastCleanSyncAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
   terminalId: z.optional(ActionOperationIdentifierV1Schema),
+  packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
   sourceWorkspace: z.optional(WorkspaceAddressV1Schema),
   steps: z.optional(z.array(z.strictObject({
     index: z.number().check(z.int(), z.nonnegative()),

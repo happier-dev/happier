@@ -2499,6 +2499,32 @@ describe('ProjectScriptsBody setup row', () => {
     } finally { delete shared.failures['projects.prepare']; }
   });
 
+  it('lets current setup readiness supersede a historical package-manager refusal on the card', async () => {
+    const inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
+    const packageManagerVersion = { tool: 'yarn', requestedVersion: '4.0.0', installedVersion: '1.22.22' };
+    shared.inspection = inspection;
+    const screen = await render('widget', 'scripts.setup');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup'); });
+    shared.failures['projects.prepare'] = {
+      ok: false, errorCode: 'native_tool_version_mismatch', error: 'native_tool_version_mismatch',
+      details: { packageManagerVersion },
+    };
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.review.run'); });
+    await vi.waitFor(() => expect(textOf(screen, 'scripts.setup')).toContain('projects.packageManager.mismatch'));
+    expect(screen.findByTestId('scripts.setup.review.run')).not.toBeNull();
+
+    shared.inspection = { ...inspection, setupReadiness: { kind: 'needsReview', code: 'native_tool_version_mismatch', packageManagerVersion } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'unavailable'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.review.run')).toBeNull());
+    expect(textOf(screen, 'scripts.setup')).toContain('projects.packageManager.remedy');
+    expect(screen.findByTestId('scripts.setup.run')).toBeNull();
+
+    shared.inspection = { ...inspection, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'available'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.review.run')).not.toBeNull());
+    expect(textOf(screen, 'scripts.setup')).not.toContain('projects.packageManager');
+  });
+
   it('says the Setup row waits for the person once its review is open, in the needs-you tone', async () => {
     shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
     const screen = await render('widget', 'scripts.setup');
@@ -2752,7 +2778,7 @@ describe('ProjectScriptsBody setup review on a phone', () => {
   const present = (hasProjectFile = true) => {
     shared.device = 'phone';
     const manifest: ProjectManifestV1 = { version: 1, toolchain: devenv, scripts: { verify: { source: literal } } };
-    shared.inspection = {
+    const inspection = {
       definition: hasProjectFile ? presentDefinition(manifest) : { basis: { kind: 'absent' }, document: null },
       ...(!hasProjectFile && {
         effectiveDefinition: resolveProjectDefinitionV1({ repositoryManifest: null, setupOverrides: manifest }),
@@ -2760,9 +2786,11 @@ describe('ProjectScriptsBody setup review on a phone', () => {
       detection,
       importCandidates: [],
     };
+    shared.inspection = inspection;
     const pending = hold();
     publishActionOperationObservation({ serverId: workspace.serverId, machineId: pending.scope.machineId,
       observation: 'available', snapshots: [pending] });
+    return inspection;
   };
 
   it('lets an agent open the file shown in the mounted Setup review', async () => {
@@ -2811,6 +2839,36 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     expect(screen.findByTestId('scripts.setup.reviewEntry')).toBeTruthy();
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewEntry'); });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.scripts.setup.consequenceUntilChanged'));
+  });
+
+  it('updates the open phone review when setup readiness changes after a package-manager refusal', async () => {
+    const inspection = present();
+    const facts = { tool: 'bun', requestedVersion: '1.1.0' };
+    const failed = ActionOperationSnapshotV1Schema.parse({
+      version: 1, operationId: 'earlier-setup', revision: 1, actionId: 'projects.prepare', state: 'failed',
+      scope: hold().scope, title: 'Set up the project', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+      domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: workspace.serverId, machineId: workspace.machineId,
+        workspaceRefId: 'w1', cwd: '/repo', sourceWorkspace: workspace },
+      error: { errorCode: 'native_tool_version_unresolved', error: 'native_tool_version_unresolved',
+        details: { packageManagerVersion: facts } },
+    });
+    actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [failed] });
+    const screen = await render('page', 'scripts.setup.reviewEntry');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.reviewEntry'); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.packageManager.unreadable'));
+    expect(screen.findByTestId('scripts.setup.reviewPage.run')).not.toBeNull();
+
+    shared.inspection = { ...inspection, setupReadiness: {
+      kind: 'needsReview', code: 'native_tool_version_unresolved', packageManagerVersion: facts,
+    } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'unavailable'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage.run')).toBeNull());
+    expect(screen.getTextContent()).toContain('projects.packageManager.unreadable');
+
+    shared.inspection = { ...inspection, setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    await act(async () => actionOperationStore.setMachineObservation({ serverId: workspace.serverId, machineId: workspace.machineId }, 'available'));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage.run')).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain('projects.packageManager');
   });
 
   it('shows the refused decision on the phone and retries the same held review', async () => {

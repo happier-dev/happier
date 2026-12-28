@@ -1,3 +1,4 @@
+import { projectPackageManagerRefusal, readProjectPackageManagerVersion } from './projectPackageManagerCopy';
 import type { HappierRowStatusTone } from '@happier-dev/plugin-ui/presentation';
 import { inputOptionValueKey } from '@happier-dev/protocol/inputs';
 import { PROJECT_WORKER_WAITING_FOR_MEMORY_MONITORING_PHASE_V1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
@@ -204,6 +205,8 @@ export function describeProjectRunRefusal(
   machineName: string | null,
   fallback: string,
 ): string {
+  const version = readProjectPackageManagerVersion(failure.details);
+  if (version) return projectPackageManagerRefusal(version);
   return resolveActionExecutionFailureMessage({ ...failure, ok: false }, fallback, {
     closedCodesOnly: true,
     machine: { displayName: machineName },

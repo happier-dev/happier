@@ -22,8 +22,9 @@ describe('project native resolution', () => {
                 const setup = await resolveProjectNativeCommand({ root, source, usage: 'setup', io });
                 expect(candidate).toMatchObject({ invocation: { requestedVersion: packageManager.slice('pnpm@'.length) } });
                 if (code) {
-                    expect(candidate).toMatchObject({ code, preselected: false });
-                    expect(setup).toMatchObject({ kind: 'refused', code });
+                    const facts = { tool: 'pnpm', requestedVersion: '12.28.0', ...(version ? { installedVersion: version } : {}) };
+                    expect(candidate).toMatchObject({ availability: 'available', preselected: true, invocation: { packageManagerVersion: facts } });
+                    expect(setup).toMatchObject({ kind: 'refused', code, packageManagerVersion: facts });
                 } else {
                     expect.soft(candidate).toMatchObject({ availability: 'available', preselected: true });
                     expect.soft(setup).toMatchObject({ kind: 'resolved', command: '/installed/pnpm', args: ['run', 'build'] });
@@ -75,7 +76,7 @@ describe('project native resolution', () => {
                     reviewInvocation: { args: ['-f', join(root, 'tools/Makefile'), 'docker-build'] } });
         } finally { await rm(root, { recursive: true, force: true }); }
     });
-    it('keeps missing or unproved tools visible, and preselects only available unambiguous intents', async () => {
+    it('keeps missing tools visible and preselects only available unambiguous intents', async () => {
         const root = await mkdtemp(join(tmpdir(), 'native-candidates-'));
         try {
             await writeFile(join(root, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.6.0', scripts: { build: 'echo build' } }));
@@ -90,7 +91,8 @@ describe('project native resolution', () => {
             expect(unbound.every(candidate => !candidate.preselected && candidate.availability === 'unresolved')).toBe(true);
             const unproved = await inspectProjectImportCandidates({ root, detection, io: { resolveTool: async tool => ({ executablePath: `/installed/${tool}` }) } });
             expect(unproved).toEqual([
-                expect.objectContaining({ source: detection.entries[0].source, availability: 'unresolved', code: 'native_tool_version_unresolved', preselected: false }),
+                expect.objectContaining({ source: detection.entries[0].source, availability: 'ambiguous', preselected: false,
+                    invocation: expect.objectContaining({ packageManagerVersion: { tool: 'yarn', requestedVersion: '4.6.0' } }) }),
                 expect.objectContaining({ source: detection.entries[1].source, availability: 'ambiguous', preselected: false }),
                 expect.objectContaining({ source: detection.entries[2].source, availability: 'available', preselected: true }),
             ]);

@@ -17,6 +17,7 @@ const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
@@ -20109,6 +20110,7 @@ La meva pregunta: `,
     projects: {
         title: "Projectes",
         readiness: projectReadinessTranslations['ca'],
+        packageManager: projectPackageManagerTranslations['ca'],
         authoring: {
           open: "Configura amb un agent",
           opening: "S’està preparant l’esborrany…",

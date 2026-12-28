@@ -811,7 +811,9 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 const resolved = await inspectProjectNativeCommand({ root: association.workspace.rootPath, source, usage: 'script',
                     io: runtime.nativeIo, signal });
                 await assertNotCancelled();
-                if (resolved.kind !== 'resolved') throw coded(resolved.kind === 'refused' ? resolved.code : 'native_adapter_result_invalid');
+                if (resolved.kind === 'refused') throw coded(resolved.code,
+                    resolved.packageManagerVersion ? { packageManagerVersion: resolved.packageManagerVersion } : undefined);
+                if (resolved.kind !== 'resolved') throw coded('native_adapter_result_invalid');
                 for (const fact of resolved.reviewInputs) await addFile(fact.file);
                 const executable = reviewPath(resolved.command);
                 if (executable !== resolved.command) await addFile(relative(association.workspace.rootPath, resolved.command));
@@ -904,7 +906,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const prepared = await stage('project.setup.review', () => prepareProjectSetup({ ...preparation(),
                 acceptedSetup: targetDefinition.acceptedSetup }));
             await assertNotCancelled();
-            if (prepared.kind === 'refused') return { kind: 'failed', result: failure(prepared.code) };
+            if (prepared.kind === 'refused') return { kind: 'failed', result: failure(prepared.code,
+                prepared.packageManagerVersion ? { packageManagerVersion: prepared.packageManagerVersion } : undefined) };
             if (prepared.kind === 'pendingApproval') return { kind: 'failed', result: withRequestedConsentScope(failure(prepared.code, {
                 kind: 'pendingApproval', code: prepared.code, reviewedEffect: prepared.plan.reviewedEffect, reviewedEffectDigest: prepared.plan.reviewedEffectDigest,
             })) };
@@ -959,7 +962,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                     const resolved = await resolveProjectNativeCommand({ root: plan.workspace.rootPath, source, usage: 'script', io: runtime.nativeIo, signal: nativeExecutionSignal(),
                         ...(lease ? { plugin: { lease } } : {}) });
                     await assertNotCancelled();
-                    if (resolved.kind === 'refused') return { kind: 'failed', result: failure(resolved.code) };
+                    if (resolved.kind === 'refused') return { kind: 'failed', result: failure(resolved.code,
+                        resolved.packageManagerVersion ? { packageManagerVersion: resolved.packageManagerVersion } : undefined) };
                     if (source.kind === 'native' && resolved.kind === 'resolved') command = { kind: 'native', source, resolution: resolved };
                     else if (source.kind === 'pluginNative' && resolved.kind === 'pluginResolved' && lease?.isCurrent()) command = { kind: 'pluginNative', source, resolution: resolved.command, lease };
                     else return { kind: 'failed', result: failure('native_adapter_retired') };
@@ -1170,7 +1174,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                             preparationPhase('setup');
                             const refreshed = await prepareProjectSetup(preparation());
                             await assertNotCancelled();
-                            if (refreshed.kind === 'refused') throw coded(refreshed.code);
+                            if (refreshed.kind === 'refused') throw coded(refreshed.code,
+                                refreshed.packageManagerVersion ? { packageManagerVersion: refreshed.packageManagerVersion } : undefined);
                             if (refreshed.kind !== 'pendingApproval') return null;
                             if (decision && decision.reviewedEffectDigest === refreshed.plan.reviewedEffectDigest) {
                                 // The retained producer, after current SOURCE/copy/target review,
@@ -1355,6 +1360,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                                 ...(executionInput().terminalCustody ? { terminalCustody: executionInput().terminalCustody } : {}),
                                 ...(request.actionId === 'projects.script.run' && request.input.successExitCodes !== undefined
                                     ? { successExitCodes: request.input.successExitCodes } : {}),
+                                ...(command?.kind === 'native' && command.resolution.packageManagerVersion
+                                    ? { packageManagerVersion: command.resolution.packageManagerVersion } : {}),
                                 operation, terminalSessions: runtime.terminalSessions, launch, signal: operationSignal, ...(originRun ? { originRun } : {}) });
                             kind = outcome.kind;
                             if (outcome.kind === 'outcome_uncertain') throw coded(outcome.result.ok ? 'outcome_uncertain' : outcome.result.errorCode);

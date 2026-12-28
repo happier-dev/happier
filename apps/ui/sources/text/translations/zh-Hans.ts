@@ -18,6 +18,7 @@ import { deploymentRecommendationTranslations } from './deploymentRecommendation
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
@@ -20864,6 +20865,7 @@ settingsSession: {
     projects: {
         title: "项目",
         readiness: projectReadinessTranslations['zh-Hans'],
+        packageManager: projectPackageManagerTranslations['zh-Hans'],
     authoring: {
       open: "使用智能体设置",
       opening: "正在准备草稿…",

@@ -22,12 +22,12 @@ export type LocalServiceLauncherStartTarget = (
 
 export type LocalServiceLauncherStartResolution<TDeclaration = unknown> = Readonly<
     | { ok: true; declaration: TDeclaration }
-    | { ok: false; reasonCode: string; failureCause?: ActionFailureCauseV1; prerequisite?: LocalServiceNativePrerequisiteV1; establishmentFailure?: LocalServiceEstablishmentFailureV1; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }
+    | { ok: false; reasonCode: string; failureCause?: ActionFailureCauseV1; prerequisite?: LocalServiceNativePrerequisiteV1; establishmentFailure?: LocalServiceEstablishmentFailureV1; packageManagerVersion?: DaemonLocalServiceLauncherStartResponseV1['packageManagerVersion']; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }
 >;
 
 export type LocalServiceLauncherStartExecutionOutcome = Readonly<
     | { status: 'succeeded'; currentTarget?: LocalServiceManagedServiceActionTargetV1; terminalView?: DaemonLocalServiceLauncherStartResponseV1['terminalView'] }
-    | { status: 'denied' | 'failed'; reasonCode: string; failureCause?: ActionFailureCauseV1; prerequisite?: LocalServiceNativePrerequisiteV1; establishmentFailure?: LocalServiceEstablishmentFailureV1; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }
+    | { status: 'denied' | 'failed'; reasonCode: string; failureCause?: ActionFailureCauseV1; prerequisite?: LocalServiceNativePrerequisiteV1; establishmentFailure?: LocalServiceEstablishmentFailureV1; packageManagerVersion?: DaemonLocalServiceLauncherStartResponseV1['packageManagerVersion']; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }
 >;
 
 export type CreateLocalServiceLauncherStartTargetInput<TDeclaration = unknown> = Readonly<{
@@ -79,6 +79,7 @@ function response(input: Readonly<{
     failureCause?: ActionFailureCauseV1;
     prerequisite?: LocalServiceNativePrerequisiteV1;
     establishmentFailure?: LocalServiceEstablishmentFailureV1;
+    packageManagerVersion?: DaemonLocalServiceLauncherStartResponseV1['packageManagerVersion'];
     reviewedEffect?: JsonValue;
     reviewedEffectDigest?: string;
     currentTarget?: LocalServiceManagedServiceActionTargetV1;
@@ -94,6 +95,7 @@ function response(input: Readonly<{
         ...(input.failureCause ? { failureCause: input.failureCause } : {}),
         ...(input.prerequisite ? { prerequisite: input.prerequisite } : {}),
         ...(input.establishmentFailure ? { establishmentFailure: input.establishmentFailure } : {}),
+        ...(input.packageManagerVersion ? { packageManagerVersion: input.packageManagerVersion } : {}),
         ...(input.reviewedEffect !== undefined ? { reviewedEffect: input.reviewedEffect } : {}),
         ...(input.reviewedEffectDigest ? { reviewedEffectDigest: input.reviewedEffectDigest } : {}),
         ...(input.currentTarget ? { currentTarget: input.currentTarget } : {}),
@@ -231,6 +233,7 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
                 reasonCode: resolution.reasonCode,
                 ...(resolution.failureCause ? { failureCause: resolution.failureCause } : {}),
                 ...(resolution.establishmentFailure ? { establishmentFailure: resolution.establishmentFailure } : {}),
+                ...(resolution.packageManagerVersion ? { packageManagerVersion: resolution.packageManagerVersion } : {}),
                 ...(resolution.prerequisite ? { prerequisite: resolution.prerequisite } : {}),
                 ...(resolution.reviewedEffect !== undefined ? { reviewedEffect: resolution.reviewedEffect } : {}),
                 ...(resolution.reviewedEffectDigest ? { reviewedEffectDigest: resolution.reviewedEffectDigest } : {}),
@@ -307,6 +310,7 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
                 ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}) }),
             ...(outcome.status !== 'succeeded' && outcome.prerequisite ? { prerequisite: outcome.prerequisite } : {}),
             ...(outcome.status !== 'succeeded' && outcome.establishmentFailure ? { establishmentFailure: outcome.establishmentFailure } : {}),
+            ...(outcome.status !== 'succeeded' && outcome.packageManagerVersion ? { packageManagerVersion: outcome.packageManagerVersion } : {}),
             ...(outcome.status === 'succeeded' && outcome.currentTarget ? { currentTarget: outcome.currentTarget } : {}),
             ...(outcome.status === 'succeeded' && outcome.terminalView ? { terminalView: outcome.terminalView } : {}),
             ...(outcome.status !== 'succeeded' && outcome.reviewedEffect !== undefined ? { reviewedEffect: outcome.reviewedEffect } : {}),

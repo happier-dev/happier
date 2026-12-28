@@ -1,3 +1,4 @@
+import type { ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -32,6 +33,7 @@ export const DetectedRow = React.memo(function DetectedRow(props: Readonly<{
   operationLifetime: ProjectScriptsController['operationLifetime'];
   pending: boolean;
   failureCode: string | null;
+  packageManagerVersion?: ProjectPackageManagerVersionV1;
   run: ProjectScriptsController['run'];
   compact: boolean;
   showDivider: boolean;
@@ -57,7 +59,7 @@ export const DetectedRow = React.memo(function DetectedRow(props: Readonly<{
   return <ProjectScriptRow testID={props.testID} workspace={props.workspace}
     name={source.target} badge={null} command={describeProjectCommandSource(source).command}
     nativeSource={source} accountId={props.accountId} portable={false} operation={operation}
-    idleText="" pending={props.pending} failureCode={props.failureCode} compact={props.compact}
+    idleText="" pending={props.pending} failureCode={props.failureCode} packageManagerVersion={props.packageManagerVersion} compact={props.compact}
     showDivider={props.showDivider} onRun={onRun} />;
 });
 

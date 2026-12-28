@@ -278,6 +278,11 @@ reads usage available to the signed-in viewer.
 
 ## Dev servers
 
+When starting a dev server or running a Project script, Happier uses the version
+requested by `packageManager` if it is installed, or uses the installed package
+manager and shows a note if its version differs or could not be read. Setup and
+dependency installation still require the requested version.
+
 In the 0.3 development flow, open **Logs** from a managed service's menu in
 **Dev servers** to read that run's native output. Use Follow to see new lines
 while the log pane is open, or pause it to read the lines already loaded. With

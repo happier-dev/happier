@@ -1,3 +1,4 @@
+import { ProjectPackageManagerVersionV1Schema } from '../../../workspaces/projectSetup/projectManifestV1.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { WorktreePortsResultV1Schema, WorktreePortsUnavailableV1Schema, ProjectWorktreePortSlotsV1Schema } from '../../../workspaces/projectSetup/worktreePortsV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -143,6 +144,7 @@ export const LocalServiceLaunchTargetV1Schema = lazyZodSchema(() => z.strictObje
     serviceState: z.optional(z.enum(['starting', 'running', 'detecting', 'healthy', 'unhealthy', 'stopping', 'stopped', 'failed'])),
     /** Supervisor-bounded and sanitized failure presentation; no private diagnostic details. */
     diagnostics: z.optional(z.array(z.extend(z.pick(PluginDiagnosticDataV1Schema, { code: true, severity: true, message: true }), {
+        details: z.optional(z.strictObject({ packageManagerVersion: ProjectPackageManagerVersionV1Schema })),
         integration: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
         establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
     }))),
@@ -311,8 +313,9 @@ export type LocalServiceNativePrerequisiteV1 = z.infer<typeof LocalServiceNative
 
 export { LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmentFailureV1 } from './establishmentFailureV1.js';
 export const LocalServiceStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  establishmentFailure: LocalServiceEstablishmentFailureV1Schema,
-}));
+  establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
+  packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
+}).check(z.refine(details => details.establishmentFailure !== undefined || details.packageManagerVersion !== undefined)));
 
 export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() => z.strictObject({
     failureCause: z.optional(ActionFailureCauseV1Schema),
@@ -323,6 +326,7 @@ export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() 
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     prerequisite: z.optional(LocalServiceNativePrerequisiteV1Schema),
     establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
+    packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
     reviewedEffect: z.optional(StrictJsonValueSchema),
     reviewedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     currentTarget: z.optional(LocalServiceManagedServiceActionTargetV1Schema),

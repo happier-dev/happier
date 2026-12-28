@@ -25,6 +25,7 @@ import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows'
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { prepareProjectSetup, type PreparedProjectSetupCommand, type PreparedProjectSetupPlan, type ProjectSetupPreparationInput } from '@/workspaces/projectSetup/projectSetupPreparation';
 import { authorizePreparedProjectCommand, createProjectNativeInvocationCustody, executeProjectSetup, projectBaseEnvironment, publishProjectFiniteAdmission, type ProjectSetupExecutionInput, type ProjectSetupExecutionOutcome, type ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
+import { ProjectPackageManagerVersionV1Schema, type ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { readProjectExecutionInputs, resolveProjectNativeCommand } from '@/workspaces/projectSetup/projectNativeResolution';
 import { readProjectDefinitionFileBytes } from '@/workspaces/projectSetup/nativeDefinitionFiles';
 import { readLiteralCommandExecutedFiles, type LiteralCommandFileFactV1 } from '@/workspaces/projectSetup/literalCommandFiles';
@@ -188,7 +189,7 @@ type SourceReview = Readonly<{
 }>;
 class ServiceStartRefusal extends Error {
     constructor(readonly code: string, readonly review?: Readonly<{ reviewedEffect: JsonValue; reviewedEffectDigest: string }>,
-        readonly childFailure?: ActionExecuteFailure) { super(code); }
+        readonly childFailure?: ActionExecuteFailure, readonly packageManagerVersion?: ProjectPackageManagerVersionV1) { super(code); }
 }
 const digest = (value: unknown) => createHash('sha256').update(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(value))).digest('hex');
 const codeOf = (error: unknown) => readRpcErrorCode(error) ?? (error instanceof ServiceStartRefusal ? error.code
@@ -196,6 +197,9 @@ const codeOf = (error: unknown) => readRpcErrorCode(error) ?? (error instanceof 
 const refusal = (error: unknown, nativeCompose = false): Extract<LocalServiceLauncherStartResolution<SelectedDeclaration>, { ok: false }> => {
     const childFailure = error instanceof ServiceStartRefusal ? error.childFailure : undefined;
     const details = readRecord(childFailure?.details ?? (isPluginError(error) ? error.details : undefined));
+    const packageManagerVersion = error instanceof ServiceStartRefusal
+        ? error.packageManagerVersion ?? ProjectPackageManagerVersionV1Schema.safeParse(details.packageManagerVersion).data
+        : undefined;
     const prerequisite = LocalServiceNativePrerequisiteV1Schema.safeParse(childFailure || (isPluginError(error) && error.code === 'native_tool_unavailable')
         ? details.prerequisite : undefined);
     const runtimeFailure = WorktreePortsUnavailableV1Schema.safeParse(error && typeof error === 'object' && 'runtimeFailure' in error ? error.runtimeFailure : undefined);
@@ -212,6 +216,7 @@ const refusal = (error: unknown, nativeCompose = false): Extract<LocalServiceLau
         failureCause: childFailure?.failureCause ?? projectActionFailureCauseV1(error, 'service.launch.supervision', { allowUnknownErrorCode: true }),
         ...(error instanceof ServiceStartRefusal && error.review ? error.review : {}),
         ...(failure.success ? { establishmentFailure: failure.data } : {}),
+        ...(packageManagerVersion ? { packageManagerVersion } : {}),
         ...(prerequisite.success ? { prerequisite: prerequisite.data } : {}) };
 };
 async function literalServiceCommand(source: Extract<ProjectCommandSourceV1, { kind: 'command' }>, root: string, os: string): Promise<Extract<SupportedServiceCommand, { kind: 'literal' }>> {
@@ -477,7 +482,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         assertNotCancelled();
         const prepared = await phase('setup_review', () => prepareProjectSetup(preparation));
         assertNotCancelled();
-        if (prepared.kind === 'refused') throw new ServiceStartRefusal(prepared.code);
+        if (prepared.kind === 'refused') throw new ServiceStartRefusal(prepared.code, undefined, undefined, prepared.packageManagerVersion);
         const plan = prepared.plan;
         if (approval?.setup && (approval.setup.reviewedEffectDigest !== plan.reviewedEffectDigest
             || !sameStrictJsonValue(approval.setup.project, plan.project))) {
@@ -536,7 +541,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (source.kind === 'native' && source.tool === 'compose' && resolved.code === 'native_tool_unavailable') {
                     throw new NativeComposePrerequisiteError('not_installed');
                 }
-                throw new ServiceStartRefusal(resolved.code);
+                throw new ServiceStartRefusal(resolved.code, undefined, undefined, resolved.packageManagerVersion);
             }
             if (source.kind === 'native' && resolved.kind === 'resolved') {
                 command = { kind: 'native', source, resolution: resolved };
@@ -793,7 +798,10 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 return outcome.status === 'succeeded' ? { ok: true, result: outcome }
                     : { ok: false, errorCode: outcome.reasonCode, error: outcome.reasonCode,
                         ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
-                        ...(outcome.establishmentFailure ? { details: { establishmentFailure: outcome.establishmentFailure } } : {}) };
+                        ...(outcome.establishmentFailure || outcome.packageManagerVersion ? { details: {
+                            ...(outcome.establishmentFailure ? { establishmentFailure: outcome.establishmentFailure } : {}),
+                            ...(outcome.packageManagerVersion ? { packageManagerVersion: outcome.packageManagerVersion } : {}),
+                        } } : {}) };
             } catch (error) {
                 if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError) {
                     uncertainError = error;
@@ -1093,7 +1101,13 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         // its existing cleanup proves the owned process tree settled.
                         retained = true;
                         return { ...launch,
-                            launchEnvironmentDiagnostics: admittedInput.serviceDiagnostics,
+                            launchEnvironmentDiagnostics: [
+                                ...admittedInput.serviceDiagnostics,
+                                ...(current.command.kind === 'native' && current.command.resolution.packageManagerVersion
+                                    ? [{ code: 'package_manager_version_difference', severity: 'info' as const,
+                                        details: { packageManagerVersion: current.command.resolution.packageManagerVersion } }]
+                                    : []),
+                            ],
                             ...(admittedInput.daemonBoundEnvironment ? { daemonBoundEnvironment: true as const } : {}),
                             ...(admittedInput.portSource ? { portSource: admittedInput.portSource } : {}),
                             ...(current.command.kind === 'native' && current.command.source.tool === 'flox'
@@ -1133,6 +1147,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             const denied = refusal(error, nativeCompose); return { status: 'denied', reasonCode: denied.reasonCode,
             ...(denied.failureCause ? { failureCause: denied.failureCause } : {}),
             ...(denied.establishmentFailure ? { establishmentFailure: denied.establishmentFailure } : {}),
+            ...(denied.packageManagerVersion ? { packageManagerVersion: denied.packageManagerVersion } : {}),
             ...(denied.prerequisite ? { prerequisite: denied.prerequisite } : {}),
             ...(denied.reviewedEffect !== undefined ? { reviewedEffect: denied.reviewedEffect } : {}),
             ...(denied.reviewedEffectDigest ? { reviewedEffectDigest: denied.reviewedEffectDigest } : {}) }; }

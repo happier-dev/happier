@@ -157,7 +157,11 @@ export type PreparedProjectSetupPlan = Readonly<{
     successBasis: ProjectSetupSuccessBasis;
 }>;
 
-export type ProjectSetupPreparationRefusal = Readonly<{ kind: 'refused'; code: string }>;
+export type ProjectSetupPreparationRefusal = Readonly<{
+    kind: 'refused';
+    code: string;
+    packageManagerVersion?: ProjectNativeCommandResult['packageManagerVersion'];
+}>;
 export type ProjectSetupPreparationOutcome = ProjectSetupPreparationRefusal
     | Readonly<{ kind: 'notRequired'; plan: PreparedProjectSetupPlan }>
     | Readonly<{ kind: 'skippedForInvocation'; plan: PreparedProjectSetupPlan }>
@@ -471,7 +475,8 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
             }
             const resolved = await inspectProjectNativeCommand({ root, source, usage: phase.usage, io: input.nativeIo,
                 ...(input.signal ? { signal: input.signal } : {}) });
-            if (resolved.kind === 'refused') return refuse(resolved.code);
+            if (resolved.kind === 'refused') return { ...refuse(resolved.code),
+                ...(resolved.packageManagerVersion ? { packageManagerVersion: resolved.packageManagerVersion } : {}) };
             const native = resolved;
             const cwd = await validateWorkspacePath(native.cwd, root);
             if (!cwd.valid) return refuse('outside_root');
@@ -558,7 +563,8 @@ export type ProjectSetupInspection = Readonly<{ setupReadiness: ProjectSetupRead
 export async function inspectProjectSetup(input: ProjectSetupReviewInput, options?: Readonly<{ reviewConsent: true }>): Promise<ProjectSetupInspection> {
     if (input.purpose !== 'setup') return { setupReadiness: { kind: 'unknown', code: 'project_setup_review_unavailable' } };
     const reviewed = await reviewProjectSetupEffect(input);
-    if (reviewed.kind === 'refused') return { setupReadiness: { kind: 'needsReview', code: reviewed.code } };
+    if (reviewed.kind === 'refused') return { setupReadiness: { kind: 'needsReview', code: reviewed.code,
+        ...(reviewed.packageManagerVersion ? { packageManagerVersion: reviewed.packageManagerVersion } : {}) } };
     // reviewedEffect is the canonical non-secret effect, not the private executable plan.
     const setupReview = ProjectSetupReviewV1Schema.parse({ reviewedEffect: projectNativeJsonValueForTransport(reviewed.plan.reviewedEffect),
         reviewedEffectDigest: reviewed.plan.reviewedEffectDigest });

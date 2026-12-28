@@ -18,6 +18,7 @@ import { deploymentRecommendationTranslations } from './deploymentRecommendation
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
@@ -21351,6 +21352,7 @@ settingsSession: {
     projects: {
         title: "Projekte",
         readiness: projectReadinessTranslations['de'],
+        packageManager: projectPackageManagerTranslations['de'],
         authoring: {
           open: "Mit einem Agenten einrichten",
           prompt: 'Hilf mir, diesen Checkout für Happier einzurichten. Prüfe die vorhandenen nativen Projektwerkzeuge, ohne sie auszuführen. Schlage eine .happier/project.json vor, die auf ihre Skripte, Dienste und Umgebung verweist, statt Befehlsinhalte zu kopieren. Erkläre die Auswirkungen der Einrichtung und die erforderlichen Umgebungszuordnungen. Frage vor Änderungen oder Ausführung nach. Melde alle vorhandenen Prüfungen, die fehlschlagen; markiere die Einrichtung erst als abgeschlossen, wenn die Vorbereitung tatsächlich erfolgreich ist.',

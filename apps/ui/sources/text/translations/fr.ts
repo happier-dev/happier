@@ -18,6 +18,7 @@ import { deploymentRecommendationTranslations } from './deploymentRecommendation
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
@@ -21118,6 +21119,7 @@ settingsSession: {
     projects: {
         title: "Projets",
         readiness: projectReadinessTranslations['fr'],
+        packageManager: projectPackageManagerTranslations['fr'],
     authoring: {
       open: "Configurer avec un agent",
       opening: "Préparation du brouillon…",

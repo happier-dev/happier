@@ -1,3 +1,5 @@
+import type { ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { readProjectPackageManagerVersion } from './projectPackageManagerCopy';
 import * as React from 'react';
 import { t } from '@/text';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -55,7 +57,7 @@ type ManagedCreation = Readonly<{ scopeKey: string; key: string;
   machineName: string }>;
 const EMPTY_PENDING: PendingKeys = {};
 const EMPTY_CREATIONS: Readonly<Record<string, ManagedCreation>> = {};
-type Failure = Readonly<{ key: string; code: string; workerRefusal?: ProjectWorkerNoAcceptanceFailureDetailsV1 }> | null;
+type Failure = Readonly<{ key: string; code: string; workerRefusal?: ProjectWorkerNoAcceptanceFailureDetailsV1; packageManagerVersion?: ProjectPackageManagerVersionV1 }> | null;
 type RunChoiceRequest = Readonly<{ scopeKey: string; key: string; selection: ProjectScriptSelection }>;
 export type ProjectScriptRunChoice = Readonly<{ kind: 'existing'; choice: ProjectExecutionChoiceV1 }>
   | Readonly<{ kind: 'managed'; draft: ManagedMachineSelectionDraft }>;
@@ -250,9 +252,11 @@ export function useProjectScriptsController(
             error && typeof error === 'object' && 'workerRefusal' in error ? error.workerRefusal : undefined,
           );
           const code = readErrorCode(error);
+          const version = readProjectPackageManagerVersion(error);
           if (code === 'choice_required' && runSelection && !worker.success)
             setChoiceRequest({ scopeKey, key, selection: runSelection });
-          else setFailure({ key, code, ...(worker.success ? { workerRefusal: worker.data } : {}) });
+          else setFailure({ key, code, ...(worker.success ? { workerRefusal: worker.data } : {}),
+            ...(version ? { packageManagerVersion: version } : {}) });
         }
         return null;
       } finally {

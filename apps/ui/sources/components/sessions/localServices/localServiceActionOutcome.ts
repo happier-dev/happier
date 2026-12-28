@@ -10,6 +10,8 @@ import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol
 
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { Modal } from '@/modal';
+import type { ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { projectPackageManagerRefusal, readProjectPackageManagerVersion } from '@/components/projects/projectSetup/projectPackageManagerCopy';
 import { isLocalServiceActionRefusedByPolicy, resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
@@ -39,6 +41,7 @@ type LocalServiceFailureFacts = Readonly<{
     failure?: ActionExecuteFailure;
     prerequisite?: LocalServiceNativePrerequisiteV1;
     establishmentFailure?: LocalServiceEstablishmentFailureV1;
+    packageManagerVersion?: ProjectPackageManagerVersionV1;
 }>;
 
 export type LocalServiceActionOutcome =
@@ -92,8 +95,10 @@ export function readLocalServiceFailureOutcome(result: unknown): Extract<LocalSe
     const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(
         reasonCode === 'plugin_managed_service_establishment_failed' || reasonCode === 'project_setup_step_failed'
         ? record?.establishmentFailure ?? asRecord(record?.details)?.establishmentFailure : undefined);
+    const packageManagerVersion = readProjectPackageManagerVersion(record) ?? readProjectPackageManagerVersion(record?.details);
     return { kind: 'failed', reasonCode, ...failureFacts, ...(prerequisite.success ? { prerequisite: prerequisite.data } : {}),
-        ...(failure.success ? { establishmentFailure: failure.data } : {}) };
+        ...(failure.success ? { establishmentFailure: failure.data } : {}),
+        ...(packageManagerVersion ? { packageManagerVersion } : {}) };
 }
 
 /**
@@ -165,6 +170,9 @@ export function describeLocalServiceActionFailure(input: LocalServiceFailureDesc
         serviceNamedByTitle: Boolean(input.serviceName && input.title?.includes(input.serviceName)),
         servicesActionOffered: input.servicesActionOffered, prerequisite: input.prerequisite,
         establishmentFailure: input.establishmentFailure });
+    if (input.packageManagerVersion) {
+        return { title: copy.title, body: projectPackageManagerRefusal(input.packageManagerVersion), details: [], refusal: true };
+    }
     const failure = input.establishmentFailure;
     const setupFailure = readFiniteCommandFailureDetailsV1(input.failure?.errorCode, input.failure?.details);
     const setupExitCode = setupFailure?.exitCode;
@@ -336,7 +344,7 @@ export function useLocalServiceActionRunner(options?: Readonly<{
             else if (mountedRef.current) {
                 setFailure({ title, ...cause,
                     ...(unknown && input.observeNativeStart ? { awaitingNativeStart: true } : {}),
-                    retry: unknown ? null : () => { void run(input); } });
+                    retry: unknown || facts.packageManagerVersion ? null : () => { void run(input); } });
             }
             return false;
         }

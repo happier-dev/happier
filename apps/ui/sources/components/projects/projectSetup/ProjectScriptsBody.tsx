@@ -1,3 +1,4 @@
+import { projectPackageManagerRefusal } from './projectPackageManagerCopy';
 import * as React from 'react';
 import { useLatestProjectScriptActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ProjectDefinitionInspectRead } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
@@ -232,7 +233,7 @@ export function ProjectScriptsBody({
   const reviewFocusPending = React.useRef(false);
   const restoreReviewEntryFocus = useRestoreFocusToTrigger(reviewEntryTarget);
   const setupRun = useProjectSetupRun(workspace, controller.accountId, undefined, sessionId);
-  const setupReview = useProjectSetupReviewDecision(workspace, controller, setupRun);
+  const setupReview = useProjectSetupReviewDecision(workspace, controller, setupRun, currentReadValue?.setupReadiness);
   const { setScope: setReviewScope } = setupReview;
   React.useLayoutEffect(() => {
     if (reviewPageOpen || !reviewFocusPending.current) return;
@@ -719,6 +720,7 @@ function DeclaredScripts(
               controller={props.controller}
               operation={setupRun}
               readiness={setupReadiness}
+              inspectedReadiness={props.inspection.setupReadiness}
               compact
               phoneReview={null}
               testID={`${props.testID}.setup`}
@@ -758,6 +760,7 @@ function DeclaredScripts(
           controller={props.controller}
           operation={setupRun}
           readiness={setupReadiness}
+          inspectedReadiness={props.inspection.setupReadiness}
           compact={!props.page}
           phoneReview={props.phoneReview ?? null}
           testID={`${props.testID}.setup`}
@@ -917,6 +920,7 @@ function DeclaredScriptRow(
       idleText={props.idleText}
       pending={props.controller.pendingKeys[rowKey] === true}
       failureCode={failure}
+      packageManagerVersion={props.controller.failure?.key === rowKey ? props.controller.failure.packageManagerVersion : undefined}
       failureText={failure === 'project_environment_binding_unavailable' ? t('projects.scripts.environment.refused')
         : describeScriptToolchainRefusal(failure, props.manifest, props.declaration.source)}
       toolchainName={nativeToolchainNameFor(props.manifest)}
@@ -960,6 +964,7 @@ function SetupRow(
     controller: ScriptsController;
     operation: ReturnType<typeof useProjectSetupRun>;
     readiness: ProjectDefinitionInspection['setupReadiness'];
+    inspectedReadiness: ProjectDefinitionInspection['setupReadiness'];
     compact: boolean;
     phoneReview: PhoneSetupReview | null;
     onViewFile: (() => void) | null;
@@ -972,7 +977,7 @@ function SetupRow(
   const phone = useDeviceType() === 'phone';
   const steps = props.manifest.workspace?.setup?.length ?? 0;
   const [open, setOpen] = React.useState(false);
-  const review = useProjectSetupReviewDecision(props.workspace, props.controller, props.operation,
+  const review = useProjectSetupReviewDecision(props.workspace, props.controller, props.operation, props.inspectedReadiness,
     props.compact ? props.controller.setupReviewOpen : !props.operation && (props.controller.setupReviewOpen || open));
   const reviewMachine = review.machine;
   const stop = props.controller.setupStop;
@@ -996,7 +1001,8 @@ function SetupRow(
   const showsOutput = !reviewing && Boolean(props.operation) && !props.compact;
   // While the review is on screen it owns Run: the row keeps only its disclosure caret, never a second Run.
   const inReview = reviewing || (expanded && !showsOutput && !presentation.live);
-  const subtitle = inReview
+  const packageManagerVersion = presentation.live ? undefined : review.packageManagerVersion;
+  const subtitle = packageManagerVersion ? projectPackageManagerRefusal(packageManagerVersion) : inReview
     ? toolchainName
       ? t('projects.scripts.toolchain.pending')
       : t('projects.scripts.setup.pending')
@@ -1029,7 +1035,7 @@ function SetupRow(
       title={stopping ? t('projects.scripts.run.stopping') : t('projects.scripts.setup.stop')}
       onPress={stop.requestStop}
     />
-  ) : (
+  ) : review.packageManagerBlocksRun ? null : (
     <RoundButton
       size="small"
       display="secondary"
@@ -1068,7 +1074,7 @@ function SetupRow(
       subtitle={subtitle}
       subtitleStyle={failed && !stopping ? { color: theme.colors.status.error } : undefined}
       // The approval line names the environment and must not be cut on a phone.
-      subtitleLines={inReview ? 2 : 1}
+      subtitleLines={packageManagerVersion ? 4 : inReview ? 2 : 1}
       showChevron={false}
       rightElementOutsidePressable
       accessoryLayout="inline"
@@ -1093,7 +1099,7 @@ function SetupRow(
       }
     />
   );
-  const notice = <ProjectSetupReviewNotice testID={`${props.testID}.refused`} code={review.noticeCode} />;
+  const notice = packageManagerVersion ? null : <ProjectSetupReviewNotice testID={`${props.testID}.refused`} code={review.noticeCode} />;
   if (phoneReview) return (
     <>
       {header({ onPress: phoneReview.open })}
@@ -1145,7 +1151,7 @@ function SetupRow(
             sharedSetupName={props.sharedSetupName ?? null}
             scope={review.scope}
             onScopeChange={review.setScope}
-            onRun={review.run}
+            onRun={review.packageManagerBlocksRun ? null : review.run}
             onNotNow={() => {
               setOpen(false);
               review.dismiss();
@@ -1156,7 +1162,7 @@ function SetupRow(
         )}
       </ExpandableItem>
       {notice}
-      {failed && !reviewing && props.operation ? (
+      {failed && !reviewing && !packageManagerVersion && props.operation ? (
         <View style={styles.setupBanner}>
           <ProjectSetupFailedBanner operation={props.operation} machineName={reviewMachine.machineName} testID={props.testID} />
         </View>
@@ -1545,6 +1551,7 @@ function DetectedGroups(
             operationLifetime={props.controller.operationLifetime}
             pending={props.controller.pendingKeys[row.rowKey] === true}
             failureCode={props.controller.failure?.key === row.rowKey ? props.controller.failure.code : null}
+            packageManagerVersion={props.controller.failure?.key === row.rowKey ? props.controller.failure.packageManagerVersion : undefined}
             run={props.controller.run}
             compact={!props.page}
             onOpenServices={row.service ? props.onOpenServices : undefined}

@@ -18,6 +18,7 @@ import { deploymentRecommendationTranslations } from './deploymentRecommendation
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
@@ -21236,6 +21237,7 @@ settingsSession: {
     projects: {
         title: "Proyectos",
         readiness: projectReadinessTranslations['es'],
+        packageManager: projectPackageManagerTranslations['es'],
     authoring: {
       open: "Configurar con un agente",
       opening: "Preparando tu borrador…",

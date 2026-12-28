@@ -201,6 +201,7 @@ export type ProjectFiniteAdmissionInput = Readonly<{
     sourceWorkspace?: ProjectCommandAttachmentV1['sourceWorkspace'];
     script?: ProjectCommandAttachmentV1['script'];
     lastCleanSyncAtMs?: ProjectCommandAttachmentV1['lastCleanSyncAtMs'];
+    packageManagerVersion?: ProjectCommandAttachmentV1['packageManagerVersion'];
     steps?: ProjectCommandAttachmentV1['steps'];
 }>;
 
@@ -214,6 +215,7 @@ export function publishProjectFiniteAdmission(input: ProjectFiniteAdmissionInput
         ...(input.sourceWorkspace ? { sourceWorkspace: input.sourceWorkspace } : {}),
         ...(input.script ? { script: input.script } : {}),
         ...(input.steps ? { steps: input.steps } : {}),
+        ...(input.packageManagerVersion ? { packageManagerVersion: input.packageManagerVersion } : {}),
         ...(input.lastCleanSyncAtMs !== undefined ? { lastCleanSyncAtMs: input.lastCleanSyncAtMs } : {}),
     };
     input.operation.operationOwnerUpdate.update({ domainRef: attachment });
@@ -462,7 +464,8 @@ async function executePreparedProjectSetup(input: ProjectSetupExecutionInput): P
         successHomeDir: input.preparation.successHomeDir ?? configuration.happyHomeDir };
     const prepared = await prepareProjectSetup(preparation);
     if (signal.aborted) return failure('cancelled');
-    if (prepared.kind === 'refused') return failure(prepared.code);
+    if (prepared.kind === 'refused') return failure(prepared.code,
+        prepared.packageManagerVersion ? { packageManagerVersion: prepared.packageManagerVersion } : undefined);
     if (prepared.kind === 'pendingApproval') return failure(prepared.code, {
         kind: 'pendingApproval', code: prepared.code, reviewedEffectDigest: prepared.plan.reviewedEffectDigest,
         reviewedEffect: prepared.plan.reviewedEffect,

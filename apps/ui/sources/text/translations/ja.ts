@@ -18,6 +18,7 @@ import { deploymentRecommendationTranslations } from './deploymentRecommendation
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
 import { projectReadinessTranslations } from './projectReadinessTranslations';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { deploymentOverviewTranslations } from './deploymentOverviewTranslations';
 import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
@@ -21153,6 +21154,7 @@ settingsSession: {
     projects: {
         title: "プロジェクト",
         readiness: projectReadinessTranslations['ja'],
+        packageManager: projectPackageManagerTranslations['ja'],
     authoring: {
       open: "エージェントでセットアップ",
       opening: "下書きを準備しています…",

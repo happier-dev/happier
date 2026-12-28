@@ -410,7 +410,7 @@ export const ProjectSetupReviewActions = React.memo(function ProjectSetupReviewA
     machineName: string;
     sharedRunAs: string | null;
     pending: boolean;
-    onRun: (scope: ProjectSetupScope) => void;
+    onRun: ((scope: ProjectSetupScope) => void) | null;
     onNotNow: () => void;
     fill?: boolean;
   }>,
@@ -425,16 +425,17 @@ export const ProjectSetupReviewActions = React.memo(function ProjectSetupReviewA
       onPress={props.onNotNow}
     />
   );
-  const run = (
+  const onRun = props.onRun;
+  const run = onRun ? (
     <RoundButton
       size={size}
       title={props.scope === 'skip' ? t('common.skip') : projectSetupRunLabel(props.machineName, props.sharedRunAs)}
       testID={`${props.testID}.run`}
       loading={props.pending}
       disabled={props.pending}
-      onPress={() => props.onRun(props.scope)}
+      onPress={() => onRun(props.scope)}
     />
-  );
+  ) : null;
   return props.fill ? (
     <View style={styles.actionsFill}>{run}{notNow}</View>
   ) : (
@@ -451,7 +452,7 @@ export const ProjectSetupReview = React.memo(function ProjectSetupReview(
     sharedRunAs: string | null;
     sharedTrustDetail?: string | null;
     pending: boolean;
-    onRun: (scope: ProjectSetupScope) => void;
+    onRun: ((scope: ProjectSetupScope) => void) | null;
     reviewedEffect?: unknown;
     layerOf?: ((path: readonly string[]) => string | null) | null;
     sharedSetupName?: string | null;

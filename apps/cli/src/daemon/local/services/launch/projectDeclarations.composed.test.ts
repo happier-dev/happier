@@ -2830,6 +2830,52 @@ describe('accepted Project Service declaration starter', () => {
             .toMatchObject({ state: 'succeeded', result: { cleanup: 'completed' } });
     });
 
+    it.each([
+        { tool: 'npm', requestedVersion: '10.9.0', installedVersion: '11.21.3' },
+        { tool: 'pnpm', requestedVersion: '9.15.0', installedVersion: '10.2.0' },
+        { tool: 'npm', requestedVersion: '10', installedVersion: '10.9.0' },
+        { tool: 'bun', requestedVersion: '1.1.0' },
+        { tool: 'npm', requestedVersion: '10.9.0', installedVersion: '10.9.0' },
+    ])('starts an existing service with $tool $installedVersion when it asks for $requestedVersion', async facts => {
+        const h = await fixture(false, { kind: 'native', tool: 'package_script', file: 'package.json', target: 'dev' });
+        await writeFile(join(h.root, 'package.json'), JSON.stringify({ packageManager: `${facts.tool}@${facts.requestedVersion}`, scripts: { dev: 'native service' } }));
+        h.setNativeTool({ executablePath: process.execPath, version: facts.installedVersion,
+            args: ['-e', 'setInterval(() => {}, 1000)', '--'] });
+
+        const review = await h.selectStart();
+        expect(review).toMatchObject({ reviewedEffectDigest: expect.any(String) });
+        const started = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        try {
+            const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse(started);
+            expect(result).toMatchObject({ status: 'succeeded' });
+            const running = result.snapshot.targets.find(target => target.serviceState === 'running');
+            expect(running).toBeDefined();
+            const notes = running?.diagnostics?.filter(diagnostic => diagnostic.code === 'package_manager_version_difference') ?? [];
+            expect(notes).toEqual(facts.requestedVersion === facts.installedVersion ? []
+                : [{ code: 'package_manager_version_difference', severity: 'info', details: { packageManagerVersion: facts } }]);
+        } finally {
+            await h.owner.listProjectServices()[0]?.stop();
+        }
+    });
+
+    it('shows the package manager’s own refusal when it exits before the service starts', async () => {
+        const source = { kind: 'native' as const, tool: 'package_script' as const, file: 'package.json', target: 'dev' };
+        const h = await fixture(false, source, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+            services: { worker: { source, port: await reserveEphemeralPort() } } }));
+        await writeFile(join(h.root, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.6.0', scripts: { dev: 'native service' } }));
+        const output = 'This project is configured to use Yarn 4.6.0.';
+        h.setNativeTool({ executablePath: process.execPath, version: '1.22.22',
+            args: ['-e', `console.error(${JSON.stringify(output)}); process.exit(1)`, '--'] });
+
+        const review = await h.selectStart();
+        const started = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse(started);
+        expect(result).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
+            establishmentFailure: { cause: 'process_exited', exitCode: 1, lastStderrLine: output } });
+        expect(result.packageManagerVersion).toBeUndefined();
+    });
+
     it('reviews fresh accepted bytes, starts a URL-less owned process through final Exec, and retains exact requester custody', async () => {
         const h = await fixture();
         const review = await h.selectStart();

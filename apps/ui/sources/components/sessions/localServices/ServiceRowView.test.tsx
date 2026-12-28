@@ -184,6 +184,18 @@ describe('ServiceRowView', () => {
         expect(start).toHaveBeenCalledTimes(1);
     });
 
+    it('shows both package-manager versions and the remedy without offering Retry', async () => {
+        const { row } = declaredStartRow();
+        const code = 'native_tool_version_mismatch';
+        const start = vi.fn(async () => ({ ok: false, errorCode: code, error: code,
+            details: { packageManagerVersion: { tool: 'npm', requestedVersion: '10.9.0', installedVersion: '11.21.3' } } }));
+        const screen = await renderScreen(<ServiceRowView row={row} onStartLauncherTarget={start} testID="row" />);
+        await pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start');
+        expect(screen.getTextContent()).toContain('This project asks for npm 10.9.0. This computer has 11.21.3.');
+        expect(screen.getTextContent()).toContain('Install npm 10.9.0 on this computer, or change packageManager in package.json.');
+        expect(screen.findByTestId('row-failure.action')).toBeNull();
+    });
+
     it('reads a refused Start in place on its own row, with the codes behind Details and no dialog', async () => {
         const { row } = declaredStartRow();
         const screen = await renderScreen(<ServiceRowView row={row} onStartLauncherTarget={vi.fn(async () => portInUse)} testID="row" />);
@@ -957,6 +969,20 @@ describe('ServiceRowView', () => {
         expect(row.status).toBe('failed');
         await pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start');
         expect(onRestart).toHaveBeenCalledExactlyOnceWith(target);
+    });
+
+    it.each([
+        { facts: { tool: 'pnpm', requestedVersion: '9.15.0', installedVersion: '10.2.0' },
+            note: 'This project asks for pnpm 9.15.0. Running with 10.2.0.' },
+        { facts: { tool: 'bun', requestedVersion: '1.1.0' },
+            note: "This project asks for bun 1.1.0. Couldn't read which version this computer has." },
+    ])('shows the package-manager note on a running service: $note', async ({ facts, note }) => {
+        const target = LocalServiceLaunchTargetV1Schema.parse(projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'],
+            diagnostics: [{ severity: 'info', code: 'package_manager_version_difference',
+                details: { packageManagerVersion: facts },
+            } as NonNullable<LocalServiceLaunchTarget['diagnostics']>[number]] }));
+        const screen = await renderScreen(<ServiceRowView row={projectRow(target)} testID="row" />);
+        expect(screen.getTextContent()).toContain(note);
     });
 
     it('turns the running row\'s capture warning into an unavailable notice with its typed cause and Restart as the one next step', async () => {

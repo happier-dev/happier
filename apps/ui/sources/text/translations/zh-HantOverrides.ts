@@ -1,4 +1,5 @@
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import { zhHantCrews } from './features/crews.zh-Hant';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -16590,6 +16591,7 @@ settingsSession: {
 
   projects: {
       title: "專案",
+        packageManager: projectPackageManagerTranslations['zh-Hant'],
         deployments: {
             addSavedBound: ({ name }: { name: string }) => `「${name}」 · 在自己的伺服器上，變更保管庫中的值後，重新儲存連結的變數以讀取新值，再部署。`,
             adoptedBeforeDeploy: "Happier 尚未部署這個應用程式。你可以將它中斷連結並讓它繼續執行，也可以用自己的 Compose 指令停止它。",
