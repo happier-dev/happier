@@ -57,7 +57,7 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         expect(result.manifest.entries).toHaveLength(1);
         const [artifact] = result.manifest.entries;
         if (!artifact) throw new Error('Missing renderer artifact');
-        expect(artifact.executable?.exports).toEqual(['renderSurface']);
+        expect(artifact).toMatchObject({ executable: { exports: ['renderSurface'] } });
         const module: { exports: Record<string, unknown> } = { exports: {} };
         evaluatePortableCommonJs(await readFile(join(result.artifactsRoot, artifact.entry), 'utf8'), module);
         const renderSurface = module.exports.renderSurface;
