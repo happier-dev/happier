@@ -25,7 +25,8 @@ it('opens an approval for the first signed delete of exact detached Run history'
 }, 120_000);
 
 it('takes the first signed delete through its CLI approval decision', async () => {
-  const h = await createHarness('session.delete', 'default');
+  const h = await createHarness('session.delete', 'default', false, 'srv_n2', undefined, false, false,
+    { authentication: 'account' });
   try {
     await retainExecutionRunState({
       runId: input.runId, sessionId: null, callId: 'call', sidechainId: 'sidechain', depth: 0, intent: 'delegate',
