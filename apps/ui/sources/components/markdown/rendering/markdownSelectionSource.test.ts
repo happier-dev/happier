@@ -1,5 +1,10 @@
+// @vitest-environment jsdom
+
 import { encodeMarkdownTextQuoteAnchor, locateQuoteRangeInText } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 import { describe, expect, it } from 'vitest';
+
+import { captureMarkdownSelectionAnchor } from '../../../../../server/sources/app/api/routes/share/markdownReviewAnchors';
+import { renderPublicTextHtml } from '../../artifacts/publicTextHtml';
 
 import { locatePublicReviewPinInMarkdown, mapMarkdownSourceToRenderedRange, mapRenderedSelectionToMarkdownSource } from './markdownSelectionSource';
 
@@ -177,6 +182,59 @@ describe('locatePublicReviewPinInMarkdown', () => {
         const captured = pin('every dayClosed', { prefix: 'Open ', suffix: ' in May' }, 0.2);
         const range = locatePublicReviewPinInMarkdown(source, captured);
         expect(range && source.slice(range.start, range.end)).toBe('every day\n- Closed');
+    });
+
+    it('places a public selection across adjacent list items and distinguishes the later paragraph', () => {
+        const source = '- now\n- here\n\nWalk to nowhere.';
+        const container = document.createElement('article');
+        container.innerHTML = renderPublicTextHtml(source);
+        const items = container.querySelectorAll('li');
+        const paragraph = container.querySelector('p')!.firstChild!;
+        const selection = document.getSelection()!;
+        const capture = (startNode: Node, start: number, endNode: Node, end: number) => {
+            const range = document.createRange();
+            range.setStart(startNode, start);
+            range.setEnd(endNode, end);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const captured = captureMarkdownSelectionAnchor(container, selection);
+            expect(captured).not.toBeNull();
+            return locatePublicReviewPinInMarkdown(source, captured!.anchor);
+        };
+        document.body.append(container);
+        try {
+            expect(capture(items[0]!.firstChild!, 0, items[1]!.firstChild!, 'here'.length))
+                .toEqual({ start: source.indexOf('now'), end: source.indexOf('here') + 'here'.length });
+            const start = source.indexOf('nowhere');
+            expect(capture(paragraph, 'Walk to '.length, paragraph, 'Walk to nowhere'.length))
+                .toEqual({ start, end: start + 'nowhere'.length });
+        } finally {
+            selection.removeAllRanges();
+            container.remove();
+        }
+    });
+
+    it('keeps a word selected with the spaces around it at its own place', () => {
+        const source = '**day** other today day\n\n- another an an\n- no nowhere\n- nowhere where\n- a\n\n**today another** here where\n\n**a** now';
+        const container = document.createElement('article');
+        container.innerHTML = renderPublicTextHtml(source);
+        document.body.append(container);
+        const bold = [...container.querySelectorAll('strong')].find(node => node.textContent === 'today another')!;
+        const range = document.createRange();
+        range.setStart(bold.firstChild!, 'today'.length);
+        range.setEnd(bold.nextSibling!, 1);
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try {
+            const captured = captureMarkdownSelectionAnchor(container, selection)!;
+            expect(captured.quote.exact).toBe(' another ');
+            const start = source.indexOf('today another') + 'today '.length;
+            expect(locatePublicReviewPinInMarkdown(source, captured.anchor)).toEqual({ start, end: start + 'another'.length });
+        } finally {
+            selection.removeAllRanges();
+            container.remove();
+        }
     });
 
     it('has no place for words that left the text or a pin of another kind', () => {

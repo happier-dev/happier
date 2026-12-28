@@ -1,4 +1,4 @@
-import { decodeMarkdownTextQuoteAnchor, locateQuoteRangeInText, type MarkdownReviewPinV1 } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
+import { decodeMarkdownTextQuoteAnchor, locateQuoteRangeInTextProjections, type MarkdownReviewPinV1 } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
 
 import { projectMarkdownFindText } from './markdownFindProjection';
 
@@ -254,21 +254,28 @@ export function locatePublicReviewPinInMarkdown(markdown: string, pin: MarkdownR
     const quote = decodeMarkdownTextQuoteAnchor(pin);
     if (!quote) return null;
     const display = readMarkdownFindProjection(markdown);
-    const normalizedQuote = {
-        kind: quote.kind,
-        exact: quote.exact.trim().replace(/\s+/gu, ' '),
-        prefix: quote.prefix?.replace(/\s+/gu, ' '),
-        suffix: quote.suffix?.replace(/\s+/gu, ' '),
+    const exact = quote.exact.trim().replace(/\s+/gu, ' ');
+    // Spaces selected at either end belong to the words around the quote.
+    const [leading] = quote.exact.match(/^\s*/u)!;
+    const [trailing] = quote.exact.match(/\s*$/u)!;
+    const prefix = (quote.prefix ?? '') + leading;
+    const suffix = trailing + (quote.suffix ?? '');
+    const project = (omitLineBreaks: boolean) => {
+        const normalizeContext = (context: string) => {
+            const text = omitLineBreaks ? context.replace(/[\r\n]/gu, '') : context;
+            return text.replace(/\s+/gu, ' ');
+        };
+        return {
+            ...projectQuoteWhitespace(display.text, omitLineBreaks),
+            quote: { kind: quote.kind, exact, prefix: normalizeContext(prefix), suffix: normalizeContext(suffix) },
+        };
     };
-    const locate = (projection: ReturnType<typeof projectQuoteWhitespace>) => {
-        const range = locateQuoteRangeInText(projection.text, normalizedQuote, pin.x);
-        return range && { start: display.sourceOffsets[projection.indices[range.start]!]!,
-            end: display.sourceEnds[projection.indices[range.end - 1]!]! };
-    };
-    const spaced = locate(projectQuoteWhitespace(display.text, false));
-    if (spaced || !display.text.includes('\n')) return spaced;
-
+    const projections = [project(false)];
     // Public markup can concatenate text across blocks, such as adjacent list items.
-    // Only the display's line breaks can disappear. The quote's word boundaries are required.
-    return locate(projectQuoteWhitespace(display.text, true));
+    // Rank both renderings before choosing an occurrence. Keep word boundaries in the quote itself.
+    if (display.text.includes('\n')) projections.push(project(true));
+    const range = locateQuoteRangeInTextProjections(projections, pin.x);
+    if (!range) return null;
+    const { indices } = projections[range.projection]!;
+    return { start: display.sourceOffsets[indices[range.start]!]!, end: display.sourceEnds[indices[range.end - 1]!]! };
 }
