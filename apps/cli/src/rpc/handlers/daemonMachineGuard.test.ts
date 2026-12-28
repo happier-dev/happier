@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -125,7 +125,7 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
     readLeftBehind: () => ({ count: 0, footprintBytes: 0 }), subscribe: runtime.subscribe, nowMs: () => now });
   cleanup.push(() => guard.dispose());
   let output: unknown = { opened: true };
-  let onSessionOpen: (() => void) | undefined;
+  let onSessionOpen: (() => void | Promise<void>) | undefined;
   const opened: string[] = [];
   const serverSnapshot = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {
     browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, sidecar: { enabled: true } },
@@ -158,7 +158,7 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
       seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
     ...(machineTerminalAction ? { machineTerminalAction } : {}),
     ...await restoration?.({ directory, activity, browserAdapter }),
-    sessionOpen: async request => { opened.push(request.sessionId); onSessionOpen?.(); return output; },
+    sessionOpen: async request => { opened.push(request.sessionId); await onSessionOpen?.(); return output; },
     // Session metadata RPC is the system boundary; the permission/grant admission below is real.
     sessionPermissionModeSet: async () => { opened.push('permission-change'); return { applied: true }; },
     machineGuardAction: args => guardLocalAction(args),
@@ -222,8 +222,8 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
     call: async request => handlers.get(request.method)!(request.input, { ...context('owner', 'manage', initialTarget),
       localActionContext: { surface: args.context.surface, authority: args.context.authority } }),
   }) });
-  return { activity, routes, handlers, opened, client, executor, settings, ceilingWrites, setOutput: (value: unknown) => { output = value; },
-    onSessionOpen: (effect: () => void) => { onSessionOpen = effect; },
+  return { directory, activity, routes, handlers, opened, client, executor, settings, ceilingWrites, setOutput: (value: unknown) => { output = value; },
+    onSessionOpen: (effect: () => void | Promise<void>) => { onSessionOpen = effect; },
     setActivityNow: (value: number) => { activityNow = value; },
     beforeNativeRead: (read: () => void) => { beforeNativeRead = read; },
     setCredentialCurrent: (value: boolean) => { credentialCurrent = value; },
@@ -857,6 +857,16 @@ describe('Machine guard current admission and original Action restoration', () =
     await f.activity.append(entry('invalid-input', { wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: '' } }] }));
     expect(await undo({ machineId: 'machine', entryId: 'invalid-input' }, context())).toMatchObject({ errorCode: 'invalid_action_input' });
     expect((await f.activity.read('invalid-input'))?.undoneAt).toBeUndefined();
+  });
+  it('reports a finished restoration as done when Activity cannot save it, and keeps the entry open', async () => {
+    const f = await setup(); await f.activity.append(entry('resume'));
+    const journal = join(f.directory, 'machine-guard'); const aside = join(f.directory, 'machine-guard-aside');
+    f.onSessionOpen(async () => { await rename(journal, aside); await writeFile(journal, ''); });
+    expect(await f.handlers.get(RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO)!({ machineId: 'machine', entryId: 'resume' }, context()))
+      .toEqual({ opened: true });
+    expect(f.opened).toEqual(['resume']);
+    await rm(journal); await rename(aside, journal);
+    expect((await f.activity.read('resume'))?.undoneAt).toBeUndefined();
   });
   it('retains the real guard owner across transport replacement and rejects identity changes across awaited reads', async () => {
     const f = await setup(); await f.activity.append(entry('retained'));
