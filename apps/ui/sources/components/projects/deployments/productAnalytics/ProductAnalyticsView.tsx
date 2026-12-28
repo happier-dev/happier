@@ -100,6 +100,7 @@ export type ProductAnalyticsViewProps = Readonly<{
   readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
   readReleaseNames?: (signal: AbortSignal) => Promise<readonly string[]>;
   readPropertyChoices?: ReadProductPropertyChoices;
+  propertySelection?: object;
   onLiveOpenChange?: (open: boolean) => void;
   liveFailure?: string | null;
   onLiveRetry?: () => void;
@@ -398,7 +399,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const labels = useCollectionConditionEditorLabels();
   // The filter model reads only the page's filter facts, so a Live now tick or a funnel switch never rebuilds it.
   const breakdowns = props.data?.breakdowns;
-  const { readPropertyChoices, readReleaseNames } = props;
+  const { readPropertyChoices, readReleaseNames, propertySelection } = props;
   const [releaseMenuOpen, setReleaseMenuOpen] = React.useState(false);
   const [releaseCatalog, setReleaseCatalog] = React.useState<Readonly<{
     read: NonNullable<typeof readReleaseNames>;
@@ -431,6 +432,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     ({ field, values, onChange, close, maxHeight }) => field.id === 'property' && readPropertyChoices ? (
       <ProductPropertyPicker
         read={readPropertyChoices}
+        selection={propertySelection}
         active={readProductPropertySelection(values[0])}
         label={t('deploymentTelemetry.product.cards.columns.property')}
         labels={labels}
@@ -440,7 +442,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         testID={`${testID}.property-picker`}
       />
     ) : null,
-    [labels, readPropertyChoices, testID],
+    [labels, readPropertyChoices, propertySelection, testID],
   );
   const filter = React.useMemo<CollectionFilter>(
     () => ({

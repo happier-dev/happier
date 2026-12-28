@@ -15,6 +15,7 @@ type Page = Awaited<ReturnType<ReadProductPropertyChoices>>;
 
 export function ProductPropertyPicker(props: Readonly<{
   read: ReadProductPropertyChoices;
+  selection?: object;
   active: ProductPropertySelection | null;
   label: string;
   labels: Pick<ReturnType<typeof useCollectionConditionEditorLabels>, 'valueSearch' | 'noValues' | 'loadingValues'>;
@@ -23,15 +24,16 @@ export function ProductPropertyPicker(props: Readonly<{
   maxHeight?: number;
   testID: string;
 }>) {
-  const { active, read, labels, label } = props;
+  const { active, read, labels, label, selection } = props;
   const [key, setKey] = React.useState<string | null>(null);
-  const [request, setRequest] = React.useState({ read, key, offset: 0 });
-  if (request.read !== read || request.key !== key) setRequest({ read, key, offset: 0 });
+  // Keep the open picker's page offsets tied to the same snapshot between pushes.
+  const [request, setRequest] = React.useState({ read, selection, key, offset: 0 });
+  if (request.selection !== selection || request.key !== key) setRequest({ read, selection, key, offset: 0 });
   const [page, setPage] = React.useState<(Page & {
     request: typeof request;
     failure: string | null;
   }) | null>(null);
-  const current = page?.request.read === read && page.request.key === key ? page : null;
+  const current = page?.request.selection === selection && page.request.key === key ? page : null;
   const pending = current?.request !== request;
   const nextOffset = current?.nextOffset;
   React.useEffect(() => {

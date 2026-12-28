@@ -223,6 +223,7 @@ function productReads(options: Readonly<{
   beforeRead?: (actionId: string, input: unknown) => Promise<void>;
   compare?: (funnelId: string | undefined) => unknown;
   recordedRelease?: string;
+  pagedProperties?: boolean;
 }> = {}) {
   const calls: { actionId: string; input: unknown }[] = [];
   let revision = 3;
@@ -253,10 +254,13 @@ function productReads(options: Readonly<{
       const { dimension, limit, offset, filters, since, until } = schemas.breakdown.input.parse(input);
       if (dimension.kind === 'path' && options.readPath) return options.readPath({ since, until, limit, offset, filters });
       if (dimension.kind === 'property' && dimension.key === 'billing' && dimension.scalarValues) {
-        return { rows: [
+        const rows = [
           { key: '2', propertyValue: 2, events: 3, uniqueActors: 2 },
           { key: '"2"', propertyValue: '2', events: 1, uniqueActors: 1 },
-        ], hasMore: false };
+        ];
+        return options.pagedProperties
+          ? { rows: rows.slice(offset ?? 0, (offset ?? 0) + 1), hasMore: !offset }
+          : { rows, hasMore: false };
       }
       const key = dimension.kind === 'release' && options.recordedRelease ? options.recordedRelease : dimension.kind;
       return { rows: [{ key, events: 2, uniqueActors: 2 }], hasMore: false };
@@ -1204,6 +1208,56 @@ describe('ProductAnalyticsView', () => {
         });
       } finally { await picker.unmount(); }
     } finally { await mounted.unmount(); }
+  });
+
+  it('keeps an open Property picker on the same pages through an Overview push', async () => {
+    const { reads, calls } = productReads({ pagedProperties: true });
+    const root = 'project-deployments.telemetry.product';
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    let closed = false;
+    const content = () => {
+      const filter: CollectionFilter = screen.findAll(node => node.props.testID === `${root}.filter-menu` && node.props.filter)[0]?.props.filter;
+      const menu = buildCollectionConditionMenu(filter, { query: '' });
+      const open = [...menu.items, ...menu.groups.flatMap(group => group.items)]
+        .find(item => item.id === `collection-filter:${JSON.stringify(['field', 'property'])}`)?.submenu?.content;
+      return <>{open!({ close: () => { closed = true; }, maxHeight: 420 })}</>;
+    };
+    const picker = await renderScreen(content());
+    try {
+      await picker.pressByTestIdAsync(`${root}.property-picker:properties:option:billing`);
+      const more = picker.findAll(node => node.props.label === t('common.loadMore') && typeof node.props.onPress === 'function')[0];
+      await act(async () => { more!.props.onPress(); });
+      const secondPage = `${root}.property-picker:values:option:"2"`;
+      expect(picker.findByTestId(secondPage)).toBeTruthy();
+
+      now.mockReturnValue(PRODUCT_ANALYTICS_NOW + 1_000);
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 1_000));
+      await picker.update(content());
+      expect(picker.findByTestId(`${root}.property-picker:values:option:2`)).toBeTruthy();
+      expect(picker.findByTestId(secondPage)).toBeTruthy();
+      expect(calls.filter(({ actionId, input }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1
+        && database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input).dimension.kind === 'property')).toHaveLength(2);
+      await picker.pressByTestIdAsync(secondPage);
+      expect(closed).toBe(true);
+      expect(JSON.parse(String(router.spies.setParams.mock.lastCall?.[0]?.productFilters))).toEqual([
+        { dimension: 'property', key: 'billing', operator: 'is', value: '2' },
+      ]);
+
+      const next = productReads({ pagedProperties: true });
+      await screen.update(productTab(next.reads, PRODUCT_ANALYTICS_NOW + 1_000));
+      await picker.update(content());
+      expect(picker.findByTestId(`${root}.property-picker:values:option:2`)).toBeTruthy();
+      expect(picker.findByTestId(secondPage)).toBeNull();
+      const nextPages = next.calls.filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
+        .map(({ input }) => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input))
+        .filter(input => input.dimension.kind === 'property');
+      expect(nextPages).toEqual([expect.objectContaining({ offset: 0 })]);
+    } finally {
+      now.mockRestore();
+      await picker.unmount();
+      await screen.unmount();
+    }
   });
 
   it('keeps the filter model when only Live now changes', async () => {
