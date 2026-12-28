@@ -10539,11 +10539,14 @@ path; this does not require a daemon or server restart.
 
 The Voice transcript reset boundary lives in the Account KV row
 `voice:transcript-memory:v1`, through the existing mode-aware JSON/CAS owner.
-Forget advances this boundary only when remembering conversations is enabled;
-it applies to replay from every carrier in that Home/Account. Initialization
-reads the same row for transcript stamps and replay requests. Run/resume metadata
-clearing retains its existing bound-carrier scope, and ordinary Session history
-is preserved. No Account preference is written by Forget.
+Forget advances this boundary for the Home/Account. Initialization reads the
+same row for transcript stamps, replay requests, and Run reuse. The optional
+`voiceAgentRunV1.transcriptEpoch` records the Run's period on the carrier.
+Start uses saved Run IDs, provider resume handles, and running daemon Voice
+Runs only for the current period. A Run without a period is eligible only in
+period zero. The 0.3 owner metadata readers and writers recognize the optional
+field together. Run metadata clearing retains its bound-carrier scope, and
+Forget preserves ordinary Session history and Account preferences.
 
 The clean 0.2 predecessor at `420e78875b59a5d50169d31497853c447498f470`
 writes `voice.adapters.local_conversation.agent.transcript.epoch`. That field

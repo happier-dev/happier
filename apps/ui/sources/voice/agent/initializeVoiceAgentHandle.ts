@@ -517,6 +517,8 @@ async function initializeVoiceAgentHandleWithAccount(
         && configuredTranscriptPersistenceMode === 'persistent'
         && resumabilityMode === 'provider_resume'
         && runtimePublicationSupportsTranscriptSource();
+    // Runs saved before the epoch was recorded are reusable only before the first Forget.
+    const matchesTranscriptEpoch = (runEpoch: number | undefined) => (runEpoch ?? 0) === transcriptEpoch;
 
     const refreshPersistedRunState = (metadataSessionId: string | null) => {
         const persisted = readPersistedVoiceConversationRuntimeState({
@@ -525,18 +527,15 @@ async function initializeVoiceAgentHandleWithAccount(
         });
         persistedRuntimePublication = persisted?.runtimePublication ?? null;
         persistedRunMeta = persisted?.runMetadata ?? null;
-        const allowPersistedRunIdReuse =
-            configuredTranscriptPersistenceMode !== 'persistent' || shouldUseProviderResume();
-        const matchesResolvedBackend =
-            resolvedBackendTarget != null
-                ? doesVoiceAgentRunMetadataMatchBackendTarget(persistedRunMeta, resolvedBackendTarget)
-                : false;
+        const savedRun = persistedRunMeta !== null
+            && matchesTranscriptEpoch(persistedRunMeta.transcriptEpoch)
+            && resolvedBackendTarget !== null
+            && doesVoiceAgentRunMetadataMatchBackendTarget(persistedRunMeta, resolvedBackendTarget)
+            ? persistedRunMeta : null;
+        const useProviderResume = shouldUseProviderResume();
         existingRunId =
-            allowPersistedRunIdReuse && persistedRunMeta && matchesResolvedBackend
-                ? persistedRunMeta.runId
-                : null;
-        const resumeHandle = persistedRunMeta && matchesResolvedBackend ? persistedRunMeta.resumeHandle : null;
-        startResumeHandle = shouldUseProviderResume() ? resumeHandle : null;
+            configuredTranscriptPersistenceMode !== 'persistent' || useProviderResume ? savedRun?.runId ?? null : null;
+        startResumeHandle = useProviderResume ? savedRun?.resumeHandle ?? null : null;
     };
 
     const requiresPersistentHiddenVoiceTranscript = () =>
@@ -710,12 +709,13 @@ async function initializeVoiceAgentHandleWithAccount(
             backendTarget: resolvedBackendTarget,
             resumeHandle: resumeHandle ?? null,
             updatedAtMs: Date.now(),
+            transcriptEpoch,
             welcomedEpoch: persistedRunMeta?.welcomedEpoch,
             previous: persistedRunMeta,
         });
         if (next === persistedRunMeta) return;
         await persistVoiceAgentRunMetadata(runMetadataSessionId, {
-            accountLifetime, runId, backendTarget: resolvedBackendTarget, resumeHandle,
+            accountLifetime, runId, backendTarget: resolvedBackendTarget, resumeHandle, transcriptEpoch,
         });
         persistedRunMeta = next;
     };
@@ -741,7 +741,9 @@ async function initializeVoiceAgentHandleWithAccount(
         const reconcileExistingDaemonRuns = async (listRuns = true) => {
             const retainedId = requiresPersistentHiddenVoiceTranscript() ? existingRunId : null;
             const retained = retainedId ? await readRun(retainedId) : null;
-            const retireRetained = retainedId !== null && (!retained || !hasPersistentTranscript(retained));
+            const retireRetained = retainedId !== null && (!retained
+                || !matchesTranscriptEpoch(retained.transcript?.epoch)
+                || !hasPersistentTranscript(retained));
 
             let matchingRuns: ExecutionRunPublicState[] = [];
             if (listRuns && backend === 'daemon' && runMetadataSessionId && resolvedBackendTarget) {
@@ -751,6 +753,7 @@ async function initializeVoiceAgentHandleWithAccount(
                     .filter((run) =>
                         run.intent === 'voice_agent'
                         && run.status === 'running'
+                        && matchesTranscriptEpoch(run.transcript?.epoch)
                         && (!retireRetained || run.runId !== retainedId)
                         && doesRunMatchResolvedBackendTarget(run),
                     )

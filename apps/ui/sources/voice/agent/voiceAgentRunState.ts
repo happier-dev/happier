@@ -178,6 +178,7 @@ export async function persistVoiceAgentRunMetadata(
         runId: string;
         backendTarget: BackendTargetRefV1;
         resumeHandle: VoiceAgentStartParams['resumeHandle'];
+        transcriptEpoch?: number;
         welcomedEpoch?: number;
         accountLifetime?: ServerAccountScopeLifetime;
     }>,
@@ -189,6 +190,7 @@ export async function persistVoiceAgentRunMetadata(
         backendTarget: params.backendTarget,
         resumeHandle: params.resumeHandle ?? null,
         updatedAtMs: Date.now(),
+        transcriptEpoch: params.transcriptEpoch,
         accountLifetime: params.accountLifetime,
         ...(typeof params.welcomedEpoch === 'number' ? { welcomedEpoch: params.welcomedEpoch } : {}),
     });

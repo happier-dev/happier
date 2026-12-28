@@ -44,6 +44,7 @@ describe('mergeVoiceAgentRunMetadataFromExecutionRun', () => {
         },
         updatedAtMs: 123,
         transcriptContractVersion: VOICE_AGENT_RUN_TRANSCRIPT_CONTRACT_VERSION,
+        transcriptEpoch: 11,
       },
     });
   });
@@ -152,6 +153,7 @@ describe('mergeVoiceAgentRunMetadataFromExecutionRun', () => {
         },
         updatedAtMs: 123,
         transcriptContractVersion: 2,
+        transcriptEpoch: 11,
         welcomedEpoch: 11,
       },
       },

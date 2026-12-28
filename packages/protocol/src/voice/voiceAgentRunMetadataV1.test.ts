@@ -116,7 +116,7 @@ describe('parseVoiceAgentRunMetadataV1', () => {
 describe('buildVoiceAgentRunMetadataV1', () => {
   it('retains the previous stamp only for unchanged run content', () => {
     const previous = buildVoiceAgentRunMetadataV1({
-      runId: 'run-1', backendTarget: builtInTarget, resumeHandle: null, updatedAtMs: 100,
+      runId: 'run-1', backendTarget: builtInTarget, resumeHandle: null, updatedAtMs: 100, transcriptEpoch: 7,
     });
     expect(previous).not.toBeNull();
     const same = buildVoiceAgentRunMetadataV1({
@@ -128,7 +128,9 @@ describe('buildVoiceAgentRunMetadataV1', () => {
       previous,
     });
     expect(same?.updatedAtMs).toBe(100);
+    expect(same?.transcriptEpoch).toBe(7);
     expect(changed?.updatedAtMs).toBe(200);
+    expect(changed?.transcriptEpoch).toBeUndefined();
   });
 
   it('derives backendId from a builtInAgent target and never writes streamId', () => {

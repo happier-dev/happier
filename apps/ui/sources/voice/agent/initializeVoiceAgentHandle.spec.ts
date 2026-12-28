@@ -54,6 +54,7 @@ const startedSessions: string[] = [];
 const messageRequests: string[] = [];
 let beforeMessageResponse: (() => Promise<void>) | undefined;
 let beforeTranscriptMemoryResponse: (() => Promise<void>) | undefined;
+let rejectSessionMetadataPatch = false;
 let corruptCarrierEnvelope = false;
 let corruptAfterRunList = false;
 let corruptedCarrierReads = 0;
@@ -245,6 +246,7 @@ describe('initializeVoiceAgentHandle', () => {
         artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         beforeMessageResponse = undefined;
         beforeTranscriptMemoryResponse = undefined;
+        rejectSessionMetadataPatch = false;
         state = structuredClone(initialState);
         actionBoundaries = [];
         resetAcpCatalogSnapshotsForTests();
@@ -301,6 +303,9 @@ describe('initializeVoiceAgentHandle', () => {
                 if (path.startsWith('/v1/artifacts')) {
                     const artifactResponse = await artifactBoundary.handle(path, init);
                     if (artifactResponse) return artifactResponse;
+                }
+                if (rejectSessionMetadataPatch && init?.method === 'PATCH' && path.startsWith('/v2/sessions/')) {
+                    return Response.json({ error: 'Failed to update session' }, { status: 500 });
                 }
                 const sessionResponse = sessionHttp.handle(url, init);
                 if (sessionResponse && corruptCarrierEnvelope && path === '/v2/sessions/s1') {
@@ -677,6 +682,10 @@ describe('initializeVoiceAgentHandle', () => {
         { source: 'binding', read: 'ephemeral' },
         { source: 'binding', read: 'missing' },
         { source: 'list', read: 'missing' },
+        { source: 'binding', read: 'Forget with unloaded history' },
+        { source: 'binding', read: 'Forget with a failed clearing write' },
+        { source: 'binding', read: 'Forget with Remember off' },
+        { source: 'binding', read: 'reopen without Forget' },
     ] as const)('settles Voice start for $source and $read', async ({ source, read }) => {
         const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
         const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('./voiceAgentGlobalSessionId');
@@ -696,7 +705,7 @@ describe('initializeVoiceAgentHandle', () => {
                 ...voice.providers, local_conversation: { schemaVersion: 1, config: { ...local, agent: {
                     ...local.agent, resumabilityMode: 'provider_resume',
                     providerResume: { fallbackToReplay: read !== 'provider state missing with replay disabled' },
-                    transcript: { persistenceMode: read === 'read failure after ensure' ? 'ephemeral' : 'persistent' },
+                    transcript: { persistenceMode: read === 'read failure after ensure' || read === 'Forget with Remember off' ? 'ephemeral' : 'persistent' },
                 } } },
             } } }, current.settings) },
             sessions: { ...current.sessions, [carrierId]: createSessionFixture({ id: carrierId, serverId: sessionServerId,
@@ -717,8 +726,12 @@ describe('initializeVoiceAgentHandle', () => {
         const readFailure = { ok: false, errorCode: 'upstream_error', error: 'Read unavailable',
             failureCause: { phase: 'execution.run.rpc', errorClass: 'RpcError', errorCode: 'upstream_error', httpStatus: null } } as const;
         const missing = { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' } as const;
-        readyStartReceipt = { resumeHandle: null,
-            voicePolicy: { assistantLanguage: 'fr', welcome: { enabled: false, mode: 'on_first_turn' } } };
+        readyStartReceipt = {
+            resumeHandle: read.startsWith('Forget') || read === 'reopen without Forget'
+                ? { kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'previous-conversation' }
+                : null,
+            voicePolicy: { assistantLanguage: 'fr', welcome: { enabled: false, mode: 'on_first_turn' } },
+        };
         try {
             const initial = source === 'binding' ? await initialize()
                 : await new DaemonVoiceAgentClient(scope).start({
@@ -744,7 +757,51 @@ describe('initializeVoiceAgentHandle', () => {
             sessionExecutionRunGet.mockResolvedValue({ run });
             const hostFailure = { ...readFailure, errorCode: 'RPC_METHOD_NOT_AVAILABLE',
                 failureCause: { ...readFailure.failureCause, errorCode: 'RPC_METHOD_NOT_AVAILABLE' } } as const;
-            if (read === 'wake after GET' || read === 'wake after LIST') {
+            if (read.startsWith('Forget') || read === 'reopen without Forget') {
+                const { resetGlobalVoiceAgentPersistence } = await import('./resetGlobalVoiceAgentPersistence');
+                const forgetting = read !== 'reopen without Forget';
+                const unloaded = read === 'Forget with unloaded history' || read === 'Forget with Remember off';
+                const oldRun = { ...run, resumeHandle: readyStartReceipt.resumeHandle,
+                    status: unloaded ? 'running' as const : 'succeeded' as const };
+                sessionExecutionRunList.mockResolvedValue({ runs: unloaded ? [oldRun] : [] });
+                sessionExecutionRunGet.mockResolvedValue({ run: oldRun });
+                if (unloaded) {
+                    voiceSessionBindingStore.getState().unbind(carrierId);
+                    const sessions = { ...storage.getState().sessions };
+                    delete sessions[carrierId];
+                    storage.setState({ sessions });
+                    expect(readBinding()).toBeUndefined();
+                }
+                if (forgetting) {
+                    rejectSessionMetadataPatch = read === 'Forget with a failed clearing write';
+                    try {
+                        await resetGlobalVoiceAgentPersistence();
+                    } finally {
+                        rejectSessionMetadataPatch = false;
+                    }
+                    if (!unloaded) {
+                        expect(sessionExecutionRunStop).toHaveBeenCalledWith(carrierId, { runId: run.runId });
+                        expect(readBinding()).toEqual(binding);
+                    }
+                    readyStartReceipt = { ...readyStartReceipt,
+                        resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'next-conversation' } };
+                    start.mockResolvedValueOnce({ ok: true, runId: 'voice-after-forget', created: true });
+                }
+                const reopened = await initialize();
+                expect(reopened.rpcSessionId).toBe(carrierId);
+                if (forgetting) {
+                    expect(ensuredRuns).toEqual([]);
+                    expect(reopened.voiceAgentId).toBe('voice-after-forget');
+                    expect(admittedStart().resumeHandle).toBeUndefined();
+                    expect(admittedStart().transcript?.epoch).toBe(1);
+                    expect(readBinding()).toMatchObject({ runId: reopened.voiceAgentId, transcriptEpoch: 1,
+                        resumeHandle: { providerSessionId: 'next-conversation' } });
+                } else {
+                    expect(reopened.voiceAgentId).toBe(run.runId);
+                    expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+                    expect(startedSessions).toEqual([]);
+                }
+            } else if (read === 'wake after GET' || read === 'wake after LIST') {
                 let unavailableReads = 0;
                 const runnerUnavailable = () => {
                     if (resumedSessions.includes(carrierId)) return false;
@@ -860,6 +917,7 @@ describe('initializeVoiceAgentHandle', () => {
                 expect(readBinding()?.runId).toBe('replacement-voice-run');
             }
         } finally {
+            start.mockReset();
             sessionExecutionRunList.mockReset().mockResolvedValue({ runs: [] });
             sessionExecutionRunGet.mockReset().mockResolvedValue(missing);
             readyStartReceipt = undefined;
@@ -1388,7 +1446,7 @@ describe('initializeVoiceAgentHandle', () => {
         const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
         const resumeHandle = { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'codex' }, providerSessionId: 'provider-old' } as const;
         const runState = await import('./voiceAgentRunState');
-        await runState.persistVoiceAgentRunMetadata('s1', { runId: 'voice-agent-1', backendTarget, resumeHandle });
+        await runState.persistVoiceAgentRunMetadata('s1', { runId: 'voice-agent-1', backendTarget, resumeHandle, transcriptEpoch: 0 });
         // Observe persistence preparation cost without replacing the real writer.
         const persistMetadata = vi.spyOn(runState, 'persistVoiceAgentRunMetadata');
         sessionHttp.writes.length = 0;

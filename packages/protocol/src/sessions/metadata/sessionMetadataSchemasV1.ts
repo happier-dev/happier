@@ -1444,6 +1444,18 @@ const SessionOwnerResumeHandleV1Schema = lazyZodSchema(() => z.discriminatedUnio
   }),
 ]));
 
+const SessionOwnerVoiceAgentRunV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  runId: BoundedIdentifierSchema,
+  backendId: BoundedIdentifierSchema,
+  backendTarget: z.optional(SessionOwnerBackendTargetV1Schema),
+  resumeHandle: z.nullable(SessionOwnerResumeHandleV1Schema),
+  updatedAtMs: TimestampSchema,
+  transcriptContractVersion: z.number().check(z.int(), z.nonnegative()),
+  transcriptEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
+  welcomedEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
+}));
+
 const SessionOwnerSystemV1Schema = lazyZodSchema(() => z.strictObject({
   attestedContext: z.optional(SessionAttestedContextV1Schema),
   sessionCreationCorrespondenceV1: z.optional(SessionCreationCorrespondenceV1Schema),
@@ -1453,16 +1465,7 @@ const SessionOwnerSystemV1Schema = lazyZodSchema(() => z.strictObject({
     key: z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000)),
     hidden: z.optional(z.boolean()),
   })),
-  voiceAgentRunV1: z.optional(z.strictObject({
-    v: z.literal(1),
-    runId: BoundedIdentifierSchema,
-    backendId: BoundedIdentifierSchema,
-    backendTarget: z.optional(SessionOwnerBackendTargetV1Schema),
-    resumeHandle: z.nullable(SessionOwnerResumeHandleV1Schema),
-    updatedAtMs: TimestampSchema,
-    transcriptContractVersion: z.number().check(z.int(), z.nonnegative()),
-    welcomedEpoch: z.optional(z.number().check(z.int(), z.nonnegative())),
-  })),
+  voiceAgentRunV1: z.optional(SessionOwnerVoiceAgentRunV1Schema),
   voiceConversationScopeV1: z.optional(VoiceConversationScopeV1Schema),
   voiceConversationBindingV1: z.optional(VoiceConversationBindingV1Schema),
   voiceAgentStartupInstructionsV1:
@@ -2699,18 +2702,9 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
   }
   if (metadata.voiceAgentRunV1 !== undefined) {
     const voiceAgentRun = readRecord(metadata.voiceAgentRunV1);
-    const allowedVoiceAgentRunKeys = new Set([
-      'v',
-      'runId',
-      'backendId',
-      'backendTarget',
-      'resumeHandle',
-      'updatedAtMs',
-      'transcriptContractVersion',
-      'welcomedEpoch',
-      'streamId',
-    ]);
-    if (!voiceAgentRun || !hasOnlyKeys(voiceAgentRun, allowedVoiceAgentRunKeys)) {
+    if (!voiceAgentRun || Object.keys(voiceAgentRun).some(
+      (key) => key !== 'streamId' && !Object.hasOwn(SessionOwnerVoiceAgentRunV1Schema.shape, key),
+    )) {
       unsupportedFields.push('voiceAgentRunV1');
     } else {
       const canonicalVoiceAgentRun =

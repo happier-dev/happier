@@ -123,6 +123,7 @@ function buildExecutionRunPublicState(
     ioMode: 'streaming',
     status: 'running',
     startedAtMs: 1,
+    transcript: { persistenceMode: 'persistent', epoch: 1 },
     ...overrides,
   });
 }
@@ -699,7 +700,13 @@ describe('VoiceExecutionTransport (persistence)', () => {
     });
   });
 
-  it('does not migrate or stop a legacy global daemon run during startup when persisted metadata predates the hidden transcript contract', async () => {
+  it.each([0, 1])('only reuses a legacy global daemon Run without an epoch in period zero (current period %s)', async epoch => {
+    transcriptMemory.reset();
+    await transcriptMemory.handleFetch('https://voice-persistence.example.test/v1/kv', { method: 'POST',
+      body: JSON.stringify({ mutations: [{ key: VOICE_TRANSCRIPT_MEMORY_KEY, version: -1,
+        value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: { v: 1, epoch } }),
+      }] }),
+    });
     state.settings.voice.providers.local_conversation.config.agent.transcript = { persistenceMode: 'ephemeral', epoch: 1 };
     state.sessions.sys_voice.metadata.voiceAgentRunV1 = {
       v: 1,
@@ -713,12 +720,13 @@ describe('VoiceExecutionTransport (persistence)', () => {
         buildExecutionRunPublicState({
           runId: 'run_legacy',
           startedAtMs: 1,
+          transcript: undefined,
         }),
       ],
     });
     const retainedRun = buildExecutionRunPublicState({
       runId: 'run_legacy',
-      transcript: { persistenceMode: 'ephemeral', epoch: 1 },
+      transcript: undefined,
       voicePolicy: { assistantLanguage: 'fr-FR', welcome: { enabled: false, mode: 'immediate' } },
       resumeHandle: {
         kind: 'provider_session.v1',
@@ -740,7 +748,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     expect(daemonStart).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'sys_voice',
-        runId: 'run_legacy',
+        runId: epoch === 0 ? 'run_legacy' : undefined,
       }),
     );
   });
@@ -1010,6 +1018,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_prev' },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not running'), { rpcErrorCode: 'execution_run_not_allowed' }));
@@ -1110,6 +1119,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_prev' },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not found'), { rpcErrorCode: 'execution_run_not_found' }));
@@ -1145,6 +1155,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not found'), { rpcErrorCode: 'execution_run_not_found' }));
@@ -1300,6 +1311,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_prev' },
       updatedAtMs: 1,
       transcriptContractVersion: 2,
+      transcriptEpoch: 1,
     };
 
     daemonStart.mockRejectedValueOnce(Object.assign(new Error('Not resumable'), { rpcErrorCode: 'execution_run_not_allowed' }));
@@ -1617,7 +1629,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
         voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
         ...(refusal === 'get' ? {
           agentRuntimeFacetsV1: { v: 1, transcriptSource: { supported: true, followLeaseSupported: true } },
-          voiceAgentRunV1: { v: 1, runId: 'run_old', backendId: 'claude', updatedAtMs: 1,
+          voiceAgentRunV1: { v: 1, runId: 'run_old', backendId: 'claude', updatedAtMs: 1, transcriptEpoch: 1,
             resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_old' } },
         } : {}),
       },
@@ -1993,7 +2005,7 @@ describe('retained global Voice Run authority', () => {
       const { createStandaloneVoicePolicyHarness } = await import('@/dev/testkit/harness/standaloneVoicePolicyHarness');
       const retainedPolicy = { assistantLanguage: 'de-DE', welcome: { enabled: true, mode: 'on_first_turn' as const } };
       const retainedRun = ExecutionRunPublicStateSchema.parse(buildExecutionRunPublicState({ runId: 'run_legacy',
-        transcript: { persistenceMode: 'persistent', epoch: 1 }, voicePolicy: retainedPolicy,
+        transcript: { persistenceMode: 'persistent', epoch: 0 }, voicePolicy: retainedPolicy,
         resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, providerSessionId: 'vs_legacy' },
       }));
       const metadata = parseVoiceAgentRunMetadataV1(buildVoiceAgentRunMetadataV1({ runId: 'run_legacy',

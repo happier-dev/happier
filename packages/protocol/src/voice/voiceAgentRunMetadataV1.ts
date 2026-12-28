@@ -18,7 +18,7 @@ import { VOICE_AGENT_RUN_TRANSCRIPT_CONTRACT_VERSION } from './voiceAgentRunMeta
  * Owned by protocol so UI/CLI/server share one schema, validator, and merge logic.
  *
  * Write contract (what we persist): `v`, `runId`, `backendId` (load-bearing — required),
- * `backendTarget?`, `resumeHandle`, `updatedAtMs`, `transcriptContractVersion`, `welcomedEpoch?`.
+ * `backendTarget?`, `resumeHandle`, `updatedAtMs`, `transcriptContractVersion`, `transcriptEpoch?`, `welcomedEpoch?`.
  *
  * Legacy `streamId` is parsed tolerantly (accepted on input) but is never re-emitted.
  */
@@ -30,6 +30,7 @@ export type VoiceAgentRunMetadataV1 = Readonly<{
   resumeHandle: ExecutionRunResumeHandle | null;
   updatedAtMs: number;
   transcriptContractVersion: number;
+  transcriptEpoch?: number;
   welcomedEpoch?: number;
 }>;
 
@@ -72,6 +73,7 @@ const VoiceAgentRunMetadataV1ParseSchema = lazyZodSchema(() => z.looseObject({
     resumeHandle: TolerantResumeHandleSchema,
     updatedAtMs: NonNegativeIntSchema,
     transcriptContractVersion: z.optional(NonNegativeIntSchema),
+    transcriptEpoch: z.optional(NonNegativeIntSchema),
     welcomedEpoch: z.optional(NonNegativeIntSchema),
   }));
 
@@ -84,6 +86,7 @@ function toCanonical(parsed: z.infer<typeof VoiceAgentRunMetadataV1ParseSchema>)
     resumeHandle: parsed.resumeHandle ?? null,
     updatedAtMs: parsed.updatedAtMs,
     transcriptContractVersion: parsed.transcriptContractVersion ?? VOICE_AGENT_RUN_TRANSCRIPT_CONTRACT_VERSION,
+    ...(parsed.transcriptEpoch !== undefined ? { transcriptEpoch: parsed.transcriptEpoch } : {}),
     ...(typeof parsed.welcomedEpoch === 'number' ? { welcomedEpoch: parsed.welcomedEpoch } : {}),
   };
 }
@@ -133,6 +136,7 @@ export type BuildVoiceAgentRunMetadataV1Params = Readonly<{
   backendTarget: BackendTargetRefV1;
   resumeHandle: ExecutionRunResumeHandle | null;
   updatedAtMs: number;
+  transcriptEpoch?: number;
   welcomedEpoch?: number;
   previous?: VoiceAgentRunMetadataV1 | null;
 }>;
@@ -156,6 +160,8 @@ export function buildVoiceAgentRunMetadataV1(
     typeof params.welcomedEpoch === 'number' && Number.isFinite(params.welcomedEpoch) && params.welcomedEpoch >= 0
       ? Math.floor(params.welcomedEpoch)
       : undefined;
+  const previous = params.previous;
+  const transcriptEpoch = params.transcriptEpoch ?? (previous?.runId === runId ? previous.transcriptEpoch : undefined);
   const next: VoiceAgentRunMetadataV1 = {
     v: 1,
     runId,
@@ -164,9 +170,9 @@ export function buildVoiceAgentRunMetadataV1(
     resumeHandle: params.resumeHandle ?? null,
     updatedAtMs,
     transcriptContractVersion: VOICE_AGENT_RUN_TRANSCRIPT_CONTRACT_VERSION,
+    ...(transcriptEpoch !== undefined ? { transcriptEpoch } : {}),
     ...(typeof welcomedEpoch === 'number' ? { welcomedEpoch } : {}),
   };
-  const previous = params.previous;
   if (previous && voiceAgentRunMetadataV1Equal(previous, {
     ...next,
     updatedAtMs: previous.updatedAtMs,
@@ -191,6 +197,7 @@ export function voiceAgentRunMetadataV1Equal(
     && a.backendId === b.backendId
     && a.updatedAtMs === b.updatedAtMs
     && a.transcriptContractVersion === b.transcriptContractVersion
+    && a.transcriptEpoch === b.transcriptEpoch
     && a.welcomedEpoch === b.welcomedEpoch
     && sameSerialized(a.backendTarget, b.backendTarget)
     && sameSerialized(a.resumeHandle, b.resumeHandle)
