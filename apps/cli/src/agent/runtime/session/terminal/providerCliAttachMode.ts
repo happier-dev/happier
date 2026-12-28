@@ -479,7 +479,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 if (!attached && !signal.aborted) {
                     throw new Error('Managed provider attach ended before native startup');
                 }
-                return lifecycleSignal.aborted
+                // A foreground exit ends the Session. Hosted and streamed attachments are presentations.
+                const foregroundChildExited = !signal.aborted && !readPresenterAuthority && !params.hostPresentation;
+                return lifecycleSignal.aborted || foregroundChildExited
                     ? { type: 'exit' as const, code: result.value.exitCode ?? 0 }
                     : { type: 'switch' as const };
             } catch (error) {
