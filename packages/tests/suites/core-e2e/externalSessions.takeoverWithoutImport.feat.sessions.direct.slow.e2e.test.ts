@@ -284,6 +284,7 @@ it('imports a stopped Claude conversation linked without a directory hint and de
   const { remoteSessionId, source } = agent;
   const home = await startProjectDaemonFixture({
     testDir,
+    dbProvider: 'sqlite',
     serverEnv: {
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
