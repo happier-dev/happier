@@ -84,7 +84,6 @@ import { AddressedAccountTriggers } from '../triggers/AddressedAccountTriggers';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { AccountWorkflowRowAnchor, type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
 import { isWorkflowLibraryTriggerSetOff } from './workflowLibraryCollection';
-import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type WorkflowLibraryRow } from './useWorkflowLibraryView';
 import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, useSessionFolderProjectDisplay } from '@/components/sessions/organization/sessionFolderSelectionOptions';
@@ -206,14 +205,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openers.current.set(key, open);
         return () => { if (openers.current.get(key) === open) openers.current.delete(key); };
     }, []);
-    const setsByDefinition = React.useMemo(() => {
-        const byDefinition = new Map<string, WorkflowTriggerSetV1[]>();
-        for (const set of accountWorkflowTriggerSets(libraryView.accountWorkflows.sets)) {
-            if (set.target?.kind !== 'workflow') continue;
-            byDefinition.set(set.target.ref, [...byDefinition.get(set.target.ref) ?? [], set]);
-        }
-        return byDefinition;
-    }, [libraryView.accountWorkflows.sets]);
+    const { setsByDefinition } = libraryView;
     const accountRows = React.useMemo((): AccountWorkflowRows => ({ editor: accountEditor, setsByDefinition, register,
         deepLinkAutomationId: !addressedHome && typeof params.trigger === 'string' ? params.trigger : null }),
         [accountEditor, setsByDefinition, register, params.trigger, addressedHome]);

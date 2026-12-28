@@ -136,7 +136,7 @@ export function readWorkflowLibraryRowFacts(
   if (row.group === 'fromPlugins') {
     const blocks = row.plugin.definition.blocks;
     return {
-      triggers: [],
+      triggers: row.triggers ?? [],
       agents: workflowDefinitionPreviewAgentsV1(row.plugin.definition),
       triggerLine: null,
       triggerSetOff: false,
@@ -301,8 +301,7 @@ export function readWorkflowLibraryRowMarks(
   facts: WorkflowLibraryRowFacts,
   row: WorkflowLibraryItem,
 ): readonly WorkflowMark[] {
-  // A plugin workflow's start is not in its list facts: it draws no start mark rather than claiming "Manual".
-  return readWorkflowStartMarks(facts.triggers, facts.agents, row.group !== 'fromPlugins');
+  return readWorkflowStartMarks(facts.triggers, facts.agents, row.group !== 'fromPlugins' || row.triggers !== undefined);
 }
 
 /** The state word in its one place (a table's State cell, a card's top right, a phone row's line 2 lead). */

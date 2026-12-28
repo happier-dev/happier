@@ -11,6 +11,8 @@ import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, type Workf
 import { projectWorkflowLibraryRecords, readHostedViewTitleArtifactId, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
 import { useWorkflowSections } from './useWorkflowSections';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
+import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { splitLibraryDefinitions } from '../column/workflowsColumnModel';
 import type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
 import { useActiveServerAccountScopeLifetime, useAuthoringMemoryField, useProjectAccountRows } from '@/sync/domains/state/storage';
@@ -30,20 +32,30 @@ import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactT
 
 export type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
 
-export type WorkflowLibraryRow = WorkflowLibraryRecordRow | Readonly<{ key: string; group: 'fromPlugins'; plugin: WorkflowPluginSourceV1 }>
+export type WorkflowLibraryRow = WorkflowLibraryRecordRow | Readonly<{
+    key: string;
+    group: 'fromPlugins';
+    plugin: WorkflowPluginSourceV1;
+    /** A missing value leaves the start unknown until Account trigger membership is read. */
+    triggers?: readonly WorkflowTriggerSetV1['triggers'][number][];
+}>
     /** Protocol's built-ins are filter rows like the others (R8-7); their sections render them, not the Collection. */
     | Readonly<{ key: string; group: 'builtin'; entry: BuiltinWorkflowCatalogEntryV1 }>;
 export const workflowLibraryRowTitle = (row: WorkflowLibraryRow) => row.group === 'fromPlugins' ? row.plugin.title
     : row.group === 'builtin' ? tLoose(row.entry.titleKey) : row.name;
 
-/** A definition no Account trigger or library run belongs to (a built-in, plugin or example): only its shape is a fact. */
+/** A definition no Account trigger or library run belongs to (a built-in or example): only its shape is a fact. */
 function workflowDefinitionFilterFacts(definition: Pick<WorkflowDefinitionV1, 'blocks'>): WorkflowListFilterFactsV1 {
     return { triggered: false, running: false, hunts: workflowDefinitionPreviewReviewScopesV1(definition.blocks).includes('repository') };
 }
 
 /** Adapt only facts already admitted by the library and its shared summary owner. */
 export function workflowLibraryRowFilterFacts(row: WorkflowLibraryRow | Readonly<{ key: string; group: 'library' | 'sharedWithYou'; definition: WorkflowLibraryDefinition }>, summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null): WorkflowListFilterFactsV1 {
-    if (row.group === 'fromPlugins' || row.group === 'builtin') return workflowDefinitionFilterFacts((row.group === 'builtin' ? row.entry : row.plugin).definition);
+    if (row.group === 'builtin') return workflowDefinitionFilterFacts(row.entry.definition);
+    if (row.group === 'fromPlugins') {
+        const { triggered, ...definition } = workflowDefinitionFilterFacts(row.plugin.definition);
+        return row.triggers === undefined ? definition : { ...definition, triggered: row.triggers.length > 0 };
+    }
     if ('accountTrigger' in row) {
         const lastRun = row.lastRunSummary?.lastRun;
         return {
@@ -77,6 +89,7 @@ function resolveLibraryViews(rows: readonly WorkflowLibraryRow[], summaries: Rea
 }
 
 const ACCOUNT_ALL = { scope: 'account_all' } as const;
+const EMPTY_CATALOG_TRIGGERS: readonly WorkflowTriggerSetV1['triggers'][number][] = Object.freeze([]);
 const DEMANDED = { demanded: true } as const;
 const UNDEMANDED = { demanded: false } as const;
 const UNOBSERVED = { demanded: false, observed: false } as const;
@@ -199,11 +212,29 @@ export function useWorkflowLibraryView(presented: boolean, observesSummaries = t
         }
         return result;
     }, [enabled, projectGrouping, lifetime, census, placements, projectDisplay, records]);
+    const setsByDefinition = React.useMemo(() => {
+        const byDefinition = new Map<string, WorkflowTriggerSetV1[]>();
+        for (const set of accountWorkflowTriggerSets(accountWorkflows.sets)) {
+            if (set.target?.kind !== 'workflow') continue;
+            const existing = byDefinition.get(set.target.ref);
+            if (existing) existing.push(set);
+            else byDefinition.set(set.target.ref, [set]);
+        }
+        return byDefinition;
+    }, [accountWorkflows.sets]);
+    const accountTriggersReady = accountWorkflows.status === 'ready';
     const rows = React.useMemo((): readonly WorkflowLibraryRow[] => enabled ? [
         ...records,
-        ...split.fromPlugins.map(plugin => ({ key: plugin.workflow, group: 'fromPlugins' as const, plugin })),
+        ...split.fromPlugins.map(plugin => {
+            const sets = setsByDefinition.get(plugin.workflow);
+            const triggers = sets?.flatMap(set => set.triggers);
+            return {
+                key: plugin.workflow, group: 'fromPlugins' as const, plugin,
+                triggers: triggers?.length ? triggers : accountTriggersReady ? EMPTY_CATALOG_TRIGGERS : undefined,
+            };
+        }),
         ...getBuiltinWorkflowCatalogV1().map(entry => ({ key: entry.id, group: 'builtin' as const, entry })),
-    ] : EMPTY_LIBRARY_ROWS, [enabled, records, split.fromPlugins]);
+    ] : EMPTY_LIBRARY_ROWS, [enabled, records, split.fromPlugins, setsByDefinition, accountTriggersReady]);
     const libraryRowCount = enabled ? rows.length - getBuiltinWorkflowCatalogV1().length : 0;
     const sourceCoverage: EntityListFilterResultV1['coverage'] = !enabled ? 'unavailable'
         : inventoryPending && libraryRowCount === 0 ? 'unavailable'
@@ -283,6 +314,7 @@ export function useWorkflowLibraryView(presented: boolean, observesSummaries = t
         summaries,
         sourceSummaries,
         accountWorkflows,
+        setsByDefinition,
         automationSummaries,
         libraryRows,
         libraryCount,
@@ -297,7 +329,7 @@ export function useWorkflowLibraryView(presented: boolean, observesSummaries = t
         binding.setFilters, binding.spaceSettingsScope, binding.spaces, binding.spacesEnabled, binding.spacesReady,
         filter, filteredToNoMatches, filterResult, filters, hasActiveFilter, inventoryPending, isDefinitionVisible, isVisible, library, libraryCount, libraryIsEmpty,
         libraryRows, lifetime, needle, offeredViews, ownerFilter, ownerGroups, projectsByWorkflow, reset, rows, searchQuery,
-        selectedSpaceId, setSearchQuery, setView, sourceCoverage, sourceSummaries, split, summaries, update,
+        selectedSpaceId, setSearchQuery, setsByDefinition, setView, sourceCoverage, sourceSummaries, split, summaries, update,
         visibleKeys, visibleLibraryRows, workflowSections,
     ]);
     const controllerRef = React.useRef<typeof candidateController | undefined>(undefined);

@@ -1952,6 +1952,44 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         }])) } },
     }) });
 
+    it('projects the catalog Workflow start into the library marks', async () => {
+        const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks } = await import('./workflowLibraryCells');
+        await storage.getState().activateSettingsScope({ serverId, accountId });
+        storage.getState().applyMachines([pluginMachine('catalog-start-machine')], true, { sourceServerId: serverId });
+        machineRpc.mockResolvedValue(recipeProjection(['review', 'check']));
+        const ref = 'plugin:example.recipe/review';
+        const scheduled = createWorkflowAutomationDetailFixture({
+            id: 'catalog-automation', revision: 1, workflowDefinitionId: ref, triggerId: 'catalog-timer',
+        });
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({
+            body: input && typeof input === 'object' && 'details' in input && input.details === true
+                ? selectWorkflowAutomationDetailsFixture([scheduled], input)
+                : selectWorkflowAutomationListFixture([scheduled], input),
+        }) });
+        const hook = await renderHook(() => useWorkflowLibraryView(true));
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().accountWorkflows.status).toBe('ready');
+            expect(hook.getCurrent().rows.filter(row => row.group === 'fromPlugins')).toHaveLength(2);
+        });
+        expect(hook.getCurrent().accountWorkflows.sets).toEqual(expect.arrayContaining([
+            expect.objectContaining({ target: { kind: 'workflow', ref } }),
+        ]));
+        const marksByKey = new Map(hook.getCurrent().rows.flatMap(row => row.group === 'fromPlugins'
+            ? [[row.key, readWorkflowLibraryRowMarks(readWorkflowLibraryRowFacts(row), row)] as const] : []));
+        expect(marksByKey.get(ref)).toEqual(expect.arrayContaining([expect.objectContaining({ icon: 'clock' })]));
+        expect(marksByKey.get('plugin:example.recipe/check')).toEqual(expect.arrayContaining([expect.objectContaining({ icon: 'play' })]));
+
+        const row = hook.getCurrent().rows.find(row => row.group === 'fromPlugins' && row.key === ref);
+        if (!row || row.group !== 'fromPlugins') throw new Error('Expected the scheduled catalog row');
+        const { WorkflowColumnRow } = await import('../column/WorkflowColumnRow');
+        const screen = await renderScreen(<WorkflowColumnRow row={row} title={row.plugin.title}
+            fallbackLine="Reviews recent changes" selected={false} testID="catalog-column-row" onPress={() => {}} />);
+        expect(screen.getTextContent()).toContain('Reviews recent changes');
+        expect(screen.findAll(node => node.props?.name === 'clock').length).toBeGreaterThan(0);
+    });
+
     it('keeps the last plugin Workflows and offers Retry when the computer cannot be read, and recovers by itself when it changes', async () => {
         await saved();
         const machine = pluginMachine('failing-plugin-machine');
