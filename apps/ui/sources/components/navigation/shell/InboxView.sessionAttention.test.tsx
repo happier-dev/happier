@@ -321,8 +321,8 @@ describe('InboxView session attention', () => {
         const header = 'inbox.session_attention.server-a.session-1';
         expect(screen.findHostByTestId(header)?.props['aria-current']).toBeUndefined();
         await screen.tree.pressByTestIdAsync(header);
-        expect(pushSpy).not.toHaveBeenCalled();
-        expect(replaceSpy.mock.calls[0]?.[0]).toEqual(createInboxItemRoute(focusedItem, 'needs_you'));
+        // One step after the list, so Back returns to it.
+        expect(pushSpy.mock.calls).toEqual([[createInboxItemRoute(focusedItem, 'needs_you')]]);
         await screen.update(<AppPaneProvider><InboxView focusedItem={focusedItem} /></AppPaneProvider>);
         await renderer.act(async () => screen.findHostByTestId('inbox.layout')!.props.onLayout({ nativeEvent: { layout: { width: 1384, height: 800 } } }));
         expect(screen.findHostByTestId(header)?.props['aria-current']).toBe('page');
@@ -349,7 +349,7 @@ describe('InboxView session attention', () => {
             const nextItem = { kind: 'session', serverId: 'server-a', id: 'session-2' } as const;
             await renderer.act(async () => { next.mock.lastCall![0].openItem!(nextItem); });
             expect(replaceSpy).toHaveBeenLastCalledWith(createInboxItemRoute(nextItem, 'needs_you'));
-            expect(pushSpy).not.toHaveBeenCalled();
+            expect(pushSpy).toHaveBeenCalledTimes(1);
         } finally { unregister(); }
     });
 
@@ -378,7 +378,7 @@ describe('InboxView session attention', () => {
         it('selects the first item where it opens beside the list', async () => {
             await renderWithKeys(1384);
             await renderer.act(async () => arrowDown());
-            expect(replaceSpy).toHaveBeenCalledTimes(1);
+            expect(pushSpy).toHaveBeenCalledTimes(1);
         });
 
         it('offers the key hints only beside the detail pane and only over rows to move through', async () => {

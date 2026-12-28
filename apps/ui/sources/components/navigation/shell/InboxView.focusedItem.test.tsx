@@ -52,6 +52,43 @@ vi.mock('@/track/tracking', () => ({ tracking: null }));
 
 const initialState = storage.getState();
 
+/** The Inbox in a workspace tab with the real navigation history under it. */
+async function createInboxDestination(renderInbox: () => React.ReactNode) {
+  const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+  const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+  const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+  const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+  const { resolveHref } = await import('expo-router/build/link/href');
+  const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+    externalSessions: false, inbox: true, discussions: true, workflows: false, friends: false,
+  } });
+  let state = createWorkspaceState({ id: 'inbox-tab', target: resolveDestinationRefFromHref(catalog, '/inbox')!, pinned: false, preview: false });
+  let publish = () => {};
+  let nextId = 0;
+  const adapter = createWorkspaceNavigationAdapter({
+    getState: () => state, getCatalog: () => catalog,
+    dispatch: action => { state = reduceWorkspaceState(state, action); },
+    transport: { commit: () => {} }, createId: () => `destination-${++nextId}`, onChange: () => publish(),
+  });
+  adapter.initialize('/inbox');
+  const navigation = {
+    push: (next: Parameters<typeof resolveHref>[0]) => { adapter.openHref(resolveHref(next), { tabId: 'inbox-tab' }); },
+    replace: (next: Parameters<typeof resolveHref>[0]) => { adapter.openHref(resolveHref(next), { tabId: 'inbox-tab', replace: true }); },
+    setParams: (params: Record<string, unknown>) => adapter.setParams('inbox-tab', params),
+    back: () => adapter.step(-1),
+  };
+  function Destination() {
+    const [, refresh] = React.useReducer(count => count + 1, 0);
+    publish = refresh;
+    const target = state.tabs[state.groups[state.focusedGroupId].activeTabId].target;
+    return <DestinationInstanceHost tabId="inbox-tab" ref={target} pathname={target.kind === 'inbox' ? '/inbox' : '/discussions/discussion-1'}
+      navigation={navigation} focused visible>
+      {target.kind === 'inbox' ? renderInbox() : <React.Fragment />}
+    </DestinationInstanceHost>;
+  }
+  return { Destination, navigation };
+}
+
 describe('InboxView focused item on a phone', () => {
   let previousServerId = '';
   let homeId = '';
@@ -141,39 +178,8 @@ describe('InboxView focused item on a phone', () => {
 
   it('restores Mentions when a hosted phone Inbox remounts after opening a Discussion and Back', async () => {
     const { InboxView } = await import('./InboxView');
-    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-    const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
-    const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
-    const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
-    const { resolveHref } = await import('expo-router/build/link/href');
-    const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
-      externalSessions: false, inbox: true, discussions: true, workflows: false, friends: false,
-    } });
-    let state = createWorkspaceState({ id: 'inbox-phone', target: resolveDestinationRefFromHref(catalog, '/inbox')!, pinned: false, preview: false });
-    let publish = () => {};
-    let nextId = 0;
-    const adapter = createWorkspaceNavigationAdapter({
-      getState: () => state, getCatalog: () => catalog,
-      dispatch: action => { state = reduceWorkspaceState(state, action); },
-      transport: { commit: () => {} }, createId: () => `destination-${++nextId}`, onChange: () => publish(),
-    });
-    adapter.initialize('/inbox');
-    const navigation = {
-      push: (next: Parameters<typeof resolveHref>[0]) => { adapter.openHref(resolveHref(next), { tabId: 'inbox-phone' }); },
-      replace: (next: Parameters<typeof resolveHref>[0]) => { adapter.openHref(resolveHref(next), { tabId: 'inbox-phone', replace: true }); },
-      setParams: (params: Record<string, unknown>) => adapter.setParams('inbox-phone', params),
-      back: () => adapter.step(-1),
-    };
-    function PhoneDestination() {
-      const [, refresh] = React.useReducer(count => count + 1, 0);
-      publish = refresh;
-      const target = state.tabs[state.groups[state.focusedGroupId].activeTabId].target;
-      return <DestinationInstanceHost tabId="inbox-phone" ref={target} pathname={target.kind === 'inbox' ? '/inbox' : '/discussions/discussion-1'}
-        navigation={navigation} focused visible>
-        {target.kind === 'inbox' ? <InboxView /> : <React.Fragment />}
-      </DestinationInstanceHost>;
-    }
-    const screen = await renderScreen(<PhoneDestination />);
+    const { Destination, navigation } = await createInboxDestination(() => <InboxView />);
+    const screen = await renderScreen(<Destination />);
     await screen.pressByTestIdAsync('inbox.view:mentions');
     expect(screen.findHostByTestId('inbox.view:mentions')?.props.accessibilityState.selected).toBe(true);
     await act(async () => navigation.push('/discussions/discussion-1?serverId=home-1'));
@@ -206,5 +212,50 @@ describe('InboxView focused item on a phone', () => {
     expect(screen.findHostByTestId('inbox.view:updates')?.props.accessibilityState.selected).toBe(true);
     await screen.update(<InboxView key="remounted" focusedItem={{ kind: 'notice', serverId: getActiveServerSnapshot().serverId, id: notice.id }} />);
     expect(screen.findHostByTestId('inbox.view:updates')?.props.accessibilityState.selected).toBe(true);
+  });
+
+  it('returns to the list with Back or Close after opening items beside it', async () => {
+    routerMock.width = 1200;
+    const { createInboxApprovalArtifactFixture } = await import('@/dev/testkit/fixtures/inboxFixtures');
+    const { InboxPage } = await import('@/app/(app)/inbox/index');
+    // The list and the open item load on demand; have both ready so each step draws at once.
+    await Promise.all([import('@/components/inbox/InboxContent'), import('@/components/inbox/detail/InboxItemDetail')]);
+    const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+    const { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+      features: { inbox: { global: { enabled: true } }, actions: { approvals: { enabled: true } } }, capabilities: {},
+    }) } });
+    seedAdmittedArtifactRows(['first', 'second'].map(id => createInboxApprovalArtifactFixture({
+      id, title: id, serverId: homeId, sourceServerId: homeId })), storage);
+    const { Destination, navigation } = await createInboxDestination(() => <InboxPage />);
+    try {
+      const screen = await renderScreen(<Destination />);
+      const layOut = async () => { await act(async () => screen.findHostByTestId('inbox.layout')!.props.onLayout({
+        nativeEvent: { layout: { width: 1200, height: 800 } } })); };
+      const opened = () => screen.findHostByTestId('inbox.detail') !== null;
+      await layOut();
+
+      // Moving from one item to the next is one step: Back leaves both for the list.
+      await screen.pressByTestIdAsync('inbox.approval.first');
+      await screen.pressByTestIdAsync('inbox.approval.second');
+      expect(opened()).toBe(true);
+      await act(async () => { navigation.back(); });
+      expect(opened()).toBe(false);
+      expect(screen.findHostByTestId('inbox.approval.first')).not.toBeNull();
+
+      // Close takes the same step, so it leaves no second list behind Back.
+      await act(async () => { navigation.push('/discussions/discussion-1?serverId=home-1'); });
+      await act(async () => { navigation.push('/inbox'); });
+      await layOut();
+      await screen.pressByTestIdAsync('inbox.approval.first');
+      await screen.pressByTestIdAsync('inbox.detail.close');
+      expect(opened()).toBe(false);
+      expect(screen.findHostByTestId('inbox.approval.first')).not.toBeNull();
+      await act(async () => { navigation.back(); });
+      expect(screen.findHostByTestId('inbox.approval.first')).toBeNull();
+    } finally {
+      standardCleanup();
+      deleteServerFeaturesSnapshot();
+    }
   });
 });

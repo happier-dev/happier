@@ -92,8 +92,21 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
             setView(selected.view);
         }
     }, [selectionRouteKey, selected?.view, routedView, setView]);
-    const select = React.useCallback((focus: InboxItemFocus) => { router.replace(createInboxItemRoute(focus, view) as never); }, [router, view]);
-    const close = React.useCallback(() => { router.replace({ pathname: '/inbox', params: { view } } as never); }, [router, view]);
+    // An item opened from the list is one step after it, and moving to another item stays on that step, so
+    // Back and Close both return to the list. A linked item has no list before it: Close puts one in its place.
+    const itemOpen = focusedItem !== null;
+    const openedFromView = React.useRef<InboxContentView | null>(null);
+    React.useEffect(() => { if (!itemOpen) openedFromView.current = null; }, [itemOpen]);
+    const select = React.useCallback((focus: InboxItemFocus) => {
+        const route = createInboxItemRoute(focus, view) as never;
+        if (itemOpen) return router.replace(route);
+        openedFromView.current = view;
+        router.push(route);
+    }, [itemOpen, router, view]);
+    const close = React.useCallback(() => {
+        if (openedFromView.current === view) router.back();
+        else router.replace({ pathname: '/inbox', params: { view } } as never);
+    }, [router, view]);
     const open = React.useCallback((route: string) => { router.push(route as never); }, [router]);
     const needsYouCount = countInboxNeedsYou(model);
     const updatesCount = countInboxUpdates(model);
