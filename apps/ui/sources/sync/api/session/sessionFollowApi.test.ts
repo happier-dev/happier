@@ -692,7 +692,7 @@ describe('Follow exact Home Action transport', () => {
         const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: env.target.id };
         const unused = async () => { throw new Error('unexpected unrelated transport or preference write'); };
         const settingsDeclarationAction = createSettingsDeclarationAction({
-            host: { os: 'ios', desktop: false }, tauriDesktop: false, readPageGate: () => undefined,
+            host: { os: 'ios', desktop: false }, readPageGate: () => undefined,
             isFeatureEnabled: async () => true, isCurrent: () => current,
             readAccountSettings: async () => settingsDefaults, readLocalSettings: () => localSettingsDefaults,
             writeAccountSettings: unused, mutateAccountSettings: unused, writeLocalSettings: () => { throw new Error('unexpected local preference write'); },

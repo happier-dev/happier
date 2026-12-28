@@ -25,7 +25,7 @@ const featureGateState = vi.hoisted(() => ({
     enabled: (_featureId: string): boolean => true,
 }));
 const settingsState = vi.hoisted(() => ({
-    tauriDesktop: false,
+    hostKind: null as null | 'tauri' | 'electron',
 }));
 const appShellPluginProjectionState = vi.hoisted(() => ({
     projection: null as PluginUiProjectionModel | null,
@@ -74,7 +74,8 @@ vi.mock('@expo/vector-icons', () => ({
 
 vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
-    isDesktopHost: () => settingsState.tauriDesktop,
+    isDesktopHost: () => settingsState.hostKind !== null,
+    desktopHostKind: () => settingsState.hostKind,
 }));
 
 // Enter through the real runtime consumer before its declarations reach the app-context cycle.
@@ -206,7 +207,7 @@ describe('useResolvedSettingsPageCatalog', () => {
         pathnameState.value = '/settings';
         routeParamsState.value = {};
         featureGateState.enabled = () => true;
-        settingsState.tauriDesktop = false;
+        settingsState.hostKind = null;
         appShellPluginProjectionState.projection = null;
     });
 
@@ -1042,13 +1043,19 @@ describe('useResolvedSettingsPageCatalog', () => {
         searchWordsState.overrides['settings.remoteHostsTitle'] = 'Remote hosts';
 
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
-        settingsState.tauriDesktop = false;
+        settingsState.hostKind = null;
         const nonDesktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(nonDesktopHook.getCurrent().tree)).not.toContain('remoteHosts');
         expect(nonDesktopHook.getCurrent().search('remote host').some((result: any) => result.id === 'remoteHosts')).toBe(false);
         await nonDesktopHook.unmount();
 
-        settingsState.tauriDesktop = true;
+        settingsState.hostKind = 'electron';
+        const electronHook = await renderHook(() => useResolvedSettingsPageCatalog());
+        expect(flattenIds(electronHook.getCurrent().tree)).not.toContain('remoteHosts');
+        expect(electronHook.getCurrent().search('remote host').some((result: any) => result.id === 'remoteHosts')).toBe(false);
+        await electronHook.unmount();
+
+        settingsState.hostKind = 'tauri';
         const desktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(desktopHook.getCurrent().tree)).toContain('remoteHosts');
         expect(desktopHook.getCurrent().search('remote host').some((result: any) => result.id === 'remoteHosts')).toBe(true);
@@ -1061,16 +1068,16 @@ describe('useResolvedSettingsPageCatalog', () => {
         searchWordsState.overrides = {};
     });
 
-    it('includes the Desktop app page only on Tauri desktop builds', async () => {
+    it.each(['tauri', 'electron'] as const)('includes the Desktop app page on %s and hides it in the browser', async (hostKind) => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
 
-        settingsState.tauriDesktop = true;
+        settingsState.hostKind = hostKind;
         const desktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(desktopHook.getCurrent().tree)).toContain('desktop');
         expect(desktopHook.getCurrent().search('desktop').some((result: any) => result.id === 'desktop')).toBe(true);
         await desktopHook.unmount();
 
-        settingsState.tauriDesktop = false;
+        settingsState.hostKind = null;
         const nonDesktopHook = await renderHook(() => useResolvedSettingsPageCatalog());
         expect(flattenIds(nonDesktopHook.getCurrent().tree)).not.toContain('desktop');
         expect(nonDesktopHook.getCurrent().search('desktop').some((result: any) => result.id === 'desktop')).toBe(false);

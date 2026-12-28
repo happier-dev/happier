@@ -61,7 +61,6 @@ import { invokeCurrentUiContextSettingCommand } from '@/components/appShell/curr
 
 type SettingsDeclarationOwner = Readonly<{
     host: SettingsHost;
-    tauriDesktop: boolean;
     /** Exact Home captured by the Settings invocation, independent of focused UI state. */
     serverId?: string;
     /** Captured trusted owner scope, never a caller-supplied settings target. */
@@ -174,7 +173,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         const pageGate = owner.readPageGate(pageId);
         const pageUnavailableReason = pageGate ? resolveSettingsPageGateUnavailableReason(pageGate, {
             devModeEnabled: pageGate.requiresDevMode ? owner.readLocalSettings().devModeEnabled : false,
-            tauriDesktop: owner.tauriDesktop,
+            host: owner.host,
             features: Object.fromEntries(await Promise.all(readSettingsPageGateFeatureIds(pageGate)
                 .map(async featureId => [featureId, await owner.isFeatureEnabled(featureId)] as const))),
         }) : undefined;

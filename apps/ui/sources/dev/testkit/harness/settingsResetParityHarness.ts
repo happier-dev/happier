@@ -59,7 +59,7 @@ export function createSettingsResetParityHost(params: Readonly<{
     let stored: Readonly<Record<string, unknown>> = params.initial;
     let version = 1;
     const settingsDeclarationAction = createSettingsDeclarationAction({
-        host: { os: 'web', desktop: false }, tauriDesktop: false,
+        host: { os: 'web', desktop: false },
         readPageGate: readSettingsPageGate, isFeatureEnabled: async () => true,
         mutationServices: params.mutationServices,
         accountScope: params.accountScope,

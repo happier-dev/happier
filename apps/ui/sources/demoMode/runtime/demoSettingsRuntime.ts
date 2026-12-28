@@ -6,7 +6,7 @@ import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabl
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/catalogSchemasV1';
 import type { AccountProfileResponse } from '@happier-dev/protocol/account/profile';
 import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
-import { resolveSettingsHost, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
+import { resolveSettingsHost } from '@/components/settings/catalog/settingDeclarations';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { createSettingsDeclarationAction } from '@/sync/ops/actions/settingsDeclarationAction';
@@ -69,7 +69,7 @@ export function registerDemoSettings(backend: DemoBackend, scope: ServerAccountS
     });
     const host = resolveSettingsHost();
     const invokeSetting = createSettingsDeclarationAction({
-        host, tauriDesktop: settingsHosts.tauriDesktop(host), serverId: scope.serverId,
+        host, serverId: scope.serverId,
         accountScope: scope,
         readPageGate: readSettingsPageGate,
         isFeatureEnabled: async feature => readServerEnabledBit(features, feature) === true,

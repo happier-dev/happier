@@ -406,7 +406,7 @@ import { createUiScmAction } from './scmActionDeps';
 import { createUiFilesystemAction, resolveUiFilesystemTransferCustodyFailure } from './filesystemActionDeps';
 import { createUiProjectDefinitionAction } from './projectDefinitionActionDeps';
 import { createUiProjectAction } from './projectActionDeps';
-import { resolveSettingsHost, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
+import { resolveSettingsHost } from '@/components/settings/catalog/settingDeclarations';
 import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
 import { executeCommandPaletteAction } from '@/components/appShell/commandPalette/commandPaletteActionRuntime';
 import { executeFindAction } from '@/keyboard/findActionRuntime';
@@ -2947,7 +2947,6 @@ function deferActionPort<T>(create: () => T): () => T {
         update: accountContext.workflowArtifacts.update,
       } : undefined,
       host: settingsHost,
-      tauriDesktop: settingsHosts.tauriDesktop(settingsHost),
       readPageGate: readSettingsPageGate,
       canUseRuntimeContributions: () => Boolean(accountContext && accountContext.readLiveSettings() !== null),
       isCurrent: isSettingsOwnerCurrent,

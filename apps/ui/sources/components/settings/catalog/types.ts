@@ -3,6 +3,7 @@ import type { UnistylesThemes } from 'react-native-unistyles';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import type { TranslationKey, TranslationKeyNoParams } from '@/text';
+import type { SettingsHostPredicate } from './settingDeclarations';
 
 export const SETTINGS_PAGE_IDS = {
     settings: 'settings',
@@ -105,7 +106,7 @@ export type SettingsPageGate = Readonly<{
     /** The page exists while any of these features is enabled (Plans: `plans` or `supporter`). */
     anyOfFeatureIds?: readonly FeatureId[];
     requiresDevMode?: boolean;
-    requiresTauriDesktop?: boolean;
+    host?: SettingsHostPredicate;
 }>;
 
 export type SettingsPageIconFactory = (params: Readonly<{

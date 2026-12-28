@@ -1,4 +1,5 @@
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
+import type { SettingsHost } from './settingDeclarations';
 import type { SettingsPageGate } from './types';
 
 export function readSettingsPageGateFeatureIds(gate: SettingsPageGate | undefined): readonly FeatureId[] {
@@ -8,7 +9,7 @@ export function readSettingsPageGateFeatureIds(gate: SettingsPageGate | undefine
 
 type SettingsPageGateContext = Readonly<{
     devModeEnabled: boolean;
-    tauriDesktop: boolean;
+    host: SettingsHost;
     features: Readonly<Record<string, boolean>>;
 }>;
 
@@ -21,6 +22,6 @@ export function resolveSettingsPageGateUnavailableReason(
     if (gate.featureId && context.features[gate.featureId] !== true) return 'feature_disabled';
     if (gate.anyOfFeatureIds && !gate.anyOfFeatureIds.some(featureId => context.features[featureId] === true)) return 'feature_disabled';
     if (gate.requiresDevMode && !context.devModeEnabled) return 'feature_disabled';
-    if (gate.requiresTauriDesktop && !context.tauriDesktop) return 'unsupported_host';
+    if (gate.host && !gate.host(context.host)) return 'unsupported_host';
     return undefined;
 }

@@ -28,7 +28,7 @@ function GatedPage(props: Readonly<{ gate: SettingsPageGate; featureId: FeatureI
     const experimentsEnabled = useSetting('experiments') === true;
     const router = useRouter();
     const unavailable = resolveSettingsPageGateUnavailableReason(props.gate, {
-        devModeEnabled, tauriDesktop: resolveSettingsHost().desktop,
+        devModeEnabled, host: resolveSettingsHost(),
         features: { [props.featureId]: enabled },
     });
     if (!unavailable) return <>{props.children}</>;

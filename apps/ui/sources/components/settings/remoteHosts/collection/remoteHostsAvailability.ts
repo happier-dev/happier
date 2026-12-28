@@ -1,14 +1,16 @@
 import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { resolveSettingsHost, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
 
 /** Whether this device can manage remote hosts at all. */
 export type RemoteHostsAvailability = 'available' | 'desktopOnly' | 'managementDisabled';
 
 export function useRemoteHostsAvailability(): RemoteHostsAvailability {
     const managementEnabled = useFeatureEnabled('remoteHosts.management');
-    if (!isDesktopHost() && getDefaultSystemTaskRunner().mode !== 'native') return 'desktopOnly';
+    const host = resolveSettingsHost();
+    const availableOnHost = host.desktop ? settingsHosts.tauriDesktop(host) : getDefaultSystemTaskRunner().mode === 'native';
+    if (!availableOnHost) return 'desktopOnly';
     return managementEnabled ? 'available' : 'managementDisabled';
 }
 

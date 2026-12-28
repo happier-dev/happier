@@ -45,7 +45,7 @@ async function harness(requireHomeApproval = false, approvalsCreate?: ActionExec
     let current = true;
     const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: scope.serverId };
     let executor: ReturnType<typeof createActionExecutor>;
-    const action = createSettingsDeclarationAction({ host: { os: 'web', desktop: false }, tauriDesktop: false, serverId: scope.serverId,
+    const action = createSettingsDeclarationAction({ host: { os: 'web', desktop: false }, serverId: scope.serverId,
         readPageGate: () => undefined, isFeatureEnabled: async () => true, isCurrent: () => current,
         readAccountSettings: async () => settingsDefaults,
         writeAccountSettings: async () => { throw new Error('Home must never write Account preferences'); },

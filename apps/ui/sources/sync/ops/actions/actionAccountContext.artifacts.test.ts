@@ -1174,7 +1174,7 @@ describe('scoped Account workflow Artifact operations', () => {
         storage.setState({ settingsScope: { serverId: home.id, accountId: 'settings-account' }, settingsVersion: 4 });
         const account = await captureLazyActionAccountContext(home.id);
         let releaseUsage: (() => void) | undefined;
-        const createAction = (captured: typeof account) => createSettingsDeclarationAction({ host: { os: 'web', desktop: false }, tauriDesktop: false,
+        const createAction = (captured: typeof account) => createSettingsDeclarationAction({ host: { os: 'web', desktop: false },
             readPageGate: readSettingsPageGate, isFeatureEnabled: async () => true, isCurrent: captured.accountLifetime.isCurrent,
             readAccountSettings: captured.readSettings,
             accountScope: captured.accountLifetime.scope,

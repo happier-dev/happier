@@ -828,7 +828,6 @@ function createOwner(host: { os: 'web' | 'ios'; desktop: boolean } = { os: 'web'
     const action = createSettingsDeclarationAction({
         ...(atmosphereServices ? { serverId: 'home-a', accountScope: { serverId: 'home-a', accountId: 'account-a' } } : {}),
         host,
-        tauriDesktop: host.desktop,
         readPageGate: readSettingsPageGate,
         isFeatureEnabled: async (featureId) => featureSnapshot
             ? resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings: account, snapshot: featureSnapshot })?.state === 'enabled'
@@ -1517,6 +1516,27 @@ describe('notification Settings declaration parity', () => {
 });
 
 describe('keyboard and desktop Settings Actions', () => {
+    it('saves the Windows Electron title-bar choice and reads it on reopening', async () => {
+        let useNativeTitleBar = false;
+        const desktopKind = vi.spyOn(desktopHostBoundary, 'desktopHostKind').mockReturnValue('electron');
+        const desktopHost = vi.spyOn(desktopHostBoundary, 'isDesktopHost').mockReturnValue(true);
+        const invoke = vi.spyOn(desktopHostBoundary, 'invokeDesktopHost').mockImplementation(async (command, args) => {
+            if (command === 'desktop_set_native_title_bar') useNativeTitleBar = args?.useNativeTitleBar === true;
+            return { strategy: 'custom-controls', canSetNativeTitleBar: true, useNativeTitleBar,
+                nativeTitleBarRestartRequired: useNativeTitleBar };
+        });
+        onTestFinished(() => { invoke.mockRestore(); desktopHost.mockRestore(); desktopKind.mockRestore(); });
+        const anchor = 'desktop.nativeTitleBar';
+        const electron = { os: 'web', desktop: true } as const;
+        expect(await createOwner(electron).action({ actionId: 'settings.set', input: { anchor, value: true } }))
+            .toEqual({ anchor, value: true });
+        expect(await createOwner(electron).action({ actionId: 'settings.get', input: { anchor } }))
+            .toEqual({ anchor, value: true });
+        expect(await createOwner().action({ actionId: 'settings.set', input: { anchor, value: false } }))
+            .toMatchObject({ errorCode: expect.stringContaining('unsupported_host') });
+    });
+
+
     it('reads and changes the device Home connection preference with its rendered boolean meaning', async () => {
         const owner = createOwner();
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'servers.standardOnly' } }))
@@ -2036,7 +2056,7 @@ describe('navigation placement Settings Actions', () => {
         const local = () => store.getState().localSettings;
         const unexpectedAccountWrite = async () => { throw new Error('unexpected_account_write'); };
         const action = createSettingsDeclarationAction({
-            host: { os: 'web', desktop: false }, tauriDesktop: false, readPageGate: readSettingsPageGate,
+            host: { os: 'web', desktop: false }, readPageGate: readSettingsPageGate,
             isFeatureEnabled: async () => false,
             readAccountSettings: async () => settingsDefaults,
             writeAccountSettings: unexpectedAccountWrite,

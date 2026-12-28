@@ -535,6 +535,22 @@ await import('./collection/remoteHostsCollectionController');
 	        expect(screen.findByTestId('settings.remoteHosts.desktopOnly')).toBeTruthy();
 	    });
 
+    it('shows the unsupported desktop state when opened directly on Electron', async () => {
+        setTauriDesktop(true); // Electron's preload publishes the same command bridge.
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 10.0) Electron/39.0.0' });
+        try {
+            const { RemoteHostsScreen } = await loadRemoteHostsScreen();
+            const screen = await renderScreen(<RemoteHostsScreen />);
+            try {
+                expect(screen.findByTestId('settings.remoteHosts.desktopOnly')).toBeTruthy();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
 	    it('renders a management-disabled notice when the gate is disabled', async () => {
 	        setTauriDesktop(true);
 	        featureGateState.managementEnabled = false;
