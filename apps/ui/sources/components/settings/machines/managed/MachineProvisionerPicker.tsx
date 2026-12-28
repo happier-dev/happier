@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isMachineProvisionerAttachmentOnlyV1, readMachineProvisionerCredentialPurposeSelectorPathsV1, readMachineProvisionerSessionPlacementV1, type MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -23,6 +24,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useManagedProvisioners } from './useManagedProvisioners';
+import { readManagedProvisionerFailureCode } from './managedProvisionerClient';
 import { readManagedProvisionerAvailabilities } from './managedProvisionerAvailability';
 import { describeManagedProvisionerAccountConnection, describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
 import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
@@ -276,6 +278,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     };
     // Home reachability belongs to the page (one line with its fix); native readiness facts stay on their cards.
     let homeUnreachable = false;
+    const catalogNeedsManage = catalog.error === MACHINE_MANAGE_REQUIRED;
+    let checkNeedsManage = false;
     const waiting: string[] = [];
     // Two provisioners of one product ("Cua") are told apart by what each creates, from their own declarations;
     // a card and the list of what waits for a computer name them the same way.
@@ -318,8 +322,13 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             manifest: accountSelection.manifest, descriptor: provisioner.descriptor,
             accounts: accountInventory.resolved ? accountInventory.accounts : undefined, now: Date.now(),
         }) : undefined;
-        const readiness = describeManagedProvisionerReadiness({ check: outcome?.kind === 'succeeded' ? outcome.value : undefined,
-            failure: outcome?.kind === 'failed' ? outcome.code : null, accountConnection });
+        const checkFailure = outcome?.kind === 'failed' ? readManagedProvisionerFailureCode(outcome) : null;
+        if (checkFailure === MACHINE_MANAGE_REQUIRED) checkNeedsManage = true;
+        // A retained offer still needs the selected controller to admit it. Independent Account offers keep their own answer.
+        const needsManage = checkFailure === MACHINE_MANAGE_REQUIRED || (catalogNeedsManage && !isCurrent && placement.controller !== undefined);
+        const readiness = describeManagedProvisionerReadiness({
+            check: !needsManage && outcome?.kind === 'succeeded' ? outcome.value : undefined,
+            failure: needsManage ? MACHINE_MANAGE_REQUIRED : checkFailure, accountConnection });
         const repairAction = readiness.repair?.action;
         // Conditionally credentialed providers enter their selector form before offering account setup.
         const connectPurpose = readiness.kind === 'needsAccount' ? provisioner.credentialPurposes?.find(({ purpose }) =>
@@ -336,6 +345,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             : readiness.kind === 'unavailable' ? t('managedMachines.add.status.unavailable')
             : t('managedMachines.add.status.checking');
         const hint = offline || placement.requiresController || needsApp || readiness.homeUnreachable || readiness.kind === 'ready' ? undefined
+            : needsManage ? (!allCards ? t('toolView.actionOutcome.cause.machineManageRequired') : undefined)
             : readiness.status ? managedProvisionerStatusHint(localized(provisioner.contribution.pluginId, readiness.status), statusLabel)
             : readiness.failure && readiness.kind === 'unavailable' ? describeManagedProvisionerFailure(readiness.failure) : undefined;
         return [{ id, title,
@@ -344,10 +354,10 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             ...(kind !== undefined ? { kind } : {}),
             location: local ? 'local' : 'cloud', billing: location, enrollmentRole: provisioner.descriptor.enrollmentRole,
             acquire: placement.executionTarget,
-            canSetUpHere: placement.available && !placement.requiresController
+            canSetUpHere: !needsManage && placement.available && !placement.requiresController
                 && (readiness.canConfigure || readiness.kind === 'unavailable' || repairAction !== undefined),
             ...(readiness.kind !== 'ready' ? { needsSetup: true as const } : {}),
-            ...(outcome ? { readiness: readiness.kind } : {}),
+            ...(outcome || needsManage ? { readiness: readiness.kind } : {}),
             ...(!outcome && readiness.kind === 'unverified' && !offline && !needsApp && !placement.requiresController ? { checking: true as const } : {}),
             ...(placement.requiresController ? { requiresController: true as const } : {}),
             ...(readiness.homeUnreachable ? { homeUnreachable: true as const } : {}),
@@ -369,7 +379,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
                 onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }
             // Only the card's own failed check offers Retry here; a failed controller catalog is said once, by the
             // page line and its Retry, while each card keeps the step its own answer gives (Connect pairs with No account).
-            : readiness.kind === 'unavailable' ? { kind: 'retry', label: t('common.retry'), onPress: () => recheck(id) }
+            : readiness.kind === 'unavailable' && !needsManage ? { kind: 'retry', label: t('common.retry'), onPress: () => recheck(id) }
             // Opening an install guide cannot tell us the install completed: offer its existing check again.
             : repairAction && currentRepair?.kind === 'opened'
                 ? { kind: 'retry', label: t('machinePresets.setup.tab.checkAgain'), onPress: () => { setRepairOperation(null); catalog.refresh(); } }
@@ -417,6 +427,9 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         // Offline is said once, on the page, from the controller's presence; a check failing because of it adds nothing.
         : controllerOffline ? <SurfaceStateCard testID="managed-picker.controller-offline" kind="unavailable" size="line"
             title={t('managedMachines.add.controllerOffline', { controller: controllerName })} />
+        : catalogNeedsManage || (!catalog.error && checkNeedsManage)
+            ? <SurfaceStateCard testID="managed-picker.unavailable" kind="unavailable" size="line"
+                diagnosticCode={MACHINE_MANAGE_REQUIRED} title={t('toolView.actionOutcome.cause.machineManageRequired')} />
         : failure ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error" size="line" diagnosticCode={failure}
             diagnosticDetail={failure ? describeManagedProvisionerFailure(failure) : undefined}
             title={t(partialRead ? 'managedMachines.add.checksUnreadable' : 'managedMachines.add.controllerUnreadable', { controller: controllerName })}

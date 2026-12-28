@@ -2387,6 +2387,84 @@ describe('provisioner picker demand', () => {
       expect(harness.requests.filter(request => request.path.includes('machines.provisioners.list')).length).toBe(catalogReads);
     } finally { await screen.unmount(); }
   });
+
+  it.each(['list', 'check'] as const)('settles one-off rows when the Home refuses %s on a Use-only computer', async (read) => {
+    const { serverId, provisioners } = await arrangeCatalog({
+      home: `one-off-manage-${read}`,
+      declared: [['gamma', 'Gamma', 'VM'], ['delta', 'Delta', 'Server', 'cloud', 'daemon']],
+    });
+    const first = { machineId: 'controller', installationId: 'controller-installation' };
+    const shared = { machineId: 'other', installationId: 'other-installation' };
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const { projectExternalActionHttpError } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { MACHINE_MANAGE_REQUIRED } = await import('@happier-dev/protocol/machines/machineAccessV1');
+    const { t } = await import('@/text');
+    const onSelect = vi.fn();
+    const footers: React.ReactNode[] = [];
+    const flow = { chosen: 'custom.compute/gamma', onLeave: vi.fn(),
+      setFooter: (footer: React.ReactNode | null) => { if (footer) footers.push(footer); } };
+    const picker = (controller: typeof first) =>
+      <MachineProvisionerPicker serverId={serverId} controller={controller} flow={flow} onSelectProvisioner={onSelect} />;
+    const pendingList = createDeferred<void>();
+    const screen = await renderPicker(picker(first));
+    const localTile = 'managed-picker.provisioners.local.custom.compute/gamma';
+    const cloudTile = 'managed-picker.provisioners.cloud.custom.compute/delta';
+    const continueId = 'managed-picker.flow.continue';
+    const footerEnabled = () => {
+      const footer = footers.at(-1);
+      return React.isValidElement<{ children: React.ReactElement<{ disabled: boolean }> }>(footer) && !footer.props.children.props.disabled;
+    };
+    try {
+      await waitForHomeGovernance(() => expect(footerEnabled()).toBe(true));
+      const foreign = { ...shared, tokenEpoch: 0, requesterInvocation: 'optional' as const,
+        custodian: { accountId: 'another-owner', displayName: 'Another owner' }, sharedMachineRole: 'use' as const,
+        accessClass: 'full' as const, machine: createControllerMachineFixture() };
+      await answerExternalActionAccountForHome(harness, serverId, { ...foreign,
+        actionId: 'machines.provisioners.list', execute: () => ({ controller: shared, provisioners }) });
+      await answerExternalActionAccountForHome(harness, serverId, { ...foreign,
+        actionId: 'machines.provisioners.check', execute: input => checkExecution(input, () => ({ ok: true, result: { available: true } })) });
+      const refusal = projectExternalActionHttpError('credential_scope_denied', undefined, undefined, undefined, undefined, undefined,
+        { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: MACHINE_MANAGE_REQUIRED });
+      const authorizationPath = `/v1/actions/machines.provisioners.${read}/execution-authorization`;
+      const previouslyAdmitted = harness.requestsFor(authorizationPath).length;
+      harness.answer(serverId, `POST ${authorizationPath}`, { status: refusal.statusCode, body: refusal.payload });
+      await screen.update(<ListPresentationProvider value="page">{picker(shared)}</ListPresentationProvider>);
+      await waitForHomeGovernance(() => expect(harness.requestsFor(authorizationPath).length).toBeGreaterThan(previouslyAdmitted));
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(localTile)).not.toBeNull();
+        expect(screen.findByTestId(cloudTile)).not.toBeNull();
+        const text = (value: string) => screen.tree.root.findAll(node =>
+          typeof node.type === 'string' && node.children.includes(value));
+        expect(text(t('managedMachines.add.status.checking'))).toHaveLength(0);
+        const notice = screen.tree.root.findAll(node =>
+          node.props.testID === 'managed-picker.unavailable' && node.props.diagnosticCode === MACHINE_MANAGE_REQUIRED);
+        expect(notice.length).toBeGreaterThan(0);
+        expect(text(t('toolView.actionOutcome.cause.machineManageRequired')).length).toBeGreaterThan(0);
+      });
+      const footer = await renderScreen(<>{footers.at(-1)}</>);
+      try {
+        expect(footer.findByTestId(continueId)?.props.disabled).toBe(true);
+        expect(onSelect).not.toHaveBeenCalled();
+      } finally { await footer.unmount(); }
+
+      const next = { machineId: 'next', installationId: 'next-installation' };
+      await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [first, shared, next].map(({ machineId, installationId }) =>
+        createControllerMachineFixture({ id: machineId, installationId, activeAt: Date.now(), kind: 'persistent' })));
+      await answerExternalActionAccountForHome(harness, serverId, { ...next, actionId: 'machines.provisioners.list',
+        tokenEpoch: 0, requesterInvocation: 'optional', execute: async () => {
+          await pendingList.promise;
+          return { controller: next, provisioners };
+        } });
+      const path = '/v1/actions/machines.provisioners.list';
+      const previousReads = harness.requestsFor(path).length;
+      await screen.update(<ListPresentationProvider value="page">{picker(next)}</ListPresentationProvider>);
+      await waitForHomeGovernance(() => expect(harness.requestsFor(path).length).toBeGreaterThan(previousReads));
+      expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
+      expect(screen.findByTestId(localTile)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('managedMachines.add.status.checking'));
+    } finally { pendingList.resolve(); await screen.unmount(); }
+  });
+
   it('explains transient catalog and check failures and recovers through Retry without remounting the named controller', async () => {
     const { serverId, provisioners } = await arrangeCatalog({});
     const code = 'project_requester_home_unavailable';

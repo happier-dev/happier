@@ -1,15 +1,15 @@
 import * as React from 'react';
 import { projectAccountManagedProvisioners, readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
 import type { MachineProvisionerCheckResultV1, MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createManagedProvisionerClient, type ManagedProvisionerReadResult } from './managedProvisionerClient';
+import { createManagedProvisionerClient, readManagedProvisionerFailureCode, type ManagedProvisionerReadResult } from './managedProvisionerClient';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import type { MachinePresetCollectionSettledResult } from './machinePresetCollectionClient';
 import { refreshManagedProvisionerAvailability } from './managedProvisionerAvailability';
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
@@ -48,7 +48,7 @@ function hasUncoveredAccountProvisionerCandidate(
 }
 const EMPTY_PROVISIONERS: MachineProvisionersListResultV1['provisioners'] = [];
 const readInitialCatalogRevision = () => 0;
-type ProvisionerChecks = Readonly<Record<string, MachinePresetCollectionSettledResult<MachineProvisionerCheckResultV1>>>;
+type ProvisionerChecks = Readonly<Record<string, ManagedProvisionerReadResult<MachineProvisionerCheckResultV1>>>;
 const EMPTY_CHECKS: ProvisionerChecks = Object.freeze({});
 type ProvisionerPresentation = Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
@@ -231,7 +231,9 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
                 // Cards stay across a new controller; what the last one answered about them doesn't.
                 checks: keepPresentation && current.requestKey === requestKey ? current.checks : EMPTY_CHECKS,
                 settled: keepPresentation ? current.settled : null,
-                error: keepPresentation ? current.error : null, loading: true });
+                // Manage was decided for the previous target. Keep its offers while the next target answers.
+                error: keepPresentation && (current.error !== MACHINE_MANAGE_REQUIRED || current.requestKey === requestKey)
+                    ? current.error : null, loading: true });
         });
         const publish = (result: ManagedProvisionerReadResult<MachineProvisionersListResultV1>,
             accountResult?: ManagedProvisionerReadResult<MachineProvisionersListResultV1>) => {
@@ -263,7 +265,7 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
                         ? previousKeys : contributionKeys });
                 return retainShallow(current, { ...current, settled, loading: false,
                     provisioners: retainDeep(current.provisioners, provisioners),
-                    error: result.kind === 'failed' ? result.code
+                    error: result.kind === 'failed' ? readManagedProvisionerFailureCode(result)
                         : accountResult?.kind === 'failed' && !isAccountProvisionerAvailabilityPending(accountResult) ? accountResult.code : null });
             });
         };
