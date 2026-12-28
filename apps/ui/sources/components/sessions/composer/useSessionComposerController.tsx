@@ -4725,6 +4725,16 @@ export function useSessionComposerController({
     const armedConnectedAccountRef = armedModelRef && 'source' in armedModelRef ? armedModelRef : null;
     const appliedRoute = modelSelectionDisposition?.activeRouteSelection ?? modelSelectionDisposition?.lastAppliedRouteSelection;
     const proposedRoute = modelSelectionDisposition?.proposedSelectionV2?.ref;
+    const teamModelSessionMachineId = session.runtimePlacement?.kind === 'home' ? null
+        : readSharedSessionMachineId(session) ?? ownerMetadata?.machineId;
+    // Machine access is projected for this Account. Only spend that fact on its own Session.
+    const usesScopedGuestStart = useServerScopedMachine(sessionRouteServerId,
+        ownsSession && proposedRoute ? teamModelSessionMachineId : null,
+        isMachineStartedByWaitingInput,
+    );
+    const scopedGuestDirectResourceId = usesScopedGuestStart && proposedRoute
+        ? proposedRoute.source === 'team_resource' && proposedRoute.deliveryMode === 'direct' ? proposedRoute.resourceId : null
+        : undefined;
     const pickerRoute = proposedRoute ?? appliedRoute;
     const selectedConnectedAccount = armedModelRef ? armedConnectedAccountRef
         : !pickerTeamCredentialModel && pickerRoute && 'source' in pickerRoute && pickerRoute.source === 'connected_account'
@@ -4903,6 +4913,7 @@ export function useSessionComposerController({
                         nativeModels={existingSessionNativeModels}
                         providerGroups={providerGroups}
                         teamCredentialResources={embeddedModelNarrowing ? EMPTY_TEAM_CREDENTIAL_RESOURCES : teamCredentialCatalog.resources}
+                        scopedGuestDirectResourceId={scopedGuestDirectResourceId}
                         teamCredentialDisplayNames={teamCredentialCatalog.displayNames}
                         teamNameById={teamCredentialCatalog.teamNameById}
                         homeNameByTeamId={teamCredentialCatalog.homeNameByTeamId}
@@ -4983,6 +4994,7 @@ export function useSessionComposerController({
     }, [
         agentId,
         boundConnectedServices,
+        scopedGuestDirectResourceId,
         connectedFavoriteModels.length,
         declarationContext,
         resolveSessionModelDiscoveryContext,
@@ -5512,6 +5524,7 @@ export function useSessionComposerController({
         const input = {
             agentTargetKey: modelPickerAgentTargetKey ?? '',
             declarationContext,
+            scopedGuestDirectResourceId,
             teamCredentialResources: teamCredentialCatalog.resources,
             teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
             teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,

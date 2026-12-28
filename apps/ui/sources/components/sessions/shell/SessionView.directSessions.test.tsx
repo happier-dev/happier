@@ -1109,7 +1109,8 @@ describe('SessionView (direct sessions)', () => {
   }
 
   async function installTeamModelSelectionHome(selection: TeamCredentialProviderModelSelectionV1,
-    sessionUsePolicy: 'personal_allowed' | 'team_visibility_required' = 'personal_allowed') {
+    sessionUsePolicy: 'personal_allowed' | 'team_visibility_required' = 'personal_allowed',
+    additionalSelections: readonly TeamCredentialProviderModelSelectionV1[] = []) {
     featureEnabledState.providers = true;
     featureEnabledState['teams.credentialResources'] = true;
     settingsState.current = { ...settingsState.current,
@@ -1134,31 +1135,34 @@ describe('SessionView (direct sessions)', () => {
     })[0];
     if (!application) throw new Error('Expected an admitted managed Responses application');
     const { projectProviderModelSourceStateV1 } = await import('@happier-dev/protocol/providers/binding-compatibility');
-    const model = {
-      selection, descriptor: { id: selection.modelId, name: 'Team model' },
+    const makeModel = (selection: TeamCredentialProviderModelSelectionV1) => ({
+      selection, descriptor: { id: selection.modelId, name: selection.modelId === 'team-model' ? 'Team model' : selection.modelId },
       application,
       compatibility: projectProviderModelSourceStateV1({ endpoint: { id: application.endpointTemplateId,
         protocol: application.protocol, capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown',
           statefulResponses: 'unknown', reasoningControls: 'unknown' } } }, { id: selection.modelId, name: 'Team model' }),
       sourceRevision: 'source-1', availability: 'available',
-    };
-    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-      id: selection.resourceId, teamId: selection.teamId, displayName: teamCredentialDisplayNameFixture('Shared provider'),
-      resourceRevision: selection.expectedResourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
-      mayBroker: true, mayReceiveDirect: selection.deliveryMode === 'direct', directMaterialState: 'never_delivered',
-      sessionUsePolicy, providerModels: [model], connectedServiceSelections: [],
-      sourcePresentation: { kind: 'provider', provider: {
-        identity: application.implementationIdentity, definitionRevision: 1,
-      } },
+    });
+    const selections = [selection, ...additionalSelections];
+    const resources = [...new Map(selections.map(candidate => [candidate.resourceId, candidate])).values()].map(candidate => {
+      const models = selections.filter(item => item.resourceId === candidate.resourceId);
+      return TeamCredentialResourceCatalogEntryV1Schema.parse({
+        id: candidate.resourceId, teamId: candidate.teamId, displayName: teamCredentialDisplayNameFixture('Shared provider'),
+        resourceRevision: candidate.expectedResourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
+        mayBroker: true, mayReceiveDirect: models.some(item => item.deliveryMode === 'direct'), directMaterialState: 'never_delivered',
+        sessionUsePolicy, providerModels: models.map(makeModel), connectedServiceSelections: [],
+        sourcePresentation: { kind: 'provider', provider: {
+          identity: application.implementationIdentity, definitionRevision: 1,
+        } },
+      });
     });
     // The recipient catalog is one batched read: each requested application receives its own projection of the
     // same candidate window, in request order.
     answerTeamCredentialDiscoveryForTests(homes, canonicalDraftScope.serverId, request => {
       const projectFor = (requested: typeof request.application) => {
         const matches = requested && matchesTeamCredentialProviderApplicationV1(requested, application);
-        return { resources: request.teamIds.includes(selection.teamId) ? [{ ...resource,
-          providerModels: matches ? resource.providerModels : [],
-        }] : [], nextCursor: null };
+        return { resources: resources.filter(resource => request.teamIds.includes(resource.teamId))
+          .map(resource => ({ ...resource, providerModels: matches ? resource.providerModels : [] })), nextCursor: null };
       };
       return request.applications
         ? { ...projectFor(undefined), applicationPages: request.applications.map(projectFor), failures: [] }
@@ -1166,7 +1170,7 @@ describe('SessionView (direct sessions)', () => {
     });
     providerModelProjectionState.value.data = createProviderModelProjectionFixture({
       agentTargetKey: selection.agentTargetKey,
-      groups: [], teamCredentialResources: [resource],
+      groups: [], teamCredentialResources: resources,
     });
     // D23: the worker's experimental Team row does not require personal consent.
     installProviderConnectionsCatalogHttpBoundary({ home: homes, serverId: canonicalDraftScope.serverId,
@@ -6797,6 +6801,80 @@ describe('SessionView (direct sessions)', () => {
       .toMatchObject({ v: 2, teamCredentialModel, runner: runnerProcessIdentity });
     expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
     expect(findProviderBindingLine(screen)).toBeNull();
+  });
+
+  it.each([
+    { name: 'borrowed Full, plain requester', active: true, accessClass: 'full', start: undefined, disabled: false },
+    { name: 'borrowed Full, encrypted requester', active: true, accessClass: 'full', start: 'scoped', disabled: true },
+    { name: 'borrowed Restricted, stopped Session', active: false, accessClass: 'restricted', start: 'scoped', disabled: true },
+    { name: 'unknown start mode', active: true, accessClass: undefined, start: undefined, disabled: false },
+    { name: 'own Restricted computer', active: true, own: true, accessClass: 'restricted', start: 'scoped', disabled: true },
+    { name: 'scoped start, native binding', active: true, accessClass: 'full', start: 'scoped', binding: 'native', disabled: true },
+    { name: 'scoped start, unknown binding', active: true, accessClass: 'restricted', start: 'scoped', binding: 'unknown', disabled: false },
+  ] as const)('shows which Direct Team models can be picked on $name', async scenario => {
+    const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
+    const { active, accessClass, start, disabled } = scenario;
+    const own = 'own' in scenario;
+    const bindingKind = 'binding' in scenario ? scenario.binding : 'team';
+    const current: TeamCredentialProviderModelSelectionV1 = {
+      kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'resource-1',
+      expectedResourceRevision: 7, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: 'team-model',
+    };
+    const sameCredential = { ...current, modelId: 'same-credential' };
+    const differentCredential = { ...current, resourceId: 'resource-2', modelId: 'different-credential' };
+    const brokered = { ...differentCredential, deliveryMode: 'brokered' as const, modelId: 'brokered-model' };
+    await installTeamModelSelectionHome(current, 'personal_allowed', [sameCredential, differentCredential, brokered]);
+
+    const machine = own
+      ? createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId })
+      : createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'other-machine-custodian', role: 'use' });
+    // These are the Home's Machine-access facts for the signed-in requester. The storage mode of the Machine
+    // is independent of the requester's Account encryption, so use the same Machine content in all cases.
+    storageState.machines[machine.id] = createMachineFixture({
+      id: machine.id, activeAt: Date.now(), installationId: machine.installationId, isShared: !own,
+      ...(machine.access ? { access: { ...machine.access, effectiveAccessClass: accessClass, sessionStart: start } } : {}),
+    });
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    const { kind: _kind, ...binding } = current;
+    const ref = bindingKind === 'native'
+      ? { source: 'native' as const, agentTargetKey: current.agentTargetKey, modelId: 'default' }
+      : { source: 'team_resource' as const, ...binding };
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1, active, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      ownerAccountId: canonicalDraftScope.accountId,
+      metadata: {
+        ...metadata,
+        ...(bindingKind !== 'unknown' ? { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref } } : {}),
+      },
+    };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    const picker = await renderScreen(findAgentInput(screen).props.modelContentOverride);
+    const row = (model: TeamCredentialProviderModelSelectionV1) => picker.findByTestId(
+      'model-picker-overlay-option:' + sessionModelSelectionKey(model),
+    );
+    await waitForHomeGovernance(async () => {
+      await settleDirectSessionView();
+      await picker.update(findAgentInput(screen).props.modelContentOverride);
+      expect(row(brokered)).not.toBeNull();
+    });
+    const reason = 'session.startFailure.teamCredentialBinding.restricted_direct_new_session_required';
+    const sharedReason = `selection-list-section-disclosure:unavailable:${reason}`;
+    const unavailable = 'selection-list-section-disclosure:unavailable';
+    if (picker.findByTestId(sharedReason)) await picker.pressByTestIdAsync(sharedReason);
+    else if (picker.findByTestId(unavailable)) await picker.pressByTestIdAsync(unavailable);
+    const selectableModels = bindingKind === 'native' ? [brokered] : [current, sameCredential, brokered];
+    for (const selectable of selectableModels) {
+      expect(row(selectable)).not.toBeNull();
+      expect(row(selectable)?.props.disabled).not.toBe(true);
+    }
+    expect(row(differentCredential)).not.toBeNull();
+    expect(Boolean(row(differentCredential)?.props.disabled)).toBe(disabled);
+    if (disabled) {
+      expect(row(differentCredential)?.props.accessibilityLabel)
+        .toContain('session.startFailure.teamCredentialBinding.restricted_direct_new_session_required');
+    }
   });
 
   it.each(['activation race', 'borrowed Direct resource'] as const)(
