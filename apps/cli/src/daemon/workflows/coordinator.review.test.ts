@@ -305,7 +305,9 @@ describe('workflow review pipeline', () => {
       resolveWorkspace: async () => ({ ok: true, workspace }) });
     expect((await coordinator.run({ runId: 'refused-generation', definition: authored, inputs: {},
       executionTarget: { kind: 'detached_run' }, authorization })).state).toBe(scenario.state);
-    expect(actions).toEqual(['execution.run.send']);
+    expect(actions).toEqual(scenario.errorCode === 'execution_run_send_outcome_unknown'
+      ? ['execution.run.send', 'execution.run.get']
+      : ['execution.run.send']);
     const current = [...store.records.values()].find(row => row.attempt === 1)!;
     expect(current).toMatchObject({ lifecycle: scenario.lifecycle, reason: scenario.reason });
     expect(current.execution).toBeUndefined();

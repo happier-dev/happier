@@ -14,21 +14,24 @@ import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spa
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 describe('Run startup failure redaction', () => {
-    it('shows the managed server exit status on the Run read', () => {
+    it.each([
+        { stderr: undefined, message: 'Managed server exited with code 23' },
+        { stderr: 'Invalid configuration: PRIVATE_LAUNCH_OUTPUT', message: 'Invalid configuration: [redacted]' },
+    ])('shows the managed server startup failure on the Run read ($message)', ({ stderr, message }) => {
         const failure = new PluginError({
             code: 'plugin_managed_service_establishment_failed',
             message: 'Managed service establishment failed',
             failureCause: { phase: 'managed_service.health', errorClass: 'Error',
                 errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
             details: { establishmentFailure: { cause: 'process_exited', exitCode: 23,
-                lastStderrLine: 'PRIVATE_LAUNCH_OUTPUT' } },
+                ...(stderr ? { lastStderrLine: stderr } : {}) } },
         });
         const context = { runId: 'run-managed-startup', openingAgentId: 'opencode' };
         const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(
-            sanitizeExecutionRunError(failure, value => value, context), context));
+            sanitizeExecutionRunError(failure, value => value.replaceAll('PRIVATE_LAUNCH_OUTPUT', '[redacted]'), context), context));
         expect(projected).toMatchObject({
             code: 'plugin_managed_service_establishment_failed',
-            message: 'Managed server exited with code 23',
+            message,
             runtimeIssueV1: { failureCause: { providerErrorCode: 'plugin_managed_server_process_exited' } },
         });
         expect(JSON.stringify(projected)).not.toContain('PRIVATE_LAUNCH_OUTPUT');
