@@ -667,6 +667,61 @@ describe('mounted Design panel result', () => {
             .toBe('Details can’t open from this view.'));
     });
 
+    it('loads interrupted final variant history again without redrawing a saved variant', async () => {
+        const engines = ['codex', 'claude'].map(name => ({
+            agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } },
+        }));
+        const execute = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['executeAction']>(async id =>
+            id === WORKFLOW_RUN_GET_ACTION_ID_V1
+                ? { ...get({ finished: true, inputs: { engines } }), run: { ...run(true), state: 'cancelled' } }
+                : { discussions: [], nextCursor: null });
+        const saved = candidate(0, centered);
+        const history = WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1,
+            invocationDetails: [{
+                index: { id: 'variant-0', runId, sequence: '1', parentRecordId: null,
+                    memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: at, updatedAt: at },
+                parentRevision: 1,
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'variant-0',
+                    invocationPath: { blockId: 'variant', scope: [{ kind: 'iteration', blockId: 'variants', index: 0 }] },
+                    result: saved.results.variant },
+            }],
+        });
+        const readInvocations = vi.fn<NonNullable<Parameters<typeof mountDesignPanelWidget>[0]['readInvocations']>>()
+            .mockRejectedValueOnce(new Error('Cannot read final history'))
+            .mockResolvedValue(history);
+        const panel = await fixture(execute, launchInput, undefined, undefined, { readInvocations });
+        expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('Cannot read final history');
+        expect.soft(panel.button('Try Variant 1 again')).toBeUndefined();
+        expect.soft(panel.button('Try Variant 2 again')).toBeUndefined();
+        expect(panel.button('Load again')).toBeDefined();
+        await act(async () => panel.button('Load again').click());
+        expect(panel.tab(1).getAttribute('aria-label')).toContain('Centered headline');
+        await act(async () => panel.tab(2).click());
+        expect.soft(panel.button('Try Variant 2 again')).toBeDefined();
+        expect(panel.element.querySelector('[role=alert]')?.textContent ?? '').not.toContain('Cannot read final history');
+        expect(readInvocations).toHaveBeenCalledTimes(2);
+        expect(execute.mock.calls.filter(([id]) => id === WORKFLOW_RUN_GET_ACTION_ID_V1)).toHaveLength(1);
+        expect(execute.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toBe(false);
+    });
+
+    it('shows that Keep improving stopped when its final history needs another read', async () => {
+        const readInvocations = vi.fn<NonNullable<Parameters<typeof mountDesignPanelWidget>[0]['readInvocations']>>()
+            .mockRejectedValueOnce(new Error('Cannot read the finished rounds'))
+            .mockResolvedValue(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [] }));
+        const { revision, ...ref } = centered;
+        const panel = await fixture(async () => ({
+            ...get({ finished: true, inputs: { improve: { ref, revision, frameId: 'f1', rounds: 2 } } }),
+            run: { ...run(true), state: 'cancelled' },
+        }), launchInput, undefined, undefined, { readInvocations });
+        expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('Cannot read the finished rounds');
+        expect.soft(panel.element.textContent).toContain('You stopped Keep improving during round 1');
+        expect(panel.button('Load again')).toBeDefined();
+        await act(async () => panel.button('Load again').click());
+        expect(panel.element.textContent).toContain('You stopped Keep improving during round 1');
+        expect(panel.button('Load again')).toBeUndefined();
+        expect(readInvocations).toHaveBeenCalledTimes(2);
+    });
+
     it('says once why a stopped run drew nothing: on each variant, not again under the card', async () => {
         const engines = ['codex', 'claude'].map(name => ({
             agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } },

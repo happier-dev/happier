@@ -1206,20 +1206,43 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         }
         async function settle(observation: { run: WorkflowRunSummaryV1; result?: unknown }) {
             pendingRun = false;
+            const summary = DesignPanelSummarySchema.safeParse(observation.result);
             if (improvement) {
                 const { state, errorCode } = observation.run;
                 const ended = state === 'cancelled' ? 'cancelled' : state === 'succeeded' ? 'completed' : 'failed';
                 improveTerminal = { ended, ...(ended === 'failed' && errorCode ? { failure: { code: errorCode } } : {}) };
+            }
+            let historyFailure: { message: string; reload: () => void } | undefined;
+            if (input.readInvocations && (improvement || !summary.success)) {
+                const fallback = improvement
+                    ? say('plugins.design.ui.theRoundsCouldNotBe', 'The rounds could not be read.')
+                    : say('plugins.design.ui.theSavedDesignVariantsCould', 'The saved Design variants could not be read.');
                 try {
-                    if (input.readInvocations) {
-                        const details = await input.readInvocations(runId, options);
-                        lifetime.signal.throwIfAborted();
-                        ingestImprovement(details, improvement);
-                    }
-                    render();
+                    const result = await input.readInvocations(runId, options);
+                    lifetime.signal.throwIfAborted();
+                    if (improvement) ingestImprovement(result, improvement);
+                    else await receive(result, DESIGN_PANEL_WORKFLOW.definition.finalOutput?.producer.blockId);
                 } catch (error) {
-                    retainCard(errorMessage(error, say('plugins.design.ui.theRoundsCouldNotBe', 'The rounds could not be read.')));
+                    const message = errorMessage(error, fallback);
+                    const reload = () => {
+                        if (lifetime.signal.aborted || observationFailure?.reload !== reload) return;
+                        retainCard(message);
+                        void settle(observation);
+                    };
+                    historyFailure = { message, reload };
                 }
+                observationFailure = undefined;
+            }
+            if (!improvement && !summary.success && observation.run.errorCode === 'workflow_input_too_large'
+                && ![...outcomes.values()].some(outcome => outcome.status === 'completed')) {
+                restoreAcceptedParts();
+            }
+            if (historyFailure) {
+                retainCard(historyFailure.message, historyFailure.reload);
+                return;
+            }
+            if (improvement) {
+                render();
                 if (!lifetime.signal.aborted && improveRounds?.rounds.some(round => round.status === 'saved' && round.review)) {
                     readImprovementReview(improvement.ref, notes => {
                         improvePublished = notes;
@@ -1228,20 +1251,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 }
                 return;
             }
-            const summary = DesignPanelSummarySchema.safeParse(observation.result);
             if (!summary.success) {
-                if (input.readInvocations) {
-                    try {
-                        await receive(await input.readInvocations(runId, options), DESIGN_PANEL_WORKFLOW.definition.finalOutput?.producer.blockId);
-                    } catch (error) {
-                        retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignVariantsCould', 'The saved Design variants could not be read.')));
-                    }
-                }
                 const reason = observation.run.errorCode ?? (observation.run.state === 'cancelled'
                     ? say('plugins.design.ui.drawingStopped', 'Drawing stopped.') : say('plugins.design.ui.noDesignPanelResultIs', 'No Design panel result is available.'));
-                if (reason === 'workflow_input_too_large' && ![...outcomes.values()].some(outcome => outcome.status === 'completed')) {
-                    restoreAcceptedParts();
-                }
                 const unsettled = [...rows.keys()].filter(index => !outcomes.has(index));
                 await Promise.all(unsettled.map(index => observe({ index, status: 'failed', reason })));
                 // Each variant the run left undrawn already says why; the card repeats it only when none can.
