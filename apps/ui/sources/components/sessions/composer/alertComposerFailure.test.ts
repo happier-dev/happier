@@ -59,6 +59,28 @@ describe('the composer failure presenter', () => {
         expect(retry).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        ['agent_cli_missing', () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') })],
+        ['provider_not_enabled_on_machine', () => t('settingsProviders.errors.notEnabledOnMachineTitle')],
+        ['AGENT_RESUME_PROVIDER_STATE_MISSING', () => t('workflows.problem.conversationUnavailable')],
+    ] as const)('shows the typed startup reason on a refused Send (%s)', (errorCode, reason) => {
+        alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'session_input_target_unavailable',
+            failureCause: { phase: 'session.message.requester_resume', errorClass: 'Error', errorCode, httpStatus: null },
+        });
+        expect(openedAlert()).toMatchObject({
+            message: expect.stringContaining(reason()),
+            disclosed: { code: 'session_input_target_unavailable', causeCode: errorCode },
+        });
+    });
+
+    it('names the missing executable when replacement startup refuses Send directly', () => {
+        alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'agent_cli_missing' });
+        expect(openedAlert()).toMatchObject({
+            message: t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') }),
+            disclosed: { code: 'agent_cli_missing' },
+        });
+    });
+
     it('shows a Cloud provider refusal when the active turn could not be stopped', () => {
         const code = 'cursor_cloud_target_unavailable';
         const reason = 'The Cloud Agent could not be found.';

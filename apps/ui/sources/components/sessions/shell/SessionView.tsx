@@ -184,9 +184,7 @@ import { SessionStartFailureBanner } from "@/components/sessions/startFailure/Se
 import { VisibleSessionStartFailureContext } from "@/components/sessions/startFailure/sessionStartFailureNotice";
 import { SessionHandoffFailureNotice } from "@/components/sessions/handoff/SessionHandoffFailureNotice";
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
-import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
-import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { readMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
+import { dispatchProviderRecoveryAction, resolveSessionProviderRecoveryTarget } from '@/providers/connection/recovery';
 import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from "@/sync/domains/session/resolveSessionActionDefaultBackend";
 import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
@@ -2697,10 +2695,8 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   </ComposerAuxiliaryFrame>
               ) : null;
       const startFailureProviderRecovery = startFailureNotice?.providerRecovery;
-      const startFailureProviderTarget = startFailureProviderRecovery ? readMachineAdministrationTargetRouteParams({
-          machineId: ownerMetadata?.machineId,
-          serverIdentityId: resolvePortableServerIdentityForRoutingId(session.serverId) ?? undefined,
-      }) : null;
+      const startFailureProviderTarget = startFailureProviderRecovery
+          ? resolveSessionProviderRecoveryTarget(session, ownerMetadata?.machineId) : undefined;
       const startFailureRecovery = startFailureNotice?.code === 'plugin_disabled'
           ? resolveResumeFailurePresentation({ errorCode: startFailureNotice.code }, startFailureNotice.message,
               resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session })))

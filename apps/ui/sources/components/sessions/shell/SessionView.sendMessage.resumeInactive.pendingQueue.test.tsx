@@ -2972,7 +2972,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
-    it('continues from the transcript after Send cannot open the old Agent conversation', async () => {
+    it.each(['launch detail', 'requester resume cause', 'signed child exit'] as const)('continues from the transcript on the first Send with a %s', async refusal => {
         // Other scenarios leave an unsent continuation for this harness's shared Session.
         const { listNewSessionDraftProjections, purgeSessionDraftPresentation } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         for (const { draftId } of listNewSessionDraftProjections(scope())) {
@@ -2985,8 +2985,16 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         storage.setState({ settings: { ...storage.getState().settings, sessionReplayEnabled: true } });
         const draft = 'Keep the unsent draft';
         const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
-        homeSendResult = () => ({ ok: false, errorCode: 'SPAWN_FAILED', error: 'Agent could not open its conversation',
-            details: { errorDetail: { kind: 'launch_error', code, message: 'Agent could not open its conversation' } } });
+        homeSendResult = () => refusal === 'launch detail'
+            ? { ok: false, errorCode: 'SPAWN_FAILED', error: 'Agent could not open its conversation',
+                details: { errorDetail: { kind: 'launch_error', code, message: 'Agent could not open its conversation' } } }
+            : refusal === 'signed child exit'
+                ? { ok: false, errorCode: code, error: 'Agent process exited before registering',
+                    details: { errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK',
+                        message: 'Agent process exited before registering', childExit: { code: 1, signal: null },
+                        failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code } } } }
+                : { ...unavailableHomeSendRefusal, failureCause: { phase: 'session.message.requester_resume',
+                    errorClass: 'Error', errorCode: code, nativeErrorReason: null, httpStatus: null } };
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
             await changeText(screen, draft);

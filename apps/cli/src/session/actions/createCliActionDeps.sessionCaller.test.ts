@@ -891,12 +891,14 @@ describe('daemon Account Action Session caller context', () => {
   });
 
   it.each((['plain', 'e2ee'] as const).flatMap(mode =>
-    (['full', 'history_missing', 'home_refused', 'restricted', 'wrong_session', 'unverified', 'api_key', 'api_key_recorded_machine', 'agent'] as const).map(outcome => ({ mode, outcome }))))(
+    (['full', 'history_missing', 'late_history_missing', 'late_agent_missing', 'home_refused', 'restricted', 'wrong_session', 'unverified', 'api_key', 'api_key_recorded_machine', 'agent'] as const).map(outcome => ({ mode, outcome }))))(
     'spends only the exact signed replacement receiver for session.open ($mode, $outcome)', async ({ mode, outcome }) => {
       const sessionId = 'c111111111111111111111111';
       const machineId = 'replacement-machine';
       const installationId = 'replacement-installation';
       const missingHistory = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+      const historyRefusal = buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
+        failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: missingHistory } });
       const secret = new Uint8Array(32).fill(17);
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
       const credentials: StoredCredentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null };
@@ -944,15 +946,21 @@ describe('daemon Account Action Session caller context', () => {
         externalActionMachineRequestPrivateKey: installationKey,
         machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
           launched.push({ method, request });
-          return outcome === 'history_missing' ? buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
-            failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: missingHistory } })
+          if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
+            return outcome === 'late_agent_missing'
+              ? { status: 'error', errorCode: 'agent_cli_missing', errorMessage: 'The Agent is missing', agentId: 'claude' }
+              : { status: 'error', ...historyRefusal };
+          }
+          if (outcome === 'history_missing') return historyRefusal;
+          return outcome.startsWith('late_')
+            ? { type: 'success', spawnNonce: Reflect.get(request as object, 'spawnNonce') ?? 'accepted-nonce', sessionIdStatus: 'pending' }
             : { type: 'success', sessionId };
         } },
       });
       try {
         const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', role: 'manage',
           machineId, installationId, encryptionMode: mode } as const;
-        if (outcome === 'full' || outcome === 'history_missing' || outcome === 'home_refused') {
+        if (outcome === 'full' || outcome === 'history_missing' || outcome.startsWith('late_') || outcome === 'home_refused') {
           const dispatched = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
             surface: 'ui', principal: { accountId: 'owner', authentication, authority: 'present_user' },
             currentServerId: serverId, currentAccountId: 'owner', currentMachineId: machineId,
@@ -975,9 +983,11 @@ describe('daemon Account Action Session caller context', () => {
             return;
           }
           expect(result, JSON.stringify(result)).toMatchObject(outcome === 'full'
-            ? { ok: true, result: { status: 'opened', sessionId } } : { ok: false, errorCode: missingHistory });
-          expect(launched).toMatchObject([{ method: 'spawn-happy-session',
-            request: { type: 'resume-session', sessionId } }]);
+            ? { ok: true, result: { status: 'opened', sessionId } }
+            : { ok: false, errorCode: outcome === 'late_agent_missing' ? 'agent_cli_missing' : missingHistory });
+          expect(launched).toMatchObject([{ method: 'spawn-happy-session', request: { type: 'resume-session', sessionId } },
+            ...(outcome.startsWith('late_') ? [{ method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE,
+              request: { spawnNonce: expect.stringMatching(/^.+$/) } }] : [])]);
           return;
         }
         const result = await deps.sessionOpen!({ ...request, actionRequestId: binding.requestId },

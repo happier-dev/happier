@@ -48,7 +48,7 @@ import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/mac
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
-import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, presentSessionStartupFailureRecovery, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
@@ -500,6 +500,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (custodyCopy) return custodyCopy;
     const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(code, cause, options?.machine);
     if (machineUnsupported) return machineUnsupported;
+    if (cause?.phase === 'session.message.requester_resume') {
+        const startupRefusal = presentSessionStartupFailureCause(cause.errorCode);
+        if (startupRefusal) return startupRefusal;
+    }
     if (cause && !('kind' in cause) && cause.errorCode !== null && cause.errorCode !== code) {
         const causeMessage = readFailureFallbackMessage({ code: cause.errorCode, failureCause: cause }, options);
         if (causeMessage) return causeMessage;

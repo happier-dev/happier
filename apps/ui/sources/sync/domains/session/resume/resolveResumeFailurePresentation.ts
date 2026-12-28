@@ -46,11 +46,13 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     }
     const detail = normalizeSpawnSessionErrorDetail(result.errorDetail ?? (result.details && typeof result.details === 'object'
         ? Reflect.get(result.details, 'errorDetail') : undefined));
-    const cause = readSpawnSessionRefusalCode(detail);
+    const requesterResumeCause = result.failureCause?.phase === 'session.message.requester_resume'
+        ? result.failureCause.errorCode : null;
+    const cause = readSpawnSessionRefusalCode(detail) ?? requesterResumeCause ?? undefined;
     // The Agent can no longer reopen this conversation: Resume cannot recover it, Continue from its transcript can.
-    if (isSessionNativeConversationUnreachable(detail ?? cause)) return { kind: 'alert', message: t('session.resumeConversationUnavailable'),
+    if (isSessionNativeConversationUnreachable(detail ?? cause ?? errorCode)) return { kind: 'alert', message: t('session.resumeConversationUnavailable'),
         errorCode: errorCode || cause,
-        reasonCode: detail?.kind === 'connected_service_resume_unreachable' ? detail.reason : cause,
+        reasonCode: detail?.kind === 'connected_service_resume_unreachable' ? detail.reason : cause ?? errorCode,
         recovery: 'continue_from_transcript' };
     const startupRecovery = presentSessionStartupFailureRecovery([cause, errorCode]);
     if (startupRecovery) return { kind: 'alert', message: startupRecovery.message,

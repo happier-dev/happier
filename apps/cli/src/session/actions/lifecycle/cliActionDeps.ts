@@ -168,7 +168,7 @@ export function createCliSessionLifecycleActionDeps(
         effectActionId: 'session.open',
         ...(context ? { context } : {}),
         ...(resumeRequest ? { resumeRequest } : {}),
-        ...(admittedReplacement ? { admittedReplacement } : {}),
+        ...(admittedReplacement ? { admittedReplacement, waitForReady: true } : {}),
         ...(approvedNewDirectoryCreation === true || resumeRequest?.approvedNewDirectoryCreation === true
           ? { approvedNewDirectoryCreation: true } : {}),
         ...(signal ? { signal } : {}),

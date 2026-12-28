@@ -3,7 +3,7 @@ import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spen
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
-import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
     CLOUD_MESSAGE_REFUSED,
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
@@ -597,7 +597,7 @@ export type SessionActivationFailurePresentation = Readonly<{
  */
 export function isSessionNativeConversationUnreachable(cause: string | SpawnSessionErrorDetail | null | undefined): boolean {
     const code = typeof cause === 'string' ? cause
-        : cause?.kind === 'launch_error' ? cause.code
+        : cause?.kind === 'launch_error' ? readSpawnSessionRefusalCode(cause)
         : cause?.kind === 'connected_service_resume_unreachable' ? cause.reason
         : cause?.kind === 'connected_service_ux_diagnostic' ? cause.uxDiagnostic.code : undefined;
     return code === 'codex_continuation_unreachable' || code === 'AGENT_RESUME_PROVIDER_STATE_MISSING';

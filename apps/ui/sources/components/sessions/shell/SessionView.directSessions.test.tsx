@@ -7724,17 +7724,22 @@ describe('SessionView (direct sessions)', () => {
       .not.toBe('settingsProviders.errors.actions.reviewAndRestart');
   });
 
-  it.each(['stopped Session', 'queued message'] as const)('leads a %s whose Provider is off to where it is turned on', async kind => {
+  it.each(['stopped Session', 'queued message', 'rebuilt Session'] as const)('leads a %s whose Provider is off to where it is turned on', async kind => {
+    const rebuilt = kind === 'rebuilt Session';
+    if (rebuilt) await seatPresentUserHome();
     const connectionId = installBlockedProviderBindingFixture('failed');
     const queued = kind === 'queued message';
     storageState.sessions.s1 = { ...storageState.sessions.s1, active: false, lastRuntimeIssue: null, ...(queued ? {
       pendingActivationAuthorization: { status: 'failed', requestId: 'blocked-input', requestedAt: 2, failureCode: 'runtime_start_failed' },
       pendingActivationFailureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'provider_machine_grant_stale' },
     } : { pendingCount: 0, pendingBlockedCount: 0 }) };
+    if (rebuilt) storageState.sessions.s1 = { ...storageState.sessions.s1, serverId: canonicalDraftScope.serverId,
+      replacementContinuation: { status: 'resume', predecessorMachineId: 'machine-1', machineId: 'replacement-machine',
+        installationId: 'replacement-installation' } };
     storageState.sessionPending.s1 = { messages: [], discarded: [] };
     providerBindingStatusReply = queued ? { status: 'current' }
       : { status: 'grant_stale', error: createProviderErrorV1('provider_machine_grant_stale', { connectionId, machineId: 'machine-1' }) };
-    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1', pendingRowsBySessionId: { s1: queued ? [{
+    const screen = await renderSessionViewAndSettle({ routeServerId: rebuilt ? canonicalDraftScope.serverId : 'server-route-1', pendingRowsBySessionId: { s1: queued ? [{
       localId: 'blocked-input', messageRole: 'user',
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Blocked input' } } },
       status: 'queued', deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' }, position: 0, createdAt: 1, updatedAt: 2,
@@ -7747,6 +7752,7 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await findAgentInput(screen).props.connectionStatus.action.onPress(); });
     await waitForHomeGovernance(() => expect(vi.mocked(router.push).mock.calls.map(([href]) => String(href)))
       .toEqual([expect.stringContaining(`/settings/providers/${connectionId}`)]));
+    if (rebuilt) expect(String(vi.mocked(router.push).mock.lastCall?.[0])).toContain('machineId=replacement-machine');
   });
 
   it('counts only the messages still waiting in the queue, not the one being delivered', async () => {

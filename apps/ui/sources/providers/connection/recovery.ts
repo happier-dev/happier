@@ -2,9 +2,21 @@ import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protoc
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
-import { providerConnectionDetailRoute, providerConnectionModelsRoute } from '@/components/settings/providers/collection/providerCollectionModel';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { providerConnectionDetailRoute, providerConnectionModelsRoute, providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 
 type RecoveryRouter = Readonly<Pick<ReturnType<typeof useRouter>, 'push'>>;
+
+export function resolveSessionProviderRecoveryTarget(
+    session: Pick<Session, 'serverId' | 'replacementContinuation'>,
+    metadataMachineId?: string | null,
+): MachineAdministrationTargetV1 | undefined {
+    const continuation = session.replacementContinuation;
+    return providerConnectionRouteTargetForAddress({
+        serverId: session.serverId ?? null,
+        machineId: continuation?.status === 'resume' ? continuation.machineId : metadataMachineId ?? null,
+    }).machine;
+}
 
 /** A Session can review its binding without inventing a Provider error code. */
 export type ProviderConnectionReviewRecovery = Readonly<{

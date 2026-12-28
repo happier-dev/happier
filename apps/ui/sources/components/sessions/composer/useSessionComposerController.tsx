@@ -96,7 +96,7 @@ import { resolveResumeFailurePresentation, resumeFailureNeedsOwner } from "@/syn
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { presentSessionCredentialReconnectFailure } from "@/sync/ops/actions/sessionSpawnFailurePresentation";
 import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
-import { dispatchProviderRecoveryAction } from "@/providers/connection/recovery";
+import { dispatchProviderRecoveryAction, resolveSessionProviderRecoveryTarget } from "@/providers/connection/recovery";
 import { readMachineAdministrationTargetRouteParams } from "@/sync/domains/machines/administration/targetSelection";
 import { resolvePortableServerIdentityForRoutingId } from "@/sync/domains/server/resolvePortableServerIdentityForRoutingId";
 import { alertActionFailure, showActionFailureDetails } from "@/utils/errors/alertActionFailure";
@@ -6499,9 +6499,9 @@ export function useSessionComposerController({
         const openSessionProviderConnection = React.useCallback(async () => {
             if (!providerLaunchBinding) return;
             await dispatchProviderRecoveryAction({ router, recovery: { action: 'review_connection', connectionId: providerLaunchBinding.connectionId,
-                machine: readMachineAdministrationTargetRouteParams({ machineId: ownerMetadata?.machineId,
-                    serverIdentityId: resolvePortableServerIdentityForRoutingId(session.serverId) ?? undefined }) ?? undefined } });
-        }, [ownerMetadata?.machineId, providerLaunchBinding, router, session.serverId]);
+                machine: resolveSessionProviderRecoveryTarget({ serverId: session.serverId,
+                    replacementContinuation: session.replacementContinuation }, ownerMetadata?.machineId) } });
+        }, [ownerMetadata?.machineId, providerLaunchBinding, router, session.replacementContinuation, session.serverId]);
         const keyCapRecovery = visibleUsageLimitRecoveryPresentation?.banner.mode === null
             && !visibleUsageLimitRecoveryPresentation.waiting
             && sessionRuntimeStatusSource.lastRuntimeIssue?.usageLimit?.recoveryDecision === 'manual_intervention'
@@ -8010,7 +8010,7 @@ export function useSessionComposerController({
                     });
                     const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult, message: SentMessageAddress) => {
                         if (!redirectTargets) {
-                            if (!isEmbedWindowContext() && !isReadOnly && (result.errorDetail || result.details)) {
+                            if (!isEmbedWindowContext() && !isReadOnly) {
                                 const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
                                 if (presentation.kind === 'alert' && presentation.recovery === 'continue_from_transcript') {
                                     presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, result);

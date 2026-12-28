@@ -2,10 +2,12 @@ import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/
 import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
+import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
 import { SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE } from '@/sync/domains/session/input/types';
 import { describeActionExecutionPrerequisite, isHomeUnreachableFailureCode, isMachineStartRequiredFailureCause, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -25,6 +27,9 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 function presentComposerFailure(error: unknown, message: string, fallback: string): ReturnType<typeof presentApprovalFailure> {
     if (typeof error === 'object' && error !== null) {
         const code = 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null;
+        if (code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
+            return { reason: presentSessionStartupFailureCause(code) ?? message, code };
+        }
         if (code === SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE) {
             return { reason: t('session.pendingMessages.queueSupportUnknown'), code };
         }
