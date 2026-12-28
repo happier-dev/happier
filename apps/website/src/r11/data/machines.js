@@ -1,29 +1,35 @@
-// Round 11 · Machines & Sandboxes. Copy: the locked Neon Copy Sheet r11/copy/machines.md, verbatim.
-// Zero Gemini CLI (always Antigravity), zero Without/With strips, zero span:6 2-col screenshot grids,
-// zero fake monospace placeholder boxes, zero leeroy PII.
+// Machines and sandboxes: every computer an agent can work on. A live scene opens each chapter (../scenes/machines); the real
+// screenshots, demos and facts follow it. Creating, securing and updating servers belongs to ./servers.js.
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
-import { shot } from '../editorialRenderer';
-import { computeTopologyHTML, mountComputeTopology, bindComputeTopologyLinks } from '../engines/compute-topology.js';
-import { pickerOrbitHTML, pickerFigure, providerOrbitHTML } from '../engines/machine-picker.js';
+import { computeTopologyHTML, mountComputeTopology } from '../engines/compute-topology.js';
+import { pickerFigure, providerOrbitHTML } from '../engines/machine-picker.js';
 import { PROVIDERS, PROVIDER_COUNT, providerNames, listNames } from '../engines/machine-providers.js';
-import { RUNNER_HTML } from '../shared/happierRunner.js';
-import { head, you, say, tools, composer, mark, icon, spin, seg, state, row as auiRow, group as auiGroup, toggle as auiToggle, choices as auiChoices, notice as auiNotice, event as auiEvent, digest as auiDigest } from '../engines/aui.js';
-import { reserveHTML } from '../engines/reserve.js';
+import { head, you, say, tools, composer, mark, icon, spin, seg, state, row as auiRow, group as auiGroup, choices as auiChoices, event as auiEvent, digest as auiDigest } from '../engines/aui.js';
+import * as board from '../scenes/machines/board.js';
+import * as bubble from '../scenes/machines/bubble.js';
+import * as floor from '../scenes/machines/floor.js';
+import * as grade from '../scenes/machines/grade.js';
+import * as guard from '../scenes/machines/guard.js';
+import * as guests from '../scenes/machines/guests.js';
+import * as pool from '../scenes/machines/pool.js';
+import * as rooms from '../scenes/machines/rooms.js';
+import * as sand from '../scenes/machines/sand.js';
+import * as tape from '../scenes/machines/tape.js';
+import * as visit from '../scenes/machines/visit.js';
 
 // Verified 2x lab assets already in r11/assets/lab/
 const ISOLATION_PAGE = { lab: 'machines/isolation-page', size: [2880, 1892] };
-// The real picker menu alone (source px, 2x frame): search field down to Connect a machine.
 // The Project files popover with the composer it belongs to: the text field, chip row, send button and the outcome line
 // above the open menu (source px, 2x frame). Phones keep the composer's left edge and text so the menu stays readable.
-const FILESPLACE_OPEN = { lab: 'machines/filesplace-open', size: [2880, 1520], crop: [776, 548, 1424, 930], mcrop: [776, 548, 1000, 930] };
+const FILESPLACE_OPEN = { lab: 'machines/filesplace-open', size: [2880, 1520], crop: [748, 524, 1480, 990], mcrop: [748, 524, 1020, 990] };
 const FILEBACK_REVIEW = { lab: 'machines/fileback-review', size: [2880, 1920] };
 // Focused crops (source px, 2x frames). `mcrop` is the tighter crop phones use, so the text stays readable at 390px.
 const ISOLATION_FOCUS = { ...ISOLATION_PAGE, crop: [727, 274, 1707, 900], mcrop: [740, 560, 840, 500] };
-const FILEBACK_SHEET = { ...FILEBACK_REVIEW, crop: [628, 176, 1720, 1632], mcrop: [640, 176, 820, 930] };
+const FILEBACK_SHEET = { ...FILEBACK_REVIEW, crop: [628, 334, 1720, 1474], mcrop: [640, 176, 820, 930] };
 const BROWSE_DIALOG = { lab: 'remote-workspaces/browse-tree', size: [2880, 1880], crop: [800, 160, 1280, 1155], mcrop: [800, 160, 820, 900] };
 // Real 0.3 capture (1x, laid out in 2880 space): the Machines page with its table and the Machine health card.
-const MACHINES_HEALTH = { real: 'machines-settings.hero', crop: [612, 342, 1656, 1240], mcrop: [640, 990, 830, 560] };
+const MACHINES_HEALTH = { real: 'machines-settings.hero', crop: [612, 318, 1656, 1244], mcrop: [640, 990, 830, 560] };
 
 // Round 11's own WebP exports in /r11/media/machines/ are 1x (1440 px wide app windows), so `density: 1` lets them render
 // at their real pixel size instead of half of it. Each crop is the part its tab talks about.
@@ -36,11 +42,9 @@ const TEAMS_MEMBER = { r11: 'machines/teams-member', size: [1440, 1037], density
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const dotMark = (id, size) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
 
-/* ── 1. Brand wall (#providers): every bundled machine provider as a dotted mark with its name, from the shared list.
-   The two ready in 0.3 carry a quiet tag; the rest are preview plugins (said once in the label). ──────────────────── */
+/* ── Brand wall (#providers): every bundled machine provider as a dotted mark with its name, from the shared list. ── */
 const PROVIDERS_LABEL = `${PROVIDER_COUNT} local runtimes, cloud sandboxes and server provisioners`;
 const providersHTML = () => `<div class="ed-eco ed-eco--wall" data-quiet>
-  <p class="ed-eco__label">${PROVIDERS_LABEL}</p>
   <ul class="ed-eco__wall ms-brands">${PROVIDERS.map((p) => `<li class="ed-eco__fig">${dotMark(p.mark, 48)}<span>${esc(p.name)}</span></li>`).join('')}</ul>
 </div>`;
 
@@ -53,18 +57,27 @@ const SVG = {
   key: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2.5 2.5"/></svg>',
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>',
   send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
-  people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M15.5 14.2A4.5 4.5 0 0 1 21 18.5"/></svg>',
-  lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
   layers: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4M4 16l8 4 8-4"/></svg>',
   folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
   search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>',
   again: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.6h4.6"/></svg>',
 };
 const ico = (n) => SVG[n] || SVG.server;
-
-/* ── Hero: the real machine picker, cropped to the menu alone, over the plate with the providers around it.
-   Shared with other pages through engines/machine-picker.js. ──── */
-const heroStageHTML = () => pickerOrbitHTML({ label: 'Machine providers in the picker' });
+/** The map's panel keeps the height of its longest computer: the site's base styles hide the others completely. */
+function keepTallest(box) {
+  const measure = () => {
+    const panels = [...box.children], shown = panels.map((p) => p.hidden);
+    box.style.minHeight = '';
+    const tallest = Math.max(...panels.map((p) => { panels.forEach((x) => { x.hidden = x !== p; }); return box.offsetHeight; }));
+    panels.forEach((p, i) => { p.hidden = shown[i]; });
+    box.style.minHeight = `${tallest}px`;
+  };
+  let width = innerWidth;
+  document.fonts.ready.then(measure);
+  addEventListener('resize', () => { if (innerWidth !== width) { width = innerWidth; measure(); } });
+}
+/** Two to four facts under a scene or a demo. */
+const factsHTML = (facts) => `<ul class="ms-facts">${facts.map(([t, d]) => `<li><b>${t}</b><span>${d}</span></li>`).join('')}</ul>`;
 
 /* ── #picker: the same menu, live. Pick a row and the line under the composer says where the session will run. ── */
 const PICK_ROWS = [
@@ -149,7 +162,7 @@ function mountPicker(sec) {
   pick(PICK_DEFAULT);
 }
 
-/* ── #places: the five places a session can run; each tab shows that mode as a small live scene ────────────────── */
+/* ── #places: the five places a session can run, drawn as rooms by ../scenes/machines/rooms.js. ── */
 const PLACES = [
   {
     id: 'direct', icon: 'laptop', title: 'Your machines', short: 'Laptop, desktop or your own server',
@@ -192,54 +205,6 @@ const PLACES = [
     where: 'Runs on Sam’s PC until the session stops', href: '/use-cases/it-support', more: 'See IT support',
   },
 ];
-
-const placeSceneHTML = (p) => `<div class="ms-pl__scene">
-  <div class="ms-pl__host ms-glass">
-    <div class="ms-pl__hhead"><span class="ms-pl__hico">${p.host.mark ? dotMark(p.host.mark, 22) : `<span class="ms-svg">${ico(p.host.icon)}</span>`}</span><span><b>${esc(p.host.name)}</b><small>${esc(p.host.sub)}</small></span><i class="ms-dot" aria-hidden="true"></i></div>
-    <div class="ms-pl__inner${p.box ? ' is-boxed' : ''}">${p.box ? `<p class="ms-pl__box"><span class="ms-svg">${ico(p.id === 'cloud' ? 'cloud' : 'sandbox')}</span>${esc(p.box)}</p>` : ''}
-      ${p.sessions.map(([who, what, st]) => `<div class="ms-pl__sess" data-st="${/Running/.test(st) ? 'run' : 'wait'}"><span class="ms-pl__who">${esc(who)}</span><b>${esc(what)}</b><em>${esc(st)}</em></div>`).join('')}
-    </div>
-  </div>
-  <p class="ms-pl__where"><i class="ms-dot" aria-hidden="true"></i>${esc(p.where)}</p>
-</div>`;
-
-const placesHTML = () => `<div class="ms-pl" data-places>
-  <div class="ms-pl__rail" role="tablist" aria-label="Five places a session can run">${PLACES.map((p, i) => `
-    <button type="button" class="ms-pl__tab" role="tab" id="pl-t-${p.id}" aria-controls="pl-p-${p.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-pl-tab="${i}">
-      <span class="ms-svg">${ico(p.icon)}</span><b>${esc(p.title)}</b><small>${esc(p.short)}</small>
-    </button>`).join('')}
-  </div>
-  <div class="ms-pl__stage ms-sheet">${PLACES.map((p, i) => `
-    <div class="ms-pl__panel" role="tabpanel" id="pl-p-${p.id}" aria-labelledby="pl-t-${p.id}"${i === 0 ? ' data-on' : ' inert'} data-pl-panel="${i}">
-      <div class="ms-pl__copy">
-        <h3>${esc(p.title)}</h3><p>${esc(p.text)}</p>
-        <ul>${p.facts.map((f) => `<li><span class="ms-svg">${SVG.check}</span>${esc(f)}</li>`).join('')}</ul>
-        <a class="ms-pl__more" href="${esc(p.href)}"${p.pick ? ` data-ctp-pick="${p.pick}"` : ''}>${esc(p.more || 'See how it works')} <i aria-hidden="true">${p.href.startsWith('#') ? '↓' : '→'}</i></a>
-      </div>
-      ${placeSceneHTML(p)}
-    </div>`).join('')}
-  </div>
-</div>`;
-
-function mountPlaces(sec) {
-  paintMarks(sec, theme());
-  bindComputeTopologyLinks(sec);
-  const tabs = [...sec.querySelectorAll('[data-pl-tab]')];
-  const panels = [...sec.querySelectorAll('[data-pl-panel]')];
-  const go = (i, focus = false) => {
-    const cur = (i + tabs.length) % tabs.length;
-    tabs.forEach((t, k) => { t.setAttribute('aria-selected', String(k === cur)); t.tabIndex = k === cur ? 0 : -1; });
-    panels.forEach((p, k) => { p.toggleAttribute('data-on', k === cur); p.inert = k !== cur; });
-    if (focus) tabs[cur].focus({ preventScroll: true });
-  };
-  tabs.forEach((t, i) => {
-    t.addEventListener('click', () => go(i));
-    t.addEventListener('keydown', (e) => {
-      const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
-      if (to !== undefined) { e.preventDefault(); go(to, true); }
-    });
-  });
-}
 
 /* ── #lazy-start: the real first-send moment in a cloud sandbox, drawn on the shared .aui session surfaces.
    Before Send, the new-session composer names the sandbox and the line under it says nothing exists yet. Send puts one
@@ -323,6 +288,7 @@ function mountLazyStart(sec) {
   const line = root.querySelector('[data-lz-line]');
   const clock = root.querySelector('[data-lz-clock]');
   const read = root.querySelector('[data-lazy-read]');
+  const head = root.querySelector('.ms-lz__ph b');
   const live = root.querySelector('[data-lazy-live]');
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let mode = 0;
@@ -350,6 +316,7 @@ function mountLazyStart(sec) {
   const ready = () => {
     clearInterval(tick);
     root.dataset.phase = 'ready';
+    head.textContent = `${LZ_MACHINE} is ready`;
     setLine('ready');
     announce(`${LZ_MACHINE} is ready. The session started and Claude is working. Archive or delete the session to remove the sandbox when it is unused and end billing for it.`);
   };
@@ -358,6 +325,7 @@ function mountLazyStart(sec) {
     clear();
     const m = LAZY_MODES[mode];
     root.dataset.mode = m.id;
+    head.textContent = `Creating ${LZ_MACHINE}`;
     read.textContent = m.cap;
     chip.textContent = 'Vercel Sandbox';
     clock.textContent = '0:00';
@@ -412,225 +380,7 @@ function mountLazyStart(sec) {
   } else run();
 }
 
-/* ── #handoff: the live session is the hero, drawn as a real session (.aui header with the agent's mark, "Claude Code",
-   the machine it runs on, the transcript, the composer). The two machines are compact labelled nodes on one track
-   above it; during the move the session's own token travels the track and the header's machine changes from the
-   laptop to the box. States follow the app's handoff (Preparing → Moving → Ready). ────────────────────────────── */
-const HO_HOSTS = {
-  mac: { name: 'MacBook Pro', sub: 'Your laptop', icon: 'laptop', path: '~/code/storefront' },
-  vps: { name: 'Hetzner CX42', sub: 'Always-on server', icon: 'server', path: '/srv/code/storefront' },
-};
-const HO_BRANCH = 'fix/login-redirect';
-const HO_MSGS = 142;
-const HO_TITLE = 'Fix the login redirect loop';
-
-// Every line a machine's folder shows during the handoff (paint() below), reserved so the node keeps one height
-// (engines/reserve.js); the server HTML starts in paint()'s idle state, so nothing grows when the script arrives.
-const HO_DISK_FIRST = { mac: '3 uncommitted changes', vps: 'Empty folder' };
-const HO_PILL_FIRST = { mac: ['Running', 'live'], vps: ['Ready', ''] };
-const HO_DISK_ALL = () => ['3 uncommitted changes', 'Left as it was', 'Empty folder', 'Checking the folder', 'Copying 3 changed files', 'Left exactly as it is', `${HO_BRANCH} · checked out`].map(esc);
-const hoNodeHTML = (id) => {
-  const h = HO_HOSTS[id];
-  return `<div class="ms-ho__node" data-host="${id}">
-    <span class="ms-ho__ni ms-svg" aria-hidden="true">${ico(h.icon)}</span>
-    <span class="ms-ho__nt"><b>${esc(h.name)}</b><small>${esc(h.sub)}</small></span>
-    <i class="ms-ho__pill" data-ho-pill="${id}" data-tone="${HO_PILL_FIRST[id][1]}">${HO_PILL_FIRST[id][0]}</i>
-    <span class="ms-ho__disk"><code>${esc(h.path)}</code><span class="ed-reserve"><span data-ho-disk="${id}">${HO_DISK_FIRST[id]}</span>${reserveHTML(HO_DISK_ALL())}</span></span>
-  </div>`;
-};
-
-const handoffHTML = () => `<div class="ms-ho" data-ho data-at="mac" data-files="copy" data-phase="idle">
-  <div class="ms-ho__bar">
-    <fieldset class="ms-ho__files">
-      <legend>Your files</legend>
-      <div class="ms-ho__seg">
-      <label><input type="radio" name="ho-files" value="copy" checked><span><b>Copy my files over</b><small>Uncommitted changes included</small></span></label>
-      <label><input type="radio" name="ho-files" value="leave"><span><b>Leave my files</b><small>The branch is already checked out there</small></span></label>
-      </div>
-    </fieldset>
-    <div class="ms-ho__acts">
-      <button type="button" class="ms-ho__go" data-ho-go>Hand off to ${esc(HO_HOSTS.vps.name)}</button>
-      <button type="button" class="ed-bars__replay" data-ho-replay>${SVG.again}<span>Replay</span></button>
-    </div>
-  </div>
-  <div class="ms-ho__stage" aria-hidden="true">
-    <div class="ms-ho__hosts">
-      ${hoNodeHTML('mac')}
-      <div class="ms-ho__track"><span class="ms-ho__rail"></span><span class="ms-ho__tok">${mark('claude', 13)}<span>Live session</span></span></div>
-      ${hoNodeHTML('vps')}
-    </div>
-    <div class="aui ms-ho__win">
-      ${head({ mark: 'm:claude', title: HO_TITLE, sub: 'Claude Code · storefront', extra: `<span class="ms-ho__mchip"><span class="ms-svg" data-ho-micon>${ico('laptop')}</span><span data-ho-on>MacBook Pro</span></span>` })}
-      <div class="aui-feed"><div class="aui-feed__in">
-        ${you('After signing in with GitHub I land back on <code>/login</code>.')}
-        ${say('Found it: the callback drops the return path. Patching <code>redirect.ts</code>, then I’ll run the end-to-end suite.')}
-        ${tools([{ g: 'pencil', name: 'Edit', detail: 'src/auth/redirect.ts', attrs: 'data-state="done"', tail: state({ done: 'Done' }) }, { g: 'terminal', name: 'Run', detail: 'pnpm e2e --project=chromium', attrs: 'data-state="run"', tail: state({ done: 'Done' }) }], { status: spin })}
-        <p class="ms-ho__event tnum"><span data-ho-event>Moved to Hetzner CX42 · all ${HO_MSGS} messages kept</span></p>
-      </div></div>
-      ${composer({ placeholder: 'Reply to Claude…', chips: [{ g: 'm:claude', label: 'Opus 5.5' }, { g: 'shield', label: 'Default' }], send: 'stop' })}
-    </div>
-    <ol class="ms-ho__steps">
-      <li data-ho-step="prep">Preparing the cloud box</li><li data-ho-step="move">Moving the live session</li><li data-ho-step="ready">Running there · lid can close</li>
-    </ol>
-  </div>
-  <p class="ms-ho__read" role="status" aria-live="polite" data-ho-read></p>
-  <ul class="ms-ho__facts">
-    <li><b>Nothing restarts</b><span>Same session and every message. Links, approvals and history still point at it.</span></li>
-    <li><b>Your laptop can sleep</b><span>Once it runs on the server, close the lid. Check in from your phone.</span></li>
-    <li><b>Hand it back later</b><span>Bring it home to your laptop the same way. Works with Claude, OpenCode, and supported Codex sessions.</span></li>
-  </ul>
-  <p class="ms-ho__note">Files go straight from one computer to the other when they can reach each other, and through the encrypted relay when they can’t. Want them to keep matching afterwards? Choose Keep updated in the handoff sheet.</p>
-</div>`;
-
-function mountHandoff(sec) {
-  paintMarks(sec, theme());
-  const root = sec.querySelector('[data-ho]');
-  if (!root) return;
-  const go = root.querySelector('[data-ho-go]');
-  const replay = root.querySelector('[data-ho-replay]');
-  const read = root.querySelector('[data-ho-read]');
-  const on = root.querySelector('[data-ho-on]');
-  const micon = root.querySelector('[data-ho-micon]');
-  const event = root.querySelector('[data-ho-event]');
-  const pills = { mac: root.querySelector('[data-ho-pill="mac"]'), vps: root.querySelector('[data-ho-pill="vps"]') };
-  const disks = { mac: root.querySelector('[data-ho-disk="mac"]'), vps: root.querySelector('[data-ho-disk="vps"]') };
-  const steps = [...root.querySelectorAll('[data-ho-step]')];
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const T = reduce ? { prep: 60, move: 60 } : { prep: 1000, move: 1500 };
-  const other = (h) => (h === 'mac' ? 'vps' : 'mac');
-  const name = (h) => HO_HOSTS[h].name;
-  const ORDER = ['prep', 'move', 'ready'];
-  let from = 'mac';
-  let phase = 'idle';
-  let files = 'copy';
-  let timers = [];
-
-  const paint = () => {
-    const to = other(from);
-    const at = phase === 'ready' ? to : from;
-    root.dataset.phase = phase;
-    root.dataset.files = files;
-    root.dataset.at = phase === 'move' ? 'moving' : at;
-    root.style.setProperty('--ho-p', phase === 'move' || phase === 'ready' ? (to === 'vps' ? 1 : 0) : (from === 'vps' ? 1 : 0));
-
-    // What each machine says about itself, per phase: the one it leaves goes from Running to "Lid can close" (or idle).
-    const left = from === 'mac' ? ['Lid can close', 'rest'] : ['Idle', 'rest'];
-    const p = {
-      idle: [['Running', 'live'], ['Ready', '']],
-      prep: [['Running', 'live'], ['Preparing', 'busy']],
-      move: [['Handing off', 'busy'], ['Receiving', 'busy']],
-      ready: [left, ['Running', 'live']],
-    }[phase];
-    pills[from].textContent = p[0][0];
-    pills[from].dataset.tone = p[0][1];
-    pills[to].textContent = p[1][0];
-    pills[to].dataset.tone = p[1][1];
-
-    // The session header names the machine it runs on, as the app does; it changes when the move lands.
-    on.textContent = phase === 'move' ? `Moving to ${name(to)}` : name(at);
-    micon.innerHTML = ico(phase === 'move' ? 'layers' : HO_HOSTS[at].icon);
-    event.textContent = `Moved to ${name(to)} · all ${HO_MSGS} messages kept`;
-
-    if (files === 'copy') {
-      disks[from].textContent = phase === 'ready' ? 'Left as it was' : '3 uncommitted changes';
-      disks[to].textContent = { idle: 'Empty folder', prep: 'Checking the folder', move: 'Copying 3 changed files', ready: '3 uncommitted changes' }[phase];
-    } else {
-      disks[from].textContent = 'Left exactly as it is';
-      disks[to].textContent = `${HO_BRANCH} · checked out`;
-    }
-
-    const idx = ORDER.indexOf(phase);
-    steps.forEach((s, k) => { s.dataset.state = idx < 0 ? '' : k < idx || phase === 'ready' ? 'done' : k === idx ? 'on' : ''; });
-
-    const kept = `Same session ID, all ${HO_MSGS} messages`;
-    read.textContent = {
-      idle: `Claude Code is working on your ${name(from)}. Hand it off, then close the lid.`,
-      prep: `Getting ${name(to)} ready…`,
-      move: `Moving the live session to ${name(to)}…`,
-      ready: to === 'vps'
-        ? `Running on ${name(to)}. ${kept}${files === 'copy' ? ', and your 3 uncommitted changes' : ''}. Close the lid; the agent keeps going.`
-        : `Back on your ${name(to)}. ${kept}.`,
-    }[phase];
-
-    const busy = phase === 'prep' || phase === 'move';
-    const target = phase === 'ready' ? from : to;
-    go.textContent = busy ? `Moving to ${name(to)}…` : target === 'mac' ? `Hand back to ${name('mac')}` : `Hand off to ${name('vps')}`;
-    go.disabled = busy;
-  };
-
-  const clear = () => { timers.forEach(clearTimeout); timers = []; };
-
-  const run = (src) => {
-    clear();
-    from = src;
-    root.toggleAttribute('data-snap', true);
-    phase = 'idle';
-    paint();
-    void root.offsetWidth;
-    root.removeAttribute('data-snap');
-    timers.push(setTimeout(() => { phase = 'prep'; paint(); }, reduce ? 0 : 700));
-    timers.push(setTimeout(() => { phase = 'move'; paint(); }, (reduce ? 0 : 700) + T.prep));
-    timers.push(setTimeout(() => { phase = 'ready'; paint(); }, (reduce ? 0 : 700) + T.prep + T.move));
-  };
-
-  go.addEventListener('click', () => run(phase === 'ready' ? other(from) : from));
-  replay.addEventListener('click', () => run(from));
-  root.querySelectorAll('input[name="ho-files"]').forEach((input) => {
-    input.addEventListener('change', () => {
-      files = input.value;
-      if (phase === 'idle') paint();
-      else run(from);
-    });
-  });
-
-  paint();
-  if ('IntersectionObserver' in window) {
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) {
-        io.disconnect();
-        if (phase === 'idle') run(from);
-      }
-    }, { threshold: 0.45 });
-    io.observe(root);
-  }
-}
-
-/* ── #share: add a computer three ways, then share it. The right card follows the real Sharing page
-   (apps/ui machineSharing strings): who has access with Owner / Can use / Can manage, a Team row for all members,
-   and the separate-users line. Avatars are the only filled marks, as in the app. ─────────────────────────── */
-const SH_WAYS = [
-  { icon: 'laptop', title: 'This computer', text: 'Install Happier and sign in. It appears in the picker on every device.' },
-  { icon: 'server', title: 'A server over SSH', text: 'Pick a saved host and Happier sets it up, or connect it from its own terminal.' },
-  { icon: 'cloud', title: 'A new cloud machine', text: 'Create one from a preset on Hetzner, DigitalOcean and more, price first.' },
-];
-const SH_PEOPLE = [
-  { av: 'MP', hue: 'rose', name: 'Maya Park', role: 'Owner', fixed: true },
-  { av: 'JC', hue: 'teal', name: 'Jules Chen', role: 'Can use' },
-  { av: 'AR', hue: 'azure', name: 'Alex Rivera', role: 'Can manage' },
-  { team: true, name: 'Acme', sub: 'Team · All current members, including people who join later', role: 'Can use' },
-];
-const shareHTML = () => `<div class="ms-sh">
-  <div class="ms-sh__ways ed-glass">
-    <p class="ms-sh__k">Connect a machine</p>
-    <ol class="ed-rail">${SH_WAYS.map((w) => `<li><span class="ms-svg" aria-hidden="true">${ico(w.icon)}</span><span class="ms-sh__wt"><b>${esc(w.title)}</b><small>${esc(w.text)}</small></span></li>`).join('')}</ol>
-  </div>
-  <figure class="aui ms-sh__app" aria-label="The Sharing page for build-01: Maya Park is the owner, Jules Chen can use it, Alex Rivera can manage it, and the Acme team can use it.">
-    <div class="ms-sh__head"><span class="ms-svg" aria-hidden="true">${ico('server')}</span><span><b>Sharing</b><small>build-01 · Ubuntu · always on</small></span></div>
-    <p class="ms-sh__desc">People and Teams you add can start sessions in workspaces on build-01.</p>
-    <div class="aui-group">
-      <p class="aui-group__t">Who has access</p>
-      <ul class="aui-group__sheet">${SH_PEOPLE.map((p) => `<li class="aui-row">${p.team ? `<span class="aui-row__g ms-svg">${ico('people')}</span>` : `<span class="ms-sh__av" data-hue="${p.hue}" aria-hidden="true">${p.av}</span>`}<span class="aui-row__t"><b>${esc(p.name)}</b>${p.sub ? `<small>${esc(p.sub)}</small>` : ''}</span><span class="aui-row__meta ms-sh__role${p.fixed ? '' : ' is-pick'}">${esc(p.role)}${p.fixed ? '' : '<i aria-hidden="true">⌄</i>'}</span></li>`).join('')}</ul>
-    </div>
-    <p class="ms-sh__iso"><span class="ms-svg" aria-hidden="true">${ico('lock')}</span><span><b>Separate users are on for each person on build-01.</b>Each person gets their own Linux user, home and checkout.</span></p>
-  </figure>
-  <ul class="ms-sh__facts">
-    <li><b>Can use or Can manage</b><span>Can use starts sessions, scripts and terminals. Can manage also changes sharing and how agents run there.</span></li>
-    <li><b>Their sessions stay theirs</b><span>Sessions someone starts on your machine stay in their history, even after their access ends.</span></li>
-    <li><b>Stop sharing any time</b><span>They can’t start new work; anything already running finishes, and open terminals close.</span></li>
-  </ul>
-</div>`;
-
-/* ── #temporary: help on someone else's computer for one session (docs sessions/temporary-computer.mdx; Runner window
+/* ── #temporary: help on someone else's computer for one session (docs sessions/temporary-computer.mdx; drawn by
    from ../shared/happierRunner.js, the same one Computer use shows). Steps follow the docs: prepare in New Session, they
    run Happier Runner, review the exact request, Allow, the session appears; Stop Session ends it and revokes access. ── */
 const TC_STEPS = [
@@ -640,108 +390,7 @@ const TC_STEPS = [
   ['They press Allow, and the session is yours', 'It appears in your Happier with the same transcript, steering and approvals as any other session.'],
   ['Stop Session ends it', 'Either side can stop it, and access ends with the session.'],
 ];
-const tempHTML = () => `<div class="ms-tc">
-  <div class="ms-tc__flow ed-glass">
-    <ol class="ed-steps">${TC_STEPS.map(([t, d]) => `<li><b>${esc(t)}</b><span>${esc(d)}</span></li>`).join('')}</ol>
-    <a class="ms-tc__link" href="/use-cases/it-support">See IT support <span aria-hidden="true">→</span></a>
-  </div>
-  <figure class="ms-tc__win">${RUNNER_HTML}<figcaption class="ed-cap"><span>Happier Runner on their computer: nothing starts until they press Allow.</span></figcaption></figure>
-  <ul class="ms-sh__facts">
-    <li><b>A person says yes every time</b><span>Each package needs someone at that computer to approve it, so automations can’t use one.</span></li>
-    <li><b>Claimed once</b><span>A package connects one computer, one time. Declining or letting it expire creates nothing.</span></li>
-    <li><b>Honest about access</b><span>The review says plainly that the agent runs as their user, in a folder that is not a sandbox.</span></li>
-  </ul>
-</div>`;
-
-/* ── #security: the Machine Security summary (apps/ui MachineSecurityGradeSummary + machineDetailPage.security.grade
-   strings): a letter tile (amber when not A, "?" when Incomplete), title and body, one evidence segment per applicable
-   check (amber to fix, neutral passed, dashed not read), the counts line, then To fix / Not checked / Passed rows. A To fix
-   row's action opens the existing review ("Review…"); Incomplete appears when unread checks could change the band. ── */
-const SEC_ROWS = {
-  graded: {
-    letter: 'C', tone: 'warn', title: '2 things to fix', body: 'A private service is open to anyone',
-    bar: ['fail', 'fail', 'pass', 'pass', 'pass', 'pass', 'pass'], counts: '5 passed · 2 to fix',
-    groups: [
-      ['To fix', [['fail', 'A private service is open to anyone', '', 'Review…'], ['fail', 'SSH accepts passwords', '', 'Review…']]],
-      ['Passed', [['pass', 'Root can’t sign in over SSH'], ['pass', 'Agents run isolated'], ['pass', 'Up to date']]],
-    ],
-  },
-  incomplete: {
-    letter: '?', tone: '', title: 'Incomplete', body: 'Some checks weren’t read; the grade could be anywhere from B to D.',
-    bar: ['fail', 'pass', 'pass', 'pass', 'pass', 'unread', 'unread'], counts: '4 passed · 1 to fix · 2 not checked',
-    groups: [
-      ['To fix', [['fail', 'SSH accepts passwords', '', 'Review…']]],
-      ['Not checked', [['unread', 'Firewall', 'Happier hasn’t read the firewall’s rules yet.', 'Check again'], ['unread', 'Public routes', 'Happier hasn’t read which services answer from outside yet.', 'Check again']]],
-    ],
-  },
-};
-const secGlyph = (k) => (k === 'fail' ? '<i class="ms-se__dot" aria-hidden="true"></i>' : k === 'pass' ? `<span class="ms-svg" aria-hidden="true">${SVG.check}</span>` : '<i class="ms-se__q" aria-hidden="true">?</i>');
-const secStateHTML = (id, s) => `<div class="ms-se__state" data-sec-panel="${id}"${id === 'graded' ? ' data-on' : ''}>
-    <div class="ms-se__card">
-      <span class="ms-se__tile${s.tone ? ` is-${s.tone}` : ''}" role="img" aria-label="${s.letter === '?' ? 'Grade not known: between B and D' : `Grade ${s.letter}`}">${s.letter}</span>
-      <div class="ms-se__ct"><b>${esc(s.title)}</b><span>${esc(s.body)}</span>
-        <span class="ms-se__bar" aria-hidden="true">${s.bar.map((b) => `<i data-k="${b}"></i>`).join('')}</span>
-        <small class="tnum">${esc(s.counts)}</small></div>
-    </div>
-    ${s.groups.map(([t, rows]) => `<div class="aui-group"><p class="aui-group__t">${esc(t)}</p><ul class="aui-group__sheet">${rows.map(([k, title, sub, act]) => `<li class="aui-row"><span class="aui-row__g">${secGlyph(k)}</span><span class="aui-row__t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span>${act ? `<span class="aui-btn">${esc(act)}</span>` : ''}</li>`).join('')}</ul></div>`).join('')}
-  </div>`;
-const securityHTML = () => `<div class="ms-se" data-sec>
-  <div class="ms-se__text">
-    <ol class="ed-steps">
-      <li><b>Open Security on any machine</b><span>One grade for how exposed it is: SSH sign-in, public routes, firewall, agent isolation and updates.</span></li>
-      <li><b>See the evidence behind it</b><span>Every check says what Happier read on the machine. Checks it could not read count as not checked, never as passed.</span></li>
-      <li><b>Fix a row after you review it</b><span>Review… opens the change that fixes it, such as turning off SSH passwords, and nothing happens until you confirm.</span></li>
-      <li><b>Watch the grade move</b><span>When the machine reports the new state, the row moves to Passed and the grade updates in place.</span></li>
-    </ol>
-    <p class="ms-se__more">Serving apps from this machine? See <a href="/features/servers">Servers</a> and <a href="/features/deployments">Deployments</a>.</p>
-  </div>
-  <div class="ms-se__stage">
-    <div class="ed-seg" role="radiogroup" aria-label="Security summary state"><button type="button" role="radio" aria-checked="true" tabindex="0" data-sec-pick="graded">Graded</button><button type="button" role="radio" aria-checked="false" tabindex="-1" data-sec-pick="incomplete">Some checks not read</button></div>
-    <figure class="aui ms-se__app" aria-label="The Security summary for build-01">
-      <div class="ms-sh__head"><span class="ms-svg" aria-hidden="true">${ico('server')}</span><span><b>Security</b><small>build-01 · Ubuntu 24.04 · always on</small></span></div>
-      ${secStateHTML('graded', SEC_ROWS.graded)}${secStateHTML('incomplete', SEC_ROWS.incomplete)}
-    </figure>
-  </div>
-</div>`;
-
-function mountSecurity(sec) {
-  const root = sec.querySelector('[data-sec]');
-  if (!root) return;
-  const picks = [...root.querySelectorAll('[data-sec-pick]')];
-  const panels = [...root.querySelectorAll('[data-sec-panel]')];
-  const go = (i, focus = false) => {
-    const cur = (i + picks.length) % picks.length;
-    picks.forEach((p, k) => { p.setAttribute('aria-checked', String(k === cur)); p.tabIndex = k === cur ? 0 : -1; });
-    panels.forEach((p) => p.toggleAttribute('data-on', p.dataset.secPanel === picks[cur].dataset.secPick));
-    if (focus) picks[cur].focus({ preventScroll: true });
-  };
-  picks.forEach((p, i) => {
-    p.addEventListener('click', () => go(i));
-    p.addEventListener('keydown', (e) => {
-      const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1 }[e.key];
-      if (to !== undefined) { e.preventDefault(); go(to, true); }
-    });
-  });
-}
-
-/* ── Machine Pools (#pools), Dev Container start (#dev-container) and re-pair (tab beside Vitals and Guard), drawn on the
-   shared .aui sheet: rows grouped by the pool's priority tiers, live load as the shared meter, choice rows for the
-   environment, and an event line for the ready result. Pool anatomy follows design-lab machine-pools-1206 (C1, C3). ── */
-const poolHTML = `<div class="aui aui--sheet" role="img" aria-label="The team-builds pool: Least busy placement; build-01 and vps-1 are used first; then a Happier Cloud preset, and cloud-7f2 running three of four sessions.">
-  <div class="aui-body">
-    <div class="aui-sheet__h"><b>team-builds</b><small>Pool · 2 machines · 1 Happier Cloud preset</small></div>
-    ${auiGroup({ rows: [auiRow({ title: 'Choose a machine', right: seg(['Least busy', 'Fill one first'], 0) })] })}
-    ${auiGroup({ title: 'First', rows: [
-      auiRow({ g: 'server', title: 'build-01', sub: 'Your machine', meta: '3 sessions' }),
-      auiRow({ g: 'server', title: 'vps-1', sub: 'Your machine', meta: '1 session' }),
-    ] })}
-    ${auiGroup({ title: 'Then', rows: [
-      auiRow({ g: 'box', title: 'Standard preset', sub: 'Happier Cloud', meta: '1 of 3' }),
-      auiRow({ g: 'box', title: 'cloud-7f2', sub: 'Started by this pool', meta: '3 of 4 sessions' }),
-    ] })}
-  </div>
-</div>`;
-
+/* ── Dev Container start (#dev-container) and re-pair (a tab), drawn on the shared .aui sheet. ── */
 const devContainerHTML = `<div class="aui aui--sheet" role="img" aria-label="New session for storefront on build-01: the repository's Dev Container is found and chosen, Docker on build-01 runs it, and the session starts once the container is ready.">
   <div class="aui-body">
     <div class="aui-sheet__h"><b>Where it runs</b><small>storefront · build-01</small></div>
@@ -769,87 +418,91 @@ const rePairHTML = `<div class="aui aui--sheet" role="img" aria-label="Mac Studi
 export default {
   docs: 'https://docs.happier.dev/machines/sandboxes',
 
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'Run sessions on your machine, in local sandboxes or in the cloud',
-    lede: 'Pick where each session runs from one menu: your laptop, a Docker or Lima sandbox on a computer you own, a server your team shares, or a cloud sandbox that starts when you press Send. Move a live session between them at any time.',
-    stage: heroStageHTML(),
-    mount(el) {
-      paintMarks(el, theme());
-    },
-    cap: 'The machine picker in every new session: your computers, shared servers, pools and presets.',
-    disc: '0.5,0.12,1.15',
+    title: 'Run on any computer.<br>Reach it from anywhere.',
+    lede: 'Your laptop, a server at home or one you rent, a sandbox that lives for one job, a cloud computer. Choose where each session runs, move it while it works, and follow it from your phone.',
+    scene: floor.html,
+    mount: floor.mount,
   },
 
   sections: [
     {
       type: 'custom',
-      id: 'providers',
-      label: PROVIDERS_LABEL,
-      html: providersHTML(),
-      mount(sec) {
-        paintMarks(sec, theme());
-      },
+      id: 'places',
+      title: 'Five places a session can run.',
+      lede: 'Open one to see what it is good for. You can use all five in the same workspace.',
+      bleed: true,
+      html: rooms.html(PLACES, ico),
+      mount: rooms.mount,
     },
 
     {
       type: 'custom',
       id: 'picker',
-      eyebrow: 'ONE PICKER FOR EVERY COMPUTER',
-      title: 'One menu for your machines, local sandboxes, cloud machines and cloud sandboxes',
-      lede: 'Every new session opens the same picker. Pick a row to see where the agent will run. Presets show their price before anything is created. When a managed Machine reports launch policy, the composer shows the agents and permission modes that Machine allows.',
-      html: pickerHTML(),
+      title: 'Choose it in one menu.',
+      lede: 'Your machines, local sandboxes, cloud machines and cloud sandboxes are all in the same picker of every new session. Pick a row to see where the agent will run.',
+      html: `${pickerHTML()}<p class="ms-note">Presets show their price before anything is created. When a managed Machine reports launch policy, the composer shows the agents and permission modes that Machine allows.</p>`,
       mount: mountPicker,
     },
 
     {
       type: 'custom',
-      id: 'places',
-      eyebrow: 'CHOOSE PER SESSION',
-      title: 'Five places a session can run',
-      lede: 'Pick one to see what it is good for, then jump to it on the map below. You can use all five in the same workspace.',
-      html: placesHTML(),
-      mount: mountPlaces,
+      id: 'topology',
+      title: 'All of them, at the same time.',
+      lede: 'Quick fixes on your laptop, long test runs in sandboxes on your own server, experiments in a cloud sandbox, and each teammate in their own sandbox on the team server. Pick one to see what runs there.',
+      html: `${computeTopologyHTML({ id: 'machines-ctp', initial: 'server' })}<p class="ed-more"><a href="/features/servers">Create, secure and update servers →</a><a href="/features/remote-workspaces">Open a folder on a remote computer →</a></p>`,
+      mount(sec) {
+        mountComputeTopology(sec);
+        keepTallest(sec.querySelector('.ctp-detail'));
+      },
     },
 
     {
       type: 'custom',
-      id: 'topology',
-      eyebrow: 'WHERE YOUR SESSIONS RUN',
-      title: 'Your laptop, your server, a cloud sandbox and a team server, all at once',
-      lede: 'One workspace uses every kind of computer together. Pick one to see what runs there: quick fixes on your laptop, long test runs in sandboxes on your own server, experiments in a cloud sandbox, and each teammate in their own sandbox on the shared server.',
-      html: computeTopologyHTML({ id: 'machines-ctp', initial: 'server' }),
-      mount: mountComputeTopology,
+      id: 'handoff',
+      title: 'Move it while it works.',
+      lede: 'Halfway through a long task, and you have to leave? Hand the live session from your laptop to a cloud machine or your own server. The conversation and your uncommitted changes move with it, and the agent carries on from the same message.',
+      bleed: true,
+      html: `${tape.html}${factsHTML([['Nothing restarts', 'Same session and every message. Links, approvals and history still point at it.'], ['Your laptop can sleep', 'Once it runs on the server, close the lid. Check in from your phone.'], ['Hand it back later', 'Bring it home to your laptop the same way. Works with Claude, OpenCode, and supported Codex sessions.']])}<p class="ms-note">Files go straight from one computer to the other when they can reach each other, and through the encrypted relay when they can’t. Want them to keep matching afterwards? Choose Keep updated in the handoff sheet.</p>`,
+      mount: tape.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'isolation',
+      title: 'Let it break things.<br>Not your things.',
+      lede: 'In a sandbox an agent works on a copy of your files. What goes wrong in there stays in there, and nothing comes back until you have read it.',
+      bleed: true,
+      html: sand.html,
+      mount: sand.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'isolation-policy',
+      title: 'Your laptop for you.<br>Sandboxes for the rest.',
+      lede: 'Decide once where each kind of work runs, and every surface follows it. Code directly on your laptop, while every Bot or overnight Workflow runs in a fresh Docker sandbox or a kept Lima VM.',
+      html: `${board.html}${factsHTML([
+        ['The machine enforces it', 'Each machine has one Isolation page with these three choices. The machine itself keeps to them, whether work starts from your desktop, your phone, the terminal or voice.'],
+        ['New each time, or kept', 'A new sandbox is removed once unused, after you archive or delete its session. One kept sandbox carries installs and caches over.'],
+        ['Installed in one press', 'Docker, Lima or Lume missing? The page says so and installs it. The agent’s own sandbox inside yours stays off unless you turn it on.'],
+        ['Directly, just this once', 'Need it on the real machine once? People who manage it can pick Run directly this time when they start a session themselves.'],
+      ])}`,
+      mount: board.mount,
     },
 
     {
       type: 'spotlights',
-      id: 'isolation',
-      eyebrow: 'ISOLATION & PLACEMENT',
-      title: 'Decide once where work runs. Every surface follows it.',
+      id: 'isolation-details',
+      label: 'Project files and Dev Containers',
       items: [
-        {
-          id: 'isolation-policy',
-          flip: false,
-          eyebrow: 'PER-WORK-KIND ISOLATION',
-          title: 'Keep bots and automations in sandboxes while you code directly',
-          text: 'Each machine has one Isolation page with three choices: sessions you start, sessions started by messages from bots and channels, and sessions started by workflows. Code directly on your laptop while every bot or overnight workflow runs in a fresh Docker sandbox or a kept Lima VM. The machine itself enforces the choice, so it holds whether work starts from your desktop, your phone, the terminal or voice.',
-          points: [
-            'New sandbox each time (removed once unused after you archive or delete its session) or one kept sandbox, so installs and caches carry over',
-            'Docker, Lima or Lume missing? The page says so and installs it in one press',
-            'The agent’s own sandbox inside yours stays off unless you turn it on',
-            'Need it on the real machine once? People who manage it can pick Run directly this time when they start a session themselves',
-          ],
-          pic: {
-            ...ISOLATION_FOCUS,
-            alt: 'The Isolation page for devbox: sessions you start get a new Node 22 sandbox each time, sessions started by messages share one kept Python 3.12 sandbox, and workflows run directly.',
-          },
-          cap: 'One machine, three kinds of work, each with its own place to run.',
-        },
         {
           id: 'project-files',
           flip: false,
-          eyebrow: 'SAFE PROJECT FILES',
           title: 'Copy files in, review every line before it comes back',
           text: 'Happier never mounts your folder into a sandbox, so an agent can’t plant a Git hook or config file that later runs on your real computer. Copy once brings your files in, uncommitted edits included. Bring changes back shows every changed file line by line, and only what you apply reaches your folder. Private repos clone and push without your tokens ever entering the sandbox.',
           points: [
@@ -866,7 +519,6 @@ export default {
         {
           id: 'dev-container',
           flip: true,
-          eyebrow: 'DEV CONTAINERS',
           title: 'Start from your repository’s Dev&nbsp;Container',
           text: 'When a repository has a <code>.devcontainer</code>, New Session offers it as the place to run. Happier checks the machine has a compatible runtime, builds the container and starts the session once it is ready.',
           points: [
@@ -881,85 +533,124 @@ export default {
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
+      id: 'one-job',
+      title: 'It lives for one job.<br>Then it’s gone.',
+      lede: 'Press Send and a fresh cloud sandbox appears for this session. When you’re done, keep it, stop it or let it go.',
+      bleed: true,
+      html: bubble.html,
+      mount: bubble.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'lazy-start',
+      title: 'From Send to the first word.',
+      lede: 'A cloud sandbox costs nothing until you press Send. Choose a repository and branch in Code, and Happier creates the sandbox, prepares a separate worktree and runs the preset’s setup. Choose Delete, and it is removed once unused after you archive or delete its session.',
+      html: `${lazyStartHTML()}${factsHTML([
+        ['Start one from your phone', `${listNames(providerNames((p) => p.browser))} start with no laptop on. Picking one reserves nothing while you write.`],
+        ['No provider account needed', 'A Home can provide cloud computers itself. The picker shows the hours you have left: your own, and those of each Team that includes you. How many hours are included is a preview and may change.'],
+        ['Stopped is not lost', 'A cloud computer your Home provides uses no hours while it is stopped. Its files stay for 30 days, and you are reminded before they are deleted.'],
+      ])}`,
+      mount: mountLazyStart,
+    },
+
+    {
+      type: 'custom',
       id: 'pools',
-      label: 'Machine Pools',
+      items: [{ id: 'machine-pools' }], // the facts under the scene: saved links and Home point at them
+      title: 'A pool finds the one<br>with room.',
+      lede: 'Put your machines in a Machine Pool and stop choosing. It looks first at the ones you enrolled, and starts another from a preset, within your limits, when they are full.',
+      bleed: true,
+      html: `${pool.html}<article id="machine-pools">${factsHTML([['Least busy or Fill one first', 'Spread sessions out, or fill one machine before using the next.'], ['Your limits', 'Set how many machines the pool may start, and how many sessions each one takes. At the cap, it uses the least busy running machine that can take the work.'], ['See where work lands and why', 'A job that can wake a stopped cloud machine can start while your laptop sleeps.'], ['Ready when you are', 'Set Keep ready on a preset your Home runs, and that many machines stay on, so you don’t wait for one to start.']])}</article>`,
+      mount: pool.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'share',
+      title: 'Lend the computer.<br>Keep the keys.',
+      lede: 'Add a computer in a minute: this one, a server over SSH or a new cloud machine. Then share it with a teammate or your whole Team. It appears in their machine picker under Shared with you, and each person can get their own user on it so nobody reads anyone else’s work.',
+      html: `${guests.html}${factsHTML([
+        ['Their sessions stay theirs', 'Sessions somebody starts on your machine stay in their history, even after their access ends.'],
+        ['Separate users', 'Turn it on, and each person on build-01 gets their own Linux user, home and checkout.'],
+        ['Stop sharing any time', 'They can’t start new work; anything already running finishes, and open terminals close.'],
+      ])}<h3 class="ms-h3">Three ways to connect a machine</h3>${factsHTML([
+        ['This computer', 'Install Happier and sign in. It appears in the picker on every device.'],
+        ['A server over SSH', 'Pick a saved host and Happier sets it up, or connect it from its own terminal.'],
+        ['A new cloud machine', 'Create one from a preset on Hetzner, DigitalOcean and more, price first.'],
+      ])}`,
+      mount: guests.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'temporary',
+      title: 'Help on somebody else’s computer.',
+      lede: 'For one session, with nothing to install: a colleague’s laptop, a customer’s workstation or a freshly imaged box. Send a Happier Runner file, they review exactly what will run and press Allow, and the session appears in your Happier. Access ends when the session stops.',
+      html: `${visit.html(TC_STEPS)}${factsHTML([
+        ['A person says yes every time', 'Each package needs someone at that computer to approve it, so automations can’t use one.'],
+        ['Claimed once', 'A package connects one computer, one time. Declining or letting it expire creates nothing.'],
+        ['Honest about access', 'The review says plainly that the agent runs as their user, in a folder that is not a sandbox.'],
+      ])}<p class="ed-more"><a href="/use-cases/it-support">See IT support →</a></p>`,
+      mount: visit.mount,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'vitals',
+      label: 'Machine health',
       items: [
         {
-          id: 'machine-pools',
-          flip: false,
-          eyebrow: 'MACHINE POOLS',
-          title: 'A pool picks the machine with&nbsp;room',
-          text: 'A pool looks first at enrolled machines. It can start one from a preset within your limits or use the least busy running machine at the cap when it can take the work.',
+          id: 'vitals-guard',
+          wide: true,
+          title: 'Every machine at a glance.',
+          text: 'One table with the work, CPU, memory and disk of each machine. Open one for live vitals and a week of history, and catch runaway processes and memory pressure before your box locks up.',
           points: [
-            '<b>Least busy or Fill one first.</b> Spread sessions out, or fill one machine before using the next.',
-            '<b>Your limits.</b> Set how many machines the pool may start, and how many sessions each one takes.',
+            '<b>Clean up.</b> End leftover processes that no session needs any more.',
+            '<b>Free storage.</b> What you clear stays in a trash for 7 days first.',
+            '<b>Pin it.</b> Vitals, Storage and Guard also fit on your Home dashboard.',
           ],
-          fact: 'See where work lands and why. A job that can wake a stopped cloud machine can start while your laptop sleeps.',
-          pic: { html: poolHTML, ar: 1.05, w: 480 },
-          cap: 'One pool: two enrolled machines first, then a Happier Cloud preset.',
+          pic: {
+            ...MACHINES_HEALTH,
+            alt: 'The Machines page: Mac Studio and MacBook Pro with work, CPU, memory and disk, and the Machine health card with vitals and Guard.',
+          },
         },
       ],
     },
 
     {
       type: 'custom',
-      id: 'lazy-start',
-      eyebrow: 'CLOUD SANDBOXES ON DEMAND',
-      title: 'A cloud sandbox costs nothing until you press Send',
-      lede: 'Picking a cloud sandbox reserves nothing while you write. Choose a repository and branch in Code, then press Send: Happier creates the sandbox, prepares a separate worktree and runs the preset’s setup. Choose Delete and the sandbox is removed once unused after you archive or delete its session.',
-      html: lazyStartHTML(),
-      mount: mountLazyStart,
-    },
-
-    {
-      type: 'custom',
-      id: 'handoff',
-      eyebrow: 'LIVE SESSION HANDOFF',
-      title: 'Close your laptop. The session keeps running on a server.',
-      lede: 'The agent is halfway through a long task and you have to leave. Hand the live session from your laptop to a cloud machine or your own server: the conversation and your uncommitted changes move with it, the agent carries on from the same message, and your laptop can sleep.',
-      html: handoffHTML(),
-      mount: mountHandoff,
-    },
-
-    {
-      type: 'custom',
-      id: 'share',
-      eyebrow: 'ADD AND SHARE MACHINES',
-      title: 'Add a computer in a minute, then share it with a teammate or your whole team',
-      lede: 'Connect this computer, a server over SSH or a new cloud machine. Then give people or a whole Team access: it appears in their machine picker under Shared with you, and each person can get their own user on it so nobody reads anyone else’s work.',
-      html: shareHTML(),
-    },
-
-    {
-      type: 'custom',
-      id: 'temporary',
-      eyebrow: 'TEMPORARY COMPUTERS',
-      title: 'Help on someone else’s computer for one session, with nothing to install',
-      lede: 'A colleague’s laptop, a customer’s workstation or a freshly imaged box. Send a Happier Runner file, they review exactly what will run and press Allow, and the session appears in your Happier. Access ends when the session stops.',
-      html: tempHTML(),
+      id: 'guard',
+      title: 'Short of memory?<br>Idle work goes first.',
+      lede: 'Turn on Guard, and it stops idle work when memory runs short. It never touches working sessions, or anything that isn’t Happier’s.',
+      html: guard.html,
+      mount: guard.mount,
     },
 
     {
       type: 'custom',
       id: 'security',
-      eyebrow: 'SECURITY GRADE',
-      title: 'See how exposed each machine is, with the evidence, and fix it in place',
-      lede: 'Each machine gets one grade built from what Happier actually read on it. When a check could not be read, the grade says Incomplete and shows the range it could fall in, so a stale reading never looks safe.',
-      html: securityHTML(),
-      mount: mountSecurity,
+      title: 'See how exposed it is.<br>Fix it there.',
+      lede: 'Each machine gets one security grade, with the evidence, built from what Happier actually read on it. When a check could not be read, the grade says Incomplete and shows the range it could fall in, so a stale reading never looks safe.',
+      html: `${grade.html}${factsHTML([
+        ['See the evidence', 'SSH sign-in, public routes, firewall, agent isolation and updates: every check says what Happier read on the machine.'],
+        ['Not read is not passed', 'Checks it could not read count as not checked, never as passed.'],
+        ['You confirm every fix', 'Review… opens the change that fixes a row, such as turning off SSH passwords, and nothing happens until you confirm.'],
+        ['Watch the grade move', 'When the machine reports the new state, the row passes and the grade updates in place.'],
+      ])}<p class="ms-note">Serving apps from this machine? See <a href="/features/servers">Servers</a> and <a href="/features/deployments">Deployments</a>.</p>`,
+      mount: grade.mount,
     },
 
     {
       type: 'spotlights',
       id: 'remote-workspaces',
-      eyebrow: 'REMOTE WORKSPACES',
-      title: 'Open supported Linux SSH and Coder folders without a persistent daemon',
+      title: 'Work in a folder far away.',
+      lede: 'Open supported Linux SSH and Coder folders without a persistent daemon.',
       items: [
         {
           id: 'remote-attach',
           flip: true,
-          eyebrow: 'NO PERSISTENT DAEMON',
           title: 'Turn a Coder workspace or Linux SSH folder into a full Project',
           text: 'Open a supported Linux SSH folder or Coder workspace as a Project. Happier uses a temporary helper on supported SSH hosts. No persistent Happier daemon is required. Browse files, search, see Git changes and open a Terminal right away; close the Project and the helper exits.',
           points: [
@@ -980,9 +671,8 @@ export default {
     {
       type: 'tabs',
       id: 'fleet-tabs',
-      eyebrow: 'FLEET, HANDOFF & MACHINE HEALTH',
-      title: 'Keep every machine ready and healthy',
-      railLabel: 'Fleet, handoff, and machine health',
+      title: 'Keep every machine ready.',
+      railLabel: 'Files, presets, workflows and team access',
       items: [
         {
           id: 'project-files-modes',
@@ -1030,17 +720,6 @@ export default {
           cap: 'What a teammate sees on Mara’s devbox: where each kind of session runs, and who can change it.',
         },
         {
-          id: 'vitals-guard',
-          label: 'Machine health',
-          icon: 'pulse',
-          title: 'Catch runaway processes and memory pressure before your box locks up',
-          text: 'Every machine in one table with its work, CPU, memory and disk. Open one for live vitals and a week of history, clean up leftover processes, and free storage with a 7-day trash. Guard stops idle work when memory runs short and never touches working sessions or anything that isn’t Happier’s.',
-          pic: {
-            ...MACHINES_HEALTH,
-            alt: 'The Machines page: Mac Studio and MacBook Pro with work, CPU, memory and disk, and the Machine health card with vitals and Guard.',
-          },
-        },
-        {
           id: 're-pair',
           label: 'Re-pair',
           icon: 'key',
@@ -1052,10 +731,20 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'providers',
+      title: `${PROVIDER_COUNT} providers. One picker.`,
+      lede: `${PROVIDERS_LABEL}, or one from your own plugin.`,
+      html: providersHTML(),
+      mount(sec) {
+        paintMarks(sec, theme());
+      },
+    },
+
+    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'AND EVERYTHING AROUND IT',
-      title: 'Built for real daily work across every OS and team',
+      title: 'And everything around it.',
       items: [
         {
           icon: 'machines',
@@ -1112,8 +801,7 @@ export default {
     {
       type: 'ledger',
       id: 'under-hood',
-      eyebrow: 'UNDER THE HOOD',
-      title: 'Providers, how isolation is enforced, and how to script it',
+      title: 'For the people who<br>read the docs first.',
       rows: [
         {
           title: 'Every provider in one menu',
@@ -1179,7 +867,6 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'QUESTIONS',
       title: 'Questions about machines and sandboxes',
       items: [
         [
