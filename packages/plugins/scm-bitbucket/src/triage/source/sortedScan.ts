@@ -142,15 +142,13 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         const repositories = createBitbucketRepositoryEnumerator({ client: input.client, workspaceUuid: input.workspaceUuid, resumeUrl: null, enteredRepositoryUuid: null, initial: true,
             ...(input.signal === undefined ? {} : { signal: input.signal }) });
         for (;;) {
-            const next = await repositories.advance();
+            const next = await repositories.advance(() => { frontier.health = ['repository-enumeration-incomplete']; });
             if (next.kind === 'failed')
                 return failed(next.failure);
             if (next.kind === 'repository') {
                 addLane(next.repositoryUuid);
                 continue;
             }
-            if (next.kind === 'incomplete')
-                frontier.health.push('repository-enumeration-incomplete');
             break;
         }
     }

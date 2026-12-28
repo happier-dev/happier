@@ -740,15 +740,27 @@ function projectSettledCommentResolution(
 export function BitbucketCommentResolutionControls({
   input,
   comment,
+  onResolutionApplied,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   comment: BitbucketProjectedCommentRowV1;
+  onResolutionApplied: (commentId: string, resolution: BitbucketProjectedCommentRowV1['resolution']) => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const completeMutation = useTriagePostMutationCompletion();
   const { instance, localRef } = useTriageDetailRequest(input);
   const [resolveExecution, setResolveExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const [reopenExecution, setReopenExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
+
+  const applyConfirmedResolution = (settled: PluginActionExecution<unknown>) => {
+    if (settled.status === 'success') {
+      const parsed = BitbucketCommentResolutionResultV1Schema.safeParse(settled.result);
+      if (parsed.success && parsed.data.kind === 'applied') {
+        onResolutionApplied(comment.id, parsed.data.resolution);
+      }
+    }
+    void completeTriagePostMutationIfNeeded(completeMutation, settled, bitbucketCommentWriteMayHaveChangedProviderStateV1);
+  };
 
   const runResolve: PluginUiActionControlController = {
     prepare() {
@@ -758,7 +770,7 @@ export function BitbucketCommentResolutionControls({
     onSettled(execution) {
       const settled = projectPluginActionControlExecutionV1(execution, text);
       setResolveExecution(settled);
-      void completeTriagePostMutationIfNeeded(completeMutation, settled, bitbucketCommentWriteMayHaveChangedProviderStateV1);
+      applyConfirmedResolution(settled);
     },
   };
   const runReopen: PluginUiActionControlController = {
@@ -769,7 +781,7 @@ export function BitbucketCommentResolutionControls({
     onSettled(execution) {
       const settled = projectPluginActionControlExecutionV1(execution, text);
       setReopenExecution(settled);
-      void completeTriagePostMutationIfNeeded(completeMutation, settled, bitbucketCommentWriteMayHaveChangedProviderStateV1);
+      applyConfirmedResolution(settled);
     },
   };
 

@@ -605,7 +605,7 @@ describe('the mounted Bitbucket comment-resolution writes', () => {
     return detail;
   }
 
-  it('offers Resolve on an open thread and sends that exact comment', async () => {
+  it('updates the same comment and offers the opposite action after each confirmation', async () => {
     nextResult = { kind: 'applied', resolution: 'resolved' } as unknown as JsonValue;
     const detail = await openComments([{ id: '9001', resolution: 'unresolved' }]);
 
@@ -627,6 +627,20 @@ describe('the mounted Bitbucket comment-resolution writes', () => {
     }]);
     await expect(detail.queryByText('Resolved. Bitbucket confirmed this thread is resolved.'))
       .resolves.toBeDefined();
+    await expect(detail.getByText('#9001 · Resolved')).resolves.toBeDefined();
+    expect(detail.controls.presentation('Resolve')).toBeUndefined();
+    expect(detail.controls.presentation('Reopen')).toBeDefined();
+
+    nextResult = { kind: 'applied', resolution: 'unresolved' };
+    await act(async () => detail.controls.press('Reopen'));
+
+    await expect(detail.getByText('#9001 · Open')).resolves.toBeDefined();
+    expect(detail.controls.presentation('Reopen')).toBeUndefined();
+    expect(detail.controls.presentation('Resolve')).toBeDefined();
+    expect(recordedWrites().at(-1)).toMatchObject({
+      action: { localId: BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.unresolveComment },
+      input: { commentId: '9001' },
+    });
   });
 
   it('offers Reopen, and only Reopen, on a thread that already reads resolved', async () => {

@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginTestkit, createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -48,6 +49,8 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
   }>) {
   let panel = initialPanel;
   let entryId = '42';
+  let refreshGeneration = 0;
+  let buildState = 'SUCCESSFUL';
   let observation = freshness?.observation ?? launchInput().observation;
   const input = () => {
     const value = launchInput();
@@ -62,7 +65,7 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
     if (providerFailure && (url.includes('/diffstat') || url.includes('/statuses'))) return { status: 404, body: { error: { message: 'Fixture route is missing' } } };
     if (url.includes('/diffstat')) return { body: { values: [] } };
     if (url.endsWith('/diff')) return { bodyBytes: '' };
-    if (url.includes('/statuses')) return { body: { values: [{ uuid: '{7c0d1e2f-3a4b-4c5d-8e9f-0a1b2c3d4e5f}', key: 'PIPELINE', name: 'Dispatch pipeline', state: 'SUCCESSFUL' }] } };
+    if (url.includes('/statuses')) return { body: { values: [{ uuid: '{7c0d1e2f-3a4b-4c5d-8e9f-0a1b2c3d4e5f}', key: 'PIPELINE', name: 'Dispatch pipeline', state: buildState }] } };
     if (url.includes('/comments') || url.includes('/activity')) return { body: { values: [] } };
     if (freshness?.exactHead && url.endsWith(`/commit/${pullRequest.source.commit.hash}`)) return { body: { hash: freshness.exactHead } };
     const requestedEntryId = /\/pullrequests\/(\d+)$/u.exec(new URL(url).pathname)?.[1];
@@ -90,7 +93,7 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
       authorPlugin: { id: BITBUCKET_PLUGIN_ID, version: '0.0.0' }, surface: defineUiSurface(context => {
         const body = renderSurface({ ...context, launchInput: input() });
         if (body !== null && !React.isValidElement(body)) throw new Error('Expected native detail');
-        return body;
+        return <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>{body}</TriageActivityAgentProvider>;
       }), launchInput: launchInput(), surfaceContext: createSurfaceContextFixture({ translations: {
         'plugins.triage.sourceSettings.failure.permission': TRIAGE_SOURCE_FAILURE_COPY_V1.permission,
       } }), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -124,6 +127,11 @@ async function mountRegisteredDetail(misbind = false, initialPanel: DetailPanel 
     async selectPanel(nextPanel: typeof panel, nextEntryId = entryId) {
       panel = nextPanel;
       entryId = nextEntryId;
+      await updateSurface();
+    },
+    setBuildState(next: string) { buildState = next; },
+    async refresh() {
+      refreshGeneration += 1;
       await updateSurface();
     },
     async publishObservation(next: typeof observation) {
@@ -177,13 +185,18 @@ describe('registered Bitbucket detail read dispatch', () => {
     await expect(detail.getByText(pullRequest.summary.raw)).resolves.toBeDefined();
   });
 
-  it('retains the settled Overview across host Files switches but reads a different entry', async () => {
-    const { detail, release, actions, overviewResults, requests, selectPanel } = await mountRegisteredDetail(false, 'overview');
+  it('shares settled first pages across Overview, Files and Checks until refresh, revision or entry changes', async () => {
+    const { detail, release, actions, overviewResults, requests, selectPanel, refresh, publishObservation } = await mountRegisteredDetail(false, 'overview');
+    const diffReads = () => requests.filter(request => new URL(request.url).pathname.endsWith('/diffstat')).length;
+    const buildReads = () => requests.filter(request => new URL(request.url).pathname.endsWith('/statuses')).length;
     await act(async () => { release(); });
     const overviewReads = () => actions.filter(action => action === BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readOverview).length;
     expect(overviewReads()).toBe(1);
     for (let index = 0; index < 4; index += 1) {
       await selectPanel('files');
+      await expect(detail.getByText('No changed files')).resolves.toBeDefined();
+      await selectPanel('checks');
+      await expect(detail.getByText('Dispatch pipeline')).resolves.toBeDefined();
       await selectPanel('overview');
     }
     expect(overviewReads()).toBe(1);
@@ -191,14 +204,40 @@ describe('registered Bitbucket detail read dispatch', () => {
     expect(overviewReads()).toBe(1);
     expect(BitbucketOverviewResultV1Schema.parse(overviewResults[0])).toMatchObject({ kind: 'overview',
       description: pullRequest.summary.raw, observation: { kind: 'present' } });
-    // The Overview story's discardable Builds interval is a separate read. Its native
-    // Action proves the entity before reading statuses, even when Overview is retained.
-    expect(actions.filter(action => action === BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listBuilds)).toHaveLength(5);
-    expect(requests.filter(request => new URL(request.url).pathname.endsWith('/statuses'))).toHaveLength(5);
+    expect(diffReads()).toBe(1);
+    expect(buildReads()).toBe(1);
+    await selectPanel('files');
+    await refresh();
+    expect(diffReads()).toBe(2);
+    await selectPanel('checks');
+    await refresh();
+    expect(buildReads()).toBe(2);
+    await selectPanel('overview');
+    expect(diffReads()).toBe(2);
+    expect(buildReads()).toBe(2);
+
+    await publishObservation({ ...launchInput().observation, nativeRevision: pullRequest.source.commit.hash });
+    expect(diffReads()).toBe(3);
+    expect(buildReads()).toBe(3);
     await selectPanel('overview', '43');
-    expect(overviewReads()).toBe(2);
-    expect(BitbucketOverviewResultV1Schema.parse(overviewResults[1])).toMatchObject({ kind: 'overview',
+    expect(diffReads()).toBe(4);
+    expect(buildReads()).toBe(4);
+    expect(BitbucketOverviewResultV1Schema.parse(overviewResults.at(-1))).toMatchObject({ kind: 'overview',
       observation: { kind: 'present', localRef: { entryId: '43' } } });
+  });
+  it('reads a running build again when Checks reopens, and a finished one no more', async () => {
+    const { release, requests, selectPanel, setBuildState } = await mountRegisteredDetail(false, 'checks');
+    const buildReads = () => requests.filter(request => new URL(request.url).pathname.endsWith('/statuses')).length;
+    setBuildState('INPROGRESS');
+    await act(async () => { release(); });
+    expect(buildReads()).toBe(1);
+    setBuildState('SUCCESSFUL');
+    await selectPanel('files');
+    await selectPanel('checks');
+    expect(buildReads()).toBe(2);
+    await selectPanel('files');
+    await selectPanel('checks');
+    expect(buildReads()).toBe(2);
   });
   it('retains pending and settled builds across equivalent parsed launch input', async () => {
     const { detail, producerResults, release } = await mountRegisteredDetail();

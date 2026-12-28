@@ -368,14 +368,9 @@ export async function scanBitbucketPullRequests(
       if (!isOpen(repositoryLane)) {
         // The plane's turn is what opens the next repository, so entering one is part of the
         // rotation rather than something that happens once every other lane is exhausted.
-        const advance = await input.repositories.advance();
+        const advance = await input.repositories.advance(() => health.add('repository-enumeration-incomplete'));
         if (advance.kind === 'failed') return { ok: false, failure: advance.failure };
-        if (advance.kind === 'incomplete') {
-          health.add('repository-enumeration-incomplete');
-          repositoryPlaneSettled = true;
-          continue;
-        }
-        if (advance.kind === 'ended') {
+        if (advance.kind !== 'repository') {
           repositoryPlaneSettled = true;
           continue;
         }

@@ -21,8 +21,10 @@ import {
   BITBUCKET_TRIAGE_DETAIL_ACTION_IDS,
   BitbucketActivityResultV1Schema,
   BitbucketBuildsResultV1Schema,
+  type BitbucketBuildsResultV1,
   BitbucketCommentsResultV1Schema,
   BitbucketDiffResultV1Schema,
+  type BitbucketDiffResultV1,
   BitbucketOverviewResultV1Schema,
 } from '../../triage/source/detailContracts.js';
 
@@ -30,6 +32,7 @@ import {
   bitbucketPagedInitialState,
   bitbucketPagedReducer,
   type BitbucketDetailIncompleteReasonV1,
+  type BitbucketPagedEventV1,
   type BitbucketPagedPageV1,
   type BitbucketPagedStateV1,
 } from './panelState.js';
@@ -91,6 +94,7 @@ export type BitbucketPagedControllerV1<TRow> = Readonly<{
 type PageReader<TRow> = (
   continuation: string | null,
   signal: AbortSignal,
+  start: 'request' | 'refresh',
 ) => Promise<Readonly<{ kind: 'page'; page: BitbucketPagedPageV1<TRow> }>
 | Readonly<{ kind: 'failed'; failure: TriageSourceFailureV1 }>>;
 
@@ -104,12 +108,13 @@ type PageReader<TRow> = (
 function useBitbucketPagedWalk<TRow>(
   readPage: PageReader<TRow>,
   retention: 'retain' | 'discard' = 'discard',
-): BitbucketPagedControllerV1<TRow> {
-  const [state, dispatch] = useReducer(
-    bitbucketPagedReducer<TRow>,
-    undefined,
-    bitbucketPagedInitialState<TRow>,
-  );
+) {
+  const [state, dispatch] = useReducer((
+    current: BitbucketPagedStateV1<TRow>,
+    event: BitbucketPagedEventV1<TRow> | Readonly<{ kind: 'updateRows'; update: (row: TRow) => TRow }>,
+  ) => event.kind === 'updateRows'
+    ? { ...current, rows: current.rows.map(event.update) }
+    : bitbucketPagedReducer(current, event), undefined, bitbucketPagedInitialState<TRow>);
   const { active, activeSignal } = useTabPanelActivity();
   const interval = useRef<AbortSignal | null>(null);
   const requested = useRef<Set<string>>(new Set());
@@ -134,7 +139,7 @@ function useBitbucketPagedWalk<TRow>(
     dispatch(start === 'refresh'
       ? { kind: 'refreshStarted', token }
       : { kind: 'requestStarted', token });
-    const outcome = await readPage(continuation, pageSignal);
+    const outcome = await readPage(continuation, pageSignal, start);
     if (pageSignal.aborted) return;
     pendingPosition.current = null;
     if (outcome.kind === 'failed') {
@@ -202,7 +207,13 @@ function useBitbucketPagedWalk<TRow>(
     startWalk(pageSignal, 'refresh');
   }, [startWalk, state.pending]);
 
-  return useMemo(() => ({ state, loadMore, refresh }), [loadMore, refresh, state]);
+  const updateRows = useCallback((update: (row: TRow) => TRow) => {
+    const signal = interval.current;
+    if (signal === null || signal.aborted || settledReader.current !== readPage) return;
+    dispatch({ kind: 'updateRows', update });
+  }, [readPage]);
+
+  return useMemo(() => ({ state, loadMore, refresh, updateRows }), [loadMore, refresh, state, updateRows]);
 }
 
 type PagedResultShape<TRow> = Readonly<{
@@ -269,6 +280,25 @@ export function useBitbucketActivity(
 
 /* -------------------------------------------------------------------- builds */
 
+type BuildPage = Extract<BitbucketBuildsResultV1, { kind: 'builds' }>;
+type DiffPage = Extract<BitbucketDiffResultV1, { kind: 'diff' }>;
+
+type BitbucketDetailFirstPages = {
+  builds: BuildPage | null;
+  diff: DiffPage | null;
+};
+
+/** The two settled pages shared by the mounted detail's story and dedicated panels. */
+export function useBitbucketDetailFirstPages(input: TriageDetailSurfaceInputV1): BitbucketDetailFirstPages {
+  const { instance, localRef } = useTriageDetailRequest(input);
+  const locator = useBitbucketLocator(input);
+  const { nativeRevision, sourceUpdatedAtMs, snapshot } = input.observation;
+  return useMemo(() => ({ builds: null, diff: null }), [
+    instance, localRef, locator, nativeRevision, sourceUpdatedAtMs,
+    snapshot.reviewRevision?.headSha, snapshot.reviewRevision?.baseSha,
+  ]);
+}
+
 export type BitbucketBuildRollupViewV1 = Readonly<{
   failingCount?: number;
   runningCount?: number;
@@ -289,6 +319,7 @@ export type BitbucketBuildsControllerV1 =
  */
 export function useBitbucketBuilds(
   input: TriageDetailSurfaceInputV1,
+  firstPages: BitbucketDetailFirstPages,
 ): BitbucketBuildsControllerV1 {
   const action = useMemo(
     () => ({
@@ -305,27 +336,31 @@ export function useBitbucketBuilds(
   const readPage: PageReader<BitbucketProjectedStatusRowV1> = useCallback(async (
     continuation,
     signal,
+    start,
   ) => {
-    const execution = await execute({
-      v: 1,
-      instance,
-      localRef,
-      lastKnownLocator,
-      ...(continuation === null ? {} : { continuation }),
-    }, { signal }) as ExecuteResult;
-    if (execution.status !== 'success') {
-      return {
-        kind: 'failed' as const,
-        failure: dispatchFailure(execution, 'bitbucket-detail-read-failed'),
-      };
+    const first = continuation === null;
+    let page = first && start !== 'refresh' ? firstPages.builds : null;
+    if (page === null) {
+      const execution = await execute({
+        v: 1,
+        instance,
+        localRef,
+        lastKnownLocator,
+        ...(continuation === null ? {} : { continuation }),
+      }, { signal }) as ExecuteResult;
+      if (execution.status !== 'success') {
+        return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed') };
+      }
+      const parsed = BitbucketBuildsResultV1Schema.safeParse(execution.result);
+      if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
+      if (parsed.data.kind === 'unavailable') {
+        return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
+      }
+      page = parsed.data;
     }
-    const parsed = BitbucketBuildsResultV1Schema.safeParse(execution.result);
-    if (!parsed.success) return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
-    if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
-    }
-    const page = parsed.data;
-    if (continuation === null) {
+    if (!signal.aborted && first) {
+      // Only finished builds are final: a missing or running one can change without a new revision.
+      firstPages.builds = page.rows.length > 0 && page.runningCount === 0 ? page : null;
       const { failingCount, runningCount, passingCount } = page;
       setRollup({
         ...(failingCount === undefined ? {} : { failingCount }),
@@ -334,7 +369,7 @@ export function useBitbucketBuilds(
       });
     }
     return { kind: 'page' as const, page: toPage(page) };
-  }, [execute, lastKnownLocator, instance, localRef]);
+  }, [execute, firstPages, lastKnownLocator, instance, localRef]);
 
   const controller = useBitbucketPagedWalk(readPage);
   return useMemo(() => ({ ...controller, rollup }), [controller, rollup]);
@@ -344,7 +379,7 @@ export function useBitbucketBuilds(
 
 export function useBitbucketComments(
   input: TriageDetailSurfaceInputV1,
-): BitbucketPagedControllerV1<BitbucketProjectedCommentRowV1> {
+) {
   const action = useMemo(
     () => ({
       pluginId: BITBUCKET_PLUGIN_ID,
@@ -381,7 +416,11 @@ export function useBitbucketComments(
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, lastKnownLocator, instance, localRef]);
 
-  return useBitbucketPagedWalk(readPage);
+  const { state, loadMore, refresh, updateRows } = useBitbucketPagedWalk(readPage);
+  const applyResolution = useCallback((commentId: string, resolution: BitbucketProjectedCommentRowV1['resolution']) => {
+    updateRows((row) => row.id === commentId ? { ...row, resolution } : row);
+  }, [updateRows]);
+  return { state, loadMore, refresh, applyResolution };
 }
 
 /* ------------------------------------------------------------------ overview */
@@ -487,10 +526,11 @@ export function useBitbucketOverview(
 /* ---------------------------------------------------------------------- diff */
 
 export type BitbucketDiffControllerV1 = BitbucketPagedControllerV1<BitbucketProjectedDiffstatRowV1>
-  & Readonly<{ raw: Extract<ReturnType<typeof BitbucketDiffResultV1Schema.parse>, { kind: 'diff' }>['raw'] | null }>;
+  & Readonly<{ raw: DiffPage['raw'] | null }>;
 
 export function useBitbucketDiff(
   input: TriageDetailSurfaceInputV1,
+  firstPages: BitbucketDetailFirstPages,
 ): BitbucketDiffControllerV1 {
   const action = useMemo(() => ({
     pluginId: BITBUCKET_PLUGIN_ID,
@@ -503,36 +543,36 @@ export function useBitbucketDiff(
   const readPage: PageReader<BitbucketProjectedDiffstatRowV1> = useCallback(async (
     continuation,
     signal,
+    start,
   ) => {
-    const execution = await execute({
-      v: 1,
-      instance,
-      localRef,
-      lastKnownLocator,
-      ...(continuation === null ? {} : { continuation }),
-    }, { signal }) as ExecuteResult;
-    if (execution.status !== 'success') {
-      return { kind: 'failed' as const, failure: dispatchFailure(
-        execution,
-        'bitbucket-diff-read-failed',
-      ) };
+    const first = continuation === null;
+    let page = first && start !== 'refresh' ? firstPages.diff : null;
+    if (page === null) {
+      const execution = await execute({
+        v: 1,
+        instance,
+        localRef,
+        lastKnownLocator,
+        ...(continuation === null ? {} : { continuation }),
+      }, { signal }) as ExecuteResult;
+      if (execution.status !== 'success') {
+        return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-diff-read-failed') };
+      }
+      const parsed = BitbucketDiffResultV1Schema.safeParse(execution.result);
+      if (parsed.success && parsed.data.kind === 'unavailable') {
+        return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
+      }
+      if (!parsed.success || parsed.data.kind !== 'diff') {
+        return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
+      }
+      page = parsed.data;
     }
-    const parsed = BitbucketDiffResultV1Schema.safeParse(execution.result);
-    if (parsed.success && parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'bitbucket-detail-read-failed', parsed.data.failure) };
+    if (!signal.aborted && first) {
+      firstPages.diff = page;
+      setRaw(page.raw ?? null);
     }
-    if (!parsed.success || parsed.data.kind !== 'diff') {
-      return { kind: 'failed' as const, failure: dispatchFailure(execution, UNREADABLE_RESULT.code, UNREADABLE_RESULT) };
-    }
-    if (!signal.aborted && continuation === null) setRaw(parsed.data.raw ?? null);
-    return { kind: 'page' as const, page: toPage({
-      rows: parsed.data.files,
-      omittedRowCount: parsed.data.omittedRowCount,
-      projectionTruncated: parsed.data.projectionTruncated,
-      ...(parsed.data.incomplete === undefined ? {} : { incomplete: parsed.data.incomplete }),
-      ...(parsed.data.continuation === undefined ? {} : { continuation: parsed.data.continuation }),
-    }) };
-  }, [execute, lastKnownLocator, instance, localRef]);
+    return { kind: 'page' as const, page: toPage({ ...page, rows: page.files }) };
+  }, [execute, firstPages, lastKnownLocator, instance, localRef]);
   const controller = useBitbucketPagedWalk(
     readPage,
     BITBUCKET_DETAIL_TABS_V1.find((tab) => tab.id === 'diff')?.retention,

@@ -26,7 +26,8 @@ export type BitbucketRepositoryAdvance =
   | Readonly<{ kind: 'failed'; failure: BitbucketTriageFailure }>;
 
 export type BitbucketRepositoryEnumerator = Readonly<{
-  advance(): Promise<BitbucketRepositoryAdvance>;
+  /** Reports incomplete discovery as it is observed, even when the cursor can advance. */
+  advance(onIncomplete?: () => void): Promise<BitbucketRepositoryAdvance>;
   /** The listing cursor a later scan page resumes the enumeration from, or `null` when it ended. */
   cursorUrl(): string | null;
   cursorCycleProbe(): CursorCycleProbeV1 | null;
@@ -76,7 +77,7 @@ export function createBitbucketRepositoryEnumerator(
   return {
     cursorUrl: () => cursor,
     cursorCycleProbe: () => cursorWalk?.probe ?? null,
-    async advance(): Promise<BitbucketRepositoryAdvance> {
+    async advance(onIncomplete): Promise<BitbucketRepositoryAdvance> {
       for (;;) {
         if (page === null) {
           if (cursor === null) return { kind: 'ended' };
@@ -104,7 +105,9 @@ export function createBitbucketRepositoryEnumerator(
             // The listing could not be read at all. An enumeration that stopped short is discovery
             // evidence the walk carries to its settling page, never a smaller complete workspace.
             cursor = null;
-            return listing.complete ? { kind: 'ended' } : { kind: 'incomplete' };
+            if (listing.complete) return { kind: 'ended' };
+            onIncomplete?.();
+            return { kind: 'incomplete' };
           }
           // Preserve repositories already admitted from this page, then report the enumeration as
           // incomplete when its provider cursor points back to the same page. Treating it as an
@@ -118,6 +121,9 @@ export function createBitbucketRepositoryEnumerator(
           // enumeration can reach, not the end of the workspace.
           pageEndsIncomplete = advanced?.kind === 'revisited'
             || (listing.nextUrl === null && !listing.complete);
+          if (pageEndsIncomplete || listing.failure?.code === 'collection-items-undecodable') {
+            onIncomplete?.();
+          }
           page = {
             url: requestUrl,
             repositories: listing.repositories,

@@ -960,6 +960,50 @@ describe('Bitbucket scan', () => {
       .toEqual({ kind: 'partial', reason: 'undecodable-items' });
   });
 
+  it.each([undefined, { field: 'updated', direction: 'desc' }] as const)(
+    'reports a skipped repository from an earlier listing page (sort %j)',
+    async (sort) => {
+      const repository = { type: 'repository', uuid: REPOSITORY_UUID, name: 'repo', full_name: 'example-workspace/repo' };
+      const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+      const { http } = createHttpStub((url) => {
+        if (url.endsWith('/2.0/user')) return { body: currentUser };
+        if (url.includes('/repositories/') && !url.includes('/pullrequests')) {
+          return new URL(url).searchParams.has('page')
+            ? { body: { values: [repository] } }
+            : { body: { values: [{ type: 'repository' }], next: pageUrl(url, 2) } };
+        }
+        if (url.includes(encodeURIComponent(REPOSITORY_UUID))) {
+          return { body: { values: [{
+            ...pullRequestSelf, id: 101, reviewers: [{ type: 'user', uuid: VIEWER_UUID }], participants: [],
+          }] } };
+        }
+        return { body: {
+          values: [],
+          ...(sort === undefined && !new URL(url).searchParams.has('page') ? { next: pageUrl(url, 2) } : {}),
+        } };
+      });
+      const runtime = createRuntime(connectedAccounts, http);
+      const request = { v: 1 as const, instance: configuredInstance(), ...(sort === undefined ? {} : { sort }) };
+      let result = await scanBitbucketSource(runtime, { ...request, page: { kind: 'initial', limit: 10 } });
+      if (sort === undefined) {
+        expect(result.kind).toBe('page');
+        if (result.kind !== 'page') throw new Error('Expected the authored lane to remain open');
+        expect(decodeBitbucketScanContinuation(result.continuation, buildBitbucketScanContinuationScope(
+          configuredInstance(), WORKSPACE_UUID,
+        ))?.walkHealth).toContain('repository-enumeration-incomplete');
+      }
+      const seen = result.kind === 'failed' ? [] : result.observations.map((row) => row.localRef.entryId);
+      for (let step = 0; result.kind === 'page' && step < 4; step += 1) {
+        result = await scanBitbucketSource(runtime, { ...request, page: { kind: 'continuation', continuation: result.continuation } });
+        if (result.kind !== 'failed') seen.push(...result.observations.map((row) => row.localRef.entryId));
+      }
+      expect(seen).toEqual(['101']);
+      expect(result).toMatchObject({
+        kind: 'complete', evidence: { kind: 'partial', reason: 'repository-enumeration-incomplete' },
+      });
+    },
+  );
+
   it('never reports a finished walk after an incomplete Bitbucket repository enumeration', async () => {
     const repositoriesUrl = 'https://api.bitbucket.org/2.0/repositories/%7B4b2f0e6c-8a71-4f2e-9d51-6c3b70a19d44%7D';
     let repositoryPages = 0;
