@@ -7,6 +7,7 @@ import { foldConnectionAnswers } from '../corpus/fold/connectionAnswer.js';
 import type { CorpusQualifiedObservationV1 } from '../corpus/fold/qualify.js';
 import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { groupLaneObservationsFromWire } from './listWindowWire.js';
+import { readTriageLaneFailure } from './sourceHealth.js';
 import {
     createTriageRefreshCoordinator,
     triageRefreshPacingBlock,
@@ -1185,7 +1186,8 @@ export function createTriageListWindowStore(deps: Readonly<{
                     error: null,
                     completedAtMs: batchCompletedAtMs,
                 });
-                outcomes.set(sourceInstanceId, { kind: 'completed' });
+                const failure = readTriageLaneFailure(lane);
+                outcomes.set(sourceInstanceId, failure === null ? { kind: 'completed' } : { kind: 'failed', failure });
             }
             publishRead();
         }));

@@ -2400,6 +2400,31 @@ describe('the mounted PRs & Issues window store', () => {
         }
     });
 
+    it.each([true, false])('keeps partial rows and uses the source retry deadline when present (%s)', async rateLimited => {
+        const deadlineMs = 1_760_000_045_000;
+        const harness = createHarness({ configureSourceB: false, scanA: async () => ({
+            kind: 'complete',
+            observations: [presentObservation({ entryId: 'partial-entry', title: 'Partial entry', sourceUpdatedAtMs: 3_000 })],
+            evidence: { kind: 'partial', reason: 'projection-budget', ...(rateLimited
+                ? { failure: { class: 'rateLimit', code: 'quota', retryNotBeforeMs: deadlineMs } }
+                : {}) },
+        }) });
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            expect(store.getSnapshot().window?.rows.map(row => row.entryRef.entryId)).toEqual(['partial-entry']);
+            expect(store.getSnapshot().refreshBlocked?.nextEligibleAtMs).toBe(rateLimited ? deadlineMs : undefined);
+            const reads = harness.scanCalls.count;
+            await store.refresh('manual');
+            expect(harness.scanCalls.count).toBe(rateLimited ? reads : reads + 1);
+            if (rateLimited) {
+                harness.clock.nowMs = deadlineMs;
+                await store.refresh('manual');
+                expect(harness.scanCalls.count).toBe(reads + 1);
+            }
+        } finally { store.dispose(); }
+    });
+
     it('retains the successful read time while provider deadlines refuse demand', async () => {
         const harness = createHarness();
         const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
