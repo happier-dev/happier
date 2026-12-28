@@ -3797,10 +3797,7 @@ function deferActionPort<T>(create: () => T): () => T {
       input,
       { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) },
     ),
-    accountSessionsSignOutEverywhereAction: async ({ input, signal }) => await signOutEverywhere(
-      input,
-      signal ? { signal } : undefined,
-    ),
+    accountSessionsSignOutEverywhereAction: async ({ input, signal }) => await signOutEverywhere(input, { accountContext, signal }),
     accountSignInsListAction: async ({ input, signal }) => await listAccountSignIns(input, { accountContext, signal }),
     accountSignInsRevokeAction: async ({ input, signal }) => await revokeAccountSignIn(input, { accountContext, signal }),
     accountSignInsRevokeLegacyAction: async ({ signal }) => await revokeLegacyAccountSignIns({ accountContext, signal }),
