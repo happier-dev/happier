@@ -75,6 +75,7 @@ export function useReviewNewRound(input: Readonly<{
     scope: ServerAccountScope | null;
     record: ReviewArtifactV1 | null;
     canEdit: boolean;
+    observedHead?: string;
     people: readonly ReviewNewRoundReviewer[];
 }>) {
     const execution = useMountedActionExecution(input.canEdit ? input.scope : null);
@@ -91,6 +92,7 @@ export function useReviewNewRound(input: Readonly<{
         lifetime: ServerAccountScopeLifetime;
         reviewId: string;
         roundOrdinal: number;
+        observedHead?: string;
         outcome: { runId: string } | { refusal: ReviewNewRoundRefusalV1 } | { failedRunId: string; message: string };
     }> | null>(null);
     const activeStart = startAttempt && startAttempt.lifetime === execution.binding
@@ -100,7 +102,8 @@ export function useReviewNewRound(input: Readonly<{
         const rangeOption = scope === undefined ? {} : { scope };
         const pullRequest = readPullRequest(previous, input.scope);
         const attempt = execution.binding
-            ? { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal } : undefined;
+            ? { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal,
+                observedHead: input.observedHead } : undefined;
         const onRangeRefusal = attempt && scope === 'new_commits'
             ? (refusal: ReviewNewRoundRefusalV1) => setStartAttempt({ ...attempt, outcome: { refusal } }) : undefined;
         if (workflow && execution.binding) {
@@ -124,7 +127,7 @@ export function useReviewNewRound(input: Readonly<{
                 const result = await execution.execute('review.new_round', { reviewId: input.record!.reviewId, ...rangeOption });
                 return projectReviewNewRoundStart(result, onRangeRefusal);
             } });
-    }, [activeStart, available, execution.binding, execution.execute, input.people, input.record, input.scope, native, previous, workflow]);
+    }, [activeStart, available, execution.binding, execution.execute, input.observedHead, input.people, input.record, input.scope, native, previous, workflow]);
     // Retrying reviewers that didn't finish starts a new round of the same Workflow with only them (`review.new_round
     // { runId, reviewerIds }`); a round its Workflow did not run has no per-reviewer retry.
     const retryAvailable = available && Boolean(workflow);
@@ -163,7 +166,9 @@ export function useReviewNewRound(input: Readonly<{
             setStartAttempt(attempt => attempt !== activeStart ? attempt : refusal ? { ...attempt, outcome: { refusal } }
                 : failure !== undefined ? { ...attempt, outcome: { failedRunId: startingRunId, message: failure } } : null);
         }} /> : null;
-    return { available, open, baselineHead, rangeRefusal: outcome && 'refusal' in outcome ? outcome.refusal : null,
+    const rangeRefusal = outcome && 'refusal' in outcome && activeStart?.observedHead === input.observedHead
+        ? outcome.refusal : null;
+    return { available, open, baselineHead, rangeRefusal,
         startResult, starting: startingRunId !== null,
         startFailure: outcome && 'failedRunId' in outcome && previous
             ? { roundOrdinal: previous.ordinal + 1, runId: outcome.failedRunId, message: outcome.message } : null,

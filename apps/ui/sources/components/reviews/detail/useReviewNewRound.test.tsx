@@ -386,6 +386,48 @@ it.each([false, true])('opens the actual native New round with exact inventory a
   await screen.unmount();
 });
 
+it('shows both scopes again when the observed pull request head moves after a refusal', async () => {
+  const scope = await restoreRoundAccount();
+  run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
+    execute(input) {
+      expect(input).toMatchObject({ runId: 'retained-run', scope: 'new_commits' });
+      return null;
+    },
+    failure: () => ({ errorCode: 'no_changes_in_scope', error: 'The range has no changes in scope' }),
+  });
+  const { HappierReviewNewCommits } = await import('../../../../../../packages/plugin-ui/src/components/ReviewNewCommits');
+  const { PluginUiProviderInternal } = await import('../../../../../../packages/plugin-ui/src/components/PluginUiProvider');
+  const { createHostApiStub, createSurfaceContext } = await import('../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+  const context = createSurfaceContext();
+  const hostApi = createHostApiStub(context);
+  const record = { ...review, rounds: [{ ...review.rounds[0]!, reviewedHead: 'a'.repeat(40) }] };
+  function Offer({ observedHead }: Readonly<{ observedHead: string }>) {
+    const input = { scope, record, canEdit: true, people, observedHead };
+    const round = useReviewNewRound(input);
+    return <ModalProvider><PluginUiProviderInternal context={context} hostApi={hostApi}>
+      <HappierReviewNewCommits key={observedHead} reviewedHead={round.baselineHead} observedHead={observedHead}
+        refusal={round.rangeRefusal} pending={round.starting} onReview={round.open} />
+    </PluginUiProviderInternal></ModalProvider>;
+  }
+  const screen = await renderScreen(<Offer observedHead={'b'.repeat(40)} />);
+  try {
+    await screen.pressByTestIdAsync('review-new-commits:new-commits');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:start')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('review-new-round:start');
+    await vi.waitFor(() => expect(screen.findByTestId('review-new-commits:refusal:no_changes_in_scope')).not.toBeNull());
+
+    await screen.update(<Offer observedHead={'c'.repeat(40)} />);
+    expect(screen.findByTestId('review-new-commits:refusal:no_changes_in_scope')).toBeNull();
+    expect(screen.findByTestId('review-new-commits:new-commits')).not.toBeNull();
+    expect(screen.findByTestId('review-new-commits:all-changes')).not.toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 it('says that the Session has stopped when its Run cannot be read for that reason', async () => {
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
     settings: { experiments: true, featureToggles: { 'execution.runs': true } } });

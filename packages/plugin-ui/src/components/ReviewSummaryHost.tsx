@@ -172,7 +172,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   // Stable across the card's own renders, so the summary's memo holds while nothing the findings depend on changed.
   const hostFindings = React.useMemo(() => presentationHost?.renderReviewRoundFindings?.({ reviewId, onSettled,
     ...(findingsOrdinal === undefined ? {} : { roundOrdinal: findingsOrdinal }),
-    ...(observedHead && showNewRoundOffer ? { renderNewRoundOffer: offer => (
+    ...(observedHead && showNewRoundOffer ? { observedHead, renderNewRoundOffer: offer => (
       <HappierReviewNewCommits key={`${reviewId}:${observedHead}`} {...offer} observedHead={observedHead} />
     ) } : {}),
   }),

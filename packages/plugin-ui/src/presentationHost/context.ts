@@ -655,7 +655,7 @@ export type PluginUiPresentationHost = Readonly<{
    * its read-only summary rows. `onSettled` says that the findings, or the state that stands in for them, are drawn,
    * so what the caller draws under them can arrive with them.
    */
-  renderReviewRoundFindings?(input: Readonly<{ reviewId: string; roundOrdinal?: number; onSettled?: () => void;
+  renderReviewRoundFindings?(input: Readonly<{ reviewId: string; roundOrdinal?: number; observedHead?: string; onSettled?: () => void;
     renderNewRoundOffer?: (offer: Pick<HappierReviewNewCommitsProps, 'reviewedHead' | 'refusal' | 'pending' | 'onReview'>) => ReactNode }>): ReactNode;
   renderReviewFindingExtensions?(input: Readonly<{
     reviewId: string;

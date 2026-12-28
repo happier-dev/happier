@@ -489,6 +489,7 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   presentation?: 'page' | 'embedded';
   /** The round to open on (a pull request's bound round); otherwise the last. */
   roundOrdinal?: number;
+  observedHead?: string;
   renderNewRoundOffer?: (offer: Readonly<{ reviewedHead?: string; refusal?: ReviewNewRoundRefusalV1 | null; pending?: boolean;
     onReview: (scope: ReviewNewRoundScopeV1) => void }>) => React.ReactNode;
   /** `embedded`: the findings, or the state that stands in for them, are drawn; the page may show what follows them. */
@@ -680,7 +681,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         continuity: 'asked_again' as const, required: request.required }] : [];
     }) ?? [];
   }, [canEdit, human, lastRoundPeople]);
-  const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit, people: newRoundPeople });
+  const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit, people: newRoundPeople, observedHead: props.observedHead });
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
   const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string) =>
