@@ -728,7 +728,8 @@ describe('happier relay access --json', () => {
                 config: { provider: { kind: 'builtin', id: 'cloudflareNamed' }, config, credentialRefs },
             } });
             expect(JSON.parse(readFileSync(join(home, 'relay', 'access', 'local.json'), 'utf8')))
-                .toEqual({ provider: { kind: 'builtin', id: 'cloudflareNamed' }, config, credentialRefs });
+                .toEqual({ provider: { kind: 'builtin', id: 'cloudflareNamed' }, config, credentialRefs,
+                    route: { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' } });
         } finally { output.restore(); }
     });
 
