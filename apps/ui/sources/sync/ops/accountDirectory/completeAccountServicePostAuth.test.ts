@@ -597,7 +597,8 @@ describe('exact Account post-auth continuation', () => {
             revision: 1, endpoints: [{ kind: 'https', url: endpoint }] },
             source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
         const credentials = { token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'direct-account' })), 'base64')}.signature` };
-        await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId }, credentials);
+        const renewed = { token: credentials.token.replace(/\.signature$/, '.renewed'), refreshCredential: 'test-only-refresh' };
+        await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId }, renewed);
         request.mockImplementation(async (path: string) => {
             if (path === '/v1/account/encryption/currentness') return new Response(JSON.stringify(currentness('plain')));
             throw new Error(`Unexpected repeated ceremony: ${path}`);
@@ -607,7 +608,14 @@ describe('exact Account post-auth continuation', () => {
         expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId, credentials }))
             .toEqual({ kind: 'home_enrolled', homeServerIdentityId });
         expect(request.mock.calls.every(([path]) => path === '/v1/account/encryption/currentness')).toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual(renewed);
         expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId: 'srv_other', credentials }))
+            .toEqual({ kind: 'stopped', reason: 'superseded' });
+        await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId }, { token: realisticJWT('another-account') });
+        expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId, credentials }))
+            .toEqual({ kind: 'stopped', reason: 'superseded' });
+        await TokenStorage.removeCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId });
+        expect(await resumeAccountServicePostAuth(input, previous, { homeServerIdentityId, credentials }))
             .toEqual({ kind: 'stopped', reason: 'superseded' });
     });
 

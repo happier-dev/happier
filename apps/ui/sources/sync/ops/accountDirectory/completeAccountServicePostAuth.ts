@@ -507,11 +507,15 @@ export async function completeAccountServiceHomeAuthentication(
         : input.intent.kind === 'refresh' ? null : input.intent.homeServerIdentityId;
     if (intentTarget && intentTarget !== target) return { kind: 'stopped', reason: 'superseded' };
     if ('code' in authenticatedHome) return failure('material', { source: 'home_auth', code: authenticatedHome.code }, 'use_home_auth', false, target);
-    const resolved = resolveServerProfileForPortableIdentity(target);
-    if (resolved.kind !== 'resolved') return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, target);
-    const committed = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: target });
-    if (shouldCancel()) return stopped(input);
-    if (!committed || committed.token !== authenticatedHome.credentials.token) return { kind: 'stopped', reason: 'superseded' };
-    if (input.intent.kind === 'link') return await runPostAuth(input, 'link');
-    return await completeMaterial(input, target, retainedSelection(input, target), shouldCancel, undefined, authenticatedHome.credentials);
+    let homeAccountId: string;
+    try {
+        homeAccountId = parseToken(authenticatedHome.credentials.token);
+    } catch {
+        return stopped(input);
+    }
+    if (input.intent.kind === 'link') {
+        if (!await isHomeAccountCurrent(target, homeAccountId) || shouldCancel()) return stopped(input);
+        return await runPostAuth(input, 'link');
+    }
+    return await completeMaterial(input, target, retainedSelection(input, target), shouldCancel, undefined, undefined, homeAccountId);
 }
