@@ -11,5 +11,6 @@ export function describeAgentIsolationUnavailable(status: Extract<MachineAgentIs
     return status.prerequisite.detail;
   }
   if (status.prerequisite?.reason === 'required_fact_unavailable') return status.prerequisite.remedy;
+  if (status.probeFailure?.check === 'sudo_password') return t('machines.sharing.fallback.sudoPasswordRequired');
   return t(`machines.sharing.fallback.prerequisites.${status.code}`);
 }

@@ -140,6 +140,10 @@ const probeExits = { uid: 71, umask: 72, managed_payload: 73, groups: 74, mcp_au
 function probeFailure(identity: MachineAgentIsolationProbeFailureV1['identity'], error: unknown): MachineAgentIsolationProbeFailureV1 {
   const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
   if (typeof code === 'number' && Number.isSafeInteger(code) && code >= 0) {
+    // The host refused before the launch ran. Only the cause leaves here, never sudo's text.
+    if (code === 1 && /^sudo: a password is required$/mu.test(String(Reflect.get(error as object, 'stderr') ?? ''))) {
+      return { check: 'sudo_password', exitCode: code, identity };
+    }
     const check = Object.entries(probeExits).find(([, exit]) => exit === code)?.[0] as keyof typeof probeExits | undefined;
     return { check: check === 'required_groups' ? 'groups' : check ?? 'launch', exitCode: code, identity };
   }

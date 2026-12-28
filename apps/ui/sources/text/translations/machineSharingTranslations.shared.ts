@@ -108,6 +108,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             unavailable: machine(copy.fallback.unavailable), approval: copy.fallback.approval,
             adminDisabled: copy.fallback.adminDisabled, adminCheckRequired: copy.fallback.adminCheckRequired,
             managedCliRequired: copy.fallback.managedCliRequired, tailscaleSocketReachable: copy.fallback.tailscaleSocketReachable,
+            sudoPasswordRequired: copy.fallback.sudoPasswordRequired,
             prerequisites: copy.fallback.prerequisites,
         },
     }, destinations: {

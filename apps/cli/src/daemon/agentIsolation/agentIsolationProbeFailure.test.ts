@@ -179,6 +179,13 @@ it.skipIf(process.platform !== 'linux' || current.uid <= 0 || current.gid <= 0)(
     expect(result).toMatchObject({ kind: 'unavailable', probeFailure: { check: 'launch', exitCode: 1 } });
     expect(JSON.stringify(result)).not.toContain('secret-value');
     expect(JSON.stringify(result)).not.toContain('stderr');
+    // Another rule on the computer can override the managed one. That needs its own cause.
+    const overridden: AgentIsolationReadinessSystem = { run: async () => {
+      throw Object.assign(new Error('Command failed: private native command'), { code: 1, stderr: 'sudo: a password is required\n' });
+    } };
+    const refused = await observeAgentIsolationMemberLaunchReadiness({ installedCli: payload, memberIdentity: identity, system: overridden });
+    expect(refused).toMatchObject({ kind: 'unavailable', code: 'launch_probe_failed', probeFailure: { check: 'sudo_password', exitCode: 1 } });
+    expect(JSON.stringify(refused)).not.toContain('private native command');
     const unknown: AgentIsolationReadinessSystem = { run: async () => { throw 'secret-value'; } };
     const unavailable = await observeAgentIsolationMemberLaunchReadiness({ installedCli: payload, memberIdentity: identity, system: unknown });
     expect(unavailable).toMatchObject({ kind: 'unavailable', probeFailure: { check: 'launch', transportError: 'execution_failed' } });

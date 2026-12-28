@@ -54,7 +54,9 @@ export function readMachineAgentIsolationPolicyV1(metadata: unknown) {
 export const MachineAgentIsolationProbeFailureV1Schema = lazyZodSchema(() => {
   const common = {
     check: z.enum(['uid', 'home', 'user', 'groups', 'umask', 'managed_payload', 'agent_payload',
-      'root_sudo', 'docker_socket', 'private_path', 'mcp_authentication', 'mcp_anonymous', 'workspace', 'launch', 'output']),
+      'root_sudo', 'docker_socket', 'private_path', 'mcp_authentication', 'mcp_anonymous', 'workspace', 'launch',
+      // sudo itself asked for a password: Happier's own rule is not the one in effect.
+      'sudo_password', 'output']),
     identity: z.strictObject({ username: id, uid: z.number().check(z.int(), z.positive()),
       gid: z.number().check(z.int(), z.positive()), home: id, cwd: id }),
   };
