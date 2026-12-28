@@ -4,7 +4,7 @@ import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveAct
 import { decryptLiveActivityTargetSecret, encryptLiveActivityTargetSecret } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Fastify } from "../../types";
@@ -318,10 +318,20 @@ export function liveActivityTargetsRoutes(app: Fastify) {
             },
             select: LIVE_ACTIVITY_TARGET_EXISTING_SELECT,
         });
-        if (
-            existing
+        const keepDeliveryState = existing !== null
             && existing.endedAt === null
-            && existing.lastFailureCode === null
+            && existing.expoPushToken === transportData.data.expoPushToken
+            && (transportData.data.rawToken === null
+                ? existing.rawTokenEncrypted === null
+                : existing.rawTokenEncrypted !== null && (() => {
+                    try {
+                        return decryptLiveActivityTargetSecret(existing, "rawToken") === transportData.data.rawToken;
+                    } catch {
+                        return false;
+                    }
+                })());
+        if (
+            keepDeliveryState
             && existing.deviceId === input.deviceId
             && existing.serverId === input.serverId
             && existing.sessionId === input.sessionId
@@ -335,33 +345,22 @@ export function liveActivityTargetsRoutes(app: Fastify) {
             && existing.clientServerUrl === clientServerUrl
             && existing.previewCeiling === previewCeiling
             && existing.signInId === signInId
-            && existing.expoPushToken === transportData.data.expoPushToken
         ) {
-            const rawTokenMatches =
-                transportData.data.rawToken === null
-                    ? existing.rawTokenEncrypted === null
-                    : existing.rawTokenEncrypted !== null && (() => {
-                        try {
-                            return decryptLiveActivityTargetSecret(existing, "rawToken") === transportData.data.rawToken;
-                        } catch {
-                            return false;
-                        }
-                    })();
-            if (rawTokenMatches) {
-                return reply.send({ success: true, target: redactLiveActivityTarget(existing) });
-            }
+            return reply.send({ success: true, target: redactLiveActivityTarget(existing) });
         }
 
-        const rawTokenEncrypted = transportData.data.rawToken === null
-            ? null
-            : encryptLiveActivityTargetSecret({
-                accountId,
-                serverId: input.serverId,
-                sessionId: input.sessionId,
-                activityId: input.activityId,
-                field: "rawToken",
-                value: transportData.data.rawToken,
-            });
+        const rawTokenEncrypted = keepDeliveryState
+            ? existing.rawTokenEncrypted
+            : transportData.data.rawToken === null
+                ? null
+                : encryptLiveActivityTargetSecret({
+                    accountId,
+                    serverId: input.serverId,
+                    sessionId: input.sessionId,
+                    activityId: input.activityId,
+                    field: "rawToken",
+                    value: transportData.data.rawToken,
+                });
         const target = await inTx(async (tx) => {
             if (!await lockOwnedSessionForLiveActivityWriteInTx(tx, accountId, input.sessionId)) {
                 return null;
@@ -384,13 +383,19 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                     bundleId,
                     environment,
                     tokenKind: input.tokenKind,
-                    rawTokenEncrypted,
-                    expoPushToken: transportData.data.expoPushToken,
                     clientServerUrl,
                     previewCeiling,
                     signInId,
-                    endedAt: null,
-                    lastFailureCode: null,
+                    ...(keepDeliveryState ? {} : {
+                        rawTokenEncrypted,
+                        expoPushToken: transportData.data.expoPushToken,
+                        endedAt: null,
+                        lastPushedAt: null,
+                        lastPayloadHash: null,
+                        failureCount: 0,
+                        lastFailureCode: null,
+                        diagnostics: getActivePrismaRuntime().DbNull,
+                    }),
                 },
                 create: {
                     accountId,
