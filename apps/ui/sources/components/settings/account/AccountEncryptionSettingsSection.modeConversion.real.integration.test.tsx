@@ -1949,8 +1949,12 @@ async function withHomeComputer(run: (view: Readonly<{
     alert: MockInstance<typeof Modal.alertAsync>; confirm: MockInstance<typeof Modal.confirm>;
     row: (id?: string) => Promise<{ desired: string; allocation: string }>; settle: (ids?: readonly string[]) => Promise<void>; mode: () => Promise<string>;
     first: string; accountId: string; teamId?: string; request: CurrentAccount['request'];
-}>) => Promise<void>, teamPays = false) {
+}>) => Promise<void>, teamPays = false, lifecycle?: Readonly<{
+    beforeOpen?: (fixture: CurrentAccount) => Promise<void>;
+    afterClose?: (fixture: CurrentAccount) => Promise<void>;
+}>) {
     await withCurrentAccount(async fixture => {
+        await lifecycle?.beforeOpen?.(fixture);
         const { accountId, serverId } = fixture.scope;
         const presetId = randomUUID();
         const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
@@ -1993,6 +1997,7 @@ async function withHomeComputer(run: (view: Readonly<{
                 await act(async () => { publishHomeAccountChange(serverId, ids.map(id => `managed-machine:${id}`)); });
             },
             mode: async () => (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } })).encryptionMode }));
+        await lifecycle?.afterClose?.(fixture);
     }, 'plain-created');
 }
 
@@ -2023,6 +2028,73 @@ it('says in the one question which cloud computers go, and one yes deletes them 
         expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([400, 200, 200]);
         expect(await mode()).toBe('plain');
     });
+});
+
+it.each(['cancelled', 'refused'] as const)('shows the Plain Account on reopen when the switch is %s after deletion', async outcome => {
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withHomeComputer(async ({ press, alert, confirm, row, settle, mode }) => {
+            const { work } = await press({ inspectReview: summary => expect(summary).toContain('Build box') });
+            await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+            expect(migrations).toEqual([400]);
+
+            if (outcome === 'cancelled') {
+                prompt.mockResolvedValueOnce(null);
+            } else {
+                setRuntimeFetch((input, init) => {
+                    if (init?.method === 'POST' && new URL(String(input)).pathname === '/v1/account/encryption/migrate') {
+                        return Promise.resolve(Response.json({ error: 'migration_too_large' }, { status: 413 }));
+                    }
+                    return homeFetch(input, init);
+                });
+            }
+            try {
+                await settle();
+                await act(async () => { await work; });
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+
+            expect(await row()).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+            expect(await mode()).toBe('plain');
+            expect(migrations).toEqual([400]);
+            expect(askedAgain(confirm)).toEqual([]);
+            if (outcome === 'cancelled') {
+                expect(prompt).toHaveBeenCalledTimes(2);
+                expect(alert).not.toHaveBeenCalled();
+            } else {
+                expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionRequestTooLarge');
+            }
+        }, false, {
+            beforeOpen: async ({ scope: { accountId }, request }) => {
+                if (outcome !== 'cancelled') return;
+                const email = normalizeVerifiedEmail(`${accountId}@example.test`);
+                if (!email) throw new Error('Expected the fixture email');
+                await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+                installPasswordKdfWorkerBoundary();
+                await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
+                await db.accountPasswordCredential.create({ data: { accountId, credential: await preparePlainAccountPasswordEnroll(request, {
+                    normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword,
+                }) } });
+            },
+            afterClose: async fixture => {
+                await withEncryptionSettings(fixture, async (toggle, alert, screen) => {
+                    const control = () => screen.findAllByTestId('settings-account-encryption-mode-switch')
+                        .find(node => typeof node.props.onValueChange === 'function');
+                    await vi.waitFor(() => expect(control()?.props).toMatchObject({ disabled: false, value: false }));
+                    expect(screen.getTextContent()).not.toContain('Build box');
+                    await toggle(true, { inspectReview: (summary, confirmLabel) => {
+                        expect(summary).not.toContain('Build box');
+                        expect(confirmLabel).toBe('settingsAccount.enableEncryptionConfirmTitle');
+                    } });
+                    expect(askedAgain(vi.mocked(Modal.confirm))).toEqual([]);
+                    expect(alert).not.toHaveBeenCalled();
+                    expect(migrations).toEqual([400, 200]);
+                    expect(control()?.props.value).toBe(true);
+                });
+            },
+        });
+    } finally { prompt.mockRestore(); }
 });
 
 it('lists working Sessions from both cloud computers together after their names', async () => {
