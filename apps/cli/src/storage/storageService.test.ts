@@ -1298,7 +1298,12 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             catalog: { happyHomeDir: home, activeServerDir: server, tempRoot: join(scratch, 'acp-no-temp'),
                 readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }),
                 acpAccountId: 'owner', readAcpCatalog: () => ({ status: 'ready', revision: 1, record: { v: 1, definitions: [] } }),
-                isAcpDefinitionInUse: () => running },
+                isAcpDefinitionInUse: () => running,
+                readRecordings: async () => [{ recordingId: 'finished', path: recording, active: false, requesterAccountId: 'owner' }],
+                recordingRuntime: { async discardStorageRecording({ beforeEffect }) {
+                    await beforeEffect?.();
+                    await rm(recording);
+                } } },
             resourcesPolicy: await createStoragePolicyFixture({ wholeDiskEnabled: true }),
             readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }],
         });
