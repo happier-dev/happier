@@ -507,6 +507,8 @@ export async function runCliAccountServiceSetupEntry(
       });
   if (effectiveService.kind === 'not_offered') {
     if (selfTransport) await selfTransport.close().catch(() => undefined);
+    // The Home answered and is its own sign-in: enter it directly instead of calling a service unavailable.
+    if (contextPolicy?.mode === 'self') return { kind: 'direct_home_selected' };
     return { kind: context.kind === 'none' ? 'home_unavailable' : 'account_service_unavailable' };
   }
   if (context.kind !== 'none') {

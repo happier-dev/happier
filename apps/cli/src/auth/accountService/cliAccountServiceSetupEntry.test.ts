@@ -1184,7 +1184,7 @@ describe('production CLI Account Service approval continuation', () => {
     expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
   });
 
-  it('offers direct sign-in on a private HTTP Home that advertises self mode', async () => {
+  it('signs in directly to a private HTTP Home that is its own sign-in service', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-private-home-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
@@ -1194,7 +1194,6 @@ describe('production CLI Account Service approval continuation', () => {
       ...snapshot,
       features: { ...snapshot.features, signInService: { v: 1, mode: 'self' } },
     });
-    promptMultipleChoiceMock.mockResolvedValueOnce('direct');
 
     await expect(runCliAccountServiceSetupEntry({
       context: {
@@ -1203,11 +1202,8 @@ describe('production CLI Account Service approval continuation', () => {
       },
       promptInputFn: async () => 'd',
     })).resolves.toEqual({ kind: 'direct_home_selected' });
-    expect(promptMultipleChoiceMock).toHaveBeenCalledExactlyOnceWith(
-      expect.any(String),
-      expect.arrayContaining([expect.objectContaining({ id: 'direct' })]),
-      expect.objectContaining({ defaultId: 'direct' }),
-    );
+    // A plain private address can't be a sign-in service, so there is nothing to choose.
+    expect(promptMultipleChoiceMock).not.toHaveBeenCalled();
     expect(fetchCliHomeAuthEntryMock).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: homeUrl, purpose: 'home' }));
     expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
   });
