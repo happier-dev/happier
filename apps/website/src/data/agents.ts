@@ -695,6 +695,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         ],
         whatItDoes: [
             'GitHub ships a Copilot agent for the command line that works against a repository the way the other CLIs here do, on the Copilot entitlement you already have. `happier copilot` runs that binary under your GitHub identity.',
+            'In unreleased Happier 0.3, Copilot CLI 1.0.106 or newer can use Native fork on a saved, completed reply. The new session keeps the conversation through that reply and leaves the original session intact.',
             'Because it is a terminal program, the computer it runs on does not have to be the one you are looking at. Happier keeps the session readable and answerable from a phone, a browser tab or the desktop app while the repository stays put.',
         ],
         faq: [

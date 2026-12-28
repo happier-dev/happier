@@ -11,6 +11,20 @@ import {
 } from './transport.js';
 import { COPILOT_ACP_MODEL_CONTROLS } from './modelControls.js';
 import { COPILOT_ACP_MANAGED_HOOK_FILES } from './managedHookFiles.js';
+import { COPILOT_NATIVE_HOME } from '../auth/services/copilotAuth.js';
+import { resolveCopilotSource, statCopilotSessionFile } from '../externalSessions/source.js';
+import { readCopilotForkBoundary } from '../externalSessions/transcript.js';
+
+function readCopilotMessageLaunchToolCallId(update: unknown): string | null {
+  const meta = isRecord(update) && isRecord(update._meta) ? update._meta['github.com/copilot'] : undefined;
+  return isRecord(meta) && typeof meta.agentId === 'string' ? meta.agentId : null;
+}
+
+function isCopilotForkRejection(error: unknown, detail: string): boolean {
+  const rejection = readJsonRpcApplicationRejection(error);
+  return rejection?.method === 'sessions.fork' && rejection.providerErrorCode === -32603
+    && error instanceof Error && error.message.endsWith(detail);
+}
 
 export function projectCopilotTerminalEvidence(evidence: AgentAcpTerminalEvidence, connectedServiceId?: string): PluginDiagnosticData | null {
   if (evidence.kind !== 'request_error') return null;
@@ -112,10 +126,7 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
   managedHookFiles: COPILOT_ACP_MANAGED_HOOK_FILES,
   sessionUpdates: {
     requireRegisteredMessageLaunch: true,
-    readMessageLaunchToolCallId(update) {
-      const meta = isRecord(update) && isRecord(update._meta) ? update._meta['github.com/copilot'] : undefined;
-      return isRecord(meta) && typeof meta.agentId === 'string' ? meta.agentId : null;
-    },
+    readMessageLaunchToolCallId: readCopilotMessageLaunchToolCallId,
     readCompletedChildReplay(result) {
       if (!isRecord(result) || typeof result.content !== 'string' || !result.content.trim()) return null;
       // Copilot 1.0.124 streams a separate agent UUID, then returns the answer under the exact Task ID.
@@ -138,21 +149,45 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
       return chunk ? this.projectOutputDiagnostic?.(text, chunk) ?? null : null;
     },
   },
-  history: { forkCommand: {
-    kind: 'contentLengthJsonRpc',
-      childSessionMethod: 'load',
-    buildArgs: () => ['--headless', '--stdio', '--no-auto-update'],
-    method: 'sessions.fork',
-    buildParams: sessionId => ({ sessionId }),
-    readProviderSessionId: response => isRecord(response) && typeof response.sessionId === 'string'
-      ? response.sessionId : null,
-    isSourceUnavailable: (error, sourceProviderSessionId) => {
-      const rejection = readJsonRpcApplicationRejection(error);
-      return rejection?.method === 'sessions.fork' && rejection.providerErrorCode === -32603
-        && error instanceof Error
-        && error.message.endsWith(`Cannot fork session ${sourceProviderSessionId}: no persisted or in-memory events found`);
+  history: {
+    projectAssistantMessageProviderCheckpoint(update) {
+      return isRecord(update) && typeof update.messageId === 'string' && update.messageId.trim()
+        && readCopilotMessageLaunchToolCallId(update) === null ? update.messageId : null;
     },
-  } },
+    forkCommand: {
+      kind: 'contentLengthJsonRpc',
+      childSessionMethod: 'load',
+      buildArgs: () => ['--headless', '--stdio', '--no-auto-update'],
+      method: 'sessions.fork',
+      buildParams: sessionId => ({ sessionId }),
+      readProviderSessionId: response => isRecord(response) && typeof response.sessionId === 'string'
+        ? response.sessionId : null,
+      isSourceUnavailable: (error, sourceProviderSessionId) => isCopilotForkRejection(
+        error, `Cannot fork session ${sourceProviderSessionId}: no persisted or in-memory events found`,
+      ),
+      selectedTarget: {
+        minimumAgentVersion: '1.0.106',
+        launchEnvironmentKeys: [COPILOT_NATIVE_HOME.environmentKey, 'HOME', 'USERPROFILE'],
+        async prepare({ sourceProviderSessionId, providerCheckpoint, environment, signal }) {
+          signal.throwIfAborted();
+          if (typeof providerCheckpoint !== 'string' || !providerCheckpoint.trim()) return null;
+          try {
+            const { root } = await resolveCopilotSource({ kind: 'copilotHome' }, environment);
+            const { file, info } = await statCopilotSessionFile(root, sourceProviderSessionId);
+            const toEventId = await readCopilotForkBoundary(file, info.size, sourceProviderSessionId, providerCheckpoint, signal);
+            if (!toEventId) return null;
+            return {
+              params: { sessionId: sourceProviderSessionId, toEventId },
+              isUnavailable: error => isCopilotForkRejection(error, `Event ${toEventId} not found in session ${sourceProviderSessionId}`),
+            };
+          } catch {
+            signal.throwIfAborted();
+            return null;
+          }
+        },
+      },
+    },
+  },
   timeouts: COPILOT_ACP_TIMEOUTS,
   toolNameInference: COPILOT_ACP_TOOL_NAME_INFERENCE,
   stderrRules: COPILOT_ACP_STDERR_RULES,

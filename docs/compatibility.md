@@ -14332,6 +14332,12 @@ version and child loading can receive a selected checkpoint. Tip forks use the
 existing request. The stored checkpoint shape, Happier wire formats and wire
 epoch stay the same.
 
+The ACP Content-Length command fork codec can also declare a selected target.
+Copilot CLI 1.0.106 or newer supplies the ACP reply ID and accepts an exclusive
+native event ID for this cut. The bundled Copilot codec and ACP host update
+together. The existing provider checkpoint field carries the reply ID. Happier
+wire formats, stored shapes and the wire epoch stay the same.
+
 In unreleased 0.3, bundled Cloud Social sends the reviewed one-shot trigger revision
 with the targeted Run now Action and V3 POST. Home returns `currentness_conflict`
 when the revision has changed before admission. Earlier requests may omit the field.

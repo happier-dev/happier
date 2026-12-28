@@ -576,7 +576,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
         nativeLaunch?: AgentNativeLaunchQualifier;
       }>): Promise<string>;
     }>;
-    /** Fork latest through a vendor process, then open the returned child over ACP. */
+    /** Fork through a vendor process, then open the returned child over ACP. */
     forkCommand?: Readonly<{
       childSessionMethod: 'load' | 'resume';
       buildArgs(sourceProviderSessionId: string): readonly string[];
@@ -593,6 +593,20 @@ export type AgentAcpRuntimeDefinition = Readonly<{
           method: string;
           buildParams(sourceProviderSessionId: string): JsonValue;
           isSourceUnavailable?(error: unknown, sourceProviderSessionId: string): boolean;
+          /** Resolve an exact checkpoint in the native store. Null refuses before the command starts. */
+          selectedTarget?: Readonly<{
+            minimumAgentVersion: string;
+            launchEnvironmentKeys: readonly string[];
+            prepare(input: Readonly<{
+              sourceProviderSessionId: string;
+              providerCheckpoint: AgentSessionProviderCheckpoint;
+              environment: Readonly<Record<string, string>>;
+              signal: AbortSignal;
+            }>): Promise<Readonly<{
+              params: Readonly<Record<string, JsonValue>>;
+              isUnavailable?(error: unknown): boolean;
+            }> | null>;
+          }>;
         }
     )>;
     createConversationRollback?(

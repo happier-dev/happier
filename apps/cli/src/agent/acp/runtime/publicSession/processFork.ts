@@ -9,6 +9,9 @@ import { logger } from '@/ui/logger';
 import { DEFAULT_JSON_STREAM_MAX_FRAME_BYTES } from '@/plugins/runtime/exec/jsonStream';
 
 type ForkCommand = NonNullable<NonNullable<AgentAcpRuntimeDefinition['history']>['forkCommand']>;
+type ContentLengthForkCommand = Extract<ForkCommand, { kind: 'contentLengthJsonRpc' }>;
+type SelectedCommand = NonNullable<ContentLengthForkCommand['selectedTarget']>;
+type SelectedCommandTarget = NonNullable<Awaited<ReturnType<SelectedCommand['prepare']>>>;
 
 function sourceUnavailable(): PluginError {
   return new PluginError({
@@ -22,6 +25,7 @@ function sourceUnavailable(): PluginError {
 export async function requestAcpProcessFork(params: Readonly<{
   command: ForkCommand;
   sourceProviderSessionId: string;
+  selectedTarget?: SelectedCommandTarget;
   exec: ExecService;
   launch: Omit<Parameters<ExecService['spawn']>[0], 'args'>;
   options: Parameters<ExecService['spawn']>[1];
@@ -31,11 +35,20 @@ export async function requestAcpProcessFork(params: Readonly<{
   if (command.kind === 'contentLengthJsonRpc') {
     const peer = await exec.clients.spawn({ kind: 'jsonRpc', framing: 'contentLength', launch }, options);
     try {
-      return await peer.client.request(command.method, command.buildParams(sourceProviderSessionId), {
+      const requestParams = params.selectedTarget ? params.selectedTarget.params : command.buildParams(sourceProviderSessionId);
+      return await peer.client.request(command.method, requestParams, {
         signal: options?.signal,
       });
     } catch (error) {
       if (command.isSourceUnavailable?.(error, sourceProviderSessionId)) throw sourceUnavailable();
+      if (params.selectedTarget?.isUnavailable?.(error)) {
+        throw new PluginError({
+          code: 'agent_session_fork_unavailable',
+          message: 'The selected native turn is unavailable.',
+          retryable: false,
+          effectAttempted: false,
+        });
+      }
       throw error;
     } finally {
       await peer.dispose().catch(() => logger.warn('[ACP] Failed to release the native fork process'));

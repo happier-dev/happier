@@ -3,7 +3,7 @@ import { open, stat, type FileHandle } from 'node:fs/promises';
 import { isRecord, parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import { fitAgentExternalSessionsTranscriptPage, projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
-import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileBackwardPage, readJsonlFileForward, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation, AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
 // Copilot event schema v1: official SDK 374b77380700e550a39847445656369412f4005f,
@@ -72,6 +72,76 @@ function scannerFs(lazy: LazyFileHandle, signal: AbortSignal, size: number) {
   };
 }
 
+function isCopilotSessionHeader(value: unknown, session: string): boolean {
+  return isRecord(value) && value.type === 'session.start' && isRecord(value.data)
+    && value.data.version === 1 && value.data.sessionId === session;
+}
+
+function isRootCopilotEvent(event: Record<string, unknown>): boolean {
+  return event.ephemeral !== true && typeof event.agentId !== 'string';
+}
+
+/** Copilot forks strictly before the supplied native event ID. */
+export async function readCopilotForkBoundary(
+  file: string,
+  size: number,
+  session: string,
+  messageId: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const lazy = createLazyFileHandle(file, signal);
+  try {
+    let invalid = false;
+    let hasHeader = false;
+    let turnId: string | undefined;
+    let turnEnd: string | undefined;
+    let successor: string | undefined;
+    const scan = await readJsonlFileForwardLines({
+      filePath: file, offsetBytes: 0, maxBytes: size, maxItems: size,
+      fileSystem: scannerFs(lazy, signal, size), signal,
+      onLine({ value }) {
+        if (invalid) return;
+        if (!hasHeader) {
+          hasHeader = isCopilotSessionHeader(value, session);
+          invalid = !hasHeader;
+          return;
+        }
+        if (!isRecord(value) || typeof value.type !== 'string' || !isRecord(value.data)) {
+          invalid = true;
+          return;
+        }
+        if (!isRootCopilotEvent(value)) return;
+        if (value.type === 'assistant.message' && value.data.messageId === messageId) {
+          if (turnId !== undefined || typeof value.data.turnId !== 'string' || !value.data.turnId) invalid = true;
+          else turnId = value.data.turnId;
+          return;
+        }
+        if (turnId === undefined || successor !== undefined) return;
+        if (!turnEnd && value.type === 'assistant.turn_end') {
+          if (value.data.turnId !== turnId || typeof value.id !== 'string' || !value.id) invalid = true;
+          else turnEnd = value.id;
+          return;
+        }
+        if (value.type === 'user.message' && turnEnd && typeof value.id === 'string' && value.id) {
+          successor = value.id;
+          return;
+        }
+        // The reply must end its turn. After the end, only bookkeeping may precede the next prompt.
+        if (value.type === 'assistant.turn_start' || value.type === 'assistant.message' || value.type === 'abort'
+          || (turnEnd && !BOOKKEEPING.has(value.type)) || value.type === 'user.message') {
+          invalid = true;
+        }
+      },
+    });
+    signal.throwIfAborted();
+    if (invalid || scan.diagnostics?.length || !scan.reachedEnd || scan.truncated) return null;
+    // At the newest completed reply, the end marker is an explicit cut that retains all reply/tool content.
+    return successor ?? turnEnd ?? null;
+  } finally {
+    await lazy.close();
+  }
+}
+
 export async function readCopilotHeader(file: string, session: string, signal: AbortSignal, size?: number, sharedHandle?: LazyFileHandle, includeTitle = false) {
   const fileSize = size ?? Number((await stat(file)).size);
   const lazy = sharedHandle ?? createLazyFileHandle(file, signal);
@@ -82,7 +152,7 @@ export async function readCopilotHeader(file: string, session: string, signal: A
       fileSystem: scannerFs(lazy, signal, fileSize), includeMalformedRecords: true });
     const header = page.items[0]?.value;
     const data = isRecord(header) && isRecord(header.data) ? header.data : null;
-    const supported = isRecord(header) && header.type === 'session.start' && data?.version === 1 && data.sessionId === session;
+    const supported = isCopilotSessionHeader(header, session);
     let title: string | undefined;
     if (includeTitle && supported) {
       // Only use prompts in the same header window. Selected-page display does not scan the rest of the log.
@@ -129,7 +199,7 @@ export function projectCopilotEvent(value: unknown, offset: number, supported: b
   const unsupported = () => createExternalSessionUnsupportedTranscriptItem({ agentId: 'copilot', id, createdAtMs });
   if (!supported || !record || typeof record.type !== 'string' || !isRecord(record.data)) return unsupported();
   // Ephemeral deltas and child agent events are not a second copy of root text.
-  if (record.ephemeral === true || typeof record.agentId === 'string') return null;
+  if (!isRootCopilotEvent(record)) return null;
   const data = record.data;
   if (record.type === 'user.message' || record.type === 'assistant.message') {
     if (typeof data.content !== 'string') return unsupported();

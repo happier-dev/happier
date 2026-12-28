@@ -131,6 +131,7 @@ import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/r
 import { ingestBundledPluginManifest, readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/antigravity/src/manifest';
+import { COPILOT_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/copilot/src/agent/acp/definition';
 import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
 import { GROK_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { GROK_ACP_HISTORY } from '../../../../../../../packages/plugins/grok/src/agent/acp/historyControls';
@@ -260,16 +261,34 @@ function writePublicComposerAgent(dir: string): string {
           const request = JSON.parse(pending.subarray(boundary + 4, boundary + 4 + length).toString());
           pending = pending.subarray(boundary + 4 + length);
           const retained = JSON.parse(readFileSync(join(process.cwd(), 'native-session.json'), 'utf8'));
-          if (request.method !== 'sessions.fork' || 'toEventId' in request.params) process.exit(1);
+          if (request.method !== 'sessions.fork') process.exit(1);
+          const { sessionId, toEventId } = request.params;
+          const selectedScenario = (process.env.PUBLIC_ACP_SCENARIO || '').startsWith('retained-copilot-selected-fork');
+          if (selectedScenario) {
+            appendFileSync(join(process.cwd(), 'copilot-fork-requests.jsonl'), JSON.stringify(request.params) + '\\n');
+          } else if (toEventId !== undefined) process.exit(1);
           if (request.params.sessionId !== retained.id) {
             const message = 'Cannot fork session ' + request.params.sessionId + ': no persisted or in-memory events found';
             const wire = JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message } });
             process.stdout.write('Content-Length: ' + Buffer.byteLength(wire) + '\\r\\n\\r\\n' + wire);
             return;
           }
-          writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({
-            id: 'provider-forked', previousInput: retained.previousInput,
-          }));
+          let previousInput = retained.previousInput;
+          if (typeof toEventId === 'string') {
+            const rows = readFileSync(join(process.env.COPILOT_HOME, 'session-state', sessionId, 'events.jsonl'), 'utf8')
+              .trimEnd().split('\\n').map(line => JSON.parse(line));
+            const cut = rows.findIndex(event => event.id === toEventId);
+            if (cut < 0 || process.env.PUBLIC_ACP_SCENARIO.endsWith('-stale')) {
+              const message = 'Event ' + toEventId + ' not found in session ' + sessionId;
+              const wire = JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message } });
+              process.stdout.write('Content-Length: ' + Buffer.byteLength(wire) + '\\r\\n\\r\\n' + wire);
+              return;
+            }
+            previousInput = rows.slice(0, cut)
+              .filter(event => ['assistant.message', 'tool.execution_complete'].includes(event.type))
+              .map(event => event.data.content).join(' ');
+          }
+          writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({ id: 'provider-forked', previousInput }));
           const wire = JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'provider-forked' } });
           process.stdout.write('Content-Length: '+Buffer.byteLength(wire)+'\\r\\n\\r\\n'+wire);
         });
@@ -547,6 +566,9 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('retained-qwen-native-fork') ? {
                 agentInfo: { name: 'qwen-code', version: scenario.endsWith('-legacy') ? '0.21.0' : '0.22.0' },
               } : {}),
+              ...(scenario.startsWith('retained-copilot-selected-fork') ? {
+                agentInfo: { name: 'Copilot', version: scenario.endsWith('-legacy') ? '1.0.105' : '1.0.106' },
+              } : {}),
               agentCapabilities: scenario.startsWith('sidechain-devin')
                 ? { _meta: { 'cognition.ai/subagentControl': true } }
                 : scenario.startsWith('declared-steer')
@@ -564,7 +586,7 @@ function writePublicComposerAgent(dir: string): string {
                         loadSession: true,
                         sessionCapabilities: { fork: {} },
                       }
-                    : scenario === 'retained-copilot-native-fork'
+                    : (scenario === 'retained-copilot-native-fork' || scenario.startsWith('retained-copilot-selected-fork'))
                       ? { loadSession: true, sessionCapabilities: { close: {}, list: {}, resume: {} } }
                     : scenario === 'kimi-native-reopen' || scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork'
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
@@ -847,7 +869,7 @@ function writePublicComposerAgent(dir: string): string {
             retainedPreviousInput = retained.previousInput;
             if (nativeOpenMethod === 'session/load') userUpdate(retained.id, retainedPreviousInput);
             ok(request.id, { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
-          } else if (request.method === 'session/load' || (scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork' || scenario === 'retained-copilot-native-fork') && request.method === 'session/resume') {
+          } else if (request.method === 'session/load' || (scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork' || (scenario === 'retained-copilot-native-fork' || scenario.startsWith('retained-copilot-selected-fork'))) && request.method === 'session/resume') {
             if (scenario.startsWith('retained-qwen-native-fork')) {
               if (!loadedQwenForkSource) {
                 const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
@@ -872,7 +894,7 @@ function writePublicComposerAgent(dir: string): string {
                 continue;
               }
             }
-            if (scenario === 'retained-copilot-native-fork') {
+            if ((scenario === 'retained-copilot-native-fork' || scenario.startsWith('retained-copilot-selected-fork'))) {
               const child = JSON.parse(readFileSync(join(request.params.cwd, 'native-fork.json'), 'utf8'));
               if (request.method !== 'session/load' || request.params.sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Unknown child session' } });
@@ -1253,7 +1275,24 @@ function writePublicComposerAgent(dir: string): string {
                 sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'next', options: [] }] },
               } });
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'retained-native-fork' || scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-copilot-native-fork' || scenario === 'retained-auggie-native-fork') {
+            } else if (scenario.startsWith('retained-copilot-selected-fork') && sessionId === 'provider-created') {
+              const turnId = request.params.prompt[0].text;
+              const file = join(process.env.COPILOT_HOME, 'session-state', sessionId, 'events.jsonl');
+              const last = JSON.parse(readFileSync(file, 'utf8').trimEnd().split('\\n').at(-1));
+              let parentId = last.id;
+              const put = (type, id, data) => {
+                appendFileSync(file, JSON.stringify({ type, id, parentId, data }) + '\\n');
+                parentId = id;
+              };
+              put('user.message', 'input-' + turnId, { content: turnId });
+              put('tool.execution_complete', 'tool-' + turnId, { content: 'tool-' + turnId });
+              put('assistant.message', 'reply-' + turnId, { messageId: 'message-' + turnId, turnId, content: 'reply-' + turnId });
+              put('assistant.turn_end', 'end-' + turnId, { turnId });
+              updateRaw(sessionId, { sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'reply-' + turnId },
+                ...(scenario.endsWith('-legacy') ? {} : { messageId: 'message-' + turnId }) });
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'retained-native-fork' || scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || (scenario === 'retained-copilot-native-fork' || scenario.startsWith('retained-copilot-selected-fork')) || scenario === 'retained-auggie-native-fork') {
               const child = JSON.parse(readFileSync(join(request.params.cwd ?? process.cwd(), 'native-fork.json'), 'utf8'));
               if (sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Unknown fork child' } });
@@ -7500,6 +7539,91 @@ describe('createPublicAcpSession', () => {
           });
           expect(JSON.parse(readFileSync(requestsPath, 'utf8'))).toEqual({ sessionId: providerSessionId });
         } finally { await tip.dispose(); }
+      }
+    });
+  });
+
+  it.each([
+    { caseName: 'through B', point: 'B', cut: 'input-C', reply: 'tool-A reply-A tool-B reply-B' },
+    { caseName: 'at the newest reply', point: 'C', cut: 'end-C', reply: 'tool-A reply-A tool-B reply-B tool-C reply-C' },
+    { caseName: 'before the prompt being edited', point: 'A', cut: 'input-B', reply: 'tool-A reply-A' },
+    { caseName: 'with a stale vendor boundary', point: 'B', cut: 'input-C', refusal: 'stale' },
+    { caseName: 'with a missing checkpoint', point: 'B', refusal: 'missing' },
+    { caseName: 'on a legacy peer', point: 'B', refusal: 'legacy' },
+  ] as const)('handles a selected Copilot fork $caseName', async ({ point, ...expected }) => {
+    await withTempDir('happier-acp-copilot-selected-fork-', async dir => {
+      const fixture = createFixture(dir, 'retained-copilot-selected-fork' + ('refusal' in expected ? '-' + expected.refusal : ''));
+      const copilotHome = path.join(dir, 'native-home');
+      const providerSessionId = 'provider-created';
+      const nativeDirectory = path.join(copilotHome, 'session-state', providerSessionId);
+      await mkdir(nativeDirectory, { recursive: true });
+      await writeFile(path.join(nativeDirectory, 'events.jsonl'), JSON.stringify({
+        type: 'session.start', id: 'start', parentId: null, data: { sessionId: providerSessionId, version: 1 },
+      }) + '\n');
+      await writeFile(path.join(dir, 'native-session.json'), JSON.stringify({ id: providerSessionId, previousInput: 'full history' }));
+      const resolved = await fixture.resolve();
+      fixture.resolve.mockResolvedValue({
+        ...resolved, launch: { ...resolved.launch, env: { ...resolved.launch.env, COPILOT_HOME: copilotHome } },
+      });
+      const { signal } = fixture.dependencies;
+      const exec = createStablePluginExecService({
+        signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: resolved.launch.executablePath, args: resolved.launch.args }),
+        resolvePath: async () => dir,
+      });
+      const open = (request: AgentSessionOpenRequest) => createPublicAcpSession(
+        request, { ...fixture.options, definition: COPILOT_ACP_RUNTIME_DEFINITION }, { ...fixture.dependencies, exec },
+      );
+      const legacy = 'refusal' in expected && expected.refusal === 'legacy';
+      const parent = await open({ kind: 'create', sessionId: 'host-parent', cwd: dir });
+      const parentEvents: AgentSessionRuntimeEvent[] = [];
+      const subscription = parent.watch(event => parentEvents.push(event));
+      try {
+        expect(parent.runtimeCapabilities?.sessionCapabilities?.sessionFork).toMatchObject({
+          conversation: 'supported', fromMessage: legacy ? 'unsupported' : 'supported',
+        });
+        for (const turnId of ['A', 'B', 'C']) {
+          await parent.send({ inputIds: [turnId], input: { text: turnId }, delivery: { kind: 'newTurn', turnId } });
+          await waitForCondition(() => parentEvents.some(event => event.kind === 'turn-complete' && event.turnId === turnId),
+            { timeoutMs: 5_000, intervalMs: 10, label: 'Copilot completed ' + turnId });
+        }
+      } finally { subscription.dispose(); await parent.dispose(); }
+      const boundary = parentEvents.find(event => event.kind === 'turn-rollback-boundary' && event.turnId === point);
+      const emittedCheckpoint = boundary?.kind === 'turn-rollback-boundary' ? boundary.providerCheckpoint ?? null : null;
+      expect(emittedCheckpoint).toBe(legacy ? null : 'message-' + point);
+      const source = { sessionId: 'host-parent', providerSessionId, cwd: dir };
+      const missing = 'refusal' in expected && expected.refusal === 'missing';
+      const providerCheckpoint = legacy ? 'message-' + point : missing ? null : emittedCheckpoint;
+      const opening = open({ kind: 'fork', sessionId: 'host-child', cwd: dir, source: {
+        ...source, target: { turnId: point, providerCheckpoint },
+      } });
+      if ('reply' in expected) {
+        const child = await opening;
+        const events: AgentSessionRuntimeEvent[] = [];
+        const watch = child.watch(event => events.push(event));
+        try {
+          expect(child.getProviderSessionId()).toBe('provider-forked');
+          await child.send({ inputIds: ['D'], input: { text: 'continue' }, delivery: { kind: 'newTurn', turnId: 'D' } });
+          await collectUntil(events, 'turn-complete');
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: expected.reply }));
+        } finally { watch.dispose(); await child.dispose(); }
+      } else {
+        await expect(opening).rejects.toMatchObject({
+          code: 'agent_session_fork_unavailable', data: { effectAttempted: false },
+        });
+        expect(existsSync(path.join(dir, 'native-fork.json'))).toBe(false);
+      }
+      const requests = path.join(dir, 'copilot-fork-requests.jsonl');
+      if ('cut' in expected) {
+        expect(readFileSync(requests, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)))
+          .toEqual([{ sessionId: providerSessionId, toEventId: expected.cut }]);
+      } else {
+        expect(existsSync(requests)).toBe(false);
+        if (legacy) {
+          const child = await open({ kind: 'fork', sessionId: 'host-tip', cwd: dir, source });
+          try { expect(JSON.parse(readFileSync(requests, 'utf8'))).toEqual({ sessionId: providerSessionId }); }
+          finally { await child.dispose(); }
+        }
       }
     });
   });

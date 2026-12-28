@@ -763,6 +763,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   let describeExternalTranscriptSource: ReturnType<NonNullable<AgentAcpRuntimeOptions['prepareExternalTranscriptSource']>>;
   const historyFork = options.definition?.history?.fork;
+  const forkCommand = options.definition?.history?.forkCommand;
+  const commandForkTarget = forkCommand?.kind === 'contentLengthJsonRpc' ? forkCommand.selectedTarget : undefined;
   let selectedForkEnvironment: Readonly<Record<string, string>> | undefined;
   let launch: PublicAcpResolvedTransport & Readonly<{ cwd?: string; launcherCwd?: string; hostFinalizedLaunch?: true;
     windowsVerbatimArguments?: boolean; stdinPreamble?: HostAuthorizedPluginExecLaunch['stdinPreamble'] }> = resolvedLaunch;
@@ -851,8 +853,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         windowsVerbatimArguments: finalized.windowsVerbatimArguments,
       });
     }
-    const selectedForkKeys = historyFork?.kind === 'selectedOperation' && launch.kind === 'stdio' && !launch.stdinPreamble
-      ? historyFork.launchEnvironmentKeys
+    const selectedForkKeys = launch.kind === 'stdio' && !launch.stdinPreamble
+      ? (commandForkTarget ?? (historyFork?.kind === 'selectedOperation' ? historyFork : undefined))?.launchEnvironmentKeys
       : undefined;
     const prepareExternalTranscriptSource = executionRunRequest ? undefined : options.prepareExternalTranscriptSource;
     if (launch.kind === 'stdio' && (prepareExternalTranscriptSource || selectedForkKeys)) {
@@ -1001,13 +1003,18 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const steering = options.definition?.delivery;
   const providerSteer = steering?.steer;
   let inFlightSteerSupported = false;
-  const forkCommand = options.definition?.history?.forkCommand;
   type SelectedForkTarget = NonNullable<Extract<AgentSessionOpenRequest, { kind: 'fork' }>['source']['target']>;
   const prepareHistoryFork = (target?: SelectedForkTarget | true) => {
     const capabilities = backend.getNegotiatedSessionCapabilities();
     if (forkCommand) {
       const canAdopt = forkCommand.childSessionMethod === 'resume' ? capabilities.resumeSession : capabilities.loadSession;
-      return !target && transport.kind === 'stdio' && dependencies.exec !== undefined && canAdopt;
+      if (transport.kind !== 'stdio' || !dependencies.exec || !canAdopt) return false;
+      if (!target) return true;
+      if (!commandForkTarget || selectedForkEnvironment === undefined
+        || !semver.satisfies(backend.getNegotiatedAgentVersion() ?? '', `>=${commandForkTarget.minimumAgentVersion}`)) {
+        return false;
+      }
+      return target === true ? true : { commandTarget: commandForkTarget, target, environment: selectedForkEnvironment };
     }
     if (historyFork?.kind) {
       if (!capabilities.forkSession) return false;
@@ -3553,7 +3560,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           effectAttempted: false,
         });
       }
-      if (preparedFork !== true) {
+      if (preparedFork !== true && 'operation' in preparedFork) {
         const childSessionId = await preparedFork.operation.requestSelected({
           sourceProviderSessionId: request.source.providerSessionId,
           sourceCwd: request.source.cwd,
@@ -3616,11 +3623,35 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       let response: JsonValue;
       let forkedProviderSessionId: string | null;
       if (forkCommand && dependencies.exec && transport.kind === 'stdio' && resolvedLaunch.kind === 'stdio') {
+        let selectedTarget: Parameters<typeof requestAcpProcessFork>[0]['selectedTarget'];
+        if (preparedFork !== true) {
+          const selected = await preparedFork.commandTarget.prepare({
+            sourceProviderSessionId: forkInput.sourceProviderSessionId,
+            providerCheckpoint: preparedFork.target.providerCheckpoint,
+            environment: preparedFork.environment,
+            signal: dependencies.signal,
+          });
+          assertComposerCurrent(dependencies);
+          if (!selected) {
+            throw new PluginError({
+              code: 'agent_session_fork_unavailable',
+              message: 'The selected turn has no usable provider checkpoint.',
+              retryable: false,
+              effectAttempted: false,
+            });
+          }
+          selectedTarget = selected;
+        }
         response = await requestAcpProcessFork({
           command: forkCommand,
           sourceProviderSessionId: forkInput.sourceProviderSessionId,
+          selectedTarget,
           exec: dependencies.exec,
-          launch: { executable: transport.executable, cwd: request.cwd, env: resolvedLaunch.env },
+          launch: {
+            executable: transport.executable,
+            cwd: request.cwd,
+            env: preparedFork === true ? resolvedLaunch.env : { ...resolvedLaunch.env, ...preparedFork.environment },
+          },
           options: { signal: dependencies.signal, nativeLaunch: dependencies.nativeLaunch },
         });
         assertComposerCurrent(dependencies);
