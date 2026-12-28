@@ -4152,8 +4152,9 @@ Only this App placement declares `HAPPIER_DEPLOYED_TELEMETRY_PORT`. The same
 receiver uses that fixed container-interface port; all other placements retain
 their localhost listener. The existing Domain/Caddy owner supplies TLS ingress,
 and the existing ingest bearer still selects and authenticates the Environment
-partition. Source-driven guest CLI installation uses Home's existing guest CLI
-export and promotion owner; publishing a P6-capable dev-box image remains with
+partition. Guest CLI installation uses Home's existing guest CLI export and
+promotion owner: the release line Home advertises names both the release and its
+folder, and the container starts the line installed last. Publishing a P6-capable dev-box image remains with
 the image/release owner.
 
 Telemetry content stays on the selected collector Machine; Home and the relay

@@ -5,6 +5,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema, MachineRolesMutationResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
 import { createManagedNativeBootstrapIO } from '@happier-dev/cli-common/machines/managed';
 import { readManagedGuestCliIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
@@ -42,11 +43,9 @@ export async function enrollOwnServerAppServices(input: EnrollmentInput, host: R
     const guestCli = await readManagedGuestCliIdentity({
         homeUrl: host.serverHttpBaseUrl, signal: input.signal, fetchImpl: fetchWithConfiguredHomeTransport,
     });
+    // The Home names the release that is downloaded, so its line also names the folder it is installed in.
+    const channel = resolvePublicReleaseRingLabelForId(guestCli.channel);
     for (const declaration of input.render.appEnrollments) {
-        const channel = declaration.releaseChannel;
-        if (channel === 'alpha') {
-            throw new PluginError({ code: 'unsupported', message: 'App enrollment does not support the alpha release channel' });
-        }
         input.signal?.throwIfAborted();
         const ids = input.project.nativeIdsForService(declaration.serviceName);
         const service = input.services.find(value => value.composeService === declaration.serviceName);

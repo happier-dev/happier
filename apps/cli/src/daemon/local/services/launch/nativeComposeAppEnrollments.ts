@@ -1,5 +1,3 @@
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
-import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { DEPLOYED_TELEMETRY_PORT_ENV, readDeployedTelemetryPort } from '@/deployments/telemetry/collectorHost';
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 
@@ -8,7 +6,6 @@ export type NativeComposeAppEnrollment = Readonly<{
     port: number;
     homeDir: string;
     happyHomeDir: string;
-    releaseChannel: PublicReleaseRingLabel;
 }>;
 
 /** Host-private enrollment coordinates come from the one resolved native model. */
@@ -26,9 +23,7 @@ export function projectNativeComposeAppEnrollments(services: Readonly<Record<str
         let port: number | undefined;
         try { port = readDeployedTelemetryPort(stringEnvironment); } catch { return refuse(); }
         if (port === undefined) return refuse();
-        declarations.push({ serviceName, port, homeDir: environment.HOME, happyHomeDir: environment.HAPPIER_HOME_DIR,
-            releaseChannel: resolveManagedCliReleaseChannelSync({ processEnv: stringEnvironment, execPath: '', argv0: '',
-                markerFallback: 'never' }).label });
+        declarations.push({ serviceName, port, homeDir: environment.HOME, happyHomeDir: environment.HAPPIER_HOME_DIR });
     }
     return declarations.length ? declarations : undefined;
 }
