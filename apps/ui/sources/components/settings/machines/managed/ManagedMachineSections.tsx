@@ -561,6 +561,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         homeId: machine.homeId, enrolledMachineId: machine.enrolledMachineId, accountId: machine.custodianAccountId,
     });
     const cloudComputerOffer = useCloudComputerOffer(props.binding ?? null, { enabled: includedHours?.kind === 'home' && machine.archivedAt === undefined,
+        existingManagedId: includedHours?.teamId && machine.allocation === 'bound' ? machine.id : undefined,
         readAgainOn: `${machine.observation?.power}:${machine.startRefusal}` });
     const hoursHeld = useCloudComputerHoldsHours(props.serverId, props.binding?.accountId, includedHours?.kind === 'home' && machine.archivedAt === undefined ? includedHours : null);
     const movable = !includedHours && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);

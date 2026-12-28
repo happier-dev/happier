@@ -6,10 +6,10 @@ import { readHostedMachineProvisionerSizes } from '@/app/workers/hostedMachinePr
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
-import { readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx } from './homeComputeProviderStorage';
+import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { resolveHomeComputerPlans } from './homeComputeSettings';
 import { withinComputeProviderLimits } from './homeComputeProviders';
-import { readHomeComputerSourcesInTx, readHomeProviderUsageInTx, readSandboxWalletInTx } from './sandboxLedger';
+import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readHomeProviderUsageInTx, readSandboxWalletInTx, resolveSandboxResourceTier } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
     allowed: (id: string, entry: NonNullable<(typeof providers)[number]['entry']>) => boolean) {
@@ -18,8 +18,28 @@ function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSl
     return HomeComputeSizeV1Schema.options.filter(size => choices.some(offered => offered && Object.hasOwn(offered, size)));
 }
 
+/** The selected lease's funding survives temporary limits on what its provider can start. */
+async function readExistingTeamFundingInTx(tx: Tx, input: Readonly<{
+    managedMachineId: string; accountId: string; now: Date; env: NodeJS.ProcessEnv;
+    seated: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>;
+}>): Promise<CloudComputerOfferV1['existingTeamFunding']> {
+    const { managedMachineId, accountId, now, env, seated } = input;
+    const lease = await tx.hostedSandboxLease.findUnique({
+        where: { managedMachineId, accountId },
+        select: { teamId: true, provider: true, status: true, resourceTier: true },
+    });
+    if (!lease?.teamId || !STANDING_COMPUTE_LEASE_STATUSES.some(status => status === lease.status)) return undefined;
+    if (!seated.some(({ team }) => team.id === lease.teamId)) return 'gone';
+    const holder = await readComputeLeaseEntryInTx(tx, lease, env);
+    if (!holder.entry || (holder.kind === 'team' && holder.entry.state === 'paused')) return 'gone';
+    if (holder.kind !== 'team') return undefined;
+    const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId: lease.teamId, now, env,
+        resourceTier: resolveSandboxResourceTier(lease.resourceTier), suppliedByTeam: true });
+    return plan.kind === 'ready' ? 'provider' : 'usedUp';
+}
+
 /** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
-export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct'): Promise<CloudComputerOfferV1> {
+export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct', existingManagedId?: string): Promise<CloudComputerOfferV1> {
     const env = await readHomeEffectiveEnv({ tx });
     const sizes = offeredSizes(await readComputeProviderSlotsInTx(tx, { kind: 'home', env }), () => true);
     if (sizes.length === 0 && !funding) return { sizes, sources: [] };
@@ -51,11 +71,17 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
         if (teamSizes?.length) sources.push({ team: { id, name }, includedMillicredits: 0, availableMillicredits: 0,
             directTeamProviderSizes: teamSizes });
     }
-    return { sizes, sources };
+    const existingTeamFunding = existingManagedId && seated
+        ? await readExistingTeamFundingInTx(tx, { managedMachineId: existingManagedId, accountId, now, env, seated }) : undefined;
+    return { sizes, sources, ...(existingTeamFunding ? { existingTeamFunding } : {}) };
 }
 
 export function registerCloudComputerOfferRoute(app: Fastify): void {
     app.get(CLOUD_COMPUTER_OFFER_PATH_V1, { preHandler: app.authenticate, schema: { response: { 200: CloudComputerOfferV1Schema } } },
-        async request => inReadSnapshot(tx => readCloudComputerOfferInTx(tx, request.userId, new Date(),
-            (request.query as { funding?: unknown })?.funding === 'direct' ? 'direct' : undefined)));
+        async request => {
+            const query = request.query as { funding?: unknown; existingManagedId?: unknown };
+            return inReadSnapshot(tx => readCloudComputerOfferInTx(tx, request.userId, new Date(),
+                query?.funding === 'direct' ? 'direct' : undefined,
+                typeof query?.existingManagedId === 'string' ? query.existingManagedId : undefined));
+        });
 }

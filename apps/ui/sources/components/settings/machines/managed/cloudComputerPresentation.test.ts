@@ -20,6 +20,20 @@ describe('a cloud computer on a Team’s own provider', () => {
         expect(left?.id).toBe('hours-left');
     });
 
+    it('keeps Start available when the Team still funds this computer through its bound provider', () => {
+        const existing = { existingTeamFunding: 'provider' } as const;
+        expect(readCloudComputerAsleepHours(funding, { sizes: ['small'], sources: [], ...existing })).toBeNull();
+    });
+
+    it.each(['usedUp', 'gone'] as const)('shows existing funding as %s even when there are no new computers', existingTeamFunding => {
+        expect(readCloudComputerAsleepHours(funding, { sizes: [], sources: [], existingTeamFunding })).toBe(existingTeamFunding);
+    });
+
+    it('shows who paid for an existing Team computer when the Home offers no new computers', () => {
+        expect(describeCloudComputerHours(funding, { loading: false, offer: { sizes: [], sources: [] } }, false, true))
+            .toEqual([{ id: 'paid-by', label: t('managedMachines.receipt.paidBy'), value: t('cloudComputers.teamPays') }]);
+    });
+
     it('names the Team on a computer that exists, whether or not its provider has a free place today', () => {
         for (const month of [{ includedMillicredits: 30_000, availableMillicredits: 12_000 }, { includedMillicredits: 0, availableMillicredits: 0 }]) {
             const read = (directTeamProviderSizes?: 'small'[]) => describeCloudComputerHours(funding, { loading: false, offer: { sizes: ['small'],

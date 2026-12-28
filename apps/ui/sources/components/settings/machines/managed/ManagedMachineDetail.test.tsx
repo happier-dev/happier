@@ -2174,6 +2174,7 @@ describe('managed Machine detail', () => {
     it.each([
         ['your own hours', {}, 'hours'],
         ['a Team\'s hours', { teamId: 'team-a' }, 'team'],
+        ['a Team provider missing from the new-computer offer', { teamId: 'team-provider' }, 'provider'],
         ['a Team whose hours are no longer theirs', { teamId: 'team-gone' }, 'gone'],
         ['an own plan that ended', {}, 'ownGone'],
         ['an own plan that ended, with no Team either', {}, 'nothingLeft'],
@@ -2214,7 +2215,8 @@ describe('managed Machine detail', () => {
                     { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 },
                     { team: { id: 'team-empty', name: 'Studio' }, includedMillicredits: 30_000, availableMillicredits: hoursRestored ? 24_500 : 0 },
                     ...(hoursRestored ? [{ team: { id: 'team-gone', name: 'Backstage' }, includedMillicredits: 30_000, availableMillicredits: 24_500 }] : []),
-                ] });
+                ], ...(expected === 'provider' && url.searchParams.get('existingManagedId') === 'included-hours'
+                    ? { existingTeamFunding: 'provider' } : {}) });
             }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
@@ -2231,12 +2233,13 @@ describe('managed Machine detail', () => {
                 expect(screen.getTextContent()).toContain(expected === 'gone' ? t('cloudComputers.teamHoursGone')
                     : expected === 'ownGone' || expected === 'nothingLeft' ? t('cloudComputers.ownHoursGone')
                     : expected === 'usedUp' || expected === 'refused' ? t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })
-                    : expected === 'team' ? `${t('managedMachines.receipt.paidBy')} Atelier` : t('cloudComputers.yourHours'));
+                    : expected === 'team' ? `${t('managedMachines.receipt.paidBy')} Atelier`
+                    : expected === 'provider' ? t('cloudComputers.teamPays') : t('cloudComputers.yourHours'));
                 if (expected === 'team' || expected === 'hours') expect(screen.getTextContent()).toContain(expected === 'team'
                     ? t('cloudComputers.hoursLeftOf', { left: '12', total: '30' }) : t('cloudComputers.hoursLeftOf', { left: '24.5', total: '30' }));
             });
             const sourceGone = expected === 'gone' || expected === 'ownGone' || expected === 'nothingLeft';
-            const startable = expected === 'hours' || expected === 'team' || expected === 'draining';
+            const startable = expected === 'hours' || expected === 'team' || expected === 'draining' || expected === 'provider';
             // Without hours nothing starts it: no Start anywhere on the page, and no line that promises a message will.
             await waitForHomeGovernance(() => expect(screen.findByTestId('managed-machine.progress:start') !== null).toBe(startable));
             expect(screen.findByTestId('managed-machine.start')).toBeNull();

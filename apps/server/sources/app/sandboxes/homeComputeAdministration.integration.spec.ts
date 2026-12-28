@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
-import { CLOUD_COMPUTER_OFFER_PATH_V1, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { CloudComputerOfferV1Schema, CLOUD_COMPUTER_OFFER_PATH_V1, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -855,6 +855,8 @@ it('refuses renewal with exhausted Team provider hours and wakes only below the 
             expect(result).toMatchObject({ status: 200, body: { memberLimit: { revision: expectedRevision + 1 } } });
         };
         await setLimit(1, used);
+        const path = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&existingManagedId=${encodeURIComponent(managedId)}`;
+        expect(await member.get(path)).toMatchObject({ status: 200, body: { existingTeamFunding: 'usedUp' } });
         await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: member.id, managedMachineId: managedId, now })))
             .rejects.toMatchObject({ code: 'insufficient_credits' });
         expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
@@ -926,6 +928,47 @@ it('returns the Team spend limit when there is no Home provider for fallback', a
         providers: [{ ...entry, monthlySpendUsd: 0, standardHourUsd: 1 }] });
     expect(saved.status, saved.text).toBe(200);
     expect(await pressComputer({ owner }, teamId)).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+}, 60_000);
+
+it.each(['count', 'monthly spend'] as const)('reports existing Team funding independently of the provider %s limit', async limit => {
+    delete process.env.HAPPIER_PLANS__CONFIG;
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const member = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Team provider',
+        memberships: { create: { accountId: member.id, role: 'owner' } } } });
+    const { entry, revision } = await connectTeamProvider(member, teamId);
+    const { managedId, isAt, worker } = await orderComputer({ ...home, owner: member }, home.web.request, teamId);
+    await isAt('running');
+    const setting = limit === 'count' ? { machinesAtOnce: 1 } : { monthlySpendUsd: 0, standardHourUsd: 1 };
+    const saved = await member.post('/v1/teams/compute/providers/set', { teamId, expectedRevision: revision, providers: [{ ...entry, ...setting }] });
+    expect(saved.status, saved.text).toBe(200);
+
+    const legacy = await member.get(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1);
+    expect(legacy).toMatchObject({ status: 200, body: { sizes: expect.arrayContaining(['small']) } });
+    expect(legacy.body.sources.some((source: { team?: { id: string } }) => source.team?.id === teamId)).toBe(false);
+    expect(legacy.body).not.toHaveProperty('existingTeamFunding');
+    const path = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&existingManagedId=${encodeURIComponent(managedId)}`;
+    const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    expect(await member.post('/v1/machines/managed/controller/admit-control', {
+        action: 'machines.managed.power.set', requestId: randomUUID(),
+        input: { homeId, managedId, intent: 'stop', when: 'now', expectedRevision: machine.intentRevision },
+    })).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+    await worker.stop();
+    if (limit === 'count') {
+        expect((await member.get(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1)).body.sources)
+            .toContainEqual(expect.objectContaining({ team: expect.objectContaining({ id: teamId }) }));
+        await requestComputer({ owner: member }, teamId);
+    }
+    await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: member.id, managedMachineId: managedId, now: new Date() })))
+        .rejects.toMatchObject({ code: 'spend_limit_reached' });
+    const existing = await member.get(path);
+    expect(existing.status, existing.text).toBe(200);
+    expect(CloudComputerOfferV1Schema.parse(existing.body)).toEqual({ ...legacy.body, existingTeamFunding: 'provider' });
+    expect((await home.owner.get(path)).body).not.toHaveProperty('existingTeamFunding');
+    await db.teamMembership.deleteMany({ where: { teamId, accountId: member.id } });
+    expect((await member.get(path)).body).toHaveProperty('existingTeamFunding', 'gone');
 }, 60_000);
 
 it('offers and starts a Team provider for seated roles on a Home without plans', async () => {

@@ -11,9 +11,11 @@ export type CloudComputerOffer = CloudComputerOfferV1 & Readonly<{ encrypted: bo
 const NO_OFFER: CloudComputerOffer = Object.freeze({ sizes: [], sources: [], encrypted: false });
 
 /** What this Account can start on this Home without a provider account of its own. A Home without the offer has none. */
-export async function fetchCloudComputerOffer(scope: ServerAccountScope, signal?: AbortSignal): Promise<CloudComputerOffer> {
+export async function fetchCloudComputerOffer(scope: ServerAccountScope, signal?: AbortSignal, existingManagedId?: string): Promise<CloudComputerOffer> {
     return runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch, ...(signal ? { signal } : {}) }, async authority => {
-        const response = await authority.request(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1, { method: 'GET', signal });
+        const path = existingManagedId ? `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&existingManagedId=${encodeURIComponent(existingManagedId)}`
+            : DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1;
+        const response = await authority.request(path, { method: 'GET', signal });
         if (response.status === 404) return NO_OFFER;
         if (!response.ok) throw new Error(`${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1} answered ${response.status}`);
         const offer = CloudComputerOfferV1Schema.parse(await response.json());

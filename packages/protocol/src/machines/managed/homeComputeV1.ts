@@ -51,6 +51,8 @@ const millicredits = () => z.nullable(z.int().check(z.nonnegative()));
 /** The cloud computers this Home provides, and what a person has to pay for one; no sources when there are none. The start decides, also whether their Account can have one. */
 export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
   sizes: z.array(HomeComputeSizeV1Schema),
+  /** Funding for the requester's selected existing computer, when it has a Team payer. */
+  existingTeamFunding: z.optional(z.enum(['provider', 'usedUp', 'gone'])),
   /** What can pay for one. Each has its own hours; those of one never stand in for another's. */
   sources: z.array(z.strictObject({
     /** Without a Team, the person's own hours. */

@@ -50,8 +50,11 @@ export function findCloudComputerSource(offer: CloudComputerOfferV1, funding: Re
 
 /** Why the hours that pay for this computer can't start it; `null` when they can, or until the Home has answered. */
 export function readCloudComputerAsleepHours(funding: ManagedMachineIncludedHoursV1 | null, offer: CloudComputerOfferV1 | null): ManagedAsleepHours | null {
-    // A Home that makes no new computers lists nobody's hours, but the ones it made still start.
-    if (!offer || offer.sizes.length === 0 || !funding?.kind) return null;
+    if (!offer || !funding?.kind) return null;
+    if (offer.existingTeamFunding === 'provider') return null;
+    if (offer.existingTeamFunding) return offer.existingTeamFunding;
+    // A Home that makes no new computers lists nobody's plan hours.
+    if (offer.sizes.length === 0) return null;
     const source = findCloudComputerSource(offer, funding);
     return source === null ? 'gone' : cloudComputerHoursUsedUp(source) ? 'usedUp' : null;
 }
@@ -67,11 +70,13 @@ export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV
     const source = read.offer ? findCloudComputerSource(read.offer, funding) : null;
     // Hours that are gone pay for nothing; the page says what that means for the computer.
     const payer = source ? exists && source.team ? source.team.name : describeCloudComputerPayer(source)
-        : funding.teamId || readCloudComputerAsleepHours(funding, read.offer) === 'gone' ? null : describeCloudComputerPayer({});
+        : readCloudComputerAsleepHours(funding, read.offer) === 'gone' ? null
+        : funding.teamId ? exists ? t('cloudComputers.teamPays') : null : describeCloudComputerPayer({});
     const left = { id: 'hours-left', label: t('cloudComputers.hoursLeftLabel') };
     if (read.loading) return [{ ...paidBy, value: payer }, { ...left, value: null }];
     const rate = funding.size ? HOSTED_COMPUTE_SIZES[funding.size].multiplier : 1;
-    const counted = source && source.includedMillicredits !== null && source.availableMillicredits !== null
+    const boundProvider = exists && (read.offer?.existingTeamFunding === 'provider' || read.offer?.existingTeamFunding === 'usedUp');
+    const counted = !boundProvider && source && source.includedMillicredits !== null && source.availableMillicredits !== null
         && !(exists && source.team ? source.includedMillicredits <= 0 && source.availableMillicredits <= 0 : cloudComputerPaidByTeamProviderOnly(source));
     return [...(payer ? [{ ...paidBy, value: payer }] : []), ...(counted ? [{ ...left,
         value: describeHoursLeft(source.includedMillicredits!, source.availableMillicredits!, source.purchasedMillicredits ?? 0),
