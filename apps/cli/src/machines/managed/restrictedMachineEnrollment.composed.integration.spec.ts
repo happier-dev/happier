@@ -320,7 +320,8 @@ describe('creating a Restricted computer on an encrypted Account', () => {
       installationXWingPublicKey: row.installationXWingPublicKey ?? guest.facts.installationXWingPk,
       installationKeySelfBindingV1: row.installationKeySelfBindingV1 } });
     const recognize = (row: typeof machine) => readOwnMachineRecipientV1(published(row));
-    expect(recognize(machine)).toEqual({ machineId, installationId: guest.facts.installationId, installationXWingPublicKey: guest.facts.installationXWingPk });
+    expect(recognize(machine)).toEqual({ machineId, installationId: guest.facts.installationId,
+      installationPublicKey: guest.facts.installationEd25519Pk, installationXWingPublicKey: guest.facts.installationXWingPk });
     expect(recognize({ ...machine, id: 'another-computer' })).toBeNull();
     // Its keys are the person's own, but whatever a Home calls it, it never counts as one for their sign-in.
     expect(readOwnMachineExecutorKeyPinV1(published({ ...machine, accessClass: 'full' }))).toBeNull();

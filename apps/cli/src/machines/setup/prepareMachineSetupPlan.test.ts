@@ -140,9 +140,7 @@ describe('Machine setup current-copy plan entry', () => {
       ] });
     expect(await prepareMachineSetupPlanV1({ current, input: { homeId: 'home', machineId: 'guest', sources: [
       { kind: 'direct', setup: { items: [catalog('dashboard', '2'), catalog('dashboard', '3')] } },
-    ] } })).toMatchObject({ appOrigins: [
-      { sourceIndex: 0, itemIndex: 0, kind: 'unknown' }, { sourceIndex: 0, itemIndex: 1, kind: 'unknown' },
-    ] });
+    ] } })).toMatchObject({ ok: false, errorCode: 'machine_setup_conflict' });
   });
   it('plans ready B and C after a positively classified offline A without inferring offline from a target refusal', async () => {
     const snapshotReads: string[] = [];
