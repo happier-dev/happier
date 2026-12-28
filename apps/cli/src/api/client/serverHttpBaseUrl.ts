@@ -24,6 +24,7 @@ type ServerHttpRuntimePublication = Readonly<{
   carrier: 'iroh' | 'https';
   verifiedHome?: VerifiedRuntimeHome;
   homeTunnelOwner?: PublishedHomeTunnelOwner;
+  directUpstream?: string;
 }>;
 
 let runtimePublication: ServerHttpRuntimePublication | null = null;
@@ -40,6 +41,13 @@ export function resolveServerHttpBaseUrl(): string {
 
 export function resolveActiveHomeHttpBaseUrl(): string {
   return runtimePublication?.origin ?? normalizeServerHttpBaseUrl(configuration.apiServerUrl);
+}
+
+// A child cannot use the daemon's private bridge, even after it has a direct upstream.
+export function readPublishedDirectHomeOrigin(serverId: string): string | undefined {
+  const publication = runtimePublication;
+  if (publication?.serverId !== serverId || publication.carrier !== 'https') return undefined;
+  return publication.directUpstream ?? publication.origin;
 }
 
 /** A live daemon consumer follows carrier replacement within its original Home. */
@@ -78,12 +86,14 @@ export function publishServerHttpRuntimeOrigin(
   homeTunnelOwner?: PublishedHomeTunnelOwner,
   serverId: string = configuration.activeServerId,
   verifiedHome?: VerifiedRuntimeHome,
+  directUpstream?: string,
 ): () => void {
   const publication = {
     origin: normalizeServerHttpBaseUrl(runtimeOrigin),
     serverId,
     carrier,
     verifiedHome,
+    directUpstream: directUpstream ? normalizeServerHttpBaseUrl(directUpstream) : undefined,
     ...(homeTunnelOwner ? {
       homeTunnelOwner: {
         descriptor: structuredClone(homeTunnelOwner.descriptor),

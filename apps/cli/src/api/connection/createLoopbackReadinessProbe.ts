@@ -146,7 +146,8 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
         if (!observedIdentity) return savedHomeUnreachable();
         if (!expected.includes(observedIdentity)) {
           return isHeld ? savedHomeMismatch()
-            : { status: 'auth_failed', errorMessage: 'Home identity did not match the expected profile' };
+            : { status: 'auth_failed', reasonCode: HOME_IDENTITY_MISMATCH_FAILURE_CODE,
+              errorMessage: 'Home identity did not match the expected profile' };
         }
         answeringIdentityId = observedIdentity;
       }

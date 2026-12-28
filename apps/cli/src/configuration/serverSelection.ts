@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { createServerAddressComparableKey, createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
@@ -13,6 +13,7 @@ import {
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
 import { projectServerProfileObservation, readSavedProfileObservations, resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
+import { resolveCliHomeStoragePaths } from './homeStoragePaths';
 import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
 type PersistedServerProfile = Readonly<{
@@ -133,16 +134,40 @@ function matchesSelectedProfileAddress(profile: PersistedServerProfile, url: str
     || (pairingAddress !== '' && pairingAddress === safeCreateComparableServerUrlKey(url));
 }
 
+function hasAccessKeyForServerId(serversDir: string, id: string): boolean {
+  try {
+    return existsSync(join(serversDir, id, 'access.key'));
+  } catch {
+    return false;
+  }
+}
+
+function findSavedPairingProfile(
+  persisted: PersistedServerSettings | null,
+  url: string,
+  addressId: string,
+  serversDir: string,
+): PersistedServerProfile | undefined {
+  const key = safeCreateComparableServerUrlKey(url);
+  if (!key || !persisted || persisted.servers[addressId] || hasAccessKeyForServerId(serversDir, addressId)) return undefined;
+  const matches = Object.values(persisted.servers).filter(profile =>
+    safeCreateComparableServerUrlKey(profile.pairingServerUrl) === key);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function resolveInvocationUrlServerId(settingsFile: string, serverUrl: string): string {
   const addressId = deriveServerIdFromUrl(serverUrl);
   const legacyId = deriveServerIdFromUrl(createServerUrlComparableKey(serverUrl));
-  if (addressId === legacyId) return addressId;
+  const persisted = readActiveServerFromSettingsFile(settingsFile);
 
   // Released URL-only sign-ins used the origin ID. A saved endpoint can establish
   // which Home owns that ID. A bare credential file cannot.
-  const legacyProfile = readActiveServerFromSettingsFile(settingsFile)?.servers[legacyId];
+  const legacyProfile = persisted?.servers[legacyId];
   const addressKey = createServerAddressComparableKey(serverUrl);
-  return safeCreateComparableServerUrlKey(legacyProfile?.serverUrl) === addressKey ? legacyId : addressId;
+  if (addressId !== legacyId && safeCreateComparableServerUrlKey(legacyProfile?.serverUrl) === addressKey) return legacyId;
+  if (Object.values(persisted?.servers ?? {}).some(profile => matchesServerProfileAddress(profile, serverUrl))) return addressId;
+  const { serversDir } = resolveCliHomeStoragePaths(dirname(settingsFile));
+  return findSavedPairingProfile(persisted, serverUrl, addressId, serversDir)?.id ?? addressId;
 }
 
 export type RecoveryHomeAddress = Readonly<{ serverUrl: string; apiServerUrl: string }>;
@@ -218,16 +243,9 @@ export function resolveServerSelection(params: Readonly<{
       };
     }
 
+    const addressId = deriveServerIdFromUrl(envCanonicalServerUrl);
     const persistedMatch = params.persisted
       ? (() => {
-          const hasAccessKeyForServerId = (id: string): boolean => {
-            try {
-              return existsSync(join(params.serversDir, id, 'access.key'));
-            } catch {
-              return false;
-            }
-          };
-
           const explicitActive = explicitActiveServerId ? params.persisted.servers[explicitActiveServerId] ?? null : null;
           if (
             explicitActive
@@ -258,8 +276,8 @@ export function resolveServerSelection(params: Readonly<{
               ?? findMatch(envApiServerUrl);
 
             if (canonicalMatch && apiMatch && canonicalMatch.id !== apiMatch.id) {
-              const canonicalHasAccessKey = hasAccessKeyForServerId(canonicalMatch.id);
-              const apiHasAccessKey = hasAccessKeyForServerId(apiMatch.id);
+              const canonicalHasAccessKey = hasAccessKeyForServerId(params.serversDir, canonicalMatch.id);
+              const apiHasAccessKey = hasAccessKeyForServerId(params.serversDir, apiMatch.id);
               if (apiHasAccessKey && !canonicalHasAccessKey) return apiMatch;
               if (canonicalHasAccessKey && !apiHasAccessKey) return canonicalMatch;
               return canonicalMatch;
@@ -268,7 +286,7 @@ export function resolveServerSelection(params: Readonly<{
             return canonicalMatch ?? apiMatch;
           }
 
-          return canonicalMatch;
+          return canonicalMatch ?? findSavedPairingProfile(params.persisted, envCanonicalServerUrl, addressId, params.serversDir);
         })()
       : null;
 
@@ -281,7 +299,7 @@ export function resolveServerSelection(params: Readonly<{
       }
     }
     const activeServerId = sanitizeServerIdForFilesystem(
-      params.envActiveServerId ?? persistedMatch?.id ?? deriveServerIdFromUrl(envCanonicalServerUrl),
+      params.envActiveServerId ?? persistedMatch?.id ?? addressId,
       'cloud',
     );
     const selectedProfile = explicitActivePersisted ? null : params.persisted?.servers[activeServerId];

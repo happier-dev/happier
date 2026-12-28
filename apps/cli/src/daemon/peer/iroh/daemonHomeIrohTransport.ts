@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/connection-supervisor';
 import type { FeaturesResponse, HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { createServerAddressComparableKey, readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import {
   acquireHomeCarrierByPolicy,
@@ -23,7 +24,7 @@ import {
 } from '@/api/connection/createLoopbackReadinessProbe';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
-import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
+import { matchesServerProfileAddress, readActiveServerFromSettingsFile, resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
@@ -466,42 +467,84 @@ async function prepareDaemonHomeIrohTransportOnce(
   const recoversSelectedPeer = selectedPeer !== undefined
     && descriptor.homeServerIdentityId === selectedPeer.homeServerIdentityId
     && descriptor.endpoints.find(endpoint => endpoint.kind === 'iroh')?.endpointId === selectedPeer.endpointId;
-  let verifiedApplicationOrigin: string | null = null;
+  const savedPairingOrigin = profile.id && profile.homeConnectionDescriptorAuthority === 'exact'
+    && !getOrganizationPolicyLock(configuration.organizationPolicy, 'home')
+    ? HomeApplicationOriginV1Schema.safeParse(
+      readActiveServerFromSettingsFile(configuration.settingsFile)?.servers[profile.id]?.pairingServerUrl,
+    ).data : undefined;
+
+  let verifiedApplicationOrigin: string | undefined;
   let missingCertificate: DaemonHomeReadinessError | undefined;
-  const verifyApplicationOrigin = async (applicationOrigin: string): Promise<void> => {
-    const runtimeOrigin = resolveServerProfileApiUrl(profile, {
-      canonicalAuthUrl: descriptor.canonicalServerUrl,
-      applicationUrl: applicationOrigin,
-    });
+  const verifyDirectOrigin = async (runtimeOrigin: string): Promise<void> => {
     if (input.runner && !HomeApplicationOriginV1Schema.safeParse(runtimeOrigin).success) {
       throw new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable');
     }
     const token = readToken();
-    const standardReadiness = token
+    const readiness = token
       ? await verifyAuthenticatedConnection(runtimeOrigin, token)
-      : await identityProbe({
-          serverUrl: runtimeOrigin,
-          expectedServerIdentityId: expectedHomeServerIdentityId,
-        });
-    if (standardReadiness.status !== 'ready') {
-      if (input.runner && (standardReadiness.status === 'auth_failed' || (standardReadiness.status === 'server_unreachable'
-        && standardReadiness.failure?.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE))) {
-        throw new IrohError('identity_mismatch', standardReadiness.errorMessage ?? 'Declared HTTPS origin does not report the selected Home');
-      }
-      const failure = new DaemonHomeReadinessError({
-        ...standardReadiness,
-        errorMessage: `Trusted HTTPS Home verification failed: ${standardReadiness.errorMessage ?? standardReadiness.status}`,
+      : await identityProbe({ serverUrl: runtimeOrigin, expectedServerIdentityId: expectedHomeServerIdentityId });
+    if (readiness.status !== 'ready') {
+      throw new DaemonHomeReadinessError({
+        ...readiness,
+        errorMessage: `Trusted HTTPS Home verification failed: ${readiness.errorMessage ?? readiness.status}`,
       });
+    }
+  };
+
+  const verifySavedOrigin = async (savedOrigin: string, named: boolean): Promise<boolean> => {
+    try {
+      await verifyDirectOrigin(savedOrigin);
+      return true;
+    } catch (error) {
+      if (!named) return false;
+      if (error instanceof DaemonHomeReadinessError
+        && ((error.probe.status === 'auth_failed' && error.probe.reasonCode === HOME_IDENTITY_MISMATCH_FAILURE_CODE)
+          || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE || isMissingDaemonHomeCertificate(error))) return false;
+      if (classifyDaemonHomeCarrierFailure(error).fallbackAllowed) return false;
+      throw error;
+    }
+  };
+
+  const verifyApplicationOrigin = async (applicationOrigin: string): Promise<string> => {
+    const runtimeOrigin = resolveServerProfileApiUrl(profile, {
+      canonicalAuthUrl: descriptor.canonicalServerUrl,
+      applicationUrl: applicationOrigin,
+    });
+    const originKey = createServerAddressComparableKey(applicationOrigin);
+    const runtimeKey = createServerAddressComparableKey(runtimeOrigin);
+    const savedKey = savedPairingOrigin ? createServerAddressComparableKey(savedPairingOrigin) : undefined;
+    const usesSavedOrigin = runtimeKey === savedKey && savedKey !== originKey;
+    const isAnnounced = usesSavedOrigin || runtimeKey === originKey;
+    // A handover of the saved route keeps the announced route available on reconnect.
+    const savedOrigin = isAnnounced && savedKey !== originKey ? savedPairingOrigin : undefined;
+    const named = usesSavedOrigin
+      || Boolean(savedOrigin
+        && savedKey !== createServerAddressComparableKey(descriptor.canonicalServerUrl)
+        && matchesServerProfileAddress({ serverUrl: savedOrigin }, process.env.HAPPIER_SERVER_URL ?? ''));
+    const directOrigin = usesSavedOrigin ? applicationOrigin : runtimeOrigin;
+    if (savedOrigin && named && await verifySavedOrigin(savedOrigin, named)) return savedOrigin;
+    try {
+      await verifyDirectOrigin(directOrigin);
+    } catch (error) {
+      if (!(error instanceof DaemonHomeReadinessError)) throw error;
+      if (input.runner && (error.probe.status === 'auth_failed' || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE)) {
+        throw new IrohError('identity_mismatch', error.probe.errorMessage ?? 'Declared HTTPS origin does not report the selected Home');
+      }
       if ((options.initialSelection || recoversSelectedPeer) && input.runtime?.ensureHomeTunnel
         && createServerAddressComparableKey(profile.serverUrl) === createServerAddressComparableKey(descriptor.canonicalServerUrl)
-        && readExplicitServerTlsOrigin(runtimeOrigin) === readExplicitServerTlsOrigin(applicationOrigin)
-        && createServerAddressComparableKey(runtimeOrigin) === createServerAddressComparableKey(applicationOrigin)
-        && isMissingDaemonHomeCertificate(failure)) {
-        missingCertificate = failure;
+        && readExplicitServerTlsOrigin(directOrigin) === readExplicitServerTlsOrigin(applicationOrigin)
+        && isAnnounced && isMissingDaemonHomeCertificate(error)) {
+        missingCertificate = error;
+      } else if (savedOrigin && !named && classifyDaemonHomeCarrierFailure(error).fallbackAllowed
+        && await verifySavedOrigin(savedOrigin, named)) {
+        return savedOrigin;
       }
-      throw failure;
+      throw error;
     }
-    verifiedApplicationOrigin = applicationOrigin;
+    return directOrigin;
+  };
+  const probeApplicationOrigin = async (applicationOrigin: string): Promise<void> => {
+    verifiedApplicationOrigin = await verifyApplicationOrigin(applicationOrigin);
   };
   const selection = await acquireHomeCarrierByPolicy({
     applicationCarrierEligibility: input.applicationCarrierEligibility
@@ -514,7 +557,7 @@ async function prepareDaemonHomeIrohTransportOnce(
     // A verified declared origin serves ordinary readiness immediately. Native
     // acquisition is needed only when that route is unavailable, as in the
     // shared browser policy; an optional QUIC dial must not serialize startup.
-    probeApplicationOrigin: verifyApplicationOrigin,
+    probeApplicationOrigin,
     ...(options.awaitDeclaredOrigin ? { waitForApplicationOrigin: async (applicationOrigin, failure, signal) => {
       // The refusal just read is the first answer, so its announced wait counts before the next one.
       let answered: ReadinessProbeResult | undefined = homeTransportFailureReadiness(failure);
@@ -522,7 +565,7 @@ async function prepareDaemonHomeIrohTransportOnce(
         const first = answered;
         answered = undefined;
         if (first) return first;
-        return await verifyApplicationOrigin(applicationOrigin)
+        return await probeApplicationOrigin(applicationOrigin)
           .then(() => ({ status: 'ready' as const }), homeTransportFailureReadiness);
       }, input.signal ? AbortSignal.any([input.signal, signal]) : signal);
       return readiness.status === 'ready' ? 'verified' : 'unavailable';
@@ -572,12 +615,7 @@ async function prepareDaemonHomeIrohTransportOnce(
   if (selection.kind === 'unavailable') throw missingCertificate ?? selection.error;
   if (selection.kind === 'fail_closed') throw selection.error;
   if (selection.kind === 'https') {
-    if (verifiedApplicationOrigin !== selection.runtimeOrigin) await verifyApplicationOrigin(selection.runtimeOrigin);
-    const runtimeOrigin = resolveServerProfileApiUrl(profile, {
-      canonicalAuthUrl: descriptor.canonicalServerUrl,
-      applicationUrl: selection.runtimeOrigin,
-    });
-    return await activateTrustedFallback(runtimeOrigin);
+    return await activateTrustedFallback(verifiedApplicationOrigin ?? await verifyApplicationOrigin(selection.runtimeOrigin));
   }
 
   const nativeLease = selection.carrier.value;
@@ -644,13 +682,16 @@ export async function prepareDaemonHomeIrohTransport(
       origin?.setVerifiedUpstream(upstream);
       const runtimeOrigin = origin?.origin ?? upstream;
       const identityId = input.profile.homeConnectionDescriptor?.homeServerIdentityId;
-      if (input.runner && identityId) {
-        return await publish(runtimeOrigin, carrier, undefined, serverId, {
-          identityId,
-          ...(origin ? { recover: (mode?: 'closed') => transport.reacquire(mode) } : {}),
-        });
+      const verifiedHome = input.runner && identityId ? {
+        identityId,
+        ...(origin ? { recover: (mode?: 'closed') => transport.reacquire(mode) } : {}),
+      } : undefined;
+      const owner = input.runner ? undefined : homeTunnelOwner;
+      const directUpstream = origin && carrier === 'https' ? upstream : undefined;
+      if (verifiedHome || directUpstream) {
+        return await publish(runtimeOrigin, carrier, owner, serverId, verifiedHome, directUpstream);
       }
-      return await publish(runtimeOrigin, carrier, homeTunnelOwner, serverId);
+      return await publish(runtimeOrigin, carrier, owner, serverId);
     },
   };
   try {
