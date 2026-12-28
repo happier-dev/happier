@@ -22,7 +22,7 @@ describe('buildOpenCodeManagedServerAttachSpec', () => {
     expect(spec.healthCheck).toEqual({ kind: 'none' });
   });
 
-  it('declares shaped V2 then V1 readiness when the managed-service owner owns Auto readiness', () => {
+  it('declares shaped released V2, V1 and preview V2 readiness when the managed-service owner owns Auto readiness', () => {
     const spec = buildOpenCodeManagedServerAttachSpec({
       id: 'opencode-external-browse',
       baseUrl: 'http://127.0.0.1:4096',
@@ -47,6 +47,10 @@ describe('buildOpenCodeManagedServerAttachSpec', () => {
         },
         {
           target: { kind: 'servicePath', path: '/global/health' },
+          response: { kind: 'jsonObject', required: { healthy: 'true' } },
+        },
+        {
+          target: { kind: 'servicePath', path: '/api/health' },
           response: { kind: 'jsonObject', required: { healthy: 'true' } },
         },
       ],

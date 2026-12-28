@@ -305,17 +305,7 @@ async function canonicalizeMissingOpenCodeDirectory(params: Readonly<{
   });
 }
 
-/**
- * Which OpenCode surface this call's reads must speak, from the host-stamped
- * execution authority every External Sessions invocation carries.
- *
- * It is the same question, asked of the same owner, as the readiness route of the
- * server the host declares for this source — so a browse-owned `opencode2`
- * server is declared healthy on `/api/health` and then read over `/api/*`. The
- * two resolutions are independent calls because the host owns the declaration
- * boundary, but they read one deterministic fact: where the OpenCode system tool
- * resolves for this Agent.
- */
+/** Select request routes from the server serving this invocation. */
 async function resolveRequestDialect(
   source: OpenCodeExternalSessionSource,
   invocation: AgentExternalSessionsInvocation,

@@ -2,6 +2,7 @@ import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-service
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from './timeoutPolicy.js';
 import {
   OPEN_CODE_HEALTHY_MARKER_RESPONSE,
+  OPEN_CODE_V2_HEALTH_PROBE,
   OPEN_CODE_V2_INFO_PROBE,
   openCodeServerHealthPath,
   type OpenCodeRequestedServerDialect,
@@ -58,8 +59,8 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
     },
     // Session Auto keeps reachability on its first authenticated provider
     // request. External browse has no request until this service is ready, so
-    // its managed-service owner tries released V2 then retained V1 within one
-    // authenticated health attempt and one existing timeout budget.
+    // its managed-service owner tries released V2, V1 and preview V2 within
+    // one authenticated health attempt and one existing timeout budget.
     healthCheck: params.requestedDialect === 'v1'
       ? {
           kind: 'http',
@@ -79,7 +80,7 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
                 path: openCodeServerHealthPath('v1'),
               },
               response: OPEN_CODE_HEALTHY_MARKER_RESPONSE,
-            }],
+            }, OPEN_CODE_V2_HEALTH_PROBE],
             timeoutMs: 5_000,
           }
       : { kind: 'none' },

@@ -13,8 +13,7 @@ import type {
 import { buildOpenCodeManagedServerAttachSpec } from '../../../runtime/server/attachSpec.js';
 import { buildOpenCodeManagedServerSpawnSpec } from '../../../runtime/server/spawnSpec.js';
 import {
-  readsOpenCodeHealthyMarker,
-  readsOpenCodeV2ServerInfo,
+  requireOpenCodeServerDialect,
   type OpenCodeServerDialect,
 } from '../../../runtime/server/dialect.js';
 import {
@@ -61,10 +60,6 @@ function normalizeAttachBaseUrl(value: string): string | null {
 /**
  * Whether this source asks Happier to own the process that serves its reads.
  *
- * One test for that question, shared by the service declaration below and the
- * request-dialect resolver, so "Happier spawned this server" cannot be answered
- * one way when the readiness route is chosen and another way when the reads are
- * routed.
  */
 function readOwnedBrowseServer(
   source: OpenCodeExternalSessionSource,
@@ -89,8 +84,8 @@ function readOwnedBrowseServer(
  * - A configured base URL — the user's own process; Happier attaches to it and
  *   the host applies the password the user recorded, if any. With no trustworthy
  *   local executable fact, readiness uses authenticated shaped responses from
- *   the server itself: released V2 `/api/info` first, then retained V1
- *   `/global/health`, within one managed-service deadline.
+ *   the server itself: released V2 `/api/info`, V1 `/global/health` or preview
+ *   V2 `/api/health`, within one managed-service deadline.
  */
 export async function resolveOpenCodeExternalSessionsManagedService(
   request: AgentExternalSessionsManagedEndpointServiceRequest,
@@ -141,37 +136,17 @@ export async function resolveOpenCodeSessionReadService(
   return { spec, ownedDialect: resolution.dialect };
 }
 
-/**
- * Which OpenCode surface the External Sessions reads for this source must speak.
- *
- * The managed endpoint reader identifies the server through authenticated,
- * shaped responses: released V2 exposes `/api/info`, while V1 exposes
- * `/global/health`. A generic successful response is deliberately insufficient
- * because an unrelated route may answer with HTML or another contract.
- */
+/** Read the served dialect through the host's authenticated endpoint. */
 export async function resolveOpenCodeExternalSessionsDialect(params: Readonly<{
   source: OpenCodeExternalSessionSource;
   managedEndpointRead: AgentExternalSessionsManagedEndpointRead;
   signal?: AbortSignal;
 }>): Promise<OpenCodeServerDialect> {
-  let failure: unknown;
-  const read = async (pathAndQuery: string): Promise<boolean> => {
-    try {
-      const response = await params.managedEndpointRead({
-        pathAndQuery,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      if (!response.ok) return false;
-      const body = await toManagedServiceResponse(response).json().catch(() => null);
-      return pathAndQuery === '/api/info'
-        ? readsOpenCodeV2ServerInfo(body)
-        : readsOpenCodeHealthyMarker(body);
-    } catch (error) {
-      failure ??= error;
-      return false;
-    }
-  };
-  if (await read('/api/info')) return 'v2';
-  if (await read('/global/health')) return 'v1';
-  throw failure ?? new Error('OpenCode managed endpoint answered neither /api/info nor /global/health');
+  return await requireOpenCodeServerDialect(async (pathAndQuery) => {
+    const response = await params.managedEndpointRead({
+      pathAndQuery,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    return { ok: response.ok, status: response.status, json: () => toManagedServiceResponse(response).json() };
+  });
 }

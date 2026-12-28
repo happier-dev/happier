@@ -72,6 +72,7 @@ describe('OpenCode External Sessions managed server declaration', () => {
         alternatives: [
           { target: { kind: 'servicePath', path: '/api/info' } },
           { target: { kind: 'servicePath', path: '/global/health' } },
+          { target: { kind: 'servicePath', path: '/api/health' } },
         ],
       },
       clientAccess: {
