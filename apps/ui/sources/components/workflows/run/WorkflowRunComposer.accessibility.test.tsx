@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, standardCleanup } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -41,6 +41,8 @@ function mount(values: WorkflowRunComposerProps['values'] = {}) {
         values={values} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
 }
 
+// The Review picker loads on its first press; loading its modules is not part of what that press proves.
+beforeAll(async () => { await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection'); }, 600_000);
 describe('workflow composer accessibility', () => {
     afterEach(async () => {
         await standardCleanup();
