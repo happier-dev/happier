@@ -1142,6 +1142,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const projectedTurns = response.run.inputTurns;
       return {
         ...response,
+        ...(parsed.includeLatestToolResult !== false
+          ? { latestToolResult: observedInputTurn.turn.result?.value ?? null }
+          : {}),
         run: {
           ...response.run,
           inputTurns: {

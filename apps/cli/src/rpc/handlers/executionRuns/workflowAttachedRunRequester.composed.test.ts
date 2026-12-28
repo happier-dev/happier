@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import {
   SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, SessionPendingExecutionRunMaterializeNextResponseV2Schema,
@@ -254,6 +254,11 @@ it.each([
         } },
         message: { kind: 'item', field: 'value' },
       } },
+      { kind: 'action', id: 'reply', actionId: EXECUTION_RUN_GET_ACTION_ID_V1, input: {
+        sessionId: literal(sessionId),
+        runId: { kind: 'result', producer: { blockId: 'start', scope: { kind: 'outer', levels: 1 } }, path: ['runId'] },
+        waitForInputId: { kind: 'result', producer: { blockId: 'send', scope: { kind: 'current' } }, path: ['localId'] },
+      } },
     ] },
   ] };
   const store = createInMemoryWorkflowCoordinatorStore();
@@ -265,13 +270,23 @@ it.each([
   });
   await sessionContractReady;
   await session.activateDurableMutationDelivery();
-  const result = await coordinator.run({ runId, definition, inputs: {}, executionTarget: { kind: 'session' },
+  const running = coordinator.run({ runId, definition, inputs: {}, executionTarget: { kind: 'session' },
     ...(originSessionId ? { originSessionId, origin: { kind: 'direct', originSessionId, actionRequestAttributionV1: {
       requestRef: randomUUID(), requester: { serverId: serverIdentityId, accountId },
       persona: { serverId: serverIdentityId, sessionId }, origin: null,
     } } } : {}),
     authorization: { principal: originSessionId ? { kind: 'session', sessionId: originSessionId } : { kind: 'host' },
       admittedPermissionCeiling: 'default' } });
+  if (accountId === sessionOwner) {
+    for (const [index, marker] of [start.instructions, ...messages].entries()) {
+      await vi.waitFor(() => expect(native.inputs, marker).toHaveLength(index + 1), { timeout: 5000 });
+      expect(native.inputs[index]).toMatchObject({ input: { text: expect.stringContaining(marker) } });
+      const { turnId } = native.inputs[index]!.delivery;
+      native.complete(marker);
+      await vi.waitFor(() => expect(replies).toContainEqual({ text: marker, turnId }), { timeout: 5000 });
+    }
+  }
+  const result = await running;
   const actions = store.list().filter(row => row.blockKind === 'action');
   if (accountId !== sessionOwner) {
     expect(actions).toMatchObject([{ blockId: 'start', reason: 'execution_run_target_unavailable' }]);
@@ -281,15 +296,12 @@ it.each([
   } else {
     expect(result, JSON.stringify(actions.map(({ blockId, lifecycle, reason, reasonMessage }) => ({ blockId, lifecycle, reason, reasonMessage })))).toMatchObject({ state: 'succeeded' });
     expect(actions.map(({ blockId, lifecycle }) => [blockId, lifecycle])).toEqual([
-      ['start', 'completed'], ['send', 'completed'], ['send', 'completed'],
+      ['start', 'completed'], ['send', 'completed'], ['reply', 'completed'], ['send', 'completed'], ['reply', 'completed'],
     ]);
-    for (const [index, marker] of [start.instructions, ...messages].entries()) {
-      await vi.waitFor(() => expect(native.inputs, marker).toHaveLength(index + 1), { timeout: 5000 });
-      expect(native.inputs[index]).toMatchObject({ input: { text: expect.stringContaining(marker) } });
-      const { turnId } = native.inputs[index]!.delivery;
-      native.complete(marker);
-      await vi.waitFor(() => expect(replies).toContainEqual({ text: marker, turnId }), { timeout: 5000 });
-    }
+    expect(actions.filter(row => row.blockId === 'reply').map(row => row.result)).toMatchObject(messages.map(marker => ({
+      latestToolResult: marker,
+      run: { inputTurns: { last: { state: 'completed', result: { kind: 'text', value: marker } } } },
+    })));
     expect(native.opens).toHaveLength(1);
     expect(new Set(native.inputs.map(input => input.delivery.turnId)).size).toBe(3);
     const [run] = manager.listPublic();

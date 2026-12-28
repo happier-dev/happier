@@ -265,7 +265,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                     ...controller.currentInputTurn,
                     state: event.kind === 'turn-complete' ? 'completed' : event.kind === 'turn-failed' ? 'failed' : 'cancelled',
                     ...(event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete
-                        && (controller.turnResultContract || event.lengthStop) ? { awaitsResult: true as const } : {}),
+                        ? { awaitsResult: true as const } : {}),
                     ...(event.kind === 'turn-failed' ? { error: projectExecutionRunError(
                         createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, options.agentId), { runId },
                     ) } : {}),
