@@ -66,7 +66,7 @@ describe('capability scope sheet when its list could not be read', () => {
     const prefix = kind === 'machine' ? 'machine-page-capabilities' : 'project-capabilities';
     const screen = await renderScreen(kind === 'machine'
       ? <MachineCapabilitiesSection machineId="studio" machineName="Studio" />
-      : <ProjectCapabilitiesSection projectKey="invoice-client" projectName="Invoice client" teamName={null} testID={prefix} />);
+      : <ProjectCapabilitiesSection serverId={scope.serverId} projectKey="invoice-client" projectName="Invoice client" teamName={null} testID={prefix} />);
     try {
       const switchId = `${prefix}.skills.row.review.switch`;
       await vi.waitFor(() => expect(screen.findByTestId(switchId)?.props.value).toBe(false), { timeout: 20000 });
@@ -82,6 +82,48 @@ describe('capability scope sheet when its list could not be read', () => {
       expect(home.catalog.requests.filter(request => request.key === 'skill-rules')).toHaveLength(1);
     } finally { await screen.unmount(); await home.dispose(); }
   });
+
+  it('cannot read or change the focused Home’s skill rules from an addressed Project on another Home', async () => {
+    const target = await createSeededSkillsHome('https://scope-target-project.test', { skills: [{ id: 'review', header: { title: 'Target review' } }] });
+    const targetScope = target.storage.getState().settingsScope!;
+    const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now() });
+    const view = <ProjectCapabilitiesSection serverId={targetScope.serverId} projectKey="invoice-client"
+      projectName="Invoice client" teamName={null} testID="project-capabilities" />;
+    const switchId = 'project-capabilities.skills.row.review.switch';
+
+    try {
+      await publishMachineInventoryForTest(targetScope, [machine]);
+      const activeScreen = await renderScreen(view);
+      try {
+        await vi.waitFor(() => expect(activeScreen.findByTestId(switchId)?.props.value).toBe(false), { timeout: 20000 });
+        await act(async () => { invokeTestInstanceHandler(activeScreen.findByTestId(switchId), 'onValueChange', true); });
+        await vi.waitFor(() => expect(target.catalog.read('skill-rules').value).toMatchObject({
+          rules: [expect.objectContaining({ skillId: 'review', enabled: true, target: { t: 'project', projectKey: 'invoice-client' } })],
+        }));
+      } finally { await activeScreen.unmount(); }
+
+      const focused = await createSeededSkillsHome('https://scope-focused-project.test', { skills: [{ id: 'review', header: { title: 'Focused review' } }] });
+      try {
+        await publishMachineInventoryForTest(focused.storage.getState().settingsScope!, [machine]);
+        const offFocusScreen = await renderScreen(view);
+        try {
+          await vi.waitFor(() => {
+            expect(offFocusScreen.findByTestId('project-capabilities.unavailable') ?? offFocusScreen.findByTestId(switchId)).toBeTruthy();
+          });
+          const offered = offFocusScreen.findByTestId(switchId);
+          if (offered) {
+            await act(async () => { invokeTestInstanceHandler(offered, 'onValueChange', true); });
+            await vi.waitFor(() => expect(focused.catalog.requests.filter(request => request.key === 'skill-rules')).toHaveLength(1));
+          }
+          expect(focused.catalog.requests.filter(request => request.key === 'skill-rules')).toEqual([]);
+          expect(focused.requests.filter(request => request.path.startsWith('/v1/account/entity-rows/prompt-library'))).toEqual([]);
+          expect(offFocusScreen.findByTestId('project-capabilities.skills.row.review')).toBeNull();
+          expect(offFocusScreen.findByTestId('project-capabilities.unavailable')).toBeTruthy();
+        } finally { await offFocusScreen.unmount(); }
+      } finally { await focused.dispose(); }
+    } finally { await target.dispose(); }
+  });
+
 
   it('keeps the Project switch and Compare when one checkout masks the Skill', async () => {
     const { resolveSessionCapabilitiesV1 } = await import('@happier-dev/protocol/reach/resolveSessionCapabilitiesV1');
@@ -101,7 +143,7 @@ describe('capability scope sheet when its list could not be read', () => {
         happierInstalled: false, managedSkillId: null, pluginOwned: null }] },
     });
     const screen = await renderScreen(<>
-      <ProjectCapabilitiesSection projectKey="invoice-client" projectName="Invoice client" teamName={null} testID="project-capabilities" />
+      <ProjectCapabilitiesSection serverId={scope.serverId} projectKey="invoice-client" projectName="Invoice client" teamName={null} testID="project-capabilities" />
       <MachineCapabilitiesSection machineId="studio" machineName="Studio" />
     </>);
     try {

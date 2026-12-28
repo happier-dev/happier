@@ -38,7 +38,7 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
     catalog?: boolean;
 }> = {}) {
     const execute = useProjectSourceActionExecute();
-    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime(options.lifetime === undefined);
     const lifetime = options.lifetime === undefined
         ? activeLifetime && areServerAccountScopesEqual(activeLifetime.scope, scope) ? activeLifetime : null
         : options.lifetime;
@@ -48,7 +48,7 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
     const controller = React.useMemo(() => createProjectSourcesController({ serverId: scope.serverId, accountId: scope.accountId }, execute,
         () => readProjectSourceAddressMachines(scope.serverId), catalog?.read, options.sharedWithTeamId, options.limit,
         sourceId => isItemShareRecorded({ serverId: scope.serverId, accountId: scope.accountId }, 'artifact', projectSourceShareIdV1(sourceId))),
-        [scope.serverId, scope.accountId, execute, catalog, options.sharedWithTeamId, options.limit]);
+        [scope.serverId, scope.accountId, execute, catalog, options.sharedWithTeamId, options.limit, options.lifetime]);
     const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     const wantsRepositoryFacts = options.enabled !== false && options.repositoryFacts === true;
     const workspaceRefs = useProjectAccountWorkspaceRefs(wantsRepositoryFacts && lifetime !== null);

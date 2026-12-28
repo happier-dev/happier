@@ -397,6 +397,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
       />
       <ProjectCapabilitiesSection
         testID={`${testID}.capabilities`}
+        serverId={projectRef.serverId}
         projectKey={projectRef.projectKey}
         projectName={projectName}
         teamName={teamName}

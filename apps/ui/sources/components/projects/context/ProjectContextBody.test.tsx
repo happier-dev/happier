@@ -5,9 +5,10 @@ import { flushHookEffects, renderScreen, standardCleanup, teamSummaryFixture } f
 import { installPromptStacksCommonModuleMocks } from '@/components/settings/prompts/stacks/promptStacksScreenTestHelpers';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_SOURCES_READ_BATCH_PATH_V1, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -183,6 +184,62 @@ describe('ProjectContextBody', () => {
         expect(Boolean(screen.findByTestId('project-context.personal.memory-entry'))).toBe(true);
         expect(Boolean(screen.findByTestId('project-context.memory.detach'))).toBe(false);
         expect(Boolean(screen.findByTestId('project-context.memory.remember'))).toBe(false);
+    });
+
+    it.each([true, false])('opens the addressed Source and Memory with credential available = %s', async signedIn => {
+        const serverUrl = 'https://addressed-project.test';
+        const accountId = 'addressed-account';
+        const serverId = await homes.addHome({ name: 'Addressed Project', serverUrl, accountId: signedIn ? accountId : null });
+        const source: ProjectSourceV1 = { id: 'source-1', revision: 1, name: 'Addressed project',
+            repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'happier/repo', visibility: 'private' }, protocol: 'https' },
+            audience: [], owner: { kind: 'account', accountId }, createdByAccountId: accountId,
+            attachments: [entry('memory-entry', 'memory-1'), entry('guide-entry', 'guide-1')]
+                .map(item => ({ purpose: 'context' as const, entry: item })) };
+        homes.answer(serverId, '/v1/projects/sources/source-1', { body: { ok: true, source, canManage: false } });
+        for (const [id, kind, title, body] of [
+            ['memory-1', 'memory_doc.v1', 'Addressed memory', { v: 1, index: [
+                { id: 'fact', text: 'Addressed memory fact', createdAtMs: 1, sourceSessionRef: null },
+            ], topics: [] }],
+            ['guide-1', 'prompt_doc.v2', 'Addressed guide', { v: 1, markdown: 'Addressed context', createdAtMs: 1, updatedAtMs: 1 }],
+        ] as const) {
+            homes.artifacts(serverId).replaceStoredRow({ id, ownerAccountId: accountId, access: 'owner',
+                encryptionMode: 'plain', publicAudience: 'none', header: encodePlainArtifactStoredContent({ v: 1, kind, title }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1, seq: 1 });
+        }
+        const target = { ...workspaceRef, serverId, source: { sourceId: source.id, revision: 1 } };
+        function AddressedProject() {
+            const state = useServerCredentialAccountScopeBinding(serverId);
+            return <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={state}>
+                <ProjectContextBody workspaceRef={target} />
+                <ProjectMemoryBody workspaceRef={target} />
+            </ServerCredentialAccountScopeBindingProvider>;
+        }
+        const screen = await renderScreen(<AddressedProject />);
+        await settled(() => {
+            if (signedIn) {
+                expect(screen.findAllByTestId('project-context.shared.guide-entry').some(node => node.props.title === 'Addressed guide')).toBe(true);
+                expect(screen.getTextContent()).toContain('Addressed memory fact');
+                expect(screen.findByTestId('memory-document')).toBeTruthy();
+            } else {
+                expect(screen.findByTestId('project-context.shared.unavailable')).toBeTruthy();
+                expect(screen.findByTestId('project-memory.memory.unavailable')).toBeTruthy();
+                expect(screen.findByTestId('memory-document')).toBeNull();
+            }
+            expect(screen.findByTestId('project-context.personal.guide-entry')).toBeNull();
+            expect(screen.getTextContent()).not.toContain('API style guide');
+        });
+        expect(storage.getState().profileScope).toEqual(scope);
+        const sourceRequests = homes.requests.filter(request => request.path.startsWith('/v1/projects/sources'));
+        expect(sourceRequests.some(request => request.path.split('?')[0] === '/v1/projects/sources')).toBe(false);
+        const sourceReads = sourceRequests.filter(request => {
+            const path = request.path.split('?')[0];
+            return path === PROJECT_SOURCES_READ_BATCH_PATH_V1 || path === '/v1/projects/sources/source-1';
+        });
+        if (signedIn) expect(sourceReads.length).toBeGreaterThan(0);
+        else expect(sourceReads).toHaveLength(0);
+        expect(sourceReads.every(request => request.serverId === serverId)).toBe(true);
     });
 
     describe('attached document audience through the real Source and Artifact Actions', () => {
