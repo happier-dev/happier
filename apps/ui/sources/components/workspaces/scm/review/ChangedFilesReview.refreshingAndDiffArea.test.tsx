@@ -1210,7 +1210,12 @@ describe('ChangedFilesReview', () => {
         }
     });
 
-    it('preserves the toggled row viewport position when collapse changes content height above it', async () => {
+    it.each([
+        { userScroll: 0, layoutShift: -150, listScroll: 0 },
+        { userScroll: 60, layoutShift: 0, listScroll: 0 },
+        { userScroll: 60, layoutShift: -150, listScroll: 0 },
+        { userScroll: 0, layoutShift: 60, listScroll: 60 },
+    ])('preserves a $userScroll px user scroll across a $layoutShift px layout shift and $listScroll px list correction', async ({ userScroll, layoutShift, listScroll }) => {
         vi.useFakeTimers();
         sessionScmDiffFileSpy.mockClear();
         sessionScmDiffFileSpy.mockImplementation(async (_sessionId: string, req: any) => ({
@@ -1257,20 +1262,24 @@ describe('ChangedFilesReview', () => {
             });
             await flushReviewEffects();
 
-            onToggleCollapsedSideEffect = () => {
-                anchorDocumentTop = 950;
-            };
-
             const [firstRow] = screen.findAllByType('ScmChangeRow' as any);
             act(() => {
                 pressTestInstance(firstRow);
             });
+            nestedScrollRoot.scrollTop += userScroll;
+            await act(async () => {
+                vi.runOnlyPendingTimers();
+            });
+            expect(nestedScrollRoot.scrollTop).toBe(800 + userScroll);
+
+            anchorDocumentTop += layoutShift;
+            nestedScrollRoot.scrollTop += listScroll;
             await act(async () => {
                 vi.runAllTimers();
             });
             await flushReviewEffects(3);
 
-            expect(nestedScrollRoot.scrollTop).toBe(650);
+            expect(nestedScrollRoot.scrollTop).toBe(800 + userScroll + layoutShift);
         } finally {
             (globalThis as any).window = previousWindow;
         }

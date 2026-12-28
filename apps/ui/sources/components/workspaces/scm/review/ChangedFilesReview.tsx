@@ -882,6 +882,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         if (anchorY === null || !Number.isFinite(anchorY)) return;
         preserveWebScrollAnchorAfterToggle({
             anchorY,
+            anchorScrollTop: beforeAnchorTop === null ? null : beforeTop,
             requestFrame: scheduleWebFrame,
             readCurrentAnchor: () => {
                 const currentRoot = resolveChangedFilesReviewCurrentWebScrollRoot({
