@@ -599,19 +599,40 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
     });
 
-    it.each(['create', 'resume'] as const)('leaves unselected effort to Claude on SDK Session and Run %s', async kind => {
+    it.each([
+        { kind: 'create', model: 'claude-opus-5-5' },
+        { kind: 'resume', model: 'claude-opus-5-5' },
+        { kind: 'create', model: 'muse-spark-1.2', requested: 'low', expected: 'low', provider: true },
+        { kind: 'create', model: 'muse-spark-1.2', requested: 'max', provider: true },
+    ] as const)('passes the admitted effort to Claude on SDK Session and Run $kind for $model ($requested)', async row => {
+        const { kind, model } = row;
+        const requested = 'requested' in row ? row.requested : undefined;
+        const expected = 'expected' in row ? row.expected : undefined;
         const terminal = createTerminalHostFixture();
         const boundary = createPluginContextFixture(terminal.service, createEventsFixture().service, { enabledFeatures: [] });
         const signal = new AbortController().signal;
         const runtime = createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
             agent: { id: 'claude' }, signal });
-        const model = 'claude-opus-5-5';
         const providerSessionId = 'native-checkpoint';
         const cwd = '/tmp/claude-diagnostics';
         const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
             mode: { value: null, updatedAtMs: 1 }, model: { value: model, updatedAtMs: 1 },
-            permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {},
+            permissionIntent: { value: 'default', updatedAtMs: 1 },
+            options: requested === undefined ? {} : { reasoning_effort: { value: requested, updatedAtMs: 1 } },
         });
+        const providerBinding = 'provider' in row ? {
+            connectionId: 'pc_selected_claude',
+            model: {
+                id: model, name: 'Muse Spark 1.2',
+                capabilities: { reasoningControls: 'supported' as const },
+                modelOptions: [{
+                    id: 'reasoning_effort', name: 'Thinking', type: 'select' as const, currentValue: 'xhigh',
+                    options: [{ value: 'low', name: 'Low' }, { value: 'xhigh', name: 'XHigh' }],
+                }],
+            },
+            upstream: { protocol: 'anthropic' as const, normalizedUrl: null, credential: 'apiKey' as const },
+            materialization: { v: 1 as const, kind: 'spawnEnv' as const },
+        } : undefined;
         const services = (exec: ReturnType<typeof createDetachedClaudeExec>) => ({
             exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage,
         });
@@ -622,7 +643,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         const sessionId = 'claude-effort-session';
         const runId = 'claude-effort-run';
         const session = await runtime.sessions.open({
-            ...(kind === 'resume' ? { kind, providerSessionId } : { kind }), sessionId, cwd, configuration,
+            ...(kind === 'resume' ? { kind, providerSessionId } : { kind }), sessionId, cwd, configuration, providerBinding,
         }, {
             signal, services: services(sessionExec), session: { id: sessionId, services: {
                 features: boundary.features, terminalHost: terminal.service, sessionHooks: boundary.agentRuntime.sessionHooks,
@@ -635,7 +656,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         try {
             const conversation = await runtime.sessions.open({
                 ...(kind === 'resume' ? { kind, checkpointId: providerSessionId } : { kind, input: { text: 'first input' } }),
-                runId, cwd, profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, configuration,
+                runId, cwd, profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, configuration, providerBinding,
             }, {
                 signal, services: services(runExec), scope: { kind: 'execution_run', executionRunId: runId },
                 executionRun: { id: runId, services: {} },
@@ -655,7 +676,8 @@ describe('Claude SDK turn failure diagnostics', () => {
                 const runArgs = selectedArgs(runLaunch.mock.calls[0]![0].launch.args ?? []);
                 expect(sessionArgs).toContain('--model');
                 expect(sessionArgs).toContain(model);
-                expect(sessionArgs).not.toContain('--effort');
+                const effortArgs = sessionArgs.flatMap((arg, index) => arg === '--effort' ? [sessionArgs[index + 1]] : []);
+                expect(effortArgs).toEqual(expected === undefined ? [] : [expected]);
                 expect(runArgs).toEqual(sessionArgs);
             } finally { await conversation.dispose(); }
         } finally { await session.dispose(); }

@@ -283,6 +283,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     const worker = await createManagedRunLaunchFixture({ directory: join(directory, 'agent'), happyHomeDir: configuration.happyHomeDir,
       controller: pluginReloadController, physicalGateway: true, signedOutAgentCli: true, readUpstreamAnswer: true,
       includeBundledDeclarations: true,
+      ...(uiAuthoring === true ? { supportsReasoningEffort: true, reasoningEffortValues: ['low', 'high'] } : {}),
       // The person's own gateway signs its Agents in with a bearer token.
       ...(ownPool === 'gateway' ? {} : { runtimeCredentialHeader: { name: 'x-api-key', format: 'raw' as const } }),
       ...(ownPool ? { gatewayAccountService: service, connectedAccountModels: [{ id: 'gpt-5.6-luna', name: 'gpt-5.6-luna' }],
@@ -412,7 +413,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             } },
           } });
           return { ok: true, result: AgentModelsProbeObservationSchema.parse({ agentId: sourceAgentId, source: 'dynamic',
-            availableModels: [{ id: 'gpt-5.6-luna', name: 'gpt-5.6-luna' }], supportsFreeform: false }) };
+            availableModels: [{ id: 'gpt-5.6-luna', name: 'gpt-5.6-luna', ...(uiAuthoring === true ? {
+              modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high',
+                options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }],
+            } : {}) }], supportsFreeform: false }) };
         },
       });
       const project = (application: import('@happier-dev/protocol').ProviderBrokerApplicationBindingV1) => sourceRuntime.projectModels({
@@ -701,15 +705,15 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           // The accepted slot travels in protected attach, not fresh-create argv.
           const attach = SessionAttachPayloadV2Schema.parse(JSON.parse(await readFile(attachPath, 'utf8')));
           if (!attach.snapshot) throw new Error('Missing committed Session snapshot');
+          const metadata = attach.snapshot.ownerMetadata ? projectSessionOwnerCompatibilityViewV1({
+            sharedMetadata: attach.snapshot.metadata, ownerMetadata: attach.snapshot.ownerMetadata,
+          }) : attach.snapshot.metadata;
           const acceptedTeamBinding = attach.snapshot.acceptedTeamCredentialBinding;
           if (ownPoolChoice) {
             // Whatever pays for it, the person's choice stays the pool.
             const choice = ownPool === 'gateway' ? { providerConnectionId: 'run-gateway' } : { source: 'connected_account', purpose: ownPoolPurpose };
             expect(launch.modelSelection?.ref).toMatchObject(choice);
-            const saved = attach.snapshot.ownerMetadata ? projectSessionOwnerCompatibilityViewV1({
-              sharedMetadata: attach.snapshot.metadata, ownerMetadata: attach.snapshot.ownerMetadata,
-            }) : attach.snapshot.metadata;
-            expect(saved.modelSelectionIntentV2?.ref ?? saved.modelSelectionIntentV1?.selection).toMatchObject(choice);
+            expect(metadata.modelSelectionIntentV2?.ref ?? metadata.modelSelectionIntentV1?.selection).toMatchObject(choice);
             expect(JSON.parse(environment.HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON ?? 'null'), 'the pool stays the Session\'s Account')
               .toEqual(ownPoolServices);
             const directAdmission = startup.spawnOptions?.connectedAccountProviderAdmissionV1;
@@ -758,15 +762,17 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             return;
           }
           if (uiAuthoring) {
-            const metadata = attach.snapshot.ownerMetadata ? projectSessionOwnerCompatibilityViewV1({
-              sharedMetadata: attach.snapshot.metadata, ownerMetadata: attach.snapshot.ownerMetadata,
-            }) : attach.snapshot.metadata;
             const recipe = metadata.sessionCreationCorrespondenceV1?.recipe;
             // The birth recipe names the Profile and the model its start resolved, so a replay starts the same one.
             expect(recipe).toMatchObject({ profileId: uiAuthoring === 'profile' ? profileId : null, modelSelection: { v: 2,
               ref: { source: 'team_resource', teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision,
                 deliveryMode: 'brokered', agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id } } });
             expect(attach.snapshot.acceptedTeamCredentialBinding).toMatchObject({ expectedResourceRevision: resource.revision });
+            if (uiAuthoring === true) {
+              expect(metadata.sessionConfigOptionOverridesV1?.overrides.reasoning_effort?.value).toBe('low');
+              expect(JSON.parse(environment.HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON ?? 'null'))
+                .toMatchObject({ overrides: { reasoning_effort: { value: 'low' } } });
+            }
           }
           // Replace socket delivery only: the real Home presence owner admits
           // this process before its native runtime opens the Team broker.
@@ -837,7 +843,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           const session = createNativeSessionClientTestPort(sessionId);
           phase = `${surface}:native-runtime`;
           const presentation = createCurrentSessionPresentationHost({ session, signal: lifetime.signal });
-          const runtime = await plan.config.createSessionRuntime?.({ directory, metadata: {}, machineId: worker.machineId,
+          const runtime = await plan.config.createSessionRuntime?.({ directory, metadata, machineId: worker.machineId,
             session, currentSessionPresentation: presentation.bindCurrentSession, transcriptSession: {}, messageBuffer: {},
             mcpServers: {}, permissionHandler: { cancelByPluginTurn: async () => undefined },
             getPermissionMode: () => 'safe-yolo', memoryRecallGuidanceEnabled: false } as never);
@@ -1041,7 +1047,9 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                 ref: { agentTargetKey: worker.agentTargetKey, providerConnectionId: null, modelId: offered.descriptor.id } },
               capabilitySelection: null, agentNewSessionOptions: null, settings: settingsParse({}),
               effectiveWindowsRemoteSessionLaunchMode: null, windowsRemoteSessionLaunchModeOverride: null,
-              acpSessionModeId: null, sessionConfigOptionOverrides: null, automationRequestedByRoute: false,
+              acpSessionModeId: null, sessionConfigOptionOverrides: {
+                v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'low', updatedAt: 1 } },
+              }, automationRequestedByRoute: false,
               backendNewSessionOptionStateByTargetKey: {},
             };
             const hook = await renderHook(() => useNewSessionAuthoringState(authoring));
@@ -1344,7 +1352,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             .toEqual({ active: true, archivedAt: null });
           expect(await db.sessionPendingMessage.count({ where: { sessionId, status: 'queued' } })).toBe(pendingRestart ? 0 : 1);
           expect(await db.session.count({ where: { accountId: recipient.id } })).toBe(completedIngresses.length + 1);
-          expect(requests.slice(requestStart)).toEqual(resumeOnly ? [] : [{ model: 'gpt-5.6-luna', input: 'TEAM_POOL_NATIVE_PROMPT' }]);
+          expect(requests.slice(requestStart)).toEqual(resumeOnly ? [] : [{
+            model: 'gpt-5.6-luna', input: 'TEAM_POOL_NATIVE_PROMPT',
+            ...(uiAuthoring === true ? { reasoning_effort: 'low' } : {}),
+          }]);
           expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId } })).toEqual(expect.arrayContaining([
             expect.objectContaining({ slotKind: 'provider_model:brokered', resourceId: resource.id, resourceRevision: resource.revision }),
           ]));
@@ -1538,7 +1549,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     ({ onTestFailed }) => runJourney(false, onTestFailed, true));
   it('retains one accepted grantee input across a guest endpoint withdrawal and resumes it after republication',
     ({ onTestFailed }) => runJourney(false, onTestFailed, true, false, undefined, true));
-  it('preserves a UI-authored Team source through submit, daemon spawn, persisted binding and brokered inference',
+  it('preserves the UI-authored Team model and effort through daemon spawn, Session metadata and brokered inference',
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, true));
   it('starts from a saved Profile while entitled and refuses a fresh Start after Team access is removed',
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, 'profile'));

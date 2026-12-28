@@ -4555,6 +4555,23 @@ describe('multi-Home Session creation composition', () => {
                     return;
                 }
                 if (journey === 'resume') return;
+                if (journey === 'launch' || journey === 'remembered-control') {
+                    const detail = selected.wizardProps.agent.agentPickerOptions
+                        .find(option => option.id === 'agent:happier.agent.codex/codex')?.renderDetailContent;
+                    if (!detail) throw new Error('Expected the production engine detail renderer');
+                    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: { token: homeAToken },
+                        children: detail({ onRequestClose: () => {} }) }));
+                    try {
+                        const low = screen.root.findAllByProps({ testID: 'model-picker-overlay-selected-option-control-option:reasoning_effort:low' })
+                            .find(node => typeof node.props.onPress === 'function');
+                        if (!low) throw new Error('Expected the real selected Team reasoning control');
+                        await act(async () => { low.props.onPress(); });
+                        const updated = hook.getCurrent();
+                        if (updated.variant !== 'wizard') throw new Error('Expected the production Agent selector');
+                        expect(updated.wizardProps.agent.acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('low');
+                        expect(updated.wizardProps.agent.selectedTeamCredentialModel).toEqual(entitled.resources[0]!.providerModels[0]!.selection);
+                    } finally { await screen.unmount(); }
+                }
                 if (launchCase) {
                     const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
                     const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
@@ -4573,6 +4590,9 @@ describe('multi-Home Session creation composition', () => {
                     expect(sessionSpawnCalls()[0]).toMatchObject({ input: {
                         ...(inheritsModel ? {} : { teamCredentialBindings: [{ resourceId: 'runner-resource', deliveryMode: 'brokered',
                             teamId: 'runner-team', expectedResourceRevision: 7, slot: { kind: 'provider_model' } }] }),
+                        ...(journey === 'launch' ? { configuration: {
+                            options: { reasoning_effort: { value: 'low' } },
+                        } } : {}),
                         ...(journey === 'launch' || inheritsModel ? { primaryTeamId: 'runner-team', initialAccess: { grants: [{
                             subject: { kind: 'team', teamId: 'runner-team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}),
                     } });
@@ -4580,21 +4600,6 @@ describe('multi-Home Session creation composition', () => {
                     return;
                 }
                 if (journey === 'remembered-control') {
-                    const detail = selected.wizardProps.agent.agentPickerOptions
-                        .find(option => option.id === 'agent:happier.agent.codex/codex')?.renderDetailContent;
-                    if (!detail) throw new Error('Expected the production engine detail renderer');
-                    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: { token: homeAToken },
-                        children: detail({ onRequestClose: () => {} }) }));
-                    try {
-                        const low = screen.root.findAllByProps({ testID: 'model-picker-overlay-selected-option-control-option:reasoning_effort:low' })
-                            .find(node => typeof node.props.onPress === 'function');
-                        if (!low) throw new Error('Expected the real selected Team reasoning control');
-                        await act(async () => { low.props.onPress(); });
-                        const updated = hook.getCurrent();
-                        if (updated.variant !== 'wizard') throw new Error('Expected the production Agent selector');
-                        expect(updated.wizardProps.agent.acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('low');
-                        expect(updated.wizardProps.agent.selectedTeamCredentialModel).toEqual(entitled.resources[0]!.providerModels[0]!.selection);
-                    } finally { await screen.unmount(); }
                     // Unmount flushes the real remembered-selection debounce while
                     // the initiating Account remains current; no fake timer or owner stub.
                     await hook.unmount();
@@ -4710,7 +4715,7 @@ describe('multi-Home Session creation composition', () => {
         await runTemporaryTeamModelJourney('remembered-control');
     });
 
-    it('submits a worker-confirmed Team model from New Session without native Agent sign-in', async () => {
+    it('submits the chosen Team model and effort from New Session without native Agent sign-in', async () => {
         await runTemporaryTeamModelJourney('launch');
     });
 
