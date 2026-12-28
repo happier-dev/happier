@@ -46,7 +46,8 @@ export type MultiSelectFieldProps = Readonly<{
     renderTrigger?: (input: Readonly<{ toggle: () => void; open: boolean; disabled: boolean }>) => React.ReactNode;
 }>;
 
-const SEARCHABLE_CANDIDATE_THRESHOLD = 8;
+/** A longer list of choices opens with its search. */
+export const SEARCHABLE_CANDIDATE_THRESHOLD = 8;
 
 /** Shared draft-and-commit interaction owner for multi-select fields. */
 export const MultiSelectField = React.memo(function MultiSelectField(
