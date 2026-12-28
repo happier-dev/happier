@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { isUnsafeNotificationServerUrl, parseNotificationTap } from './notificationRouting';
-import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { buildGuardStopWarningPushDataV1, machineVitalsNotificationIdV1, MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import {
     ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1,
@@ -305,17 +305,55 @@ describe('notification server URL safety', () => {
 });
 
 describe('machine vitals notification taps', () => {
+    const homeUrl = 'https://home-a.test';
+    const portableHomeId = 'srv_home_alpha';
+    let homeId: string;
+    beforeEach(async () => {
+        await clearProfiles();
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: homeUrl, name: 'Home A' });
+        homeId = home.id;
+        await serverProfiles.setServerProfileIdentityForUrl(homeUrl, portableHomeId, homeId);
+        const other = await serverProfiles.upsertServerProfile({ serverUrl: 'https://home-b.test', name: 'Home B' });
+        await serverProfiles.setActiveServerId(other.id);
+    });
+    afterEach(clearProfiles);
+
+    it.each([false, true])('opens the affected machine with transport metadata (protected=%s)', protectedContent => {
+        const notice = MachineVitalsNotificationV1Schema.parse({
+            topic: 'resource_limit', kind: 'disk_nearly_full', phase: 'started', machineId: 'machine/a',
+            since: 1, at: 60_001, volumeId: 'volume/b', volumeLabel: 'Work volume', guardEnabled: false,
+            evidence: { freeBytes: 1, totalBytes: 100, threshold: { freeFraction: 0.1 } },
+        });
+        const producer = MachineVitalsPushRoutingDataV1Schema.parse({
+            topic: notice.topic, kind: notice.kind, phase: notice.phase, machineId: notice.machineId,
+            notificationId: machineVitalsNotificationIdV1(notice), nextSteps: ['free_up_space'],
+        });
+        const delivered = { ...producer, homeServerIdentityId: portableHomeId, accountId: 'account-a', registrationId: 'registration-a' };
+        const { clear } = splitPushDataForEncryptionV1(delivered);
+        const data = protectedContent ? clear : delivered;
+        const tap = parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER });
+        expect(tap).toMatchObject({ accountId: 'account-a', command: { kind: 'openMachine', machineId: 'machine/a',
+            serverId: homeId, tab: { id: 'storage' } } });
+        expect(tap?.command.kind === 'openMachine' && tap.command.tab).toEqual(protectedContent
+            ? { id: 'storage' }
+            : { id: 'storage', prepare: 'lowDisk', volumeId: 'volume/b' });
+        expect(clear).not.toHaveProperty('notificationId');
+        const wrongHome = parseNotificationTap({ response: tapResponse({ ...data, serverUrl: homeUrl,
+            homeServerIdentityId: 'srv_unknown_home' }), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER });
+        expect(wrongHome?.command).toEqual({ kind: 'ignore', reason: 'unknown_server' });
+    });
+
     it('opens the selected volume for a status-only disk alert', () => {
         const command = parseNotificationTap({
             response: tapResponse({
                 topic: 'resource_limit', machineId: 'machine/a', kind: 'disk_nearly_full', phase: 'started',
                 notificationId: 'machine-vitals:["machine/a","disk_nearly_full","volume/b"]',
-                nextSteps: ['free_up_space'], serverId: 'home-a', serverUrl: 'https://home-a.test',
+                nextSteps: ['free_up_space'], serverId: homeId, serverUrl: homeUrl,
             }),
             defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
         })?.command;
         expect(command).toMatchObject({
-            kind: 'openMachine', machineId: 'machine/a', serverId: 'home-a',
+            kind: 'openMachine', machineId: 'machine/a', serverId: homeId,
             tab: { id: 'storage', prepare: 'lowDisk', volumeId: 'volume/b' },
         });
     });
@@ -324,9 +362,9 @@ describe('machine vitals notification taps', () => {
         { kind: 'disk_nearly_full', tab: 'storage', sort: undefined }] as const)('opens $kind on its exact Home without a Session', ({ kind, tab, sort }) => {
         const command = parseNotificationTap({ response: tapResponse({ topic: 'resource_limit', machineId: 'machine/a', kind, phase: 'started',
             notificationId: 'notice', nextSteps: kind === 'disk_nearly_full' ? ['free_up_space'] : ['review_processes'],
-            serverId: 'home-a', serverUrl: 'https://home-a.test' }), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command;
-        expect(command).toMatchObject({ kind: 'openMachine', machineId: 'machine/a', serverId: 'home-a', serverUrl: 'https://home-a.test' });
-        expect(command && 'route' in command ? command.route : null).toBe(`/machines/machine%2Fa?serverId=home-a&tab=${tab}${sort ? `&sort=${sort}` : ''}`);
+            serverId: homeId, serverUrl: homeUrl }), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command;
+        expect(command).toMatchObject({ kind: 'openMachine', machineId: 'machine/a', serverId: homeId, serverUrl: homeUrl });
+        expect(command && 'route' in command ? command.route : null).toBe(`/machines/machine%2Fa?serverId=${encodeURIComponent(homeId)}&tab=${tab}${sort ? `&sort=${sort}` : ''}`);
     });
     it('refuses malformed resource routing rather than interpreting it as an unrelated Session tap', () => {
         expect(parseNotificationTap({ response: tapResponse({ topic: 'resource_limit', kind: 'cpu_busy', sessionId: 'session' }),

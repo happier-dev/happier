@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
-import { GuardStopWarningPushDataV1Schema } from '../activity/webhookPayload.js';
+import { GuardStopWarningPushDataV1Schema, MachineVitalsPushRoutingDataV1Schema } from '../activity/webhookPayload.js';
 import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1 } from './encryptedPushContentSchemaV1.js';
 
@@ -22,6 +22,12 @@ const ConnectedAccountHealthPushRouteDataV1Schema = lazyZodSchema(() => z.object
   serviceId: z.optional(id), profileId: z.optional(id),
 }));
 
+const MachineResourcePushRouteDataV1Schema = lazyZodSchema(() => {
+  const { topic, kind, machineId, serverId, serverUrl } = MachineVitalsPushRoutingDataV1Schema.shape;
+  return z.object({ topic, kind, machineId, serverId, serverUrl,
+    homeServerIdentityId: z.optional(id), accountId: z.optional(id) });
+});
+
 /**
  * The push topics a tap routes from their exact data, and that data's schema.
  *
@@ -35,6 +41,7 @@ const PUSH_TAP_ROUTE_SCHEMAS_V1 = {
   account_notice: AccountNoticePushDataV1Schema,
   plugin_session: PluginSessionPushDataV1Schema,
   guard_stop_warning: GuardStopWarningPushDataV1Schema,
+  resource_limit: MachineResourcePushRouteDataV1Schema,
   home_check: HomeCheckPushDataV1Schema,
   connected_service_credential_health: ConnectedAccountHealthPushRouteDataV1Schema,
 } as const;

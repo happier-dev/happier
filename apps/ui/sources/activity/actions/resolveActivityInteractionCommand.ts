@@ -1,9 +1,9 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { GuardStopWarningPushDataV1Schema, readGuardStopWarningPushActionV1, MachineVitalsPushRoutingDataV1Schema, readMachineVitalsPushVolumeIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { GuardStopWarningPushDataV1Schema, readGuardStopWarningPushActionV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { GuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
-import { machinePageHref, machineResourceAlertTab } from '@/components/machines/page/machinePageHref';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 
@@ -395,16 +395,6 @@ export function resolveActivityInteractionCommand(params: Readonly<{
         }
         return sessionId ? openSessionCommand({ identity: null, target }) : { kind: 'openMachine',
             machineId: data.machineId, serverId: data.serverId, serverUrl: data.serverUrl ?? null, tab: { id: 'guard' }, route };
-    }
-    if (isRecord(params.data) && params.data.topic === 'resource_limit') {
-        const parsed = MachineVitalsPushRoutingDataV1Schema.safeParse(params.data);
-        if (!parsed.success) return { kind: 'ignore', reason: 'malformed' };
-        if (actionIdentifier !== params.defaultActionIdentifier) return { kind: 'ignore', reason: 'unknown_action' };
-        const data = parsed.data;
-        if (!data.serverId && !data.serverUrl) return { kind: 'ignore', reason: 'missing_identity' };
-        const tab = machineResourceAlertTab(data.kind, readMachineVitalsPushVolumeIdV1(data));
-        return { kind: 'openMachine', machineId: data.machineId, serverId: data.serverId ?? null, serverUrl: data.serverUrl ?? null, tab,
-            route: machinePageHref({ door: 'rail', target: { machineId: data.machineId, serverId: data.serverId }, tab }) };
     }
     const targetIdentity =
         parseActivitySurfaceSessionTarget(actionIdentifier)

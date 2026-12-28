@@ -66,14 +66,18 @@ export function machineVitalsNotificationIdV1(notice: MachineVitalsNotificationV
   ]);
 }
 
-export function readMachineVitalsPushVolumeIdV1(data: MachineVitalsPushRoutingDataV1): string | null {
+export function readMachineVitalsPushVolumeIdV1(data: Pick<MachineVitalsPushRoutingDataV1, 'kind' | 'machineId'>,
+  details: Readonly<Record<string, unknown>> = data): string | null {
   if (data.kind !== 'disk_nearly_full') return null;
-  if (data.machineVitals?.kind === 'disk_nearly_full') return data.machineVitals.volumeId;
-  if (!data.notificationId.startsWith(MACHINE_VITALS_NOTIFICATION_ID_PREFIX)) return null;
+  const notice = MachineVitalsNotificationV1Schema.safeParse(details.machineVitals);
+  if (notice.success && notice.data.kind === data.kind && notice.data.machineId === data.machineId
+    && notice.data.phase === details.phase) return notice.data.volumeId;
+  const { notificationId } = details;
+  if (typeof notificationId !== 'string' || !notificationId.startsWith(MACHINE_VITALS_NOTIFICATION_ID_PREFIX)) return null;
 
   let parts: unknown;
   try {
-    parts = JSON.parse(data.notificationId.slice(MACHINE_VITALS_NOTIFICATION_ID_PREFIX.length));
+    parts = JSON.parse(notificationId.slice(MACHINE_VITALS_NOTIFICATION_ID_PREFIX.length));
   } catch {
     return null;
   }

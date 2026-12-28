@@ -1,3 +1,4 @@
+import { readMachineVitalsPushVolumeIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { resolveHref } from 'expo-router/build/link/href';
 
 import {
@@ -10,7 +11,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 
 import { resolveIncomingActivityRemoteAlert } from './remoteAlerts/activityRemoteAlertRouting';
 import { resolveIncomingMachineRemoteAlert } from './remoteAlerts/machineRemoteAlertRouting';
-import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { machinePageHref, machineResourceAlertTab } from '@/components/machines/page/machinePageHref';
 import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
 import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
@@ -132,6 +133,16 @@ export function parseNotificationTap(params: Readonly<{
             data: { ...warning.data, serverId: home.id, serverUrl: home.serverUrl }, requireKnownIdentity: false }),
             dedupeKey, accountId: warning.data.accountId };
     }
+    if (route?.topic === 'resource_limit') {
+        if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
+        const { serverId, serverUrl, homeServerIdentityId, accountId, machineId, kind } = route.data;
+        const home = resolveNotificationSavedHome({ serverId, serverUrl: serverUrl ?? '', homeServerIdentityId });
+        if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        const tab = machineResourceAlertTab(kind, readMachineVitalsPushVolumeIdV1(route.data, isRecord(data) ? data : undefined));
+        return { command: { kind: 'openMachine', machineId, serverId: home.id, serverUrl: home.serverUrl, tab,
+            route: machinePageHref({ door: 'rail', target: { machineId, serverId: home.id }, tab }) },
+            dedupeKey, accountId };
+    }
     if (route?.topic === 'home_check') {
         const { serverId, accountId, automationId, triggerId } = route.data;
         const home = resolveServerProfileForPortableIdentity(serverId);
@@ -142,10 +153,7 @@ export function parseNotificationTap(params: Readonly<{
     }
     if (route?.topic === 'connected_service_credential_health' && !route.data.sessionId) {
         const { homeServerIdentityId, serverUrl, accountId, serviceId, profileId } = route.data;
-        const resolved = homeServerIdentityId ? resolveServerProfileForPortableIdentity(homeServerIdentityId) : null;
-        const home = resolved === null
-            ? resolveNotificationSavedHome({ serverId: null, serverUrl: serverUrl ?? '' })
-            : resolved.kind === 'resolved' ? resolved.profile : null;
+        const home = resolveNotificationSavedHome({ serverId: null, serverUrl: serverUrl ?? '', homeServerIdentityId });
         if (!home || !accountId) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
         return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
