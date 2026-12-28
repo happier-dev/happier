@@ -3239,10 +3239,23 @@ describe('BrowserShell', () => {
     const { BrowserShell } = await import('./BrowserShell');
     const { createBrowserRecordingState } = await import('@/sync/domains/browser/recording');
     const { applyBrowserControlEvent } = await import('@/sync/domains/browser/control');
-    let state = await createSimulatorPreviewShellState();
+    const initial = await createShellState();
+    const view = {
+      ...initial.viewsById.view_1!,
+      target: { kind: 'streamedBrowser', targetId: 'managed-page', streamId: 'managed-stream' } as const,
+      adapterKind: 'streamedBrowserSurface' as const,
+      engineKind: 'streamedSurface' as const,
+      adapterCapabilities: buildBrowserAdapterCapabilities({
+        adapterKind: 'streamedBrowserSurface',
+        supportedTargetKinds: ['streamedBrowser'],
+        supportedRenderEngines: ['streamedSurface'],
+      }),
+    };
+    let state = { ...initial, viewsById: { ...initial.viewsById, [view.viewId]: view } };
     const onViewAttached = vi.fn(() => undefined);
     const browserRecording = { state: createBrowserRecordingState(),
-      recordingCapabilities: availableRecordingCapabilities, enabled: true, onViewAttached };
+      recordingCapabilities: { ...availableRecordingCapabilities, supportedAdapterKinds: ['streamedBrowserSurface'] as const },
+      enabled: true, onViewAttached };
     const shell = () => <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
       onCommand={vi.fn()} browserRecording={browserRecording} testID="browser-shell" />;
     const screen = await renderScreen(shell());

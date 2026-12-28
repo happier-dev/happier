@@ -3,6 +3,7 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { containRect } from '@/components/browser/adapters/BrowserStreamedTarget';
+import type { BrowserShellRecordingState } from '@/components/browser/BrowserShell';
 import { useDisplayedFrameSize } from '@/components/stream/LiveStreamPlayer';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -60,9 +61,20 @@ export function SimulatorPreviewPane(props: Readonly<{
     /** The Session this viewer belongs to: where a screenshot lands. */
     sessionId?: string;
     recording?: React.ComponentProps<typeof SimulatorToolbar>['recording'];
+    recordingView?: Readonly<{
+        browserSessionId: string;
+        viewId: string;
+        onViewAttached: BrowserShellRecordingState['onViewAttached'];
+    }>;
     testID: string;
 }>): React.ReactElement {
     const { viewModel, actions, recording } = props;
+    const { browserSessionId, viewId, onViewAttached } = props.recordingView ?? {};
+    const streaming = viewModel.stream.phase === 'playing';
+    const recordingChangeSequence = viewModel.stream.recordingChangeSequence;
+    React.useEffect(() => {
+        if (browserSessionId && viewId) return onViewAttached?.({ browserSessionId, viewId });
+    }, [browserSessionId, onViewAttached, recordingChangeSequence, streaming, viewId]);
     const activeRecording = recording?.activeRecording;
     const onDiscard = recording?.onDiscard;
     const bottomClearance = useSessionCockpitPageBottomClearance();

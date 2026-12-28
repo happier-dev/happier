@@ -145,6 +145,24 @@ export function useSessionBrowserRecordingRuntime(
     params: SessionBrowserRecordingRuntimeInput,
 ): SessionBrowserRecordingRuntime | null {
     const [state, setState] = React.useState(createBrowserRecordingState);
+    const [claimedSimulatorFailures] = React.useState(() => new Set<string>());
+    const claimSimulatorFailure = React.useCallback((recordingId: string) => {
+        if (claimedSimulatorFailures.has(recordingId)) return false;
+        claimedSimulatorFailures.add(recordingId);
+        return true;
+    }, [claimedSimulatorFailures]);
+    const previousActiveRecordings = React.useRef(state.activeRecordingIdByViewId);
+    React.useEffect(() => {
+        const previous = previousActiveRecordings.current;
+        previousActiveRecordings.current = state.activeRecordingIdByViewId;
+        for (const recordingId of Object.values(previous)) {
+            const recording = state.sessionsById[recordingId];
+            if (recording?.targetKind === 'simulatorPreview' && recording.status === 'failed'
+                && recording.outcomeReason && claimSimulatorFailure(recordingId)) {
+                presentRecordingStopOutcome({ status: 'failed', reason: recording.outcomeReason });
+            }
+        }
+    }, [claimSimulatorFailure, state]);
     const [startInFlightByViewIdRef] = React.useState(() => ({ current: new Set<string>() }));
     const presented = useLayoutPresentationActive();
     const requestScope = React.useRef<AbortController | null>(null);
@@ -308,14 +326,19 @@ export function useSessionBrowserRecordingRuntime(
         if (!enabled || !machineId) return;
         const signal = requestScope.current?.signal;
         if (!signal || signal.aborted) return;
+        // A Stop in flight owns this viewer's answer, including where the clip was saved.
+        const simulator = recording.targetKind === 'simulatorPreview';
+        const ownsAnswer = !simulator || claimSimulatorFailure(recording.recordingId);
+        let actionSucceeded = false;
         try {
             const result = await execute('browser.recording.stop', {
                 recordingId: recording.recordingId,
                 navigationGenerationEnd: recording.navigationGenerationEnd ?? recording.navigationGenerationStart,
             }, { signal, defaultSessionId: sessionId, externalActionTarget: { kind: 'machine', machineId } });
+            actionSucceeded = result.ok;
             if (signal.aborted || !isCurrent()) return;
             if (!result.ok) {
-                presentBrowserRecordingActionFailure('stop', result);
+                if (ownsAnswer) presentBrowserRecordingActionFailure('stop', result);
                 return;
             }
             const parsed = DaemonBrowserRecordingStopResultV1Schema.safeParse(result.result);
@@ -323,11 +346,13 @@ export function useSessionBrowserRecordingRuntime(
             if (updated) {
                 setState((current) => applyBrowserRecordingSessionSnapshot(current, updated));
             }
-            presentRecordingStopOutcome(parsed?.success ? parsed.data : null);
+            if (ownsAnswer) presentRecordingStopOutcome(parsed.success ? parsed.data : null);
         } catch (error) {
-            if (!signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('stop', error);
+            if (ownsAnswer && !signal.aborted && isCurrent()) presentBrowserRecordingActionFailure('stop', error);
+        } finally {
+            if (simulator && ownsAnswer && !actionSucceeded) claimedSimulatorFailures.delete(recording.recordingId);
         }
-    }, [enabled, execute, isCurrent, machineId, sessionId]);
+    }, [claimSimulatorFailure, claimedSimulatorFailures, enabled, execute, isCurrent, machineId, sessionId]);
 
     const onCancelRecording = React.useCallback(async (recording: BrowserRecordingSessionV1) => {
         if (!enabled || !machineId) return;

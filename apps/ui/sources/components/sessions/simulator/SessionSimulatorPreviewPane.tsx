@@ -31,7 +31,7 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
         simulatorSessionStopped: sessionStopped,
     });
     const model = runtime?.browserShellRecording;
-    const { resource, controls, stream } = props.viewModel;
+    const { resource, controls } = props.viewModel;
     const sourceId = resource?.capture.sourceId;
     const deviceId = resource?.deviceId;
     const view = React.useMemo<BrowserRecordingControlInput['view']>(() => sourceId && deviceId ? {
@@ -42,11 +42,6 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
         engineKind: 'streamedSurface',
         navigationGeneration: 0,
     } : null, [deviceId, props.sessionId, sourceId]);
-    const attach = model?.onViewAttached;
-    const streaming = stream.phase === 'playing';
-    React.useEffect(() => {
-        if (view) return attach?.(view);
-    }, [attach, stream.recordingChangeSequence, streaming, view]);
     const control = React.useMemo(() => model && view ? resolveBrowserRecordingControl({
         view,
         profileId: view.viewId,
@@ -63,6 +58,9 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
                 viewModel={props.viewModel}
                 actions={props.actions}
                 sessionId={props.sessionId}
+                recordingView={view && model ? {
+                    browserSessionId: view.browserSessionId, viewId: view.viewId, onViewAttached: model.onViewAttached,
+                } : undefined}
                 recording={model && control ? {
                     activeRecording: control.activeRecording,
                     onStart: startRequest ? () => { void model.onStartRecording?.(startRequest); } : undefined,

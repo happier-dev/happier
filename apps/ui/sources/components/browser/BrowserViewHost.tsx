@@ -435,6 +435,7 @@ export function BrowserViewHost(props: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
     projectionInteractionEnabled?: boolean;
     simulatorPreviewRuntime?: SimulatorPreviewSurfaceRuntime | null;
+    onSimulatorRecordingViewAttached?: NonNullable<React.ComponentProps<typeof SimulatorPreviewTarget>['recordingView']>['onViewAttached'];
     diagnosticsBridge?: BrowserDiagnosticsEngineBridgeConfig | null;
     browserAutomation?: Readonly<{
         controlService: BrowserAutomationControlService;
@@ -579,6 +580,9 @@ export function BrowserViewHost(props: Readonly<{
                         nowMs: props.nowMs,
                     })}
                     actions={props.simulatorPreviewRuntime?.actions ?? EMPTY_SIMULATOR_PREVIEW_ACTIONS}
+                    recordingView={props.onSimulatorRecordingViewAttached ? {
+                        browserSessionId: view.browserSessionId, viewId: view.viewId, onViewAttached: props.onSimulatorRecordingViewAttached,
+                    } : undefined}
                     testID={`${testID}-simulator`}
                 />
             </View>
