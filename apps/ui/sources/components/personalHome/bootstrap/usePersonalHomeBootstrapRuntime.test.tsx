@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SystemTaskJsonObject, SystemTaskJsonValue, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskBridgeListenerSet } from '@/components/systemTasks/types';
+import { encodeBase64 } from '@/encryption/base64';
 import { installPersonalHomeBootstrapNetworkBoundary } from '@/dev/testkit/harness/personalHomeBootstrapNetworkBoundary';
 
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -819,7 +820,13 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         expect(harness.routerPush).not.toHaveBeenCalled();
     });
 
-    it.each([undefined, 'hpr1.sign-in.renewed'])('retries profile persistence with refresh credential %s after verifying a converted Home', async (refreshCredential) => {
+    it.each([
+        { scenario: 'token-only', material: {} },
+        { scenario: 'renewed bearer', material: { refreshCredential: 'hpr1.sign-in.renewed' } },
+        { scenario: 'retained recovery key', material: {
+            secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), custody: 'historical' as const,
+        } },
+    ])('retries profile persistence with $scenario credentials after verifying a converted Home', async ({ material }) => {
         harness.runtime.installed = true;
         harness.runtime.healthy = true;
         harness.runtime.purpose = { kind: 'generic' };
@@ -828,7 +835,7 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         const matching = await profiles.adoptHomeProfile({ descriptor, source: 'manual' });
         const focused = await profiles.upsertServerProfile({ serverUrl: 'https://home-a.example', source: 'manual' });
         await profiles.setActiveServerId(focused.id);
-        const credentials = { token: harness.token, ...(refreshCredential ? { refreshCredential } : {}) };
+        const credentials = { token: harness.token, ...material };
         expect(await network.seedCredentials({ serverId: 'srv_home_b_identity' }, credentials)).toBe(true);
         harness.setCredentials(credentials);
         const setItem = window.localStorage.setItem;
@@ -866,7 +873,7 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         });
         expect(harness.runtime.purpose).toEqual({ kind: 'personal-home', canonicalServerUrl: harness.canonicalServerUrl });
         expect(harness.runtime.signupEnabled).toBe(false);
-        expect(refusedAdoptions).toBe(1);
+        await vi.waitFor(() => expect(refusedAdoptions).toBe(1));
         expect(profiles.getServerProfileById(matching.id)?.personalHomeBootstrapCompleted).toBeUndefined();
         expect(screen.findByTestId('home-content')).not.toBeNull();
         expect(screen.findByTestId('personal-home-setup-surface')).toBeNull();
@@ -880,6 +887,9 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
             expect(profiles.getServerProfileById(matching.id)?.personalHomeBootstrapCompleted).toBe(true);
         });
         expect(committedAdoptions).toBe(1);
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.getCredentialsForServerUrl(harness.canonicalServerUrl, { serverId: 'srv_home_b_identity' }))
+            .toEqual(credentials);
         expect(harness.taskCalls.filter(call => call.kind === 'relay.runtime.installOrUpdate.v1')).toEqual(conversionTasks);
         expect(profiles.getActiveServerSnapshot().serverId).toBe(focused.id);
         expect(screen.findByTestId('home-content')).not.toBeNull();

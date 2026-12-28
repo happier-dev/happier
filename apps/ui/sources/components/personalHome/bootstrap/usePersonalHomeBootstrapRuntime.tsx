@@ -9,7 +9,7 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
-import { isTokenOnlyAuthCredentials, TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -28,6 +28,7 @@ import { isDaemonOnActiveRelay, readDaemonStatusAlternateRelayUrl } from '@/sync
 import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { useLocalRelayRuntimeControl } from '@/components/settings/server/localControl/useLocalRelayRuntimeControl';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
     observeAuthenticatedServerFeaturesFresh,
     probeServerFeaturesAtUrl,
@@ -587,7 +588,16 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                         canonicalServerUrl,
                         { serverId: serverIdentityId },
                     );
-                    if (!credentials || !isTokenOnlyAuthCredentials(credentials)) {
+                    if (!credentials) {
+                        throw new Error('Verified Personal Home credentials are unavailable for profile adoption.');
+                    }
+                    const { mode } = await fetchAccountEncryptionMode(credentials, {
+                        request: createServerFetchAtEndpoint({
+                            endpointUrl: canonicalServerUrl, runtimeOrigin: localServerUrl, serverId: serverIdentityId, credentials,
+                        }),
+                        retry: 'none',
+                    });
+                    if (mode !== 'plain') {
                         throw new Error('Verified Personal Home credentials are unavailable for profile adoption.');
                     }
                     return await adoptPersonalHomeProfileAndComplete({
