@@ -227,18 +227,24 @@ it('resolves a posted Studio GIF only with the mounted Home consent and provider
 
     expect(await resolve(true)).toEqual({ kind: 'unavailable' });
     mediaLifetime = exact;
-    expect(await resolve(false)).toMatchObject({ kind: 'linked_gif', url: 'https://media.example/party-parrot.gif' });
+    const linked = { kind: 'linked_gif', url: 'https://media.example/party-parrot.gif',
+        alt: 'Party parrot', attribution: 'Gifly' };
+    expect(await resolve(false)).toEqual({ kind: 'consent_required' });
+    expect(media.execute).not.toHaveBeenCalled();
+    expect(await resolve(true)).toEqual(linked);
     expect(media.execute).toHaveBeenCalledTimes(1);
-    media.execute.mockClear();
 
     saveAccountSettings(scope, preference, 1);
     expect(await resolve(false)).toEqual({ kind: 'consent_required' });
-    expect(media.execute).not.toHaveBeenCalled();
-    expect(await resolve(true)).toEqual({ kind: 'linked_gif', url: 'https://media.example/party-parrot.gif',
-        alt: 'Party parrot', attribution: 'Gifly' });
+    expect(media.execute).toHaveBeenCalledTimes(1);
+    expect(await resolve(true)).toEqual(linked);
+
+    cache.set(cacheKey, JSON.stringify({ settings: {}, version: 2 }));
+    expect(await resolve(false)).toEqual(linked);
+    expect(media.execute).toHaveBeenCalledTimes(3);
     media.publishBuiltInContentServices(false);
     expect(await resolve(true)).toEqual({ kind: 'unavailable' });
-    expect(media.execute).toHaveBeenCalledTimes(1);
+    expect(media.execute).toHaveBeenCalledTimes(3);
 });
 
 it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with %s on the viewer’s Home', async (action) => {

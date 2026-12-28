@@ -2195,7 +2195,6 @@ describe('PluginHostedWebPane', () => {
         const scope = { serverId: 'v2-posted-gif-home', accountId: 'v2-posted-gif-reader' };
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const postedGifMediaRevision = Object.freeze({});
-        saveAccountSettings(scope, { ...settingsDefaults, askBeforeLoadingExternalGifs: false }, 1);
         const hostUrl = new URL('https://host.happier.test/');
         const listeners = new Set<(event: MessageEvent) => void>();
         const iframeSource = { postMessage: vi.fn() } as unknown as WindowProxy;
@@ -2417,7 +2416,11 @@ describe('PluginHostedWebPane', () => {
             });
             expect(contextEvents()).toHaveLength(before.length);
             await act(async () => {
-                saveAccountSettings(scope, { ...settingsDefaults, askBeforeLoadingExternalGifs: true }, 2);
+                saveAccountSettings(scope, { ...settingsDefaults, askBeforeLoadingExternalGifs: true }, 1);
+            });
+            expect(contextEvents(), 'accepting Ask preserves the pending GIF consent requirement').toHaveLength(before.length);
+            await act(async () => {
+                saveAccountSettings(scope, { ...settingsDefaults, askBeforeLoadingExternalGifs: false }, 2);
             });
             const changed = contextEvents();
             expect(changed, 'the admitted Home privacy write updates the existing guest port').toHaveLength(before.length + 1);

@@ -13,7 +13,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
-import type { PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { requiresExternalGifConsent, type PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
@@ -91,7 +91,7 @@ export type ExpressionPickerProps = PickerCommon &
 export type ExpressionPickerViewProps = ExpressionPickerProps &
   Readonly<{
     gifSource: PluginMediaSource | null;
-    askBeforeLoadingExternalGifs: boolean;
+    askBeforeLoadingExternalGifs: boolean | undefined;
     onAlwaysLoadGifs: () => void;
     onManagePacks: () => void;
     /** Opens the Store's asset packs to browse more; the sticker rail's dashed + leads there. */
@@ -376,15 +376,14 @@ export function ExpressionPicker(
   const { accountLifetime } = props;
   const usesAmbientAccount = accountLifetime === undefined;
   const boundScope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
-  const { settings: preferences } = useScopedAccountSettingsValues(
-    usesAmbientAccount ? undefined : boundScope, EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true },
-  );
   const { source, context } = useExpressionGifSource(
     usesAmbientAccount || (props.mode === 'compose' && boundScope !== null), accountLifetime);
   const ambientLifetime = context.accountLifetime;
   const scope = usesAmbientAccount && ambientLifetime?.isCurrent() ? ambientLifetime.scope : boundScope;
-  const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs
-    ?? settingsDefaults.askBeforeLoadingExternalGifs;
+  const { settings: preferences } = useScopedAccountSettingsValues(
+    scope, EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true },
+  );
+  const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs;
   const skinTone = preferences?.expressionSkinTone ?? settingsDefaults.expressionSkinTone;
   const storeInstalledPacks = useInstalledAssetPacks(
     props.installedPacks === undefined && (props.mode === 'react' || props.attachments !== false),
@@ -492,7 +491,7 @@ export function ExpressionPickerView(
     ? JSON.stringify([recentsScope?.serverId, recentsScope?.accountId, props.gifSource.id])
     : null;
   const needsConsent =
-    gifsVisible && props.askBeforeLoadingExternalGifs && gifConsent !== gifConsentTarget;
+    gifsVisible && requiresExternalGifConsent(props.askBeforeLoadingExternalGifs) && gifConsent !== gifConsentTarget;
   const gifState = useGifSearch(
     props.gifSource,
     query.trim(),

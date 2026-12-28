@@ -173,8 +173,10 @@ export function useScopedAccountSettingsValues<K extends string>(
 ) {
   const focusedScope = useAccountSettingsScope(scope != null);
   const usesFocusedSettings = usesFocusedAccountSettings(scope, focusedScope);
+  const focusedReady = useStorage(usesFocusedSettings && options?.requireAccepted ? selectSettingsReady : selectAlwaysReady);
   const focused = useSettingsValues(usesFocusedSettings ? keys : []);
   const retained = usePersistedAccountSettingsValues(usesFocusedSettings ? null : scope ?? null, keys, options);
+  if (usesFocusedSettings && !focusedReady) return { usesFocusedSettings, settings: null };
   return { usesFocusedSettings, settings: usesFocusedSettings ? focused : retained };
 }
 
@@ -226,9 +228,12 @@ export function useSettingsVersion(): number | null {
   return useStorage((state) => state.settingsVersion);
 }
 
+const selectSettingsReady = (state: StorageState) => state.settingsVersion !== null;
+const selectAlwaysReady = () => true;
+
 /** Readiness consumers do not need every accepted Account settings revision. */
 export function useSettingsReady(): boolean {
-  return useStorage((state) => state.settingsVersion !== null);
+  return useStorage(selectSettingsReady);
 }
 
 const selectSettingsScope = (state: StorageState) => state.settingsScope;

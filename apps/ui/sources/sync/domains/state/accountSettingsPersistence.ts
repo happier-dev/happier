@@ -334,15 +334,27 @@ export function readPersistedAccountSettingsForScope(scope: AccountSettingsScope
     return requireAccepted && version === null ? null : settingsParse(settings);
 }
 
-export function readAccountSettingsForScope(params: Readonly<{
+type ScopedAccountSettingsRead = Readonly<{
     scope: AccountSettingsScope;
     focusedScope: AccountSettingsScope | null | undefined;
     focusedSettings: Settings;
-    requireAccepted?: boolean;
-}>): Settings {
-    return areAccountSettingsScopesEqual(params.focusedScope, params.scope)
-        ? params.focusedSettings
-        : readPersistedAccountSettingsForScope(params.scope, params.requireAccepted) ?? settingsDefaults;
+}>;
+
+type AcceptedAccountSettingsRead = ScopedAccountSettingsRead & Readonly<{
+    requireAccepted: true;
+    focusedSettingsVersion: number | null;
+}>;
+
+export function readAccountSettingsForScope(params: AcceptedAccountSettingsRead): Settings | null;
+export function readAccountSettingsForScope(params: ScopedAccountSettingsRead & { requireAccepted?: false }): Settings;
+export function readAccountSettingsForScope(
+    params: AcceptedAccountSettingsRead | (ScopedAccountSettingsRead & { requireAccepted?: false }),
+): Settings | null {
+    if (areAccountSettingsScopesEqual(params.focusedScope, params.scope)) {
+        return params.requireAccepted && params.focusedSettingsVersion === null ? null : params.focusedSettings;
+    }
+    const settings = readPersistedAccountSettingsForScope(params.scope, params.requireAccepted);
+    return params.requireAccepted ? settings : settings ?? settingsDefaults;
 }
 
 export function saveAccountSettings(scope: AccountSettingsScope, settings: Settings, version: number): void {

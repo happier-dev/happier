@@ -17,7 +17,7 @@ import { readExpressionRecents, recordExpressionRecent } from '@/components/expr
 import { readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import type { ComposeExpressionChoice, ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { browseMediaSources } from '@/components/plugins/mediaSources/browseMediaSources';
-import { resolveLinkedGif, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { requiresExternalGifConsent, resolveLinkedGif, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
@@ -144,10 +144,12 @@ export function createHostedExpressionHandlers(input: Readonly<{
         if (!areServerAccountScopesEqual(media.accountLifetime?.scope, scope)) return { kind: 'unavailable' };
         const state = getStorage().getState();
         const settings = readAccountSettingsForScope({
-            scope, focusedScope: state.settingsScope, focusedSettings: state.settings, requireAccepted: true,
+            scope, focusedScope: state.settingsScope, focusedSettings: state.settings,
+            requireAccepted: true, focusedSettingsVersion: state.settingsVersion,
         });
+        const askBeforeLoadingExternalGifs = requiresExternalGifConsent(settings?.askBeforeLoadingExternalGifs);
         const result = await resolveLinkedGif(media, expression,
-            { askBeforeLoadingExternalGifs: settings.askBeforeLoadingExternalGifs, consent }, options?.signal);
+            { askBeforeLoadingExternalGifs, consent }, options?.signal);
         if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };
         return result.kind === 'linked' ? { kind: 'linked_gif', url: result.url, alt: result.label, attribution: result.attribution }
             : { kind: result.kind };

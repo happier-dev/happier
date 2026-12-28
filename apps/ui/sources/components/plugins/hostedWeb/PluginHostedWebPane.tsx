@@ -57,6 +57,7 @@ import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoad
 import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createInlineHostedHtmlSecurityPolicy } from '@/components/browser/adapters/HostedPluginTargetSecurity';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { requiresExternalGifConsent } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import {
@@ -648,8 +649,9 @@ export function PluginHostedWebPane(props: Readonly<{
     const postedGifScope = mediaRevision && props.accountLifetime?.isCurrent() ? props.accountLifetime.scope : null;
     const { settings: postedGifPrivacy } = useScopedAccountSettingsValues(postedGifScope, POSTED_GIF_PRIVACY_KEYS,
         { requireAccepted: true });
-    const postedGifInputs = React.useMemo(() => ({ mediaRevision, scope: postedGifScope, privacy: postedGifPrivacy }),
-        [mediaRevision, postedGifScope, postedGifPrivacy]);
+    const requiresGifConsent = requiresExternalGifConsent(postedGifPrivacy?.askBeforeLoadingExternalGifs);
+    const postedGifInputs = React.useMemo(() => ({ mediaRevision, scope: postedGifScope, requiresGifConsent }),
+        [mediaRevision, postedGifScope, requiresGifConsent]);
     const [postedGifContext, setPostedGifContext] = React.useState(() => ({ inputs: postedGifInputs, revision: 0 }));
     if (postedGifContext.inputs !== postedGifInputs) {
         setPostedGifContext({ inputs: postedGifInputs, revision: postedGifContext.revision + 1 });
