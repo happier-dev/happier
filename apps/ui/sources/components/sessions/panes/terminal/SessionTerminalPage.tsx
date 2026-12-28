@@ -31,6 +31,7 @@ import { useOpenSessionTerminalUrl } from '@/components/sessions/terminal/useOpe
 import { SessionTerminalLivePill } from '@/components/sessions/terminal/strip/SessionTerminalLivePill';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionTerminalWorkspace } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
+import { presentTerminalActionFailure } from '@/components/sessions/terminal/terminalActionFailure';
 import { useOpenTerminalJump } from '@/components/sessions/terminal/jump/useOpenTerminalJump';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { t } from '@/text';
@@ -65,12 +66,13 @@ export const SessionTerminalPage = React.memo(function SessionTerminalPage(props
     const machineTarget = useSessionMachineTarget(props.sessionId, serverId);
     const onOpenUrl = useOpenSessionTerminalUrl(props.scopeId, props.sessionId, serverId, workspace, machineTarget?.machineId ?? null);
     const tabs = useSessionTerminalTabDescriptors({ sessionId: props.sessionId, scopeId: props.scopeId, workspace, context });
-    const onAction = React.useCallback((actionId: SessionTerminalAction, input: Readonly<Record<string, unknown>>) => {
-        void execute(actionId, input);
-    }, [execute]);
     const openJump = useOpenTerminalJump();
     const onOpenJump = React.useMemo(() => openJump ? () => openJump({ sessionId: props.sessionId, serverId, scopeId: props.scopeId }) : undefined, [openJump, props.scopeId, props.sessionId, serverId]);
-    const run = React.useCallback((actionId: Parameters<typeof execute>[0], input?: Readonly<Record<string, unknown>>) => execute(actionId, input), [execute]);
+    const run = React.useCallback(async (actionId: Parameters<typeof execute>[0], input?: Readonly<Record<string, unknown>>) => {
+        const result = await execute(actionId, input);
+        if (!result.ok) presentTerminalActionFailure(result);
+        return result;
+    }, [execute]);
     const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run });
     const renderTerminal = React.useCallback((member: SessionTerminalMemberV1, descriptor: SessionTerminalDescriptor, focused: boolean) => (
         <SessionEmbeddedTerminalPane
@@ -93,7 +95,7 @@ export const SessionTerminalPage = React.memo(function SessionTerminalPage(props
             renderTerminals={renderTerminals}
             tabs={tabs}
             context={context}
-            onAction={onAction}
+            onAction={run}
             tabMenu={tabMenu}
             onOpenJump={onOpenJump}
             onOpenUrl={onOpenUrl}
