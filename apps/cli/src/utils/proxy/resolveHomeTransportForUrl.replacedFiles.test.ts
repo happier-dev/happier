@@ -69,9 +69,12 @@ it('uses replaced certificate files from the next request on and lets the reques
       expect((await axios.get(`${origin}/who`)).data).toBe(name(firstLeaf));
       expect(new Set(connectionPorts).size).toBe(4);
 
+      expect(await (await fetchWithConfiguredHomeTransport(`${origin}/who`)).text()).toBe(name(firstLeaf));
+      const firstFetchPort = connectionPorts.at(-1);
       await install(second);
-      expect((await axios.get(`${origin}/who`)).data).toBe(name(secondLeaf));
       expect(await (await fetchWithConfiguredHomeTransport(`${origin}/who`)).text()).toBe(name(secondLeaf));
+      expect(connectionPorts.at(-1)).not.toBe(firstFetchPort);
+      expect((await axios.get(`${origin}/who`)).data).toBe(name(secondLeaf));
       held!.end('finished');
       expect(await inProgress).toBe('finished');
     });

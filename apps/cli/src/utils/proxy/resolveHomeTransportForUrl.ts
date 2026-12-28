@@ -66,6 +66,19 @@ function createBunHomeProxyWebSocket(certificate: BoundIdentity, proxyUrl: strin
 }
 
 const loadUndici = () => import('undici/index.js').then(module => module.default);
+type HomeTransport = ReturnType<typeof resolveHomeTransportForUrl>;
+const activeFetchRoutes = new Map<string, { key: string; transport: HomeTransport }>();
+
+function closeTransport(transport: HomeTransport): void {
+  void transport.close().catch(() => process.emitWarning('Failed to release a Home connection.'));
+}
+
+export function retireHomeFetchRoute(origin: string): void {
+  const route = activeFetchRoutes.get(origin);
+  if (!route) return;
+  activeFetchRoutes.delete(origin);
+  closeTransport(route.transport);
+}
 
 function readHomeProxyUrl(resolution: ProxyResolution, protectedHome: boolean): string | undefined {
   if (resolution.mode === 'proxy') return resolution.proxyUrl;
@@ -79,17 +92,14 @@ type CertificateRoute = {
   association: unknown;
   identity: Promise<HomeIdentity>;
   revisions: ReturnType<typeof readHomeClientCertificateFileRevisions>;
-  routes: Map<string | undefined, ReturnType<typeof resolveHomeTransportForUrl>>;
+  route?: { key: string | undefined; transport: HomeTransport };
 };
 
 const activeCertificates = new Map<string, CertificateRoute>();
 let readLastCertificate: typeof configuration.readHomeClientCertificateForUrl | undefined;
 
 function retireCertificate(origin: string, entry: CertificateRoute): void {
-  for (const transport of entry.routes.values()) {
-    void transport.close().catch(() => process.emitWarning('Failed to release a Home certificate connection.'));
-  }
-  entry.routes.clear();
+  if (entry.route) closeTransport(entry.route.transport);
   activeCertificates.delete(origin);
 }
 
@@ -197,7 +207,6 @@ export async function resolveConfiguredHomeTransportForUrl(
       // Sample before reading so a replacement cannot label old PEM bytes with new file revisions.
       identity: observedRevisions.then(() => readHomeClientCertificateIdentity(files)),
       revisions: observedRevisions,
-      routes: new Map(),
     };
     activeCertificates.set(origin, held);
   }
@@ -210,17 +219,17 @@ export async function resolveConfiguredHomeTransportForUrl(
     const target = new URL(targetUrl);
     if (target.protocol === 'wss:') target.protocol = 'https:';
     const resolution = resolveProxyForUrl({ targetUrl: target.href, env });
-    const route = readHomeProxyUrl(resolution, true);
-    let transport = entry.routes.get(route);
-    if (!transport) {
-      transport = resolveHomeTransportForUrl({
-        targetUrl: target,
-        env,
-        certificate: { origin: files.origin, identity },
-        resolution,
-      });
-      entry.routes.set(route, transport);
-    }
+    const proxyUrl = readHomeProxyUrl(resolution, true);
+    const key = resolution.mode === 'bypass' ? 'bypass' : proxyUrl;
+    if (entry.route && entry.route.key === key) return entry.route.transport;
+    if (entry.route) closeTransport(entry.route.transport);
+    const transport = resolveHomeTransportForUrl({
+      targetUrl: target,
+      env,
+      certificate: { origin: files.origin, identity },
+      resolution,
+    });
+    entry.route = { key, transport };
     return transport;
   } catch (error) {
     if (error instanceof HomeClientCertificateUnavailableError && activeCertificates.get(origin) === entry) {
@@ -266,7 +275,8 @@ export async function resolveHomeSocketTransport(targetUrl: string, env: NodeJS.
 export function closeIdleHomeConnections(targetUrl: string): void {
   const target = new URL(targetUrl);
   closeIdleHomeHttpAgentSockets(target);
-  for (const route of activeCertificates.get(target.origin)?.routes.values() ?? []) route.closeIdle(target.origin);
+  activeCertificates.get(target.origin)?.route?.transport.closeIdle(target.origin);
+  retireHomeFetchRoute(target.origin);
 }
 
 async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckManaged: boolean, fresh = false) {
@@ -277,13 +287,25 @@ async function fetchWithSelectedHomeTransport(input: string | URL | Request, ini
     await assertSavedHttpHomeAnswering(url, { signal, token: authorization.replace(/^Bearer /u, '') });
   }
   const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckManaged);
+  const resolution = transport ? undefined : resolveProxyForUrl({ targetUrl: url, env: process.env });
+  const origin = URL.parse(url)?.origin;
+  const routeKey = resolution?.mode === 'proxy' ? resolution.proxyUrl : resolution?.mode === 'bypass' ? 'bypass' : undefined;
+  let route = origin ? activeFetchRoutes.get(origin) : undefined;
+  if (origin && route && route.key !== routeKey) {
+    retireHomeFetchRoute(origin);
+    route = undefined;
+  }
   if (transport) {
     if ('managed' in transport) return transport.fetch(input, init);
     return transport.fetch(input, init, fresh);
   }
-  const resolution = resolveProxyForUrl({ targetUrl: url, env: process.env });
-  const send: typeof fetch = fresh || resolution.mode !== 'none'
-    ? (input, init) => resolveHomeTransportForUrl({ targetUrl: url, env: process.env, resolution }).fetch(input, init, true)
+  const createTransport = () => resolveHomeTransportForUrl({ targetUrl: url, env: process.env, resolution });
+  if (origin && routeKey && !fresh && !route) {
+    route = { key: routeKey, transport: createTransport() };
+    activeFetchRoutes.set(origin, route);
+  }
+  const send: typeof fetch = fresh || routeKey
+    ? (input, init) => (route?.transport ?? createTransport()).fetch(input, init, fresh)
     : fetch;
   const admission = readHomeCarrierAdmissionHeaders(url);
   if (!admission) return send(input, init);
@@ -339,14 +361,15 @@ export function resolveHomeTransportForUrl(params: Readonly<{
     ? { cert: certificate.identity.cert, key: certificate.identity.key, rejectUnauthorized: true }
     : undefined;
 
-  let dispatcherPromise: Promise<import('undici/index.js').Dispatcher> | undefined;
+  let dispatcherPromise: ReturnType<typeof createFetchDispatcher> | undefined;
   function createFetchDispatcher() {
-    return loadUndici().then(({ Agent, Pool, ProxyAgent, buildConnector }) => {
-      if (resolution.mode !== 'proxy') return new Agent({ connect: targetTls });
+    return loadUndici().then(undici => {
+      const { Agent, Pool, ProxyAgent, buildConnector } = undici;
+      if (resolution.mode !== 'proxy') return { undici, dispatcher: new Agent({ connect: targetTls }) };
       const { proxy, authorization } = resolveConnectProxyCredentials(resolution.proxyUrl);
       const needsIpConnector = proxy.protocol === 'https:' && isIP(proxy.hostname.replace(/^\[|\]$/gu, '')) !== 0;
       const connectProxy = needsIpConnector ? buildConnector({}) : undefined;
-      return new ProxyAgent({
+      const dispatcher = new ProxyAgent({
         uri: proxy.href,
         // Home HTTP checks use the same CONNECT route as credential Axios and Socket.IO.
         proxyTunnel: true,
@@ -361,6 +384,7 @@ export function resolveHomeTransportForUrl(params: Readonly<{
           }),
         } : {}),
       });
+      return { undici, dispatcher };
     });
   }
 
@@ -384,7 +408,7 @@ export function resolveHomeTransportForUrl(params: Readonly<{
         throw new HomeClientCertificateUnavailableError('invalid_configuration');
       }
       const direct = resolution.mode !== 'proxy';
-      if (!targetTls && direct && !fresh) return fetch(input, init);
+      if (!targetTls && resolution.mode === 'none' && !fresh) return fetch(input, init);
       const redirect = init?.redirect === 'error' ? 'error' : 'manual';
       try {
         const bun = typeof process.versions.bun === 'string';
@@ -396,9 +420,10 @@ export function resolveHomeTransportForUrl(params: Readonly<{
             ...(fresh ? { keepalive: false } : {}),
           } as RequestInit);
         }
-        const dispatcher = await (fresh ? createFetchDispatcher() : (dispatcherPromise ??= createFetchDispatcher()));
+        // Node's native fetch can also have an environment proxy. A bypass uses an explicitly direct dispatcher.
+        // Start dispatch in this continuation so a retiring route can drain the request.
+        const { undici, dispatcher } = await (fresh ? createFetchDispatcher() : (dispatcherPromise ??= createFetchDispatcher()));
         try {
-          const undici = await loadUndici();
           // Node 22 and 24 bring an older undici, whose Fetch takes the package's dispatcher only through this wrapper.
           if (!targetTls && !bun) {
             return await fetch(input, {
@@ -422,7 +447,7 @@ export function resolveHomeTransportForUrl(params: Readonly<{
     },
     async close() {
       bound?.retire();
-      if (dispatcherPromise) await (await dispatcherPromise).close();
+      if (dispatcherPromise) await (await dispatcherPromise).dispatcher.close();
     },
   };
 }

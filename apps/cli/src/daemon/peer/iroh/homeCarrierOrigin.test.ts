@@ -47,6 +47,22 @@ async function listen(server: Server | ReturnType<typeof createHttpsServer>, pro
 }
 
 describe('Home carrier client lifetime', () => {
+  it('uses the loopback connection lifetime instead of forwarding upstream hints', async () => {
+    const upstream = createServer((_request, response) => {
+      response.writeHead(200, { connection: 'keep-alive', 'keep-alive': 'timeout=72' }).end('upstream');
+    });
+    const origin = await listen(upstream);
+    const carrier = await createHomeCarrierOrigin(origin);
+    try {
+      const response = await fetchWithConfiguredHomeTransport(carrier.origin);
+      expect(await response.text()).toBe('upstream');
+      expect(response.headers.get('keep-alive')).not.toBe('timeout=72');
+    } finally {
+      await carrier.release();
+      await new Promise<void>(resolve => { upstream.close(() => resolve()); upstream.closeAllConnections(); });
+    }
+  });
+
   it('uses the interactive managed identity after verified HTTPS replaces Iroh', async () => {
     const initial = createServer((_request, response) => response.end('iroh'));
     const admitted = (request: IncomingMessage) =>
