@@ -91,26 +91,25 @@ function retainKeyedAddresses<T extends Readonly<{ key: string }>>(
 }
 
 /** Both Runs surfaces project the same Account window and admitted display facts. */
-export function useWorkflowRunCollection(focused: boolean) {
-    const runs = useWorkflowRunWindow('all', { demanded: focused });
-    const focusEligible = usePluginSurfaceFocusEligibility();
+export function useWorkflowRunCollection(presented: boolean, focused = presented) {
+    const runs = useWorkflowRunWindow('all', { demanded: presented });
     const quietMachineIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
     const quietMachineIds = React.useMemo(() => {
-        const ids = focused ? [...new Set(runs.rows.flatMap(row => [row.summary?.machineId, row.summary?.where?.machineId].filter((id): id is string => Boolean(id))))] : EMPTY_STRING_IDS;
+        const ids = presented ? [...new Set(runs.rows.flatMap(row => [row.summary?.machineId, row.summary?.where?.machineId].filter((id): id is string => Boolean(id))))] : EMPTY_STRING_IDS;
         return quietMachineIdsRef.current = retainStringList(quietMachineIdsRef.current, ids);
-    }, [focused, runs.rows]);
-    const quietMachineNames = useMachineDisplayNamesById(quietMachineIds, { serverId: runs.serverId ?? undefined, presented: focused && focusEligible });
+    }, [presented, runs.rows]);
+    const quietMachineNames = useMachineDisplayNamesById(quietMachineIds, { serverId: runs.serverId ?? undefined, presented });
     const binding = useCollectionSpaceFilter('workflowRun', { lifetime: runs.accountLifetime, draft: runDraft,
         defaultName: t('workflows.destination.allRuns'), defaultFilter: DEFAULT_WORKFLOW_RUN_LIST_FILTER_V1 });
     const display = useWorkflowRunDisplayOptions();
     const extensions = useCollectionListExtensions('workflowRun', RUN_EXTENSION_FACTS);
     const census = useProjectAccountRows();
     const language = usePreferredLanguage();
-    const readWorkflowTitle = useWorkflowRunSourceTitles(runs.rows, focused, runs.accountLifetime);
+    const readWorkflowTitle = useWorkflowRunSourceTitles(runs.rows, presented, runs.accountLifetime);
     const sourcesKeyRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
     const sourcesRef = React.useRef<typeof EMPTY_SOURCE_PEOPLE>(EMPTY_SOURCE_PEOPLE);
     const sources = React.useMemo(() => {
-        if (!focused) return EMPTY_SOURCE_PEOPLE;
+        if (!presented) return EMPTY_SOURCE_PEOPLE;
         const seen = new Set<string>();
         const keys: string[] = [];
         const next: Array<NonNullable<WorkflowRunRow['summary']>['sourceSavedBy'] | { kind: 'person'; accountId: string }> = [];
@@ -129,12 +128,12 @@ export function useWorkflowRunCollection(focused: boolean) {
         if (retainedKeys === sourcesKeyRef.current) return sourcesRef.current;
         sourcesKeyRef.current = retainedKeys;
         return sourcesRef.current = next.length === 0 ? EMPTY_SOURCE_PEOPLE : next;
-    }, [focused, runs.rows]);
+    }, [presented, runs.rows]);
     const { profiles, viewerAccountId } = useWorkflowSourcePeople(sources, runs.accountLifetime);
     const viewerName = useSyncedAccountName(runs.accountLifetime?.scope ?? null)?.label;
     const subjectAddressesRef = React.useRef<typeof EMPTY_SUBJECT_ADDRESSES>(EMPTY_SUBJECT_ADDRESSES);
     const subjectAddresses = React.useMemo(() => {
-        if (!focused) return EMPTY_SUBJECT_ADDRESSES;
+        if (!presented) return EMPTY_SUBJECT_ADDRESSES;
         const next = runs.rows.flatMap(({ id, summary }) => {
             const sessionId = summary?.origin.originSessionId;
             return sessionId ? [{ key: id, sessionId, serverId: runs.serverId }] : [];
@@ -144,13 +143,13 @@ export function useWorkflowRunCollection(focused: boolean) {
             next.length === 0 ? EMPTY_SUBJECT_ADDRESSES : next,
             (left, right) => left.key === right.key && left.sessionId === right.sessionId && left.serverId === right.serverId,
         );
-    }, [focused, runs.rows, runs.serverId]);
+    }, [presented, runs.rows, runs.serverId]);
     const subjectTitles = useSessionDisplayNameProjections(subjectAddresses, readableSessionDisplayTitle);
     const subjects = React.useMemo(() => new Map(subjectAddresses.map(({ key }, index) => [key, subjectTitles[index] ?? null])),
         [subjectAddresses, subjectTitles]);
     const discussionAddressesRef = React.useRef<typeof EMPTY_DISCUSSION_ADDRESSES>(EMPTY_DISCUSSION_ADDRESSES);
     const discussionAddresses = React.useMemo(() => {
-        if (!focused) return EMPTY_DISCUSSION_ADDRESSES;
+        if (!presented) return EMPTY_DISCUSSION_ADDRESSES;
         const next = runs.rows.flatMap(({ id, summary }) => {
             const discussion = summary?.origin.kind === 'direct' ? summary.origin.discussion?.discussion : undefined;
             return discussion ? [{ key: id, ...discussion }] : [];
@@ -160,14 +159,14 @@ export function useWorkflowRunCollection(focused: boolean) {
             next.length === 0 ? EMPTY_DISCUSSION_ADDRESSES : next,
             (left, right) => left.key === right.key && left.serverId === right.serverId && left.discussionId === right.discussionId,
         );
-    }, [focused, runs.rows]);
+    }, [presented, runs.rows]);
     const discussionTitles = useDiscussionTitleProjections(discussionAddresses);
     const discussions = React.useMemo(() => new Map(discussionAddresses.map(({ key }, index) => [key, discussionTitles[index] ?? null])),
         [discussionAddresses, discussionTitles]);
-    const projectDisplay = useWorkflowProjectGroupDisplay(census, focused);
+    const projectDisplay = useWorkflowProjectGroupDisplay(census, presented);
     const previousRowsRef = React.useRef<readonly WorkflowRunCollectionRow[] | null>(null);
     const rows = React.useMemo(() => {
-        if (!focused) return previousRowsRef.current ?? EMPTY_COLLECTION_ROWS;
+        if (!presented) return previousRowsRef.current ?? EMPTY_COLLECTION_ROWS;
         const dates = new Map<string, GroupLabel>();
         const todayStart = new Date().setHours(0, 0, 0, 0);
         const next = runs.rows.map((run): WorkflowRunCollectionRow => {
@@ -237,7 +236,7 @@ export function useWorkflowRunCollection(focused: boolean) {
         const retained = retainKeyedRows(previousRowsRef.current, next, row => row.key);
         previousRowsRef.current = retained;
         return retained;
-    }, [census?.sessionProjectKeyResolver, discussions, focused, language, profiles, projectDisplay, quietMachineNames, readWorkflowTitle, runs.rows,
+    }, [census?.sessionProjectKeyResolver, discussions, presented, language, profiles, projectDisplay, quietMachineNames, readWorkflowTitle, runs.rows,
         runs.serverId, subjects, viewerAccountId, viewerName]);
     const match = React.useMemo(() => compileWorkflowRunListFilterV1(binding.filters), [binding.filters]);
     const needle = binding.searchQuery.trim().toLocaleLowerCase();

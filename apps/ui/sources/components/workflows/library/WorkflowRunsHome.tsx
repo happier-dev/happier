@@ -110,7 +110,7 @@ export const WorkflowRunsHome = React.memo(function WorkflowRunsHome(props: Read
   const { active = true, titled = true, onChrome } = props;
   const focused = useIsFocused();
   const presented = useLayoutPresentationActive();
-  const model = useWorkflowRunCollection(focused && presented && active);
+  const model = useWorkflowRunCollection(presented && active, focused && active);
   const phone = onChrome !== undefined;
   const header = useWorkflowRunCollectionHeader(
     model,

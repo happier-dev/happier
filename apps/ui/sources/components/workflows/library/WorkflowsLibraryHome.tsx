@@ -174,7 +174,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const display = useCollectionDisplayOptions('workflow', phone);
     // The visible column owns scope, filter and search. The page keeps its own list controller,
     // and presents those controls when the column is collapsed; the phone head lends its controller.
-    const ownLibraryView = useWorkflowLibraryView(focused && lent === null, lent === null, {
+    const ownLibraryView = useWorkflowLibraryView(presented && lent === null, lent === null, {
+        focused,
         enabled: lent === null,
         projectGrouping: display.groupBy === 'project',
     });

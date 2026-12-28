@@ -1246,6 +1246,26 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('draws Run history in a visible unfocused pane and keeps a hidden pane idle', async () => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const run = createWorkflowRunSummaryFixture({ id: 'background-run', ownerAccountId: 'account-a' });
+        execute.mockImplementation(async (id: string) => id === 'workflow.run.list'
+            ? { ok: true, result: { runs: [run], metadataByRunId: {} } }
+            : { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' });
+        const route = { kind: 'workflows', params: { view: 'runs' } } as const;
+        const surface = (visible: boolean) => <DestinationInstanceHost tabId="runs-beside-settings" ref={route}
+            pathname="/workflows" focused={false} visible={visible} stackOwned><WorkflowRunsHome /></DestinationInstanceHost>;
+        const screen = await renderScreen(surface(false), { wrapper: Wrapper });
+        try {
+            expect(execute.mock.calls.filter(([id]) => id === 'workflow.run.list')).toHaveLength(0);
+            await screen.update(surface(true));
+            await vi.waitFor(() => expect(screen.findAllByType(HostCollection)
+                .find(node => node.props.testID === 'workflow-runs:collection')?.props.model.keys).toEqual([run.id]));
+        } finally { await screen.unmount(); }
+    });
+
     it.each([['page', false], ['column', false], ['page', true], ['column', true]] as const)('bulk cancels Runs with each observed revision and names failures (%s, partial=%s)', async (surface, partial) => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { Alert } = await import('react-native');
@@ -2341,7 +2361,7 @@ describe('workflow library page anatomy', () => {
         }
     });
 
-    it('releases first-visit history demand while the library destination is hidden', async () => {
+    it('loads first-visit history in a visible unfocused library and releases it while hidden', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const { readWorkflowRunReadDemand } = await import('@/sync/domains/workflows/workflowRunReadDemand');
@@ -2359,11 +2379,10 @@ describe('workflow library page anatomy', () => {
             tabId="library-history" ref={route} pathname="/workflows" focused={focused} visible={visible} navigation={navigation}>
             <WorkflowsLibraryHome />
         </DestinationInstanceHost>;
-        const screen = await renderScreen(destination(true, true), { wrapper: Wrapper });
+        const screen = await renderScreen(destination(true, false), { wrapper: Wrapper });
         try {
             await vi.waitFor(() => expect(screen.findByTestId('workflows-home:firstVisit')).not.toBeNull());
             expect(reads()).toBe(1);
-            await screen.update(destination(true, false));
             expect(readWorkflowRunReadDemand(lifetime)).toBe(true);
             await screen.update(destination(false, false));
             expect(readWorkflowRunReadDemand(lifetime)).toBe(false);

@@ -1026,15 +1026,15 @@ it('names who started each Session from its own Home, with one People read per H
         stopConcurrentCache = stopConcurrentSessionCacheSync;
         const screen = await renderMountedCurrentUiContext(
             <DestinationInstanceHost tabId="sessions-starters" ref={{ kind: 'sessionsLibrary', params: {} }}
-                pathname="/sessions" focused visible stackOwned>
+                pathname="/sessions" focused={false} visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
             </DestinationInstanceHost>,
         );
         try {
-            await screen.pressByTestIdAsync('sessions-library:tab:all');
             const queriedHomes = () => new Set(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
                 .map(request => request.home));
             await expect.poll(queriedHomes).toEqual(new Set(['alpha', 'beta']));
+            await screen.pressByTestIdAsync('sessions-library:tab:all');
             const rowText = (serverId: string, sessionId: string) => {
                 const rowId = 'sessions-library-row:' + buildSessionListIndexNodeId({ type: 'session', serverId, sessionId });
                 const row = screen.findByTestId(`${rowId}:cell`);

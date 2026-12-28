@@ -101,6 +101,7 @@ const EMPTY_FILTER_STATE = Object.freeze({
 export type UseWorkflowLibraryViewOptions = Readonly<{
     enabled?: boolean;
     projectGrouping?: boolean;
+    focused?: boolean;
 }>;
 
 /** The one Workflow draft every mounted library list narrows through (column and library home, R8-7). */
@@ -111,14 +112,15 @@ const workflowLibraryDraft = createCollectionSpaceDraftStore<'workflow'>();
  * narrowed by the selected space, its added conditions and the free-text search. The Workflows column and
  * the library home both read it; presented columns and focused homes answer the same Workflow scope Actions.
  */
-export function useWorkflowLibraryView(focused: boolean, observesSummaries = true, options?: UseWorkflowLibraryViewOptions) {
+export function useWorkflowLibraryView(presented: boolean, observesSummaries = true, options?: UseWorkflowLibraryViewOptions) {
     const enabled = options?.enabled !== false;
     const projectGrouping = options?.projectGrouping ?? true;
-    const activeFocus = enabled && focused;
+    const activePresentation = enabled && presented;
+    const activeFocus = activePresentation && options?.focused !== false;
     const language = usePreferredLanguage();
-    // Unfocused, the library releases its demand but keeps its last-good rows: a hidden list that
+    // Hidden, the library releases its demand but keeps its last-good rows: a hidden list that
     // returns shows them as they stood rather than rebuilding every row (P03-TAB-CONTENT-2 W6).
-    const demand = activeFocus ? DEMANDED : UNDEMANDED;
+    const demand = activePresentation ? DEMANDED : UNDEMANDED;
     const libraryRef = React.useRef<ReturnType<typeof useWorkflowDefinitionLibrary> | undefined>(undefined);
     const library = retainShallow(libraryRef.current, useWorkflowDefinitionLibrary({ ...demand, enabled }));
     libraryRef.current = library;
@@ -134,7 +136,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     // The same per-definition summary read for every reader (one request owner, shared demand).
     const summaryIds = React.useMemo(() => enabled ? [...split.library, ...split.sharedWithYou].map((definition) => definition.definitionId) : EMPTY_STRING_IDS,
         [enabled, split.library, split.sharedWithYou]);
-    const summaryObservation = enabled && observesSummaries ? (activeFocus && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
+    const summaryObservation = enabled && observesSummaries ? (activePresentation && !inventoryPending ? DEMANDED : UNDEMANDED) : UNOBSERVED;
     const sourceSummaries = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
     const { summaries } = sourceSummaries;
     const automationIds = React.useMemo(() => enabled ? accountWorkflows.sets.map(set => set.automationId) : EMPTY_STRING_IDS,
@@ -145,7 +147,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         const id = readHostedViewTitleArtifactId(set);
         return id === undefined ? [] : [id];
     }))] : EMPTY_STRING_IDS, [enabled, accountWorkflows.sets]);
-    const artifactTitles = useArtifactTitleProjections(lifetime?.scope ?? null, hostedViewArtifactIds, activeFocus);
+    const artifactTitles = useArtifactTitleProjections(lifetime?.scope ?? null, hostedViewArtifactIds, activePresentation);
     const hostedViewTitles = React.useMemo(() => new Map(hostedViewArtifactIds.flatMap((id, index) => {
         const title = normalizeNonEmptyString(artifactTitles[index]);
         return title ? [[id, title] as const] : [];
@@ -172,9 +174,9 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         [owner, ownerGroups]);
     const libraryRows = React.useMemo(() => records.filter(row => row.group === 'library'), [records]);
     const libraryCount = libraryRows.length;
-    const workflowSections = useWorkflowSections(activeFocus, lifetime, summaryIds);
+    const workflowSections = useWorkflowSections(activePresentation, lifetime, summaryIds);
     const census = useProjectAccountRows();
-    const projectDisplay = useWorkflowProjectGroupDisplay(census, activeFocus && projectGrouping);
+    const projectDisplay = useWorkflowProjectGroupDisplay(census, activePresentation && projectGrouping);
     const placements = useAuthoringMemoryField('workflowProjectTargetsByDefinitionId');
     const projectsByWorkflow = React.useMemo(() => {
         if (!enabled || !projectGrouping) return EMPTY_PROJECT_MAP;

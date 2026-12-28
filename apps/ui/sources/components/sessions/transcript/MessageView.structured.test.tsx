@@ -1501,11 +1501,12 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         expect(parent.meta?.happier).toBeUndefined();
     });
 
-    it.each(['cards', 'activity_feed'] as const)('loads a collapsed review sidechain on cold open and presents its findings (%s)', async (chromeMode) => {
+    it.each(['cards', 'activity_feed'] as const)('loads a collapsed review sidechain when an unfocused Session becomes visible (%s)', async (chromeMode) => {
         const { ToolCallsGroupUnitToolRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitToolRow');
         const { createTranscriptSessionCommonPropsFixture } = await import('./toolCalls/units/toolCallsGroupUnitsTestFixtures');
         const { ReviewFindingsMessageCard } = await import('../reviews/messages/ReviewFindingsMessageCard');
-        const { TranscriptContentDemandProvider } = await import('./viewport/visibility/TranscriptRowContentDemand');
+        const { TranscriptScreenContentDemand } = await import('./viewport/visibility/TranscriptRowContentDemand');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const state = createReducer();
         const { messages } = createRetainedReviewMessages();
         const initial = reducer(state, messages.slice(0, 1)).messages.find((message) => message.kind === 'tool-call');
@@ -1525,7 +1526,10 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
                 messageRouteId={resolveTranscriptToolRouteMessageId(message, common.toolRouteCommon)}
                 sessionId="s1" groupId="review-group" metadata={null} interaction={sessionInteraction} />;
         }
-        const row = (enabled: boolean) => <TranscriptContentDemandProvider enabled={enabled}><ColdReviewRow /></TranscriptContentDemandProvider>;
+        const row = (visible: boolean) => <DestinationInstanceHost tabId="review-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            pathname="/session/s1" visible={visible} focused={false} stackOwned>
+            <TranscriptScreenContentDemand><ColdReviewRow /></TranscriptScreenContentDemand>
+        </DestinationInstanceHost>;
         const screen = await renderWithSessionTranscriptSource(row(false), source);
         expect(loadSidechain).not.toHaveBeenCalled();
         await screen.update(row(true));

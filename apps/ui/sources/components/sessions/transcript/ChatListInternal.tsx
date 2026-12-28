@@ -13,7 +13,7 @@ import { buildMessageRouteId, type Message } from "@happier-dev/session-core/mes
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
-import { useSessionScreenFocusSignal, useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
+import { useSessionScreenFocusSignal } from '@/components/sessions/shell/useSessionScreenIsFocused';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useTranscriptMotionConfig } from '@/components/sessions/transcript/motion/useTranscriptMotionConfig';
 import {
@@ -169,7 +169,7 @@ import { clearTranscriptLeadingRowStore } from '@/components/sessions/transcript
 import { TranscriptPlanStepPin } from '@/components/sessions/transcript/planSteps/TranscriptPlanStepPin';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
 import type { TranscriptPlanStepUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
-import { TranscriptContentDemandProvider } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
+import { TranscriptScreenContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useTranscriptPrependHost } from '@/components/sessions/transcript/viewport/prepend/host/useTranscriptPrependHost';
 import {
@@ -246,11 +246,6 @@ type ExplicitJumpTakeoverApplyEffect = TranscriptLifecycleHostExplicitJumpPlan['
 type FollowBottomIntentTakeoverApplyEffect = TranscriptLifecycleHostFollowBottomIntentPlan['followBottomIntentTakeoverEffects'][number];
 const TRANSCRIPT_SCROLL_USER_INTENT_RECENT_MS = 500;
 const EMPTY_FIND_LOADED_MESSAGES: readonly Message[] = Object.freeze([]);
-/** Rows demand their content while this Session's screen is focused; only this provider follows focus. */
-function TranscriptScreenContentDemand(props: Readonly<{ children: React.ReactNode }>) {
-    return <TranscriptContentDemandProvider enabled={useSessionScreenIsFocused()}>{props.children}</TranscriptContentDemandProvider>;
-}
-
 export const ChatListInternal = React.memo(function ChatListInternal(props: ChatListInternalProps) {
     const transcriptSource = useSessionTranscriptSource();
     // Historical Agent attribution, resolved once for the whole transcript.

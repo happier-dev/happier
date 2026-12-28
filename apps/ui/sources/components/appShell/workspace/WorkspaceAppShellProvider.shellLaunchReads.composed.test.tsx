@@ -12,6 +12,8 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { act } from 'react';
 import { renderScreen } from '@/dev/testkit';
 
 const route = vi.hoisted(() => ({ pathname: '/settings' }));
@@ -71,6 +73,7 @@ const routeModules: Record<string, () => Promise<unknown>> = {
     './(app)/settings/_layout.tsx': () => import('@/app/(app)/settings/_layout'),
     './(app)/settings/index.tsx': () => import('@/app/(app)/settings/index'),
     './(app)/settings/usage.tsx': () => import('@/app/(app)/settings/usage'),
+    './(app)/settings/appearance.tsx': () => import('@/app/(app)/settings/appearance'),
     './(app)/settings/account.tsx': () => import('@/app/(app)/settings/account'),
     './(app)/settings/machines/_layout.tsx': () => import('@/app/(app)/settings/machines/_layout'),
     './(app)/settings/machines/index.tsx': () => import('@/app/(app)/settings/machines/index'),
@@ -131,7 +134,7 @@ function FocusedDestination() {
 
 type Credentials = React.ComponentProps<typeof AuthProvider>['initialCredentials'];
 /** The root layout's signed-in providers around the sidebar navigator: the always-mounted readers every route shares. */
-function SignedInShell(props: Readonly<{ credentials: Credentials }>) {
+function SignedInShell(props: Readonly<{ credentials: Credentials; beside?: React.ReactNode }>) {
     return <AuthProvider initialCredentials={props.credentials}>
         <AppShellPluginUiProjectionProvider>
             <AppPaneModalProvider><ConcurrentSessionCacheRuntime><AuthenticatedTeamSetupPlanProvider>
@@ -139,7 +142,7 @@ function SignedInShell(props: Readonly<{ credentials: Credentials }>) {
                     <NewSessionShellHostProvider><MainAppTabStateProvider><CurrentUiContextProvider><BotsRosterRuntimeProvider>
                         <CommandPaletteProvider>
                             <NewSessionDockedHost enabled><UpdatesSummaryProvider enabled>
-                                <ActivityOwner><ShellPathnameProbe /><SidebarNavigator /><FocusedDestination /></ActivityOwner>
+                                <ActivityOwner><ShellPathnameProbe /><SidebarNavigator /><FocusedDestination />{props.beside}</ActivityOwner>
                             </UpdatesSummaryProvider></NewSessionDockedHost>
                         </CommandPaletteProvider>
                     </BotsRosterRuntimeProvider></CurrentUiContextProvider></MainAppTabStateProvider></NewSessionShellHostProvider>
@@ -169,7 +172,7 @@ afterEach(async () => { await dispose?.(); });
 afterAll(() => launch.dispose());
 
 /** A cold desktop web launch of `pathname` on a fresh Home, behind the launch curtain. */
-async function coldShellLaunch(pathname: string) {
+async function coldShellLaunch(pathname: string, beside?: React.ReactNode) {
     route.pathname = pathname;
     // The person keeps the column shown: an undecided one reads the Sessions to decide whether to open.
     writeShellColumnVisibility('navigation', true);
@@ -182,7 +185,7 @@ async function coldShellLaunch(pathname: string) {
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`,
         secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     // The root layout mounts the signed-in shell with the boot credentials, before Sync restores their Account.
-    const screen = await renderScreen(<><SignedInShell credentials={credentials} /><LaunchBodyProbe pathname={pathname} /></>);
+    const screen = await renderScreen(<><SignedInShell credentials={credentials} beside={beside} /><LaunchBodyProbe pathname={pathname} /></>);
     const initialShellPath = screen.root.findByType('ShellPathnameProbe').props;
     const restored = await restoreServerAccountForTest({
         serverUrl: `https://shell-launch-reads-${homes}.example.test`, accountId, credentials,
@@ -190,6 +193,10 @@ async function coldShellLaunch(pathname: string) {
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             paths.push(path);
+            if (beside && path === '/v1/machines') {
+                const machine = createMachineFixture({ id: 'desk', metadata: createMachineMetadataFixture({ host: 'cold-pane-desk' }) });
+                return Response.json([createPlainMachineRowFixture({ id: machine.id, accountId, machine })]);
+            }
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
@@ -237,6 +244,30 @@ describe('a cold desktop launch of a destination beside the shell', () => {
         const reads = readDeferredReads(paths);
         for (const name of drawn) reads[name] = [];
         expect(reads).toEqual(NONE);
+    });
+
+    it.each([true, false])('reads the Machines roster beside Appearance only when the unfocused tab is visible (%s)', async visible => {
+        const target = { kind: 'machines', params: {} } as const;
+        const { paths, screen } = await coldShellLaunch('/settings/appearance',
+            <DestinationInstanceHost tabId="machines-beside" ref={target} pathname="/machines"
+                focused={false} visible={visible} navigation={NO_NAVIGATION}>
+                <WorkspaceDestinationBody target={target} pathname="/machines"
+                    renderSession={renderNothing} renderSessionDetails={renderNothing} />
+            </DestinationInstanceHost>);
+        // The renderer supplies no geometry; measure the same collection that the browser lays out.
+        const layout = await vi.waitFor(() => {
+            const node = screen.findHostByTestId('settings-machines-layout');
+            expect(node).toBeTruthy();
+            return node!;
+        });
+        await act(async () => layout.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 720, height: 900 } } }));
+        await vi.waitFor(() => expect(screen.findHostByTestId('machines.index.collection')).toBeTruthy());
+        if (visible) {
+            await vi.waitFor(() => expect(paths).toContain('/v1/machines'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('cold-pane-desk'));
+        } else {
+            expect(paths).not.toContain('/v1/machines');
+        }
     });
 
     it('reads them once the destination is usable', async () => {

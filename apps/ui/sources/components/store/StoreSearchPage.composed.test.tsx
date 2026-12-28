@@ -21,6 +21,7 @@ const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await i
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
 const { StoreSearchPage } = await import('./StoreSearchPage');
+const { StoreScreen } = await import('./StoreScreen');
 const { StoreKindPage, StoreKindFrame, Directory } = await import('./StoreKindPage');
 const { StoreDirectory: StoreQueryDirectory } = await import('./StoreSearch');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
@@ -260,7 +261,7 @@ async function setup(qualifier = 'cursors', withFailure = false) {
     const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
     const target = resolveDestinationRefFromHref(catalog, '/plugins?view=search')!;
     const initial = { kind: { include: ['mcpServer'], exclude: [] }, source: { include: [sourceId, ...(withFailure ? [failedSourceId] : [])], exclude: [] } };
-    function Page(props: Readonly<{ kind?: 'mcpServer'; filters?: string; presented?: boolean; focused?: boolean }>) {
+    function Page(props: Readonly<{ kind?: 'mcpServer'; filters?: string; presented?: boolean; focused?: boolean; dispatch?: boolean }>) {
         const presented = props.presented ?? true;
         const [params, setParams] = React.useState<Record<string, string>>({ ...target.params,
             filters: props.filters ?? JSON.stringify(initial) });
@@ -277,7 +278,8 @@ async function setup(qualifier = 'cursors', withFailure = false) {
         const destination = React.useMemo(() => ({ ...target, params }), [params]);
         return <DestinationInstanceHost tabId="store-page" ref={destination} pathname="/plugins" focused={props.focused ?? presented} visible={presented}
             navigation={navigation}>
-            <AppPaneProvider>{props.kind ? <StoreKindPage kind={props.kind} presented={presented} /> : <StoreSearchPage presented={presented} />}</AppPaneProvider>
+            <AppPaneProvider>{props.dispatch ? <StoreScreen /> : props.kind ? <StoreKindPage kind={props.kind} presented={presented} />
+                : <StoreSearchPage presented={presented} />}</AppPaneProvider>
         </DestinationInstanceHost>;
     }
     return { Page, cursors, sourceId, pauseReads: () => {
@@ -308,6 +310,17 @@ it('keeps loaded Search coverage in place through a warm native loading phase', 
     } finally { resume(); }
     await waitForHomeGovernance(() => expect(screen.root.findByType(Directory).props.list.loading).toBe(false));
     expect(screen.findAllByTestId('store.kind.search.moreNote')[0] === note).toBe(true);
+});
+
+it('reads Store Search in a visible unfocused destination and leaves a hidden destination idle', async () => {
+    const { Page, cursors } = await setup('visible-unfocused');
+    const screen = await renderWindowedScreen(<Page dispatch presented={false} focused={false} />);
+    expect(cursors).toEqual([]);
+    await screen.update(<Page dispatch presented focused={false} />);
+    await waitForHomeGovernance(() => {
+        expect(cursors).toEqual([null]);
+        expect(screen.getTextContent()).toContain('Page 1');
+    });
 });
 
 it('uses the current native cursor after each actual Search page load', async () => {

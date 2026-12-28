@@ -8,7 +8,6 @@ import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/d
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import type { StoreDemand } from './catalog/storeKinds';
 import { useAdmittedStoreProject } from '@/components/settings/plugins/model/useStoreProjectScope';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
@@ -38,9 +37,8 @@ export function StoreDiscover(props: Readonly<{
 }>): React.ReactNode {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = props.lifetime ?? activeLifetime;
-    const focused = useIsFocused();
     const visible = useLayoutPresentationActive();
-    const presented = props.demand.presented && focused && visible && !!lifetime?.isCurrent();
+    const presented = props.demand.presented && visible && !!lifetime?.isCurrent();
     const { project } = useAdmittedStoreProject(presented ? props.project : null);
     const curation = useRegistryCuration({ sourceIds: props.sourceIds, scope: props.lifetime?.scope }, presented);
     const mappings = curation.curation.some(page => (page.discovery.suggestions?.length ?? 0) > 0);

@@ -1,5 +1,11 @@
 import * as React from 'react';
 
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
+export function TranscriptScreenContentDemand(props: Readonly<{ children: React.ReactNode }>) {
+    return <TranscriptContentDemandProvider enabled={useLayoutPresentationActive()}>{props.children}</TranscriptContentDemandProvider>;
+}
+
 type TranscriptContentDemandNode = Readonly<{
     getSnapshot: () => boolean;
     subscribe: (listener: () => void) => () => void;

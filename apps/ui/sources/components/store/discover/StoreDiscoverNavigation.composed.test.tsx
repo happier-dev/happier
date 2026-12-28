@@ -339,14 +339,11 @@ it.each(['jobs', 'job', 'category'])('acquires only the displayed choices on the
   if (view === 'jobs') expect(itemReads).toEqual([]);
 });
 
-it.each(['discover', 'jobs', 'job', 'category'])('withdraws %s acquisition for retained hidden and blurred pages', async view => {
-  const { screen, tree, catalogReads, itemReads } = await renderDiscoverWithOneJob({ view, focused: true, visible: false });
+it.each(['discover', 'jobs', 'job', 'category'])('reads %s curation only while the retained page is visible', async view => {
+  const { screen, tree, catalogReads, itemReads } = await renderDiscoverWithOneJob({ view, focused: false, visible: false });
   expect(catalogReads).toHaveLength(0);
   expect(itemReads).toHaveLength(0);
   await screen.update(tree(false, true));
-  expect(catalogReads).toHaveLength(0);
-  expect(itemReads).toHaveLength(0);
-  await screen.update(tree(true, true));
   await waitForHomeGovernance(() => expect(catalogReads).toHaveLength(1));
   const activeItemReads = itemReads.length;
   await screen.update(tree(false, false));
