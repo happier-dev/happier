@@ -365,6 +365,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     revise(text: string) { rows[0] = row(1, text, 100); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseLive(text: string, updatedAt: number) { rows[0] = row(1, text, updatedAt); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1, updatedMessageUpdatedAt: updatedAt }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseAfterUnrelatedAccountPage(text: string) { rows[0] = row(1, text, 100); unrelatedChangePage = true; revision = 201; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; },
+    reviseThenAppend(text: string, appended: string) {
+      // The Home keeps one change per Session: the append's Message replaces the revised one, whose cursor stays.
+      rows[0] = row(1, text, 100); const transcriptRevisedAtCursor = ++revision;
+      const entry = row(rows.length + 1, appended); rows.push(entry); revision++;
+      changeHint = { lastMessageId: entry.id, lastMessageSeq: entry.seq, transcriptRevisedAtCursor };
+    },
     hideFirstAndReviseNeighbor(text: string) {
       rows.shift();
       rows[0] = row(rows[0]!.seq, text, 200);
@@ -1100,6 +1106,17 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     expect(reads.filter((read) => read.afterSeq !== 0 && read.rows.length > 0)).toEqual([
       { afterSeq: retainedCount, scope: 'all', rows: [`row-${retainedCount + 1}`] },
     ]);
+  }, 20_000);
+
+  it('repairs a missed revision whose Message a later append replaced in the change feed', async () => {
+    const server = await fixture();
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1']);
+    server.sessions[0]!.conn.close();
+    server.reviseThenAppend('revised', 'while disconnected');
+    await expect.poll(() => durableRows(controller).map((message) => 'text' in message && message.text), { timeout: 10_000 })
+      .toEqual(['revised', 'while disconnected']);
+    expect(durableIds(controller)).toEqual(['row-1', 'row-2']);
   }, 20_000);
 
   it('retains the transcript when a missed revision is no longer visible', async () => {

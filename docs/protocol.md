@@ -402,7 +402,8 @@ revision, and one that streamed in and so is held under the Agent's id: the
 row's `localId` connects those two. The changes cursor passes the
 row only after that read, so a failed one is repeated by the next catch-up. In a
 transcript held further back than one page, an older revised row that the feed no
-longer names stays as it was until the transcript is loaded again.
+longer names stays as it was until the transcript is loaded again. The SDK's live
+Session does the same on reconnect over its socket.
 
 `sessionAccessSessionId` remains the separate exact-access probe. Supplying it
 together with `sessionId` or `kinds` returns `400 invalid_params`; filtering does not create
