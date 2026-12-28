@@ -405,6 +405,10 @@ owner and pooled usage as a Team administrator. A seat decision or a cancellatio
 requested through MCP requires the person's approval before the Home updates billing.
 The Home checks the Team role when the Action runs.
 
+Opening or returning to a Team screen that shows pooled usage refreshes the
+totals after the Home’s UTC month end. If refresh fails, the Usage screen shows
+the last reading and its freshness notice.
+
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps
 the person pending until the existing Polar subscription confirms the increased

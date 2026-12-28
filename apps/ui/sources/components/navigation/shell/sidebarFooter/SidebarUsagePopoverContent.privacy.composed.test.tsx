@@ -87,6 +87,66 @@ describe('Usage identity privacy through real Action wiring', () => {
     );
 });
 
+it.each(['rail', 'Session'] as const)('shows the dated saved reading once in the %s until the account needs sign-in', async (surface) => {
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+    const { connectedServiceProfileKey } = await import('@/sync/domains/connectedServices/connectedServiceProfilePreferences');
+    const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
+    const { saveUsageSummaryWarmCache } = await import('@/sync/domains/state/warmCachePersistence');
+    const { createQualifiedQuotaTestHarness } = await import('@/hooks/server/connectedServices/qualifiedConnectedAccountQuotaTestHarness');
+    const quotaHome = await createQualifiedQuotaTestHarness();
+    const read = Promise.withResolvers<Response>();
+    const previousRuntime = getAppliedActiveServerSnapshot();
+    const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        quotaHome.read.mockImplementation(() => read.promise);
+        storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
+        const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'saved-quota' };
+        const serviceKey = buildQualifiedPluginContributionKey(ref.service);
+        const key = connectedServiceProfileKey({ serviceId: serviceKey, profileId: ref.accountId });
+        const profile = storage.getState().profile;
+        const connection = { ref, authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] };
+        storage.getState().applyProfile(AccountProfileSchema.parse({ ...profile,
+            connectedAccountsV4: [{ ...connection, status: 'connected' }] }));
+        await prepareWarmCacheEncryptionKey();
+        const fetchedAt = Date.now() - 60_000;
+        saveUsageSummaryWarmCache(getActiveServerSnapshot().serverId, profile.id, {
+            v: 1, entries: [{ key, serviceLabel: 'Codex', profileLabel: null, planLabel: null, fetchedAt,
+                meters: [{ meterId: 'weekly', label: 'Weekly', remainingPct: 60, resetsAt: null }] }],
+        });
+        screen = await renderScreen(<InjectedAuthProvider credentials={quotaHome.account.credentials}><ModalProvider>
+            {surface === 'rail' ? <SidebarUsagePopoverContent close={() => {}} maxHeight={520} />
+                : <SessionUsagePopoverContent close={() => {}} agentId="codex" viewModel={null} metadata={{
+                    connectedServices: { v: 2, bindingsByServiceId: {
+                        [serviceKey]: { source: 'connected', selection: 'profile', profileId: ref.accountId },
+                    } },
+                }} />}
+        </ModalProvider></InjectedAuthProvider>);
+        const popover = screen;
+        await vi.waitFor(() => expect(quotaHome.read).toHaveBeenCalled());
+        expect(popover.findAllByType(SidebarUsagePopoverView)[0]?.props.usage.accounts.map(({ key, fetchedAt }) => ({
+            key, fetchedAt,
+        }))).toEqual([{ key, fetchedAt }]);
+        expect(popover.findByTestId('sidebar-usage-as-of')).toBeTruthy();
+        expect(popover.findByTestId(`sidebar-usage-sign-in-again-${key}`)).toBeNull();
+
+        await act(async () => {
+            storage.getState().applyProfile(AccountProfileSchema.parse({ ...profile,
+                connectedAccountsV4: [{ ...connection, status: 'needs_reauth' }] }));
+        });
+        await vi.waitFor(() => expect(popover.findByTestId(`sidebar-usage-sign-in-again-${key}`)).toBeTruthy());
+        expect(popover.findByTestId('sidebar-usage-as-of')).toBeNull();
+    } finally {
+        await screen?.unmount();
+        read.resolve(new Response(null, { status: 404 }));
+        publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable);
+        await quotaHome.dispose();
+    }
+});
+
 it.each([
     { surface: 'rail', initialReads: 12, canWiden: false },
     { surface: 'known Session', initialReads: 1, canWiden: true },

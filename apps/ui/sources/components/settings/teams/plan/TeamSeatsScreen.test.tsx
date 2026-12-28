@@ -863,6 +863,42 @@ describe('Team › Usage', () => {
     await screen.unmount();
   });
 
+  it('reuses the pooled reading before UTC rollover and refreshes it on the next visit', async () => {
+    const reset = Date.UTC(2027, 0, 1);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(reset - 1000);
+    const serverId = await home({ viewRoster: true, manageMembers: true });
+    const answer = (period: string, expiresAt: number, used: number) => harness.answer(serverId, USAGE_PATH, { body: {
+      quota: { period, expiresAt: new Date(expiresAt).toISOString(),
+        meters: [{ metric: 'voice_seconds', used, baseLimit: 3600, granted: 0, limit: 3600, remaining: 3600 - used }] },
+      members: [],
+    } });
+    answer('2026-12', reset, 600);
+    const visit = () => renderScreen(<TeamUsageScreen serverId={serverId} teamId="team-1" />);
+    const { t } = await import('@/text');
+    const { formatQuotaResetDay } = await import('@/components/plans/planQuotaRows');
+    const { getAppFormattingLocale } = await import('@/utils/datetime/cachedIntlFormatters');
+    const pooledDescription = (expiresAt: number) => t('teams.usage.pooledDescription', {
+      date: formatQuotaResetDay(new Date(expiresAt).toISOString(), getAppFormattingLocale()),
+    });
+    try {
+      const first = await visit();
+      await vi.waitFor(() => expect(first.getTextContent()).toContain(pooledDescription(reset)));
+      await first.unmount();
+      const second = await visit();
+      expect(second.getTextContent()).toContain(pooledDescription(reset));
+      expect(harness.requestsFor(USAGE_PATH)).toHaveLength(1);
+      await second.unmount();
+
+      clock.mockReturnValue(reset);
+      const nextReset = Date.UTC(2027, 1, 1);
+      answer('2027-01', nextReset, 60);
+      const third = await visit();
+      await vi.waitFor(() => expect(third.getTextContent()).toContain(pooledDescription(nextReset)));
+      expect(harness.requestsFor(USAGE_PATH)).toHaveLength(2);
+      await third.unmount();
+    } finally { clock.mockRestore(); }
+  });
+
   it('shows a Team admin the pooled use and one row per member, with guests on their own plan', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true });
     harness.answer(serverId, USAGE_PATH, { body: {

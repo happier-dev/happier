@@ -46,7 +46,7 @@ export function readTeamSeats(
   });
 }
 
-export function readTeamUsage(
+export const readTeamUsage = Object.assign(function readTeamUsage(
   params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
@@ -60,7 +60,9 @@ export function readTeamUsage(
     ...(params.signal ? { signal: params.signal } : {}),
     parse: (value) => TeamUsageResponseV1Schema.parse(value),
   });
-}
+}, {
+  expiresAt: (value: TeamUsageResponseV1): number => Date.parse(value.quota.expiresAt),
+});
 
 /**
  * What deciding one queued seat did. `confirmed`: the seat is billed and the

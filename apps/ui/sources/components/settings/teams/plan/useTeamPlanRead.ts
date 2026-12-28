@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
@@ -32,13 +33,15 @@ export type TeamPlanRead<TValue> = Readonly<{
 }>;
 
 type TeamPlanReadState<TValue> = Omit<TeamPlanRead<TValue>, 'reload' | 'accept'>;
-type TeamPlanReader<TValue> = (
+type TeamPlanReader<TValue> = ((
   params: Readonly<{
     scope: TeamSectionContext['scope'];
     address: TeamSectionContext['address'];
     signal: AbortSignal;
   }>,
-) => Promise<TeamActionOutcome<TValue>>;
+) => Promise<TeamActionOutcome<TValue>>) & Readonly<{
+  expiresAt?: (value: TValue) => number;
+}>;
 
 type SharedPlanEntry<TValue> = {
   key: string;
@@ -161,7 +164,11 @@ function startSharedRead<TValue>(
     if (force) entry.pendingReload = true;
     return;
   }
-  if (!force && entry.settled && !entry.stale) return;
+  if (!force && entry.settled && !entry.stale) {
+    const { value } = entry.state;
+    const expiresAt = value === null ? undefined : entry.read.expiresAt?.(value);
+    if (expiresAt === undefined || Date.now() < expiresAt) return;
+  }
   const controller = new AbortController();
   entry.inFlight = controller;
   entry.stale = false;
@@ -294,7 +301,8 @@ export function peekTeamPlanRead<TValue>(
 
 /**
  * One Team plan read (seats, usage) for a Team page: coalesced per `(read, scope, address)` so concurrent and sibling
- * screens share one in-flight request and settled projection, and revalidated only when a matching Team wake arrives.
+ * screens share one in-flight request and settled projection. A matching Team wake revalidates the answer.
+ * A reader with a Home-provided expiry also revalidates expired answers when someone visits the screen.
  * The last answer is kept through a failed refresh, and the Home's typed refusal is carried unchanged. A refusal drops
  * the answer. `personal`: the answer is other people's, who can withdraw it, so after a Team wake it is dropped unless the
  * Home answers it again.
@@ -349,10 +357,21 @@ export function useTeamPlanRead<TValue>(
 
   const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
+  const focus = useDestinationFocusSignal();
   React.useEffect(() => {
     if (!entry) return;
-    startSharedRead(entry, false);
-  }, [entry]);
+    if (!entry.read.expiresAt) {
+      startSharedRead(entry, false);
+      return;
+    }
+    let focused = focus.get();
+    if (focused) startSharedRead(entry, false);
+    return focus.subscribe(() => {
+      const wasFocused = focused;
+      focused = focus.get();
+      if (focused && !wasFocused) startSharedRead(entry, false);
+    });
+  }, [entry, focus]);
 
   const reload = React.useCallback(() => {
     if (!entry) return;
