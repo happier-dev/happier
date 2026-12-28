@@ -224,7 +224,7 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | Result | Next step |
 | --- | --- |
 | `origin_not_allowed` | Check the exact host origin and any exposed ancestor origins against the embed's allowed sites. |
-| `credential_unavailable` | Restore the host credential endpoint and retry without discarding the draft. |
+| `credential_unavailable` | Once the host credential endpoint or Home responds again, select **Retry** to continue with the same draft or open chat. |
 | `credential_rejected` | Check expiry, revocation and the host user's authorization before minting again. |
 | `session_key_pending` | Open Happier on a device signed in to the embed's account. If it stays, check the embed's settings page for **Create a new key**. |
 | `embed_session_binding_required` | Change the embed's Sessions in the Happier app, or on a computer signed in with your recovery key. |
