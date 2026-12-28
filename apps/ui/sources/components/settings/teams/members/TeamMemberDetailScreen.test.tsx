@@ -9,7 +9,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeferred } from '@/dev/testkit';
 import { teamCapabilitiesFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -126,7 +126,8 @@ async function waitForTestId(
     screen: Awaited<ReturnType<typeof renderDetail>>,
     testID: string,
 ): Promise<void> {
-    await vi.waitFor(() => {
+    // The first page of the file loads its chunks cold, which outlasts a plain wait on a busy worker.
+    await waitForHomeGovernance(() => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(testID);
     });
 }
