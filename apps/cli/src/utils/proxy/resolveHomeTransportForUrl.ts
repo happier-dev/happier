@@ -16,6 +16,7 @@ import {
   assertHomeClientCertificateValidity,
   ConfiguredHomeGatewayRefusal,
   HomeClientCertificateUnavailableError,
+  readDeclaredHomeCertificateOrigin,
   readHomeHttpsOrigin,
   parseHomeClientCertificateFiles,
   readHomeClientCertificateFileRevisions,
@@ -87,9 +88,7 @@ function hasScopedHomeCertificateFiles(targetUrl: string): boolean {
   if (association === undefined) return false;
   const targetOrigin = readHomeHttpsOrigin(targetUrl);
   if (!targetOrigin) return false;
-  const declaredOrigin = association && typeof association === 'object' && 'origin' in association
-    && typeof association.origin === 'string' && readHomeHttpsOrigin(association.origin) === association.origin
-    ? association.origin : readHomeHttpsOrigin(configuration.apiServerUrl);
+  const declaredOrigin = readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(configuration.apiServerUrl);
   return declaredOrigin === targetOrigin;
 }
 

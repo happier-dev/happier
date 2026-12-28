@@ -129,15 +129,21 @@ export function prepareHomeClientCertificateFiles(
   return { origin, certificatePath: absoluteCertificate, keyPath: absoluteKey };
 }
 
+export function readDeclaredHomeCertificateOrigin(value: unknown): string | undefined {
+  return typeof value === 'object' && value !== null && 'origin' in value
+    && typeof value.origin === 'string' && readHomeHttpsOrigin(value.origin) === value.origin
+    ? value.origin : undefined;
+}
+
 export function parseHomeClientCertificateFiles(value: unknown): HomeClientCertificateFiles | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'object' || value === null || !('origin' in value) || typeof value.origin !== 'string'
-    || readHomeHttpsOrigin(value.origin) !== value.origin
+  const origin = readDeclaredHomeCertificateOrigin(value);
+  if (!origin || typeof value !== 'object' || value === null
     || !('certificatePath' in value) || typeof value.certificatePath !== 'string' || !isAbsolute(value.certificatePath)
     || !('keyPath' in value) || typeof value.keyPath !== 'string' || !isAbsolute(value.keyPath)) {
     throw new HomeClientCertificateUnavailableError('invalid_configuration');
   }
-  return { origin: value.origin, certificatePath: value.certificatePath, keyPath: value.keyPath };
+  return { origin, certificatePath: value.certificatePath, keyPath: value.keyPath };
 }
 
 async function readCredentialFile(path: string, signal?: AbortSignal): Promise<Buffer | null> {

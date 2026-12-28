@@ -1,12 +1,19 @@
+import { X509Certificate } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
 import type { SpawnOptions } from 'child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerSetEnvelopeSchema } from '@happier-dev/protocol';
 
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { signInWithCliHomeCertificate } from '@/auth/cliHomeCertificateSignIn';
+import { prepareDaemonHomeIrohTransport, resolveCurrentDaemonHomeProfile } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
+import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSelection';
+import { resolveTerminalAuthHomeTarget } from '@/ui/authHomeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -47,6 +54,144 @@ vi.mock('child_process', async importOriginal => {
       return child;
     },
   };
+});
+
+const certificateHomeIdentity = 'srv_certificate_home';
+
+async function withCertificateHome(run: (home: Readonly<{
+  saved: string;
+  announced: string;
+  profileId: string;
+  replaceCertificate(): Promise<void>;
+}>) => Promise<void>): Promise<void> {
+  await withTempDir('happier-two-address-certificate-home-', async homeDir => {
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+    const output = captureConsoleLogAndMuteStdout();
+    const previousExitCode = process.exitCode;
+    const trusted = getCACertificates('default');
+    const [server, original, replacement] = await Promise.all([
+      createEphemeralTlsServerFixture(),
+      createEphemeralTlsServerFixture({ usage: 'client' }),
+      createEphemeralTlsServerFixture({ usage: 'client' }),
+    ]);
+    const [key, cert, serverCA, originalCA, replacementCA, originalCert, replacementCert] = await Promise.all([
+      readFile(server.privateKeyPath), readFile(server.leafCertificatePath), readFile(server.caCertificatePath, 'utf8'),
+      readFile(original.caCertificatePath), readFile(replacement.caCertificatePath),
+      readFile(original.leafCertificatePath), readFile(replacement.leafCertificatePath),
+    ]);
+    const originalFingerprint = new X509Certificate(originalCert).fingerprint256;
+    const replacementFingerprint = new X509Certificate(replacementCert).fingerprint256;
+    let announced: string;
+    const gateways = (['announced', 'saved'] as const).map(route => createHttpsServer({
+      key, cert, ca: [originalCA, replacementCA], requestCert: true, rejectUnauthorized: false,
+    }, (request, response) => {
+      const socket = request.socket as TLSSocket;
+      const fingerprint = socket.authorized ? socket.getPeerCertificate().fingerprint256 : undefined;
+      const certificate = fingerprint === originalFingerprint ? 'original'
+        : fingerprint === replacementFingerprint ? 'replacement' : 'none';
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/v1/auth/mtls') {
+        if (route === 'saved' && certificate === 'original') {
+          response.writeHead(409).end(JSON.stringify({ error: 'restore-required' }));
+        } else {
+          response.writeHead(401).end();
+        }
+      } else if (request.url?.startsWith('/v1/features')) {
+        response.end(JSON.stringify({ features: {}, capabilities: {
+          serverIdentity: { serverIdentityId: certificateHomeIdentity },
+          server: { canonicalServerUrl: announced },
+        } }));
+      } else {
+        response.end(JSON.stringify({ route, certificate }));
+      }
+    }));
+    try {
+      const [announcedOrigin, saved] = await Promise.all(gateways.map(async gateway => {
+        await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+        const address = gateway.address();
+        if (!address || typeof address === 'string') throw new Error('Gateway did not bind');
+        return `https://127.0.0.1:${address.port}`;
+      }));
+      announced = announcedOrigin;
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+        NO_PROXY: '127.0.0.1' });
+      setDefaultCACertificates([...trusted, serverCA]);
+      reloadConfiguration();
+      await handleServerCommand(['add', '--name', 'Certificate Home', '--server-url', saved, '--use', '--yes', '--json',
+        '--client-certificate', original.leafCertificatePath, '--client-key', original.privateKeyPath]);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
+      const { id: profileId } = await getServerProfile('Certificate Home');
+      reloadConfiguration();
+      await run({ saved, announced, profileId, async replaceCertificate() {
+        output.logs.length = 0;
+        await handleServerCommand(['set', '--server-id', profileId, '--client-certificate', replacement.leafCertificatePath,
+          '--client-key', replacement.privateKeyPath, '--json']);
+        expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_set' });
+      } });
+    } finally {
+      setDefaultCACertificates(trusted);
+      output.restore();
+      process.exitCode = previousExitCode;
+      env.restore();
+      reloadConfiguration();
+      await Promise.all(gateways.map(async gateway => {
+        if (!gateway.listening) return;
+        gateway.closeAllConnections();
+        await new Promise(resolve => gateway.close(resolve));
+      }));
+      await Promise.all([server.cleanup(), original.cleanup(), replacement.cleanup()]);
+    }
+  });
+}
+
+describe('certificate Home saved at a second HTTPS address', () => {
+  it('uses the saved certificate for prefixed sign-in before pairing', async () => {
+    await withCertificateHome(async ({ saved, announced }) => {
+      const signIn = async () => {
+        const target = await resolveTerminalAuthHomeTarget();
+        if (!target) throw new Error('Missing Home target');
+        return await signInWithCliHomeCertificate({
+          method: 'certificate', target, canonicalServerUrl: target.canonicalAuthUrl,
+          runtime: { runtimeOrigin: target.applicationUrl, carrier: 'https', authenticatedCredentialDestination: null },
+          serverId: configuration.activeServerId, serverIdentityId: certificateHomeIdentity, automatic: false, current: () => true,
+        });
+      };
+
+      await expect(signIn()).resolves.toEqual({ kind: 'restore' });
+      const { rest } = await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', saved, 'auth', 'login']);
+      expect(rest).toEqual(['auth', 'login']);
+      await expect(signIn()).resolves.toEqual({ kind: 'restore' });
+      const other = await fetchWithConfiguredHomeTransport(`${announced}/certificate`);
+      await expect(other.json()).resolves.toEqual({ route: 'announced', certificate: 'none' });
+    });
+  });
+
+  it('uses the replacement certificate at the pairing address after bare daemon startup', async () => {
+    await withCertificateHome(async ({ saved, announced, profileId, replaceCertificate }) => {
+      const token = 'fixture-daemon-sign-in';
+      await writeCredentialsTokenOnlyForServerId(profileId, { token });
+      await replaceCertificate();
+      await adoptServerProfileHomeConnectionDescriptor({
+        expectedProfileId: profileId, observation: 'exact',
+        descriptor: { v: 1, revision: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
+          endpoints: [{ kind: 'https', url: announced }] },
+      });
+      reloadConfiguration();
+
+      const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token });
+      try {
+        const response = await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/v1/machines/test-machine`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        await expect(response.json()).resolves.toEqual({ route: 'saved', certificate: 'replacement' });
+        expect(resolveServerHttpBaseUrl()).toBe(saved);
+      } finally {
+        await transport.release();
+      }
+    });
+  });
 });
 
 describe('Home endpoint publication → server set → daemon launch', () => {

@@ -8921,10 +8921,16 @@ the authenticated features projection supplies the complete Home descriptor.
 `serverProfiles.adoptServerProfileHomeConnectionDescriptor` persists it on that
 same immutable profile before pairing starts. When `HAPPIER_SERVER_URL` or a
 prefixed `--server-url` names the recorded pairing address, the CLI can select
-that saved profile. A daemon start tries a named, noncanonical pairing address
-first. A bare start tries the announced address first, including when a service
-sets the canonical address in the environment. The daemon verifies the Home
-before authenticating on either route. Public fallback
+that saved profile. Before the first sign-in, a prefixed `--server-url` can
+select a unique profile with a client certificate saved for the selected HTTPS
+address. A daemon start tries a named, noncanonical pairing address first. It
+also tries the pairing address first when a client certificate is configured
+for that address, including on a bare restart. If the certificate-bearing route
+fails on a bare start, the daemon can still use the announced address or an
+allowed Iroh peer. An explicitly named route continues to fail closed on
+certificate errors. Other bare starts try the announced address first, including
+when a service sets the canonical address in the environment. The daemon
+verifies the Home before authenticating on either route. Public fallback
 observations, inconsistent Home identities and existing advisory profiles
 cannot authorize pairing. Stack seeding does not manufacture a descriptor or
 copy routing trust from another Home.

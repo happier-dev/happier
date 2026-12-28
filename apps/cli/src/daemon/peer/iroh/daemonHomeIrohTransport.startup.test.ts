@@ -4,11 +4,12 @@ import { createIrohNodeNativeModule, IrohError } from '@happier-dev/iroh-native/
 import { createServer, type RequestListener } from 'node:http';
 import { createServer as createHttpsServer, type ServerOptions } from 'node:https';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { ServerProfile } from '@/server/serverProfiles';
-import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { buildDaemonOwnedSpawnChildEnv } from '@/daemon/spawn/daemonOwnedSpawnChildEnvironment';
 import { readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
@@ -112,8 +113,13 @@ describe('daemon saved sign-in route', () => {
   const nativeOrigin = 'http://127.0.0.1:38002';
   const token = 'paired-home-token';
 
-  async function signInAt(address: string, withIroh = false) {
-    await applyServerSelectionFromArgs(['--server-url', address, '--persist']);
+  async function signInAt(address: string, withIroh = false, clientCertificate?: ServerProfile['clientCertificate']) {
+    if (clientCertificate) {
+      await addServerProfile({ name: 'Saved Home', serverUrl: address, webappUrl: address, use: true, clientCertificate });
+      reloadConfiguration();
+    } else {
+      await applyServerSelectionFromArgs(['--server-url', address, '--persist']);
+    }
     const id = configuration.activeServerId;
     await writeCredentialsTokenOnly({ token });
     await adoptServerProfileHomeConnectionDescriptor({
@@ -355,6 +361,63 @@ describe('daemon saved sign-in route', () => {
       }
     },
   );
+
+  it.each([
+    { route: 'bare with announced HTTPS available', named: false, announcedUp: true, carrier: 'standard' },
+    { route: 'bare with announced HTTPS unavailable', named: false, announcedUp: false, carrier: 'iroh' },
+    { route: 'explicitly named', named: true, announcedUp: true, carrier: null },
+  ] as const)('handles a missing saved certificate at startup ($route)', async ({ named, announcedUp, carrier }) => {
+    const address = 'https://saved.example.test';
+    await signInAt(address, true, {
+      origin: address, certificatePath: join(homeDir, 'missing.crt'), keyPath: join(homeDir, 'missing.key'),
+    });
+    if (named) {
+      await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
+    }
+
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === announced + '/v1/features' && !announcedUp) return new Response('', { status: 503 });
+      return features();
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+      homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+      isConnectionActive: async () => true, release: async () => {},
+    }));
+    const cancellation = new AbortController();
+    const observeUnavailable = vi.fn(() => cancellation.abort());
+    const starting = prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel }, signal: cancellation.signal, observeUnavailable,
+    });
+
+    if (named) {
+      await expect(starting).rejects.toThrow('Home transport is released');
+      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+        failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+      }));
+      expect(fetchBoundary).not.toHaveBeenCalled();
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet).not.toHaveBeenCalled();
+      return;
+    }
+
+    const transport = await starting;
+    try {
+      expect(transport.carrier).toBe(carrier);
+      expect(observeUnavailable).not.toHaveBeenCalled();
+      expect(fetchBoundary.mock.calls[0]?.[0]).toBe(announced + '/v1/features');
+      if (announcedUp) expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      else expect(ensureHomeTunnel).toHaveBeenCalledOnce();
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([
+        (announcedUp ? announced : nativeOrigin) + '/v1/auth/ping',
+      ]);
+    } finally {
+      await transport.release();
+    }
+  });
 
   it('waits for named HTTPS certificate files at startup even when the announced address and peer are available', async () => {
     const address = 'https://saved.example.test';

@@ -10,6 +10,7 @@ import {
   type OrganizationPolicyLoadResult,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
+import { readDeclaredHomeCertificateOrigin, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
 import { projectServerProfileObservation, readSavedProfileObservations, resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
@@ -171,10 +172,14 @@ export function resolveInvocationUrlServerId(
   const addressMatches = Object.values(persisted?.servers ?? {}).filter(profile => matchesServerProfileAddress(profile, serverUrl));
   if (addressMatches.length > 0) {
     const [profile] = addressMatches;
-    // A persisted sign-in can use a named profile ID instead of the URL-derived ID.
+    const requestUrl = localServerUrl ?? serverUrl;
+    // A named profile can already have a certificate for this address before its first sign-in.
     if (addressMatches.length === 1 && profile && !persisted?.servers[addressId]
-      && !hasAccessKeyForServerId(serversDir, addressId) && hasAccessKeyForServerId(serversDir, profile.id)
-      && matchesSelectedProfileAddress(profile, localServerUrl ?? serverUrl)) return profile.id;
+      && !hasAccessKeyForServerId(serversDir, addressId) && matchesSelectedProfileAddress(profile, requestUrl)
+      && (hasAccessKeyForServerId(serversDir, profile.id)
+        || readDeclaredHomeCertificateOrigin(profile.clientCertificate) === readHomeHttpsOrigin(requestUrl))) {
+      return profile.id;
+    }
     return addressId;
   }
   return findSavedPairingProfile(persisted, serverUrl, addressId, serversDir)?.id ?? addressId;

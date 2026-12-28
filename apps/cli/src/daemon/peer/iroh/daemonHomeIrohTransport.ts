@@ -521,8 +521,9 @@ async function prepareDaemonHomeIrohTransportOnce(
       || Boolean(savedOrigin
         && savedKey !== createServerAddressComparableKey(descriptor.canonicalServerUrl)
         && matchesServerProfileAddress({ serverUrl: savedOrigin }, process.env.HAPPIER_SERVER_URL ?? ''));
+    const preferSavedOrigin = named || Boolean(savedOrigin && hasConfiguredHomeCertificateForUrl(savedOrigin));
     const directOrigin = usesSavedOrigin ? applicationOrigin : runtimeOrigin;
-    if (savedOrigin && named && await verifySavedOrigin(savedOrigin, named)) return savedOrigin;
+    if (savedOrigin && preferSavedOrigin && await verifySavedOrigin(savedOrigin, named)) return savedOrigin;
     try {
       await verifyDirectOrigin(directOrigin);
     } catch (error) {
@@ -535,7 +536,7 @@ async function prepareDaemonHomeIrohTransportOnce(
         && readExplicitServerTlsOrigin(directOrigin) === readExplicitServerTlsOrigin(applicationOrigin)
         && isAnnounced && isMissingDaemonHomeCertificate(error)) {
         missingCertificate = error;
-      } else if (savedOrigin && !named && classifyDaemonHomeCarrierFailure(error).fallbackAllowed
+      } else if (savedOrigin && !preferSavedOrigin && classifyDaemonHomeCarrierFailure(error).fallbackAllowed
         && await verifySavedOrigin(savedOrigin, named)) {
         return savedOrigin;
       }
