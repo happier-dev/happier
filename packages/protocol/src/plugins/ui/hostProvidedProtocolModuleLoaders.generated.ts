@@ -3750,6 +3750,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/builtins/deploymentMoveV1': () => require('@happier-dev/protocol/workflows/builtins/deploymentMoveV1'),
     '@happier-dev/protocol/workflows/builtins/examples': () => require('@happier-dev/protocol/workflows/builtins/examples'),
     '@happier-dev/protocol/workflows/builtins/freshOpinions': () => require('@happier-dev/protocol/workflows/builtins/freshOpinions'),
+    '@happier-dev/protocol/workflows/builtins/implementReviewFindings': () => require('@happier-dev/protocol/workflows/builtins/implementReviewFindings'),
     '@happier-dev/protocol/workflows/builtins/keepGoing': () => require('@happier-dev/protocol/workflows/builtins/keepGoing'),
     '@happier-dev/protocol/workflows/builtins/machineUpdatesV1': () => require('@happier-dev/protocol/workflows/builtins/machineUpdatesV1'),
     '@happier-dev/protocol/workflows/builtins/openAPullRequest': () => require('@happier-dev/protocol/workflows/builtins/openAPullRequest'),

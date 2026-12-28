@@ -76,6 +76,10 @@ export type ReviewCommentsActionInputById = {
         cursor?: string | undefined;
         limit?: number | undefined;
         allPages?: true | undefined;
+        checkerShare?: undefined | {
+            index: number;
+            count: number;
+        };
     };
     readonly "reviews.comments.get": {
         commentId: string;

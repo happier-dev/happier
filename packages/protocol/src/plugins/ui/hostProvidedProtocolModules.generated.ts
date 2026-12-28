@@ -3751,6 +3751,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/builtins/deploymentMoveV1': () => import('../../workflows/builtins/deploymentMoveV1.js'),
     '@happier-dev/protocol/workflows/builtins/examples': () => import('../../workflows/builtins/examples.js'),
     '@happier-dev/protocol/workflows/builtins/freshOpinions': () => import('../../workflows/builtins/freshOpinions.js'),
+    '@happier-dev/protocol/workflows/builtins/implementReviewFindings': () => import('../../workflows/builtins/implementReviewFindings.js'),
     '@happier-dev/protocol/workflows/builtins/keepGoing': () => import('../../workflows/builtins/keepGoing.js'),
     '@happier-dev/protocol/workflows/builtins/machineUpdatesV1': () => import('../../workflows/builtins/machineUpdatesV1.js'),
     '@happier-dev/protocol/workflows/builtins/openAPullRequest': () => import('../../workflows/builtins/openAPullRequest.js'),

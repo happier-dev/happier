@@ -2564,7 +2564,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `billing.plan.change`
 
-**Change billed plan** — Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge. A plan set to end renews again only with renewalShown: true; ask the person first.
+**Change billed plan** — Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge. Moving the same plan between monthly and yearly needs intervalChange: reviewed after the person agreed to the price; intervalChange: keep only drops a waiting move. A plan set to end renews again only with renewalShown: true; ask the person first.
 
 - Safety: `danger`; side effect: `external`.
 - Approval: `required` result; `blocking` flow.
@@ -2577,6 +2577,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `offerId` (text, required): New plan or Vault offer
 - `renewalShown` (boolean): Renew a plan that is set to end
 - `interval` (select): Interval
+- `intervalChange` (select): Interval change
 - `clientId` (text): Client id
 
 ## `billing.refresh`
@@ -20355,6 +20356,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `reviewId` (text): Review — Apply accepted persisted findings from this Review.
 - `commentIds` (json): Selected comments — Canonical comment ids within the Review. Omit to apply all accepted findings; an empty selection applies none.
 - `reviews` (json): Reviewed findings — Historical Run identities and findings, instead of a Review id. Current acceptance and revisions are read before sending.
+- `checkFix` (json): Check fix
+- `linkImplementation` (json): Link implementation
 
 ## `review.creation_audience.preview`
 
@@ -20819,6 +20822,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
 - `allPages` (boolean): All pages
+- `checkerShare` (json): Checker share
 
 ## `reviews.comments.redact`
 
@@ -20887,6 +20891,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedServerRevision` (integer, required): Expected server revision
 - `disposition` (select, required): Disposition
 - `reason` (text): Reason
+- `suggestionReason` (json): Suggestion reason
 - `clientMutationId` (text, required): Client mutation id
 - `authorDeviceId` (text): Author device id
 - `clientLamport` (integer): Client lamport

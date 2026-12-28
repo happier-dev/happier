@@ -400,7 +400,7 @@ export type MachineConnectionActionResultById = {
                         };
                     } | {
                         carrier: null;
-                        waitingReason: 'home_identity_mismatch' | 'home_unreachable';
+                        waitingReason: 'home_identity_mismatch' | 'home_unreachable' | 'sign_in_refused';
                     };
                 };
                 service: {

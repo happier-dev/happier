@@ -3749,6 +3749,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workflows/builtins/deploymentMoveV1',
     '@happier-dev/protocol/workflows/builtins/examples',
     '@happier-dev/protocol/workflows/builtins/freshOpinions',
+    '@happier-dev/protocol/workflows/builtins/implementReviewFindings',
     '@happier-dev/protocol/workflows/builtins/keepGoing',
     '@happier-dev/protocol/workflows/builtins/machineUpdatesV1',
     '@happier-dev/protocol/workflows/builtins/openAPullRequest',
